@@ -46,6 +46,18 @@ SCAN_PROXY_ROOT_PRIM = "/ScanProxy"
 SCAN_PROXY_MESH_PRIM = "/ScanProxy/Proxy"
 SCAN_PROXY_SCHEMA_VERSION = 1
 
+HEIGHT_FLOOR_NAME = "height_floor.usd"
+"""Floor-only proxy for the height scanner: horizontal triangles at the floor level, walls/furniture tops excluded.
+
+The locomotion policy was trained on flat ground where its 187-cell scan is a constant floor height; in the house the
+scan proxy's furniture and wall tops would inject tall spikes the frozen policy never saw. Downward rays therefore
+target this floor-only mesh. Built by ``scripts/build_floor_proxy.py``.
+"""
+
+HEIGHT_FLOOR_ROOT_PRIM = "/HeightFloor"
+HEIGHT_FLOOR_MESH_PRIM = "/HeightFloor/Proxy"
+HEIGHT_FLOOR_SCHEMA_VERSION = 1
+
 
 
 
@@ -348,6 +360,63 @@ def filter_scan_triangles(
         raise ValueError("every triangle was classified as a ceiling; check floor_z/cutoff")
     used, inverse = np.unique(kept, return_inverse=True)
     return points[used], inverse.reshape(-1, 3).astype(np.int32)
+
+
+def filter_floor_triangles(points: Any, faces: Any, *, floor_z: float, max_height_m: float = 0.25):
+    """Keep HORIZONTAL triangles whose vertices all sit at the floor level (metres). Returns (points, faces)."""
+    import numpy as np
+
+    points = np.asarray(points, dtype=np.float64)
+    faces = np.asarray(faces, dtype=np.int64)
+    if len(faces) == 0:
+        raise ValueError("floor proxy filter needs at least one triangle")
+    tri = points[faces]
+    normal = np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0])
+    norm = np.linalg.norm(normal, axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        horizontal = np.abs(normal[:, 2]) >= 0.9 * norm
+    near_floor = (tri[:, :, 2] >= floor_z - 0.05) & (tri[:, :, 2] <= floor_z + max_height_m)
+    keep = horizontal & near_floor.all(axis=1)
+    kept = faces[keep]
+    if len(kept) == 0:
+        raise ValueError("no floor triangles found; check floor_z")
+    used, inverse = np.unique(kept, return_inverse=True)
+    return points[used], inverse.reshape(-1, 3).astype(np.int32)
+
+
+def floor_proxy_path(scene_usd: str | Path) -> Path:
+    return Path(scene_usd).parent / HEIGHT_FLOOR_NAME
+
+
+def build_floor_proxy(source: str | Path, out: str | Path, *, floor_z: float,
+                      max_height_m: float = 0.25, budget_s: float = 1800.0) -> dict[str, Any]:
+    """Gather the scene's triangles, keep only the floor, write the height-scanner proxy + sidecar."""
+    import json
+    import time as _time
+
+    import numpy as np
+    from pxr import Usd, UsdGeom
+
+    source, out = Path(source), Path(out)
+    t0 = _time.perf_counter()
+    stage = Usd.Stage.Open(str(source))
+    if not stage:
+        raise RuntimeError(f"cannot open {source}")
+    if str(UsdGeom.GetStageUpAxis(stage)) != "Z":
+        raise ValueError(f"scene stage is up_axis={UsdGeom.GetStageUpAxis(stage)!r}; the floor proxy needs Z-up")
+    mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
+    stats: dict[str, int] = {}
+    points, triangles = gather_world_triangles(stage, "/", frozenset(), budget_s, stats)
+    points = points.astype(np.float64) * mpu
+    fp, ff = filter_floor_triangles(points, triangles, floor_z=floor_z, max_height_m=max_height_m)
+    write_triangle_mesh_usd(fp, ff, out, meters_per_unit=1.0, root_prim=HEIGHT_FLOOR_ROOT_PRIM,
+                            mesh_prim=HEIGHT_FLOOR_MESH_PRIM)
+    meta = {"schema_version": HEIGHT_FLOOR_SCHEMA_VERSION, "source": str(source),
+            "source_mtime_ns": source.stat().st_mtime_ns, "floor_z": float(floor_z),
+            "max_height_m": float(max_height_m), "triangles_in": len(triangles), "triangles_out": len(ff),
+            "build_s": round(_time.perf_counter() - t0, 1), **stats}
+    out.with_name("height_floor.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
+    return meta
 
 
 def build_scan_proxy(

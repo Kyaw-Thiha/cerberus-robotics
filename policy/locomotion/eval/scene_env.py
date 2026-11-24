@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from common.cerberus_eval.scene_assertions import check_spawn_separation
-from common.cerberus_worlds.scene_geometry import scan_proxy_path
+from common.cerberus_worlds.scene_geometry import floor_proxy_path, scan_proxy_path
 
 LOCO_TASK = "Isaac-Velocity-Rough-Unitree-Go2-Cerberus-Play-v0"
 ARM_LOCO_TASK = "Isaac-Velocity-Rough-Unitree-Go2-Arx5-Cerberus-Play-v0"
@@ -49,6 +49,7 @@ def task_for_embodiment(embodiment: str | None) -> str:
         return ARM_LOCO_TASK
     raise ValueError(f"unknown embodiment {embodiment!r}; expected 'go2' or 'go2_arx5'")
 SCAN_PROXY_PRIM_PATH = "/World/scan_proxy"
+HEIGHT_FLOOR_PRIM_PATH = "/World/height_floor"
 GROUND_PRIM_PATH = "/World/ground"
 DEFAULT_EPISODE_S = 120.0
 DEFAULT_ENV_SPACING_M = 2.0
@@ -104,10 +105,22 @@ def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | P
         spawn=sim_utils.UsdFileCfg(usd_path=str(proxy), visible=False),
     )
 
+    # The HEIGHT SCANNER targets a FLOOR-ONLY mesh, not the scan proxy: the policy trained on flat ground where its
+    # downward 20 m rays read one constant floor height. With walls/furniture kept, every furniture or wall top
+    # under a ray injects a spike the frozen policy has never seen (the owner's check). LiDAR keeps scan_proxy.
+    floor_proxy = floor_proxy_path(usd_path)
+    if not floor_proxy.is_file():
+        raise FileNotFoundError(
+            f"height-scan floor proxy {floor_proxy} is missing: run scripts/build_floor_proxy.py --scene "
+            f"{scene.get('scene_id')}")
+    scene_cfg.height_floor = AssetBaseCfg(
+        prim_path=HEIGHT_FLOOR_PRIM_PATH,
+        spawn=sim_utils.UsdFileCfg(usd_path=str(floor_proxy), visible=False),
+    )
     scanner = getattr(scene_cfg, "height_scanner", None)
     if scanner is None:
         raise ValueError("the rough Play cfg has no scene.height_scanner; the policy would get no 187-cell scan")
-    scanner.mesh_prim_paths = [SCAN_PROXY_PRIM_PATH]
+    scanner.mesh_prim_paths = [HEIGHT_FLOOR_PRIM_PATH]
 
     # The curriculum terms index the generator terrain that scene_cfg.terrain no longer is.
     curriculum = getattr(env_cfg, "curriculum", None)

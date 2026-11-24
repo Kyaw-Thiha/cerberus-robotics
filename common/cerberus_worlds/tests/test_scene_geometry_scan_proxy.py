@@ -11,6 +11,7 @@ from common.cerberus_worlds.scene_geometry import (
     SCAN_PROXY_ROOT_PRIM,
     SCAN_PROXY_SIDECAR_NAME,
     build_scan_proxy,
+    filter_floor_triangles,
     filter_scan_triangles,
     scan_proxy_path,
     write_triangle_mesh_usd,
@@ -142,3 +143,26 @@ def test_write_triangle_mesh_usd_round_trip(tmp_path):
     assert stage.GetDefaultPrim().GetPath() == "/R"
     mesh = UsdGeom.Mesh(stage.GetPrimAtPath("/R/M"))
     assert len(mesh.GetFaceVertexIndicesAttr().Get()) == 3
+
+
+def test_floor_filter_keeps_only_floor_height_horizontal_triangles():
+    import numpy as np
+
+    points = np.array([
+        [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],   # floor quad, z=0
+        [2.0, 0.0, 0.0], [2.0, 0.0, 1.5], [2.5, 0.0, 1.5],                     # vertical wall triangle
+        [0.2, 0.2, 0.75], [0.8, 0.2, 0.75], [0.8, 0.8, 0.75],                  # table top, horizontal at 0.75
+    ], dtype=float)
+    faces = np.array([[0, 1, 2], [0, 2, 3], [4, 5, 6], [7, 8, 9]])
+    kept_points, kept_faces = filter_floor_triangles(points, faces, floor_z=0.0, max_height_m=0.25)
+    assert len(kept_faces) == 2
+    assert np.allclose(kept_points[:, 2], 0.0)
+
+
+def test_floor_filter_fails_loudly_when_there_is_no_floor():
+    import numpy as np
+    import pytest
+
+    points = np.array([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]])
+    with pytest.raises(ValueError, match="no floor triangles"):
+        filter_floor_triangles(points, np.array([[0, 1, 2]]), floor_z=0.0)

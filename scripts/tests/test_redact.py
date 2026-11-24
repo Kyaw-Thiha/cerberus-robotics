@@ -38,3 +38,19 @@ def test_a_job_body_with_env_is_masked():
     assert "abcdef0123456789abcdef" not in masked
     assert "rpa_1234567890abcdef" not in masked
     assert '"R2_SECRET_ACCESS_KEY":"***"' in masked
+
+
+def test_provider_tokens_and_uuids_are_masked():
+    text = ("r2 token cfat_abcdefghijklmnopqrst and runpod rpa_1234567890abcdef "
+            "key 4f2a9c1e-8b7d-4c3a-9e1f-2d5b6c7a8e9f end")
+    masked = redact.mask_text(text)
+    assert "cfat_abcdefghijklmnopqrst" not in masked
+    assert "rpa_1234567890abcdef" not in masked
+    assert "4f2a9c1e-8b7d-4c3a-9e1f-2d5b6c7a8e9f" not in masked
+    assert "end" in masked
+
+
+def test_extra_values_are_replaced_exactly_and_short_ones_ignored():
+    masked = redact.mask_text("token=Zx9QwErTyUiOp and a lone 7", extra_values=["Zx9QwErTyUiOp", "7"])
+    assert "Zx9QwErTyUiOp" not in masked
+    assert "lone 7" in masked

@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Run one command inside the cerberus GPU image on the Hyperstack VM (repo, data and caches mounted).
+#
+# The image's own entrypoint starts a service; every job here overrides it with bash so the command's stdout and
+# exit status come straight back. GPU access needs the host driver (595.58.03) and `nvidia-smi` inside proves it.
+#
+# Usage (on the VM): scripts/host/vm_container.sh 'CMD ...'
+#   CMD runs with cwd /workspace/cerberus, PYTHONPATH=/workspace/cerberus, and the Isaac Lab launcher at
+#   /workspace/isaaclab/isaaclab.sh -p available.
+set -uo pipefail
+IMAGE="${CERBERUS_IMAGE:-kevinkyawthiha/cerberus-remote-v6:v6-ga}"
+REPO="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
+DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
+[[ $# -ge 1 ]] || { echo "usage: vm_container.sh 'CMD ...'" >&2; exit 2; }
+mkdir -p "$DATA/cache/kit" "$DATA/cache/shader" "$DATA/cache/pip" "$DATA/cache/hf"
+exec docker run --rm --gpus all --ipc host --network host \
+    -v "$REPO":/workspace/cerberus \
+    -v "$DATA":/workspace/cerberus-data \
+    -v "$DATA/cache/kit":/isaac-sim/kit/cache \
+    -v "$DATA/cache/shader":/isaac-sim/.cache \
+    -v "$DATA/cache/pip":/root/.cache/pip \
+    -v "$DATA/cache/hf":/root/.cache/huggingface \
+    -e CERBERUS_DATA_DIR=/workspace/cerberus-data \
+    -e CERBERUS_SCENES_DIR=/workspace/cerberus-data/scenes \
+    -e PYTHONPATH=/workspace/cerberus \
+    -w /workspace/cerberus \
+    --entrypoint bash "$IMAGE" -lc "$*"

@@ -56,6 +56,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", default=None)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--embodiment", default="go2", help="go2 is legs-only: the comparison run uses the same rig")
+    parser.add_argument("--policy", default="ppo", choices=["ppo", "jeplo"],
+                        help="ppo drives the GA checkpoint; jeplo drives the released JEPLO ONNX pair")
+    parser.add_argument("--models", default="third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported",
+                        help="JEPLO ONNX directory (with --policy jeplo)")
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--settle-steps", type=int, default=90)
     parser.add_argument("--max-total-time", type=float, default=120.0)
@@ -139,8 +143,10 @@ class StreamRecorder:
         self.enabled = enabled and not getattr(env, "cerberus_no_streams", False)
         self.dir = out / "streams"
         self.frames_dir = self.dir / "frames"
+        self.imu_t: list[float] = []
         self.imu_rows: list[list[float]] = []
         self.imu_gt: list[list[float]] = []
+        self.lidar_t: list[float] = []
         self.lidar_hits: list[np.ndarray] = []
         self.lidar_gt: list[list[float]] = []
         self.camera_rows: list[dict] = []
@@ -164,6 +170,7 @@ class StreamRecorder:
             return
         try:
             imu = self.scene["imu"].data
+            self.imu_t.append(float(sim_time))
             self.imu_rows.append([float(v) for v in imu.lin_acc_b[0].detach().cpu()]
                                  + [float(v) for v in imu.ang_vel_b[0].detach().cpu()])
             self.imu_gt.append(self.gt())
@@ -174,6 +181,7 @@ class StreamRecorder:
             if getattr(lidar.data, "ray_hits_w", None) is not None:
                 hits = lidar.data.ray_hits_w[0].detach().cpu().numpy().astype(np.float32)
                 if not self.lidar_hits or not np.array_equal(hits, self.lidar_hits[-1]):
+                    self.lidar_t.append(float(sim_time))
                     self.lidar_hits.append(hits)
                     self.lidar_gt.append(self.gt())
         except Exception as exc:  # noqa: BLE001
@@ -199,10 +207,12 @@ class StreamRecorder:
                    "lidar_azimuth_res_deg": LIDAR_AZIMUTH_RES_DEG, "lidar_max_range_m": LIDAR_MAX_RANGE_M,
                    "imu_rate_hz": IMU_RATE_HZ, "camera_rate_hz": CAMERA_RATE_HZ}
         if self.imu_rows:
-            np.savez_compressed(self.dir / "imu.npz", rows=np.asarray(self.imu_rows, dtype=np.float32),
+            np.savez_compressed(self.dir / "imu.npz", t=np.asarray(self.imu_t, dtype=np.float64),
+                                rows=np.asarray(self.imu_rows, dtype=np.float32),
                                 gt=np.asarray(self.imu_gt, dtype=np.float32))
         if self.lidar_hits:
-            np.savez_compressed(self.dir / "lidar.npz", hits=np.asarray(self.lidar_hits, dtype=np.float32),
+            np.savez_compressed(self.dir / "lidar.npz", t=np.asarray(self.lidar_t, dtype=np.float64),
+                                hits=np.asarray(self.lidar_hits, dtype=np.float32),
                                 gt=np.asarray(self.lidar_gt, dtype=np.float32),
                                 extrinsics=json.dumps(extrinsics))
         if self.camera_rows:
@@ -240,20 +250,42 @@ def run(args) -> int:
 
     task = se.task_for_embodiment(args.embodiment)
     sensors = {} if args.no_streams else make_sensors()
+    policy_kind = args.policy
+    if policy_kind == "jeplo":
+        from isaaclab.sensors import RayCasterCfg
+
+        from plugins.jeplo.pattern import RaySphericalSlicePatternCfg
+        from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_WXYZ, JeploIsaacBackend
+
+        sensors["jeplo_lidar"] = RayCasterCfg(
+            prim_path="/World/envs/env_0/Robot/base",
+            offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
+            ray_alignment="base", pattern_cfg=RaySphericalSlicePatternCfg(), max_distance=2.0,
+            mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)
     env, scene = se.build_loco_env(args.scene, [(start[0], start[1], yaw, grid.floor_z)], task=task,
                                   seed=args.seed, episode_length_s=max(120.0, args.max_total_time + 60.0),
                                   with_cameras=False, extra_sensors=sensors)
-    hook = se.VelocityCommandHook(env)
-    checkpoint = args.checkpoint or "policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt"
-    policy = se.load_policy(env, task=task, checkpoint=checkpoint)
-    backend = IsaacBackend(env, hook, policy)
     robot = env.unwrapped.scene["robot"]
 
-    zero = torch.zeros((1, 3), device=env.unwrapped.device)
-    for _ in range(args.settle_steps):
-        hook.apply(zero)
-        env.step(policy(se.fresh_observations(env)))
-    print(f"[house_tour] settled for {args.settle_steps} zero-command steps", flush=True)
+    if policy_kind == "jeplo":
+        os.environ["JEPLO_MODELS"] = str(Path(args.models))
+        backend = JeploIsaacBackend(env, se)
+        checkpoint = str(Path(args.models))
+        zero = {"vx": 0.0, "vy": 0.0, "wz": 0.0}
+        for _ in range(args.settle_steps):
+            backend.policy.set_command(zero, dt=0.02)
+            actions = backend.policy.act(backend.observation(zero))["actions"]
+            env.step(torch.tensor([actions], device=env.unwrapped.device, dtype=torch.float32))
+    else:
+        hook = se.VelocityCommandHook(env)
+        checkpoint = args.checkpoint or "policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt"
+        policy = se.load_policy(env, task=task, checkpoint=checkpoint)
+        backend = IsaacBackend(env, hook, policy)
+        zero = torch.zeros((1, 3), device=env.unwrapped.device)
+        for _ in range(args.settle_steps):
+            hook.apply(zero)
+            env.step(policy(se.fresh_observations(env)))
+    print(f"[house_tour] settled for {args.settle_steps} zero-command steps with {policy_kind}", flush=True)
 
     recorder = StreamRecorder(env, out, enabled=not args.no_streams)
     sim_time = {"t": 0.0}
@@ -276,8 +308,12 @@ def run(args) -> int:
                       pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m),
                       extra=extra)
 
-    payload = tour_npz_payload(grid, result, scene_id=args.scene, extra_arrays={
-        "joint_pos": np.asarray([row.get("joint_pos") for row in result.rows], dtype=np.float32)})
+    extra_arrays = {
+        "joint_pos": np.asarray([row.get("joint_pos") for row in result.rows], dtype=np.float32)}
+    if policy_kind == "jeplo":
+        extra_arrays["lidar_depth"] = np.asarray(backend._depth_rows, dtype=np.float16).reshape(-1, 25, 60)
+        extra_arrays["lidar_depth_scale"] = np.array([2.0])
+    payload = tour_npz_payload(grid, result, scene_id=args.scene, extra_arrays=extra_arrays)
     np.savez_compressed(out / "tour.npz", **payload)
 
     base_prim = "/World/envs/env_0/Robot/base"
@@ -299,7 +335,7 @@ def run(args) -> int:
         "final_distances_m": result.final_distances_m, "net_displacement_m": result.net_displacement_m,
         "path_length_m": result.path_length_m, "duration_s": result.duration_s, "fallen": result.fallen,
         "notes": result.notes, "stops": stop_rows, "streams": stream_summary, "npz": str(out / "tour.npz"),
-        "checkpoint": checkpoint, "rooms_file": args.route,
+        "policy": policy_kind, "checkpoint": checkpoint, "rooms_file": args.route,
     }
     (out / "tour.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

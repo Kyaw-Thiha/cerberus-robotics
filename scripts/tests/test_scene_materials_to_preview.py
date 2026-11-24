@@ -226,3 +226,19 @@ def test_light_scale_overrides_every_light(tmp_path):
     assert report["light_overrides"] == 1
     check = Usd.Stage.Open(str(tmp_path / "materials_preview.usda"))
     assert check.GetPrimAtPath("/World/Lights/room").GetAttribute("inputs:intensity").Get() == 500.0
+
+
+def test_preview_wrapper_resolves_a_layer_in_another_directory(tmp_path):
+    scene = _make_scene(tmp_path)
+    other = tmp_path / "interaction_preview"
+    other.mkdir()
+    layer = other / "materials_preview.usda"
+    conv.build_layer(scene, layer)
+    conv.write_preview_wrapper(scene, layer)
+
+    text = (tmp_path / "scene_preview.usda").read_text()
+    assert "@interaction_preview/materials_preview.usda@" in text
+    # and the composed stage actually resolves it instead of silently using a same-named sibling
+    stage = Usd.Stage.Open(str(tmp_path / "scene_preview.usda"))
+    loaded = {layer.realPath for layer in stage.GetLayerStack()}
+    assert str(layer.resolve()) in loaded

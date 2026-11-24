@@ -500,10 +500,16 @@ def write_preview_wrapper(scene_usd: Path, layer: Path) -> Path:
     up_axis = UsdGeom.GetStageUpAxis(stage)
 
     preview = scene_usd.with_name("scene_preview.usda")
+    # --out-dir may differ from the scene folder: reference the materials layer RELATIVE to the preview file, or the
+    # sublayer silently resolves to a same-named file in the scene folder (the earlier variant's layer).
+    import os
+
+    layer_ref = os.path.relpath(layer, preview.parent)
+    scene_ref = os.path.relpath(scene_usd, preview.parent)
     preview.write_text(
         "#usda 1.0\n"
         "(\n"
-        f"    subLayers = [@{layer.name}@, @{scene_usd.name}@]\n"
+        f"    subLayers = [@{layer_ref}@, @{scene_ref}@]\n"
         ")\n"
     )
     out_path = scene_usd.with_name(WRAPPER_NAME)

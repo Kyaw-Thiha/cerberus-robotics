@@ -199,13 +199,25 @@ class StreamRecorder:
         except Exception as exc:  # noqa: BLE001
             print(f"[house_tour] camera sample skipped: {type(exc).__name__}: {exc}", flush=True)
 
+    @staticmethod
+    def _measured_hz(times: list[float]) -> float | None:
+        if len(times) < 2 or times[-1] <= times[0]:
+            return None
+        return round((len(times) - 1) / (times[-1] - times[0]), 3)
+
     def write(self, *, extrinsics: dict) -> dict:
         if not self.enabled:
             return {"enabled": False}
+        # configured rates are what the sensors ASK for; only the measured rates describe the arrays written. The
+        # IMU sensor updates internally at 200 Hz, but this recorder reads it once per 50 Hz control step, so the
+        # stream is 50 Hz and the summary must say so instead of repeating the configured number.
         summary = {"enabled": True, "imu_samples": len(self.imu_rows), "lidar_frames": len(self.lidar_hits),
                    "camera_frames": len(self.camera_rows), "lidar_beams": LIDAR_BEAMS,
                    "lidar_azimuth_res_deg": LIDAR_AZIMUTH_RES_DEG, "lidar_max_range_m": LIDAR_MAX_RANGE_M,
-                   "imu_rate_hz": IMU_RATE_HZ, "camera_rate_hz": CAMERA_RATE_HZ}
+                   "configured_imu_rate_hz": IMU_RATE_HZ, "configured_camera_rate_hz": CAMERA_RATE_HZ,
+                   "imu_rate_hz": self._measured_hz(self.imu_t),
+                   "lidar_rate_hz": self._measured_hz(self.lidar_t),
+                   "camera_rate_hz": self._measured_hz([float(r["t"]) for r in self.camera_rows])}
         if self.imu_rows:
             np.savez_compressed(self.dir / "imu.npz", t=np.asarray(self.imu_t, dtype=np.float64),
                                 rows=np.asarray(self.imu_rows, dtype=np.float32),

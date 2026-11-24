@@ -5,7 +5,8 @@ The question the physical push test cannot answer on its own is WHY a robot walk
 ``UsdPhysics.CollisionAPI`` on that mesh, a collider only on the floor, or collider geometry that does not match the
 visual mesh. This reports the inventory and fails when a category is missing:
 
-* floors, walls, furniture must each have at least one collider-bearing prim;
+* floors, walls, furniture must each have at least one collider-bearing prim -- MESH OR NON-MESH (a house may
+  author furniture collision as simple cuboids, so counting meshes alone would report a false gap);
 * the share of Mesh prims carrying a collider is reported (a visual-only house scores 0 percent).
 
 Names are the only classifier available without semantics: a prim is categorised by keywords in its path and name.
@@ -51,6 +52,7 @@ def audit(usd_path: Path) -> dict:
     with_collider: Counter[str] = Counter()
     mesh_with_collider = 0
     collider_only = 0
+    non_mesh_by_category: Counter[str] = Counter()
     examples: dict[str, list[str]] = {}
     for prim in stage.Traverse():
         if prim.IsA(UsdGeom.Mesh):
@@ -58,13 +60,14 @@ def audit(usd_path: Path) -> dict:
         has_collision = prim.HasAPI(UsdPhysics.CollisionAPI)
         if not has_collision:
             continue
-        if not prim.IsA(UsdGeom.Mesh):
-            collider_only += 1
-            continue
-        mesh_with_collider += 1
         category = category_of(str(prim.GetPath()))
         with_collider[category] += 1
         examples.setdefault(category, []).append(str(prim.GetPath()))
+        if not prim.IsA(UsdGeom.Mesh):
+            collider_only += 1
+            non_mesh_by_category[category] += 1
+            continue
+        mesh_with_collider += 1
     report = {
         "usd": str(usd_path),
         "mesh_prims": meshes,
@@ -73,6 +76,7 @@ def audit(usd_path: Path) -> dict:
         "colliders_by_category": dict(with_collider),
         "examples": {key: value[:3] for key, value in examples.items()},
         "non_mesh_collision_prims": collider_only,
+        "non_mesh_colliders_by_category": dict(non_mesh_by_category),
     }
     report["checks"] = {
         "floor_colliders": with_collider.get("floor", 0) > 0,

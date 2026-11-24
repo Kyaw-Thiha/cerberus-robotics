@@ -67,6 +67,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--goal-tolerance", type=float, default=0.3)
     parser.add_argument("--stop-s", type=float, default=1.8, help="pause at each stop (sim seconds)")
     parser.add_argument("--no-streams", action="store_true", help="skip IMU/LiDAR/camera (clip-only debug run)")
+    parser.add_argument("--no-camera-stream", action="store_true",
+                        help="record IMU/LiDAR only (the RTX camera sensor can exceed VRAM on the full scene)")
     parser.add_argument("--no-live-video", action="store_true", help="never capture live video here; replay renders")
     # the stream camera is a CameraCfg: without this the RTX context never enables camera rendering
     parser.add_argument("--enable_cameras", action="store_true", default=True)
@@ -91,8 +93,13 @@ def load_route(path: str | None, grid, start: tuple[float, float], goals: int, s
     return stops, rooms
 
 
-def make_sensors():
-    """IMU (200 Hz), dense 360 degree LiDAR (10 Hz, 30 m) and one RGB camera (15 Hz)."""
+def make_sensors(include_camera: bool = True):
+    """IMU (200 Hz), dense 360 degree LiDAR (10 Hz, 30 m) and, optionally, one RGB camera (15 Hz).
+
+    The camera sensor keeps a full RTX render target alive for the whole run; on the L40 the camera + two ray
+    casters + the 3.5k-material preview exceeded 46 GB during shader compilation. Callers that only need SLAM's
+    LiDAR/IMU inputs pass include_camera=False.
+    """
     from isaaclab.sensors import CameraCfg, ImuCfg, RayCasterCfg, patterns
 
     base = "/World/envs/env_0/Robot/base"
@@ -112,6 +119,8 @@ def make_sensors():
         mesh_prim_paths=["/World/scan_proxy"],
         debug_vis=False,
     )
+    if not include_camera:
+        return {"imu": imu, "lidar": lidar}
     import isaaclab.sim as sim_utils
 
     camera = CameraCfg(
@@ -137,9 +146,10 @@ def intrinsics(width: int, height: int) -> dict:
 class StreamRecorder:
     """Sample IMU / LiDAR / camera at their own rates, stamped with sim time; keep ground truth per sample."""
 
-    def __init__(self, env, out: Path, *, enabled: bool = True) -> None:
+    def __init__(self, env, out: Path, *, enabled: bool = True, with_camera: bool = True) -> None:
         self.env = env
         self.out = out
+        self.with_camera = with_camera
         self.enabled = enabled and not getattr(env, "cerberus_no_streams", False)
         self.dir = out / "streams"
         self.frames_dir = self.dir / "frames"
@@ -186,6 +196,8 @@ class StreamRecorder:
                     self.lidar_gt.append(self.gt())
         except Exception as exc:  # noqa: BLE001
             print(f"[house_tour] LiDAR sample skipped: {type(exc).__name__}: {exc}", flush=True)
+        if not self.with_camera:
+            return
         try:
             camera = self.scene["front_cam"]
             rgb = camera.data.output.get("rgb")
@@ -212,7 +224,8 @@ class StreamRecorder:
         # IMU sensor updates internally at 200 Hz, but this recorder reads it once per 50 Hz control step, so the
         # stream is 50 Hz and the summary must say so instead of repeating the configured number.
         summary = {"enabled": True, "imu_samples": len(self.imu_rows), "lidar_frames": len(self.lidar_hits),
-                   "camera_frames": len(self.camera_rows), "lidar_beams": LIDAR_BEAMS,
+                   "camera_frames": len(self.camera_rows), "camera_enabled": self.with_camera,
+                   "lidar_beams": LIDAR_BEAMS,
                    "lidar_azimuth_res_deg": LIDAR_AZIMUTH_RES_DEG, "lidar_max_range_m": LIDAR_MAX_RANGE_M,
                    "configured_imu_rate_hz": IMU_RATE_HZ, "configured_camera_rate_hz": CAMERA_RATE_HZ,
                    "imu_rate_hz": self._measured_hz(self.imu_t),
@@ -261,7 +274,7 @@ def run(args) -> int:
           f"goals={[(round(x, 2), round(y, 2)) for x, y in goals]}", flush=True)
 
     task = se.task_for_embodiment(args.embodiment)
-    sensors = {} if args.no_streams else make_sensors()
+    sensors = {} if args.no_streams else make_sensors(include_camera=not args.no_camera_stream)
     policy_kind = args.policy
     if policy_kind == "jeplo":
         from isaaclab.sensors import RayCasterCfg
@@ -299,7 +312,8 @@ def run(args) -> int:
             env.step(policy(se.fresh_observations(env)))
     print(f"[house_tour] settled for {args.settle_steps} zero-command steps with {policy_kind}", flush=True)
 
-    recorder = StreamRecorder(env, out, enabled=not args.no_streams)
+    recorder = StreamRecorder(env, out, enabled=not args.no_streams,
+                              with_camera=not args.no_camera_stream)
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 

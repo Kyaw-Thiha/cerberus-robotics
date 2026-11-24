@@ -72,6 +72,20 @@ def test_conversion_populates_every_topic_and_reads_back(tmp_path):
             break
 
 
+def test_camera_less_streams_convert_without_a_camera_topic(tmp_path):
+    streams = _fake_streams(tmp_path)
+    (streams / "camera.npz").unlink()
+    import shutil
+
+    shutil.rmtree(streams / "frames")
+    out = tmp_path / "bag_nocam"
+    assert streams_to_rosbag.main(["--streams", str(streams), "--out", str(out)]) == 0
+    again = streams_to_rosbag.read_back(out)
+    assert "/camera/image_raw" not in again["topics"]
+    assert again["topics"]["/imu/data"] == 4
+    assert again["topics"]["/ground_truth/odometry"] == 4
+
+
 def test_velodyne_layout_has_intensity_and_time_fields(tmp_path):
     streams = _fake_streams(tmp_path)
     out = tmp_path / "bag_v"
@@ -89,8 +103,9 @@ def test_velodyne_layout_has_intensity_and_time_fields(tmp_path):
         topic, data, _ = reader.read_next()
         if topic == "/lidar/points":
             msg = deserialize_message(data, PointCloud2)
-            assert [f.name for f in msg.fields] == ["x", "y", "z", "intensity", "time"]
-            assert msg.point_step == 20
+            assert [f.name for f in msg.fields] == ["x", "y", "z", "intensity", "ring", "time"]
+            assert msg.point_step == 24
+            assert msg.fields[4].datatype == 4  # UINT16
             return
     raise AssertionError("no lidar message in the bag")
 

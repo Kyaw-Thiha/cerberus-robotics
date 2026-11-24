@@ -56,6 +56,9 @@ def load_streams(directory: Path) -> dict:
     for name in ("imu", "lidar", "camera"):
         path = directory / f"{name}.npz"
         if not path.is_file():
+            if name == "camera":
+                out[name] = None  # the tour can record LiDAR/IMU only (--no-camera-stream)
+                continue
             raise SystemExit(f"streams_to_rosbag: missing {path}")
         with np.load(path, allow_pickle=True) as data:
             out[name] = {k: data[k] for k in data.files}
@@ -128,20 +131,27 @@ def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0, layout
         PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
     ]
     if layout == "velodyne":
+        # velodyne_ros::Point is {float x,y,z,intensity; uint16 ring; float time} -- the FAST-LIO preprocessor
+        # demands the exact `ring` field and refuses the cloud without it ("Failed to find exact match for field
+        # 'ring'"). Fields and offsets must match the struct, so point_step is 24 with ring at 16 and time at 20.
         fields += [
             PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
-            PointField(name="time", offset=16, datatype=PointField.FLOAT32, count=1),
+            PointField(name="ring", offset=16, datatype=PointField.UINT16, count=1),
+            PointField(name="time", offset=20, datatype=PointField.FLOAT32, count=1),
         ]
-        cloud = np.zeros((local.shape[0], 5), dtype=np.float32)
-        cloud[:, :3] = local
+        cloud = np.zeros(local.shape[0], dtype=[("x", "<f4"), ("y", "<f4"), ("z", "<f4"),
+                                                ("intensity", "<f4"), ("ring", "<u2"), ("time", "<f4")])
+        cloud["x"], cloud["y"], cloud["z"] = local[:, 0], local[:, 1], local[:, 2]
+        # 32 channels x 180 azimuth steps, channel-major: the ring index is the channel of each ray
+        cloud["ring"] = (np.arange(local.shape[0]) // 180) % 32
+        msg.point_step = 24
     else:
         cloud = local.astype(np.float32)
+        msg.point_step = 4 * len(fields)
     msg.fields = fields
-    msg.is_bigendian = False
-    msg.point_step = 4 * len(fields)
     msg.row_step = msg.point_step * msg.width
     msg.is_dense = True
-    msg.data = np.ascontiguousarray(cloud.astype(np.float32)).tobytes()
+    msg.data = cloud.tobytes() if layout == "velodyne" else np.ascontiguousarray(cloud.astype(np.float32)).tobytes()
     return msg
 
 
@@ -209,11 +219,13 @@ def write_bag(streams: dict, out: Path, *, image_every: int = 1, max_range: floa
     writer.open(rosbag2_py.StorageOptions(uri=str(out), storage_id="sqlite3"),
                 rosbag2_py.ConverterOptions(input_serialization_format="cdr",
                                             output_serialization_format="cdr"))
-    for index, (topic, kind) in enumerate(TOPICS.items()):
+    active = {topic: kind for topic, kind in TOPICS.items()
+              if streams["camera"] is not None or topic != "/camera/image_raw"}
+    for index, (topic, kind) in enumerate(active.items()):
         writer.create_topic(rosbag2_py.TopicMetadata(id=index, name=topic, type=kind,
                                                      serialization_format="cdr"))
 
-    counts = {topic: 0 for topic in TOPICS}
+    counts = {topic: 0 for topic in active}
     extrinsics = json.loads(str(streams["lidar"].get("extrinsics", "{}")))
 
     imu = streams["imu"]
@@ -229,18 +241,20 @@ def write_bag(streams: dict, out: Path, *, image_every: int = 1, max_range: floa
         counts["/lidar/points"] += 1
 
     camera = streams["camera"]
-    frames_dir = Path(streams["dir"]) / "frames"
-    for index, (t, name, gt) in enumerate(zip(camera["t"], camera["files"], camera["gt"])):
-        if index % max(1, image_every):
-            continue
-        path = frames_dir / str(name)
-        if not path.is_file():
-            raise SystemExit(f"streams_to_rosbag: frame {path} is missing")
-        msg = image_message(float(t), path.read_bytes())
-        writer.write("/camera/image_raw", serialize_message(msg), round(float(t) * 1e9))
-        counts["/camera/image_raw"] += 1
+    if camera is not None:
+        frames_dir = Path(streams["dir"]) / "frames"
+        for index, (t, name, gt) in enumerate(zip(camera["t"], camera["files"], camera["gt"])):
+            if index % max(1, image_every):
+                continue
+            path = frames_dir / str(name)
+            if not path.is_file():
+                raise SystemExit(f"streams_to_rosbag: frame {path} is missing")
+            msg = image_message(float(t), path.read_bytes())
+            writer.write("/camera/image_raw", serialize_message(msg), round(float(t) * 1e9))
+            counts["/camera/image_raw"] += 1
 
-    for t, gt in zip(camera["t"], camera["gt"]):
+    # ground truth goes out at the IMU rate (always present), so a camera-less bag still carries the reference
+    for t, gt in zip(imu["t"], imu["gt"]):
         msg = odometry_message(float(t), gt)
         writer.write("/ground_truth/odometry", serialize_message(msg), round(float(t) * 1e9))
         counts["/ground_truth/odometry"] += 1

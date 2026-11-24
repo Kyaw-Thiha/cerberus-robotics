@@ -35,12 +35,65 @@ def _yaw_from_quat_xyzw(q) -> float:
     return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
 
+FREE, BLOCKED, UNKNOWN = 0, 1, -1
+GRID_COLOURS = {FREE: (238, 238, 234), BLOCKED: (54, 58, 66), UNKNOWN: (150, 150, 146)}
+
+
 def _grid_rgb(grid: np.ndarray) -> np.ndarray:
     rgb = np.zeros((*grid.shape, 3), dtype=np.uint8)
-    rgb[grid == 0] = (238, 238, 234)      # free
-    rgb[grid == 1] = (54, 58, 66)         # blocked
-    rgb[grid == -1] = (150, 150, 146)     # unknown
+    for value, colour in GRID_COLOURS.items():
+        rgb[grid == value] = colour
     return rgb
+
+
+def _grid_rgb_world(grid: np.ndarray) -> np.ndarray:
+    """Grid colours as a picture laid out in the WORLD frame.
+
+    ``grid[iy, ix]`` is the cell whose centre is ``origin_xy + ((ix + 0.5), (iy + 0.5)) * resolution``, i.e. row 0
+    is the lowest y. A PIL image row 0 is the TOP of the picture, so the grid must be flipped once here. Drawing it
+    unflipped while mapping overlay points with y up put every path/pose/marker half a scene away from its cell --
+    the session-4 frames that showed the planned path crossing obstacles. ``map_layout`` exposes the same mapping to
+    the Gate v3 PATH check so the drawn picture, not just the planner, is tested.
+    """
+    return _grid_rgb(np.asarray(grid)[::-1])
+
+
+def map_layout(grid: np.ndarray, origin_xy, resolution_m: float, width: int, height: int):
+    """Base picture in world orientation plus the exact world<->pixel maps used by every overlay.
+
+    Returns ``(base, scale, (off_x, off_y), to_px, to_world)``; ``to_px``/``to_world`` are inverses up to float
+    rounding, which ``scripts/host/tests/test_registration.py`` pins down.
+    """
+    W, H = int(width), int(height)
+    top, bottom = 64, 120
+    base, scale, ox, oy = _fit(_grid_rgb_world(grid), W - 40, H - top - bottom)
+    off_x, off_y = 20 + int(ox), top + int(oy)
+    origin_x, origin_y = float(origin_xy[0]), float(origin_xy[1])
+    res = float(resolution_m)
+
+    def to_px(x: float, y: float) -> tuple[float, float]:
+        return off_x + (x - origin_x) / res * scale, off_y + base.height - (y - origin_y) / res * scale
+
+    def to_world(px: float, py: float) -> tuple[float, float]:
+        return origin_x + (px - off_x) / scale * res, origin_y + (off_y + base.height - py) / scale * res
+
+    return base, scale, (off_x, off_y), to_px, to_world
+
+
+def class_at_px(base: Image.Image, px: float, py: float, *, offset: tuple[int, int] = (0, 0),
+                tolerance: int = 40) -> int | None:
+    """Occupancy class of the drawn pixel at canvas ``(px, py)``; ``None`` outside the picture or on an overlay.
+
+    ``offset`` is where ``base`` was pasted on the canvas (``map_layout``'s second return value component); the
+    ``to_px``/``to_world`` pairs work in canvas coordinates, ``Image.getpixel`` in picture-local ones.
+    """
+    x, y = round(px - offset[0]), round(py - offset[1])
+    if not (0 <= x < base.width and 0 <= y < base.height):
+        return None
+    pixel = base.getpixel((x, y))[:3]
+    distance = {value: sum(abs(int(pixel[i]) - colour[i]) for i in range(3)) for value, colour in GRID_COLOURS.items()}
+    value, best = min(distance.items(), key=lambda item: item[1])
+    return int(value) if best <= tolerance else None
 
 
 def _fit(rgb: np.ndarray, box_w: int, box_h: int) -> tuple[Image.Image, float, float, float]:
@@ -63,14 +116,8 @@ def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: 
     W, H = width, height
     img = Image.new("RGB", (W, H), (24, 26, 30))
     draw = ImageDraw.Draw(img)
-    top, bottom = 64, 120
-    base, scale, ox, oy = _fit(_grid_rgb(grid), W - 40, H - top - bottom)
-    img.paste(base, (20 + int(ox), top + int(oy)))
-
-    def to_px(x: float, y: float) -> tuple[float, float]:
-        px = 20 + ox + (x - origin[0]) / res * scale
-        py = top + oy + base.height - (y - origin[1]) / res * scale
-        return px, py
+    base, scale, (off_x, off_y), to_px, _to_world = map_layout(grid, origin, res, W, H)
+    img.paste(base, (off_x, off_y))
 
     # planned path of the active leg
     leg = int(goal_index[min(index, len(goal_index) - 1)])

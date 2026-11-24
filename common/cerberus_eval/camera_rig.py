@@ -149,6 +149,37 @@ def chase_pose(base_pos: np.ndarray, base_yaw: float, *, distance: float = 1.6, 
     return eye, rotation_from_forward(look)
 
 
+class CriticallyDamped2:
+    """A critically damped second-order low-pass (two identical first-order lags at ``freq_hz``).
+
+    Gate v3 asks for the chase target to be filtered at about 1.5 Hz in position and yaw so the scene's
+    high-frequency motion (gait bobbing, physics contacts) does not shake the frame. Two equal time constants give
+    the critically damped response ``w0^2 / (s + w0)^2``: no overshoot, no ringing. ``update`` returns the filtered
+    value; ``value`` is the current state, and the same class is used by ``scripts/host/clip_qa.py`` to score the
+    residual high-frequency energy of a logged camera track.
+    """
+
+    def __init__(self, freq_hz: float = 1.5) -> None:
+        if freq_hz <= 0:
+            raise ValueError("freq_hz must be positive")
+        self.tau = 1.0 / (2.0 * math.pi * float(freq_hz))
+        self.first: float | np.ndarray | None = None
+        self.second: float | np.ndarray | None = None
+
+    def reset(self, value) -> None:
+        self.first = np.array(value, dtype=float)
+        self.second = np.array(value, dtype=float)
+
+    def update(self, value, dt: float):
+        target = np.asarray(value, dtype=float)
+        if self.first is None:
+            self.reset(target)
+        k = float(dt) / (self.tau + float(dt))  # exact first-order discretisation, stable for any dt > 0
+        self.first = self.first + k * (target - self.first)
+        self.second = self.second + k * (self.first - self.second)
+        return self.second if isinstance(value, np.ndarray) or np.ndim(value) else float(self.second)
+
+
 @dataclass
 class PoseLog:
     """Per-frame world poses of the base and every camera, in the schema clip_qa reads."""
@@ -239,6 +270,9 @@ class CameraRig:
         self._render_products: dict[str, Any] = {}
         self._annotators: dict[str, Any] = {}
         self._chase_yaw: float | None = None
+        self._yaw_filter: CriticallyDamped2 | None = None
+        self._eye_filter: CriticallyDamped2 | None = None
+        self.filter_hz: float = 1.5
         self._authored: dict[str, tuple[np.ndarray, tuple[float, ...]]] = {}
         self._create()
 
@@ -314,7 +348,8 @@ class CameraRig:
         imag = q.GetImaginary()
         return np.array([t[0], t[1], t[2]]), (q.GetReal(), imag[0], imag[1], imag[2])
 
-    def update(self, *, low_pass: float = 0.25, base_pos=None, base_quat_wxyz=None, occupancy=None) -> None:
+    def update(self, *, low_pass: float = 0.25, base_pos=None, base_quat_wxyz=None, occupancy=None,
+               dt: float | None = None) -> None:
         """Place the moving cameras from the robot's live pose.
 
         `base_pos`/`base_quat_wxyz` should come from the articulation's physics state: on Isaac Lab 3.0 the USD xform
@@ -331,17 +366,24 @@ class CameraRig:
         else:
             delta = math.atan2(math.sin(yaw - self._chase_yaw), math.cos(yaw - self._chase_yaw))
             self._chase_yaw += low_pass * delta
+        # getattr: unit tests drive update() on a rig built without __init__ (no pxr, no stage)
+        if getattr(self, "_yaw_filter", None) is None:
+            self._yaw_filter = CriticallyDamped2(getattr(self, "filter_hz", 1.5))
+            self._eye_filter = CriticallyDamped2(getattr(self, "filter_hz", 1.5))
+        step = float(dt) if dt else 1.0 / 30.0
+        smoothed_yaw = self._yaw_filter.update(self._chase_yaw, step)
         for spec in self.specs.values():
             if spec.kind != "chase":
                 continue
             boom = spec.distance
             if occupancy is not None:
-                boom, _pulled = clear_boom(base_pos, self._chase_yaw, distance=spec.distance,
+                boom, _pulled = clear_boom(base_pos, float(smoothed_yaw), distance=spec.distance,
                                            height=spec.height, occupancy=occupancy)
             # scale the height with a pulled-in boom so the look angle (and the robot in frame) stays the same
             height = spec.height * (boom / spec.distance) if spec.distance > 0 else spec.height
-            eye, R = chase_pose(base_pos, self._chase_yaw, distance=boom, height=max(0.3, height),
+            eye, R = chase_pose(base_pos, float(smoothed_yaw), distance=boom, height=max(0.3, height),
                                 pitch_down_deg=spec.pitch_down_deg)
+            eye = np.asarray(self._eye_filter.update(np.asarray(eye, dtype=float), step), dtype=float)
             self._write_xform(spec.name, eye, quat_from_matrix(R))
         for spec in self.specs.values():
             if spec.kind != "ego":

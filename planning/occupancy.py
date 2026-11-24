@@ -86,7 +86,12 @@ class OccupancyConfig:
 
 @dataclass
 class OccupancyGrid:
-    """A 2D grid with world-frame origin at the centre of cell (0, 0)."""
+    """A 2D grid whose world-frame ``origin_xy`` is the LOWER-LEFT CORNER of cell ``(0, 0)``.
+
+    ``grid[iy, ix]`` covers ``[origin + (ix, iy) * res, origin + (ix + 1, iy + 1) * res)`` and its centre is
+    ``origin + ((ix + 0.5), (iy + 0.5)) * res``, so row 0 is the lowest y: any picture of the grid must be drawn with
+    row 0 at the BOTTOM (``scripts/render_data_panel.map_layout`` flips once for exactly this reason).
+    """
 
     grid: np.ndarray  # int8, shape (ny, nx); FREE / BLOCKED / UNKNOWN
     origin_xy: tuple[float, float]

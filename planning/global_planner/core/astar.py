@@ -126,19 +126,67 @@ def astar(
     return PlanResult(True, path=path, cells=cells, length_m=length, expanded=expanded)
 
 
-def line_of_sight(free, a: tuple[int, int], b: tuple[int, int], step: float = 0.25) -> bool:
-    """True when every cell crossed by the segment ``a``-``b`` is traversable (sampled at ``step`` cells)."""
-    import numpy as np
+def crossed_cells(p0: tuple[float, float], p1: tuple[float, float], *, eps: float = 1e-9):
+    """Cells whose INTERIOR the segment ``p0``-``p1`` crosses, in order (cell-space coordinates, x then y).
 
+    Exact grid traversal: the segment is cut at every integer x/y crossing and each piece's midpoint names the one
+    cell it runs through. A piece of zero length (the segment touching a cell corner and leaving again) crosses no
+    interior, so it is not reported -- that is what lets a legal path graze a wall corner. Callers that must forbid
+    corner cutting do so explicitly (see :func:`line_of_sight`).
+    """
+    x0, y0 = float(p0[0]), float(p0[1])
+    x1, y1 = float(p1[0]), float(p1[1])
+    dx, dy = x1 - x0, y1 - y0
+    cuts = {0.0, 1.0}
+    for a, b, delta in ((x0, x1, dx), (y0, y1, dy)):
+        if abs(delta) <= eps:
+            continue
+        lo, hi = (a, b) if a <= b else (b, a)
+        for k in range(math.floor(lo) + 1, math.ceil(hi)):
+            t = (k - a) / delta
+            if 0.0 < t < 1.0:
+                cuts.add(t)
+    cuts = sorted(cuts)
+    out: list[tuple[int, int]] = []
+    for t0, t1 in itertools.pairwise(cuts):
+        if t1 - t0 <= eps:  # a corner touch, no interior
+            continue
+        tm = 0.5 * (t0 + t1)
+        cell = (math.floor(y0 + dy * tm), math.floor(x0 + dx * tm))
+        if not out or out[-1] != cell:
+            out.append(cell)
+    if not out:  # a zero-length segment still occupies the cell it sits in
+        out.append((math.floor(y0), math.floor(x0)))
+    return out
+
+
+def _clear_segment(free, p0: tuple[float, float], p1: tuple[float, float], *, corner_cut: bool = False) -> bool:
+    """True when every cell the segment crosses for a positive length is free.
+
+    ``corner_cut=True`` additionally rejects an exact-diagonal hop whose two orthogonal cells are not both free.
+    The planner's shortcutting asks for that; the polyline check on a walked trace does not (a centre-point
+    trajectory touching a cell corner, which the radius inflation already accounts for, is not a collision).
+    """
     ny, nx = free.shape
-    (ay, ax), (by, bx) = a, b
-    n = int(max(abs(by - ay), abs(bx - ax)) / step) + 1
-    for t in np.linspace(0.0, 1.0, n):
-        y = round(ay + (by - ay) * t)
-        x = round(ax + (bx - ax) * t)
-        if not (0 <= y < ny and 0 <= x < nx) or not free[y, x]:
+    cells = crossed_cells(p0, p1)
+    for iy, ix in cells:
+        if not (0 <= iy < ny and 0 <= ix < nx) or not free[iy, ix]:
             return False
+    if corner_cut:
+        for (ay, ax), (by, bx) in itertools.pairwise(cells):
+            if abs(by - ay) == 1 and abs(bx - ax) == 1 and not (free[ay, bx] and free[by, ax]):
+                return False
     return True
+
+
+def line_of_sight(free, a: tuple[int, int], b: tuple[int, int]) -> bool:
+    """True when the straight line between cell centres ``a`` and ``b`` stays in traversable cells.
+
+    Exact traversal instead of sampling: the old 0.25-cell sampling let a shortcut skip a blocked cell it merely
+    clipped, so A* could return a path that the strict validator then rejected (session 4's corner-clipping plans).
+    """
+    # ``a``/``b`` are (iy, ix) cell indices; crossed_cells works in (x, y) cell space
+    return _clear_segment(free, (a[1] + 0.5, a[0] + 0.5), (b[1] + 0.5, b[0] + 0.5), corner_cut=True)
 
 
 def shortcut_cells(free, cells: list[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -162,24 +210,23 @@ def path_is_collision_free(
     *,
     inflated: bool = True,
     allow_unknown: bool = False,
-    samples_per_cell: int = 4,
 ) -> bool:
-    """True when every point along every segment of ``path`` is traversable.
+    """True when every cell the polyline ``path`` crosses is traversable.
 
     The check the eval uses on a planned path AND on the pose trace the robot actually walked: a controller that
-    "succeeds" through a wall must be caught here, not inferred from the success flag.
+    "succeeds" through a wall must be caught here, not inferred from the success flag. Uses the same exact
+    traversal as the planner's shortcutting, so the planner and its validator cannot disagree by discretisation.
     """
-    import numpy as np
-
     if len(path) < 2:
         return False
     free = traversable_mask(grid, inflated=inflated, allow_unknown=allow_unknown)
-    ny, nx = free.shape
     res = grid.resolution_m
-    for (x0, y0), (x1, y1) in itertools.pairwise(path):
-        steps = int(max(abs(x1 - x0), abs(y1 - y0)) / res * samples_per_cell) + 1
-        for t in np.linspace(0.0, 1.0, steps):
-            iy, ix = grid.cell_of(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t)
-            if not (0 <= iy < ny and 0 <= ix < nx) or not free[iy, ix]:
-                return False
+    ox, oy = grid.origin_xy
+
+    def to_cell(point):
+        return (float(point[0]) - ox) / res, (float(point[1]) - oy) / res
+
+    for a, b in itertools.pairwise(path):
+        if not _clear_segment(free, to_cell(a), to_cell(b)):
+            return False
     return True

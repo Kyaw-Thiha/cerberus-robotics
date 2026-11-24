@@ -7,6 +7,7 @@ import pytest
 
 from planning.global_planner.core.astar import (
     astar,
+    crossed_cells,
     line_of_sight,
     path_is_collision_free,
     shortcut_cells,
@@ -62,7 +63,14 @@ def test_path_avoids_a_wall_and_uses_the_gap():
     plan = astar(grid, centre(grid, 5, 0), centre(grid, 5, 10))
     assert plan.success
     assert plan.length_m > 1.0  # not the 1.0 m straight line through the wall
-    assert any(cell[1] == 5 for cell in plan.cells)
+    # The property is about the POLYLINE, not about which waypoints survive shortcutting: a shortcut may pass
+    # straight over the gap cell without keeping it as a waypoint. So check every cell the drawn path crosses.
+    res, (ox, oy) = grid.resolution_m, grid.origin_xy
+    crossed = []
+    for (x0, y0), (x1, y1) in zip(plan.path, plan.path[1:]):
+        crossed += crossed_cells(((x0 - ox) / res, (y0 - oy) / res), ((x1 - ox) / res, (y1 - oy) / res))
+    assert any(ix == 5 for _iy, ix in crossed)                 # the wall column is crossed ...
+    assert all(iy == 0 for iy, ix in crossed if ix == 5)       # ... only through the gap at the bottom row
     assert all(mask[iy, ix] for iy, ix in plan.cells)
 
 

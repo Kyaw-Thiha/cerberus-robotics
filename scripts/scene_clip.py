@@ -274,6 +274,7 @@ def record(args) -> int:
         arm_ids = torch.tensor(arm_ids, device=device)
 
     path = scripted_path_for_seed(args.seed) if args.walk else None
+    replay_error = 0.0  # max |applied base pose - logged base pose| across a replay; stays 0 for live runs
     steps = int(args.seconds * args.fps)
     import imageio
 
@@ -294,6 +295,7 @@ def record(args) -> int:
         except Exception as exc:  # noqa: BLE001 - the boom stays at full length
             print(f"[clip] replay has no grid for the boom ({type(exc).__name__}); full boom", flush=True)
         joints = _np.asarray(data["joint_pos"], dtype=_np.float32) if "joint_pos" in data else None
+        replay_error = 0.0
         zero6 = torch.zeros((1, 6), device=device)
         n_frames = max(1, round(float(times[-1] - times[0]) * args.fps) + 1)
         for k in range(n_frames):
@@ -308,9 +310,13 @@ def record(args) -> int:
                 if jp.shape[1] == robot.num_joints:
                     robot.write_joint_state_to_sim(jp, torch.zeros_like(jp))
             sim.render()
+            # Read the base back from the sim state the renderer used: this is the proof that the replay APPLIES
+            # the logged root pose (a replay that never wrote it would render a standing robot, session 4's bug).
+            applied = robot.data.root_pos_w[0].detach().cpu().numpy()
+            replay_error = max(replay_error, float(np.linalg.norm(applied - np.array([px, py, pz]))))
             # low_pass=1.0 keeps the chase offset exactly constant in the base frame (the gate checks that)
             rig.update(base_pos=(px, py, pz), base_quat_wxyz=(qw, qx, qy, qz), low_pass=1.0,
-                       occupancy=occupancy)
+                       occupancy=occupancy, dt=1.0 / float(args.fps))
             writer.append_data(rig.capture(spec.name))
             cam_pos, cam_quat = rig.world_pose(spec.name)
             log.append(t=float(t), base_pos=(px, py, pz), base_quat_wxyz=(qw, qx, qy, qz),
@@ -378,6 +384,9 @@ def record(args) -> int:
                 "as stated by walk/arm_demo",
     })
     print(f"[clip] wrote {clip_path} and {poses_path}", flush=True)
+    if args.replay_log and replay_error > 0.01:
+        print("[clip] FAIL: the render does not apply the logged base pose", flush=True)
+        return 1
     return 0
 
 

@@ -332,9 +332,315 @@ def robot_visible_in_frame(frame: np.ndarray, pixel: tuple[int, int], depth_ok: 
 
 # ---- driver ---------------------------------------------------------------------------------------------------
 
+# ---- Gate v3: motion, jitter, path, ego frames ------------------------------------------------------------------
+#
+# Session 4 passed clips in which the robot never moved (the camera shook on a standing robot) and a map panel whose
+# overlays were drawn in the wrong frame. Those clips were judged on five sampled stills; these checks judge the
+# WHOLE clip against the run's own log, so "it looks like it walks" is replaced by "the log says it walked and the
+# image agrees".
+
+MOTION_MIN_NET_M = 6.0
+MOTION_MIN_MOVING_FRACTION = 0.6
+MOTION_MAX_STATIONARY_FRACTION = 0.3
+STATIONARY_WINDOW_S = 3.0
+STATIONARY_RADIUS_M = 0.5
+JITTER_CUTOFF_HZ = 2.0   # the band the gate measures: content ABOVE 2 Hz is jitter
+JITTER_MAX_POS_STD_M = 0.02
+JITTER_MAX_YAW_STD_DEG = 1.0
+EGO_SSIM_GAP_S = 5.0
+EGO_MAX_SSIM = 0.9
+MIN_FRAME_LUMINANCE = 20.0
+IMAGE_PAIR_GAP_S = 2.0
+IMAGE_FLOW_MIN_CORRELATION = 0.4
+MIN_IMAGE_PAIRS = 4
+
+
+def load_log(path: Path | str) -> dict[str, Any]:
+    with np.load(path, allow_pickle=True) as data:
+        return {key: data[key] for key in data.files}
+
+
+def _stationary_fraction(xy: np.ndarray, times: np.ndarray, *, window_s: float = STATIONARY_WINDOW_S,
+                         radius_m: float = STATIONARY_RADIUS_M) -> float:
+    """Share of steps whose pose is within ``radius_m`` of where it was ``window_s`` earlier (a dwell)."""
+    if len(times) < 2:
+        return 1.0
+    earlier = np.searchsorted(times, times - window_s, side="right") - 1
+    flags = []
+    for i, j in enumerate(earlier):
+        if j < 0:
+            continue
+        flags.append(float(np.linalg.norm(xy[i] - xy[j])) < radius_m)
+    return float(np.mean(flags)) if flags else 1.0
+
+
+def log_motion_checks(log: dict[str, Any]) -> dict[str, Any]:
+    """Base world displacement, moving share, dwell share -- all from the record-once log."""
+    poses = np.asarray(log["pose_xyzw"], dtype=float)
+    times = np.asarray(log["t"], dtype=float)
+    xy = poses[:, :2]
+    step = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+    dt = np.diff(times)
+    speed = step / np.maximum(dt, 1e-6)
+    net = float(np.linalg.norm(xy[-1] - xy[0]))
+    out = {
+        "steps": len(times),
+        "duration_s": round(float(times[-1] - times[0]), 2),
+        "net_displacement_m": round(net, 3),
+        "path_length_m": round(float(step.sum()), 3),
+        "moving_fraction": round(float((speed > 0.1).mean()) if len(speed) else 0.0, 3),
+        "stationary_fraction": round(_stationary_fraction(xy, times), 3),
+    }
+    out["checks"] = {
+        f"net_displacement_ge_{MOTION_MIN_NET_M:g}m": net >= MOTION_MIN_NET_M,
+        f"moving_fraction_ge_{MOTION_MIN_MOVING_FRACTION:g}": out["moving_fraction"] >= MOTION_MIN_MOVING_FRACTION,
+        f"stationary_fraction_le_{MOTION_MAX_STATIONARY_FRACTION:g}":
+            out["stationary_fraction"] <= MOTION_MAX_STATIONARY_FRACTION,
+    }
+    out["passed"] = all(out["checks"].values())
+    return out
+
+
+def _decode_gray(path: Path, *, width: int = 480, step: int = 1) -> tuple[list[np.ndarray], float]:
+    import cv2
+
+    cap = cv2.VideoCapture(str(path))
+    if not cap.isOpened():
+        raise RuntimeError(f"cannot open {path}")
+    fps = float(cap.get(cv2.CAP_PROP_FPS) or 30.0)
+    frames: list[np.ndarray] = []
+    index = 0
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if index % step == 0:
+            scale = width / frame.shape[1]
+            small = cv2.resize(frame, (width, max(1, int(frame.shape[0] * scale))), interpolation=cv2.INTER_AREA)
+            frames.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32))
+        index += 1
+    cap.release()
+    return frames, fps
+
+
+def _flow_between(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+    import cv2
+
+    flow = cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 3, 15, 3, 5, 1.2, 0)
+    return float(np.median(flow[..., 0])), float(np.median(flow[..., 1]))
+
+
+def _spearman(x: np.ndarray, y: np.ndarray) -> float:
+    if len(x) < 3 or np.allclose(x, x[0]) or np.allclose(y, y[0]):
+        return 0.0
+    rx = np.argsort(np.argsort(x)).astype(float)
+    ry = np.argsort(np.argsort(y)).astype(float)
+    rx -= rx.mean()
+    ry -= ry.mean()
+    denom = float(np.linalg.norm(rx) * np.linalg.norm(ry)) or 1.0
+    return float(np.dot(rx, ry) / denom)
+
+
+def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 480) -> dict[str, Any]:
+    """Frames 2 s apart: when the log says the base moved, the picture must move too.
+
+    This is the check session 4 needed: a replay that does not apply the root pose logs a walk while the render
+    stands still. Dense optical flow at 5 Hz, 2 s pairs; every pair where the logged displacement exceeds 0.5 m
+    must show at least 1 px/s of image motion. The rank correlation is reported for information -- it is not gated,
+    because a stop with a deliberate turn-in-place legitimately moves the image without moving the base.
+    """
+    frames, fps = _decode_gray(clip, width=width, step=max(1, round(fps_of(clip) / 5.0)))
+    times = np.asarray(log["t"], dtype=float)
+    xy = np.asarray(log["pose_xyzw"], dtype=float)[:, :2]
+    start = float(times[0])
+    gap = round(IMAGE_PAIR_GAP_S * 5.0)
+    flows: list[float] = []
+    logged: list[float] = []
+    for i in range(0, len(frames) - gap, max(1, gap)):
+        t0 = start + i / 5.0
+        t1 = start + (i + gap) / 5.0
+        if t1 > times[-1]:
+            break
+        i0 = int(np.searchsorted(times, t0, side="right") - 1)
+        i1 = int(np.searchsorted(times, t1, side="right") - 1)
+        dx, dy = _flow_between(frames[i], frames[i + gap])
+        flows.append(math.hypot(dx, dy) / IMAGE_PAIR_GAP_S)
+        logged.append(float(np.linalg.norm(xy[max(i1, 0)] - xy[max(i0, 0)])))
+    if len(flows) < MIN_IMAGE_PAIRS:
+        return {"pairs": len(flows), "passed": False, "reason": "too few 2 s pairs in the clip"}
+    f = np.asarray(flows)
+    d = np.asarray(logged)
+    rho = _spearman(d, f)
+    moved = d > 0.5
+    out = {
+        "pairs": len(f), "spearman_flow_vs_logged": round(rho, 3),
+        "flow_px_per_s_median": round(float(np.median(f)), 2),
+        "logged_displacement_median_m": round(float(np.median(d)), 3),
+        "moving_pairs": int(moved.sum()),
+        "flow_when_moving_median": round(float(np.median(f[moved])), 2) if moved.any() else 0.0,
+    }
+    out["checks"] = {
+        "image_moves_when_log_says_moving": bool(moved.any()) and out["flow_when_moving_median"] >= 1.0,
+    }
+    out["passed"] = all(out["checks"].values())
+    return out
+
+
+def fps_of(clip: Path) -> float:
+    return float(ffprobe_info(clip)["fps"] or 30.0)
+
+
+def _highpass(series: np.ndarray, dt: float, cutoff_hz: float) -> np.ndarray:
+    """Residual above ``cutoff_hz`` using a CENTERED Gaussian smoother (zero phase, no lag on smooth motion)."""
+    sigma = 1.0 / (2.0 * math.pi * float(cutoff_hz) * max(dt, 1e-6))
+    half = max(1, int(math.ceil(3.0 * sigma)))
+    offsets = np.arange(-half, half + 1, dtype=float) / sigma
+    kernel = np.exp(-0.5 * offsets * offsets)
+    kernel /= kernel.sum()
+    flat = np.atleast_2d(series)
+    padded = np.pad(flat, ((half, half), (0, 0)), mode="edge")
+    smooth = np.stack([np.convolve(padded[:, i], kernel, mode="valid") for i in range(flat.shape[1])], axis=1)
+    return series - smooth
+
+
+def jitter_checks(poses: dict[str, Any], *, cutoff_hz: float = JITTER_CUTOFF_HZ) -> dict[str, Any]:
+    """High-frequency (> 2 Hz) residual of the logged camera track: position std (m) and yaw std (deg).
+
+    A causal filter would report the lag of smooth walking as "jitter"; a centered smoother removes the low band
+    without phase error, so what remains is what shakes the frame.
+    """
+    frames = poses.get("frames") or []
+    if len(frames) < 12:
+        return {"passed": False, "reason": "fewer than 12 logged frames"}
+    cam_pos = np.array([f["cam_pos"] for f in frames], dtype=float)
+    cam_quat = np.array([f["cam_quat_xyzw"] for f in frames], dtype=float)
+    t = np.array([f.get("t", i / 30.0) for i, f in enumerate(frames)], dtype=float)
+    dt = float(np.median(np.diff(t))) if len(t) > 1 else 1.0 / 30.0
+
+    yaw = np.array([matrices_to_euler(quat_to_matrix(q))[2] for q in cam_quat])
+    yaw = np.degrees(np.unwrap(np.radians(yaw)))
+    pos_residual = _highpass(cam_pos, dt, cutoff_hz)
+    yaw_residual = _highpass(yaw, dt, cutoff_hz)
+    pos_std = float(np.max(pos_residual.std(axis=0)))
+    yaw_std = float(np.asarray(yaw_residual).std())
+    out = {
+        "frames": len(frames), "cutoff_hz": cutoff_hz, "dt_s": round(dt, 5),
+        "position_residual_std_m": round(pos_std, 4),
+        "yaw_residual_std_deg": round(yaw_std, 4),
+    }
+    out["checks"] = {
+        f"position_jitter_le_{JITTER_MAX_POS_STD_M:g}m": pos_std <= JITTER_MAX_POS_STD_M,
+        f"yaw_jitter_le_{JITTER_MAX_YAW_STD_DEG:g}deg": yaw_std <= JITTER_MAX_YAW_STD_DEG,
+    }
+    out["passed"] = all(out["checks"].values())
+    return out
+
+
+def _ssim(a: np.ndarray, b: np.ndarray) -> float:
+    import cv2
+
+    win = (7, 7)
+    mu_a, mu_b = cv2.blur(a, win), cv2.blur(b, win)
+    var_a = cv2.blur(a * a, win) - mu_a * mu_a
+    var_b = cv2.blur(b * b, win) - mu_b * mu_b
+    cov = cv2.blur(a * b, win) - mu_a * mu_b
+    c1, c2 = (0.01 * 255.0) ** 2, (0.03 * 255.0) ** 2
+    ssim = ((2 * mu_a * mu_b + c1) * (2 * cov + c2)) / ((mu_a ** 2 + mu_b ** 2 + c1) * (var_a + var_b + c2))
+    return float(ssim.mean())
+
+
+def ego_frame_checks(clip: Path, log: dict[str, Any], *, width: int = 320) -> dict[str, Any]:
+    """EVERY frame must be bright (no black flicker) and walking frames 5 s apart must differ (SSIM < 0.9)."""
+    frames, fps = _decode_gray(clip, width=width, step=1)
+    if not frames:
+        return {"passed": False, "reason": "no frames decoded"}
+    luminance = np.array([float(frame.mean()) for frame in frames])
+    black = np.flatnonzero(luminance <= MIN_FRAME_LUMINANCE)
+    times = np.asarray(log["t"], dtype=float)
+    xy = np.asarray(log["pose_xyzw"], dtype=float)[:, :2]
+    step = np.linalg.norm(np.diff(xy, axis=0), axis=1) / np.maximum(np.diff(times), 1e-6)
+    walking = np.concatenate([[False], step > 0.1]) if len(step) else np.zeros(len(xy), dtype=bool)
+
+    pairs = []
+    gap = round(EGO_SSIM_GAP_S * fps)
+    start_t = float(times[0])
+    for i0 in range(0, max(0, len(frames) - gap), max(1, round(fps))):
+        t0 = start_t + i0 / fps
+        t1 = start_t + (i0 + gap) / fps
+        if t1 > times[-1]:
+            break
+        a = int(np.searchsorted(times, t0, side="right") - 1)
+        b = int(np.searchsorted(times, t1, side="right") - 1)
+        if not (walking[max(a, 0)] and walking[max(b, 0)]):
+            continue
+        pairs.append({"at_s": round(t0 - start_t, 2), "ssim": round(_ssim(frames[i0], frames[i0 + gap]), 4)})
+    out = {
+        "frames": len(frames), "fps": round(fps, 3),
+        "min_luminance": round(float(luminance.min()), 1),
+        "black_frames": len(black),
+        "black_frame_fraction": round(float(len(black)) / len(frames), 5),
+        "walking_pairs": len(pairs),
+        "ssim_max": round(max((p["ssim"] for p in pairs), default=1.0), 4),
+        "ssim_pairs": pairs[:20],
+    }
+    out["checks"] = {
+        "no_black_frames": len(black) == 0,
+        "ego_frames_differ_5s_apart": bool(pairs) and out["ssim_max"] < EGO_MAX_SSIM,
+    }
+    out["passed"] = all(out["checks"].values())
+    return out
+
+
+def path_checks(log: dict[str, Any]) -> dict[str, Any]:
+    """Every drawn path pixel and the pose marker must sit on a free cell (Step 0B's rule, applied to this log)."""
+    import check_registration as registration
+
+    from planning.occupancy import OccupancyConfig, OccupancyGrid
+
+    config = OccupancyConfig.from_yaml()
+    grid = OccupancyGrid(
+        grid=np.asarray(log["grid"], dtype=np.int8),
+        origin_xy=tuple(float(v) for v in log["grid_origin_xy"]),
+        resolution_m=float(np.asarray(log["grid_resolution_m"]).reshape(-1)[0]),
+        floor_z=0.0,
+        config=config,
+        scene_id=str(np.asarray(log.get("grid_scene_id", [""])).reshape(-1)[0]),
+    )
+    drawn = registration.drawn_path_test(grid, log)
+    poses = registration.pose_marker_test(grid, log)
+    params = registration.frame_parameters(grid, log)
+    out = {"drawn_path": drawn, "pose_marker": poses, "frame_parameters": params}
+    out["checks"] = {
+        "drawn_path_on_free_cells": bool(drawn["ok"]),
+        "pose_marker_on_free_cells": bool(poses["ok"]),
+        "frame_parameters_match": bool(params["ok"]),
+    }
+    out["passed"] = all(out["checks"].values())
+    return out
+
+
+def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None) -> dict[str, Any]:
+    """The Gate v3 bundle: MOTION, JITTER, PATH, EGO, all judged on the whole clip against its log."""
+    log = load_log(log_path)
+    report: dict[str, Any] = {"log": str(log_path), "problems": []}
+    report["motion"] = log_motion_checks(log)
+    report["image_motion"] = image_motion_consistency(clip, log)
+    report["path"] = path_checks(log)
+    report["ego"] = ego_frame_checks(clip, log)
+    report["jitter"] = (jitter_checks(json.loads(Path(poses_path).read_text()))
+                        if poses_path is not None else {"passed": False, "reason": "no pose log"})
+    for name in ("motion", "image_motion", "path", "jitter", "ego"):
+        if not report[name].get("passed"):
+            detail = report[name].get("reason") or report[name].get("checks") or ""
+            report["problems"].append(f"gate v3 {name}: {detail}")
+    report["passed"] = not report["problems"]
+    return report
+
+
 def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None,
              frames_dir: Path | None = None, min_duration_s: float = 1.0,
-             max_duration_s: float | None = None, robot_visible: bool = True) -> dict[str, Any]:
+             max_duration_s: float | None = None, robot_visible: bool = True,
+             log_path: Path | None = None) -> dict[str, Any]:
     info = ffprobe_info(clip)
     report: dict[str, Any] = {"clip": str(clip), "camera": camera, "media": info, "problems": []}
     if info["width"] <= 0 or info["height"] <= 0:
@@ -384,6 +690,12 @@ def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None
             report["robot_visibility"] = vis
             if not all(item["visible"] for item in vis):
                 report["problems"].append("robot not visible in every chase frame")
+
+    if log_path is not None:
+        v3 = gate_v3(clip, log_path=log_path, poses_path=poses_path)
+        report["gate_v3"] = v3
+        if not v3["passed"]:
+            report["problems"].extend(v3["problems"])
 
     report["passed"] = not report["problems"]
     return report
@@ -478,6 +790,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--camera", default="none",
                         choices=["ego", "chase", "overview", "closeup", "none"])
     parser.add_argument("--poses", default=None, help="pose JSON written by the recorder")
+    parser.add_argument("--log", default=None, help="record-once tour npz; enables the Gate v3 checks")
     parser.add_argument("--frames-dir", default=None, help="keep the five judged frames here")
     parser.add_argument("--json", dest="json_out", default=None)
     parser.add_argument("--min-duration", type=float, default=1.0)
@@ -559,7 +872,8 @@ def main(argv: list[str] | None = None) -> int:
         report = run_gate(clip, camera=args.camera, poses_path=Path(args.poses) if args.poses else None,
                           frames_dir=Path(args.frames_dir) if args.frames_dir else None,
                           min_duration_s=args.min_duration, max_duration_s=args.max_duration,
-                          robot_visible=args.robot_visibility)
+                          robot_visible=args.robot_visibility,
+                          log_path=Path(args.log) if args.log else None)
     except RuntimeError as exc:
         print(f"clip_qa: {exc}", file=sys.stderr)
         return 2
@@ -580,6 +894,19 @@ def main(argv: list[str] | None = None) -> int:
     for item in report.get("robot_visibility", []):
         print(f"  robot@{item['percent']:3d}% contrast={item['contrast']} pixel={item['pixel']} -> "
               f"{'visible' if item['visible'] else 'NOT VISIBLE'}")
+    if "gate_v3" in report:
+        v3 = report["gate_v3"]
+        print(f"  gate v3: motion net={v3['motion']['net_displacement_m']} m moving={v3['motion']['moving_fraction']:.0%} "
+              f"stationary={v3['motion']['stationary_fraction']:.0%} -> {'ok' if v3['motion']['passed'] else 'FAIL'}")
+        print(f"           image flow rho={v3['image_motion']['spearman_flow_vs_logged']} "
+              f"-> {'ok' if v3['image_motion']['passed'] else 'FAIL'}")
+        print(f"           path drawn={v3['path']['drawn_path']['free_fraction']} "
+              f"poses={v3['path']['pose_marker']['free_fraction']} -> {'ok' if v3['path']['passed'] else 'FAIL'}")
+        print(f"           jitter pos={v3['jitter'].get('position_residual_std_m')} m "
+              f"yaw={v3['jitter'].get('yaw_residual_std_deg')} deg -> "
+              f"{'ok' if v3['jitter']['passed'] else 'FAIL'}")
+        print(f"           ego black={v3['ego']['black_frames']} ssim_max={v3['ego']['ssim_max']} -> "
+              f"{'ok' if v3['ego']['passed'] else 'FAIL'}")
     print(("PASS " if report["passed"] else "FAIL ") + str(clip))
     for problem in report["problems"]:
         print(f"  problem: {problem}")

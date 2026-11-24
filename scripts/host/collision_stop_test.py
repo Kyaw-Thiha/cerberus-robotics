@@ -126,19 +126,28 @@ def find_approach(grid, rng, *, kind: str, min_gap: float, max_gap: float) -> di
     return None
 
 
-def classify(paths: list[list[float]], target_rect, grid, *, reach_m: float = 0.45) -> dict:
-    """Turn a recorded base path into the stop-test verdict (pure; the unit tests drive this)."""
+def classify(paths: list[list[float]], target_rect, grid, *, reach_m: float = 0.45,
+             start_xy=None, yaw=None, gap_m=None) -> dict:
+    """Turn a recorded base path into the stop-test verdict (pure; the unit tests drive this).
+
+    Crossing is judged against the TARGET wall only: the base must pass the plane of the target cell by >0.35 m while
+    staying within +/-0.6 m laterally. A global "any blocked cell" rule would call a walk under a table (floor cells
+    blocked by the occupancy clearance band) a penetration, which it is not.
+    """
     dists = [distance_to_rect(x, y, target_rect) for x, y in paths]
-    crossed = False
-    for x, y in paths:
-        ix = math.floor((x - grid.origin_xy[0]) / grid.resolution_m)
-        iy = math.floor((y - grid.origin_xy[1]) / grid.resolution_m)
-        if 0 <= iy < grid.grid.shape[0] and 0 <= ix < grid.grid.shape[1] and grid.grid[iy, ix] == BLOCKED:
-            crossed = True
-    out = {"min_distance_m": round(min(dists), 3) if dists else None,
-           "final_distance_m": round(dists[-1], 3) if dists else None,
-           "steps": len(dists), "base_on_blocked_cell": crossed}
-    if crossed or (dists and min(dists) < 0.0):
+    out: dict = {"min_distance_m": round(min(dists), 3) if dists else None,
+                 "final_distance_m": round(dists[-1], 3) if dists else None, "steps": len(dists)}
+    crossed = dists and min(dists) < 0.0
+    if start_xy is not None and yaw is not None and gap_m is not None and paths:
+        dx, dy = math.cos(float(yaw)), math.sin(float(yaw))
+        along = [(x - start_xy[0]) * dx + (y - start_xy[1]) * dy for x, y in paths]
+        lateral = [-(x - start_xy[0]) * dy + (y - start_xy[1]) * dx for x, y in paths]
+        beyond = [a for a, l in zip(along, lateral) if a > float(gap_m) + 0.35 and abs(l) < 0.6]
+        out["max_gap_crossed_m"] = round(max(along), 3)
+        out["crossed_target_plane"] = bool(beyond)
+        crossed = crossed or bool(beyond)
+    out["crossed"] = bool(crossed)
+    if crossed:
         out["verdict"] = "through"
     elif dists and dists[-1] <= reach_m:
         out["verdict"] = "blocked"
@@ -157,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seconds", type=float, default=4.0)
     parser.add_argument("--settle-steps", type=int, default=60)
     parser.add_argument("--per-kind", type=int, default=1, help="approaches per obstacle class (wall, furniture)")
+    parser.add_argument("--kinds", default="wall,furniture", help="comma list: wall,furniture")
     parser.add_argument("--min-gap", type=float, default=1.0)
     parser.add_argument("--max-gap", type=float, default=2.2)
     parser.add_argument("--seed", type=int, default=0)
@@ -193,7 +203,7 @@ def run(args) -> int:
     grid = scene_grid(args.scene, None)[0]
     rng = np.random.default_rng(args.seed)
     approaches = []
-    for kind in ("wall", "furniture"):
+    for kind in [k.strip() for k in args.kinds.split(",") if k.strip()]:
         for _ in range(args.per_kind):
             found = find_approach(grid, rng, kind=kind, min_gap=args.min_gap, max_gap=args.max_gap)
             if found is None:
@@ -231,10 +241,12 @@ def run(args) -> int:
             env.step(policy(se.fresh_observations(env)))
             pos = robot.data.root_pos_w[0].detach().cpu().numpy()
             paths.append([float(pos[0]), float(pos[1])])
-        verdict = classify(paths, approach["target_rect"], grid)
+        verdict = classify(paths, approach["target_rect"], grid, start_xy=approach["start_xy"],
+                           yaw=approach["yaw"], gap_m=approach["gap_m"])
         verdict.update({"kind": approach["kind"], "start_xy": approach["start_xy"], "yaw": approach["yaw"],
                         "target_cell": approach["target_cell"], "gap_m": approach["gap_m"],
-                        "thickness_cells": approach["thickness_cells"]})
+                        "thickness_cells": approach["thickness_cells"],
+                        "path": [[round(x, 3), round(y, 3)] for x, y in paths]})
         results.append(verdict)
         print(f"[stop_test] {approach['kind']}: {verdict['verdict']} "
               f"min={verdict['min_distance_m']} final={verdict['final_distance_m']}", flush=True)

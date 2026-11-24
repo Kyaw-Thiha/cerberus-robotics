@@ -46,25 +46,34 @@ def test_straight_approach_that_halts_at_the_surface_is_blocked():
     grid = FakeGrid()
     rect = (2.0, 0.0, 2.05, 3.0)  # wall face at x=2.0
     paths = [[x, 1.0] for x in np.linspace(0.5, 1.85, 20)]
-    out = cst.classify(paths, rect, grid)
+    out = cst.classify(paths, rect, grid, start_xy=(0.5, 1.0), yaw=0.0, gap_m=1.5)
     assert out["verdict"] == "blocked"
     assert out["min_distance_m"] >= 0.0
 
 
-def test_base_inside_a_blocked_cell_is_through():
+def test_crossing_the_target_plane_is_through():
     grid = FakeGrid()
     rect = (2.0, 0.0, 2.05, 3.0)
     paths = [[x, 1.0] for x in np.linspace(1.0, 2.5, 30)]  # crosses x=2.0
-    out = cst.classify(paths, rect, grid)
+    out = cst.classify(paths, rect, grid, start_xy=(1.0, 1.0), yaw=0.0, gap_m=1.0)
     assert out["verdict"] == "through"
-    assert out["base_on_blocked_cell"] is True
+    assert out["crossed_target_plane"] is True
+
+
+def test_walking_under_a_blocked_table_cell_is_not_a_penetration():
+    grid = FakeGrid()
+    rect = (2.0, 1.0, 2.05, 2.0)
+    # path stops 0.3 m in front of the target but passes over a blocked cell elsewhere (e.g. under a table)
+    paths = [[1.0, 1.0], [1.2, 1.0], [1.5, 1.0], [1.7, 1.5]]
+    out = cst.classify(paths, rect, grid, start_xy=(1.0, 1.0), yaw=0.0, gap_m=1.0)
+    assert out["verdict"] == "blocked"
 
 
 def test_stopping_far_from_the_obstacle_proves_nothing():
     grid = FakeGrid()
     rect = (2.0, 0.0, 2.05, 3.0)
     paths = [[x, 1.0] for x in np.linspace(0.1, 0.5, 10)]
-    out = cst.classify(paths, rect, grid)
+    out = cst.classify(paths, rect, grid, start_xy=(0.1, 1.0), yaw=0.0, gap_m=1.9)
     assert out["verdict"] == "stopped_short"
 
 

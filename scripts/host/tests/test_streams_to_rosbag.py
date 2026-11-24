@@ -6,7 +6,6 @@ import json
 
 import numpy as np
 import pytest
-
 import streams_to_rosbag
 
 pytest.importorskip("rosbag2_py")
@@ -71,6 +70,29 @@ def test_conversion_populates_every_topic_and_reads_back(tmp_path):
             msg = deserialize_message(data, PointCloud2)
             assert msg.width == 2
             break
+
+
+def test_velodyne_layout_has_intensity_and_time_fields(tmp_path):
+    streams = _fake_streams(tmp_path)
+    out = tmp_path / "bag_v"
+    assert streams_to_rosbag.main(["--streams", str(streams), "--out", str(out), "--point-layout",
+                                   "velodyne"]) == 0
+    import rosbag2_py
+    from rclpy.serialization import deserialize_message
+    from sensor_msgs.msg import PointCloud2
+
+    reader = rosbag2_py.SequentialReader()
+    reader.open(rosbag2_py.StorageOptions(uri=str(out), storage_id="sqlite3"),
+                rosbag2_py.ConverterOptions(input_serialization_format="cdr",
+                                            output_serialization_format="cdr"))
+    while reader.has_next():
+        topic, data, _ = reader.read_next()
+        if topic == "/lidar/points":
+            msg = deserialize_message(data, PointCloud2)
+            assert [f.name for f in msg.fields] == ["x", "y", "z", "intensity", "time"]
+            assert msg.point_step == 20
+            return
+    raise AssertionError("no lidar message in the bag")
 
 
 def test_missing_timestamps_are_rejected(tmp_path):

@@ -104,7 +104,9 @@ def imu_message(t, row, gt, frame="base_link"):
     return msg
 
 
-def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0):
+def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0, layout="xyz"):
+    """PointCloud2 in the LiDAR frame. ``layout='velodyne'`` adds the intensity/time fields the FAST-LIO family's
+    velodyne preprocessor reads (time 0 = one stamp per scan; our synthetic scan has no per-point timing)."""
     from sensor_msgs.msg import PointCloud2, PointField
 
     rot = quat_wxyz_to_matrix(np.asarray(gt[3:7]))
@@ -120,16 +122,26 @@ def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0):
     msg.header = _header(t, frame)
     msg.height = 1
     msg.width = int(local.shape[0])
-    msg.fields = [
+    fields = [
         PointField(name="x", offset=0, datatype=PointField.FLOAT32, count=1),
         PointField(name="y", offset=4, datatype=PointField.FLOAT32, count=1),
         PointField(name="z", offset=8, datatype=PointField.FLOAT32, count=1),
     ]
+    if layout == "velodyne":
+        fields += [
+            PointField(name="intensity", offset=12, datatype=PointField.FLOAT32, count=1),
+            PointField(name="time", offset=16, datatype=PointField.FLOAT32, count=1),
+        ]
+        cloud = np.zeros((local.shape[0], 5), dtype=np.float32)
+        cloud[:, :3] = local
+    else:
+        cloud = local.astype(np.float32)
+    msg.fields = fields
     msg.is_bigendian = False
-    msg.point_step = 12
+    msg.point_step = 4 * len(fields)
     msg.row_step = msg.point_step * msg.width
     msg.is_dense = True
-    msg.data = np.ascontiguousarray(local.astype(np.float32)).tobytes()
+    msg.data = np.ascontiguousarray(cloud.astype(np.float32)).tobytes()
     return msg
 
 
@@ -183,7 +195,8 @@ def odometry_message(t, gt, frame="map", child="base_link"):
     return msg
 
 
-def write_bag(streams: dict, out: Path, *, image_every: int = 1, max_range: float = 30.0) -> dict:
+def write_bag(streams: dict, out: Path, *, image_every: int = 1, max_range: float = 30.0,
+              point_layout: str = "xyz") -> dict:
     import rosbag2_py
     from rclpy.serialization import serialize_message
 
@@ -211,7 +224,7 @@ def write_bag(streams: dict, out: Path, *, image_every: int = 1, max_range: floa
 
     lidar = streams["lidar"]
     for t, hits, gt in zip(lidar["t"], lidar["hits"], lidar["gt"]):
-        msg = lidar_message(float(t), hits, gt, extrinsics, max_range=max_range)
+        msg = lidar_message(float(t), hits, gt, extrinsics, max_range=max_range, layout=point_layout)
         writer.write("/lidar/points", serialize_message(msg), round(float(t) * 1e9))
         counts["/lidar/points"] += 1
 
@@ -266,11 +279,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True, help="bag output directory (replaced if it exists)")
     parser.add_argument("--image-every", type=int, default=1, help="keep every Nth camera frame")
     parser.add_argument("--max-range", type=float, default=30.0)
+    parser.add_argument("--point-layout", default="xyz", choices=["xyz", "velodyne"],
+                        help="velodyne adds intensity/time fields for the FAST-LIO family")
     parser.add_argument("--skip-check", action="store_true")
     args = parser.parse_args(argv)
 
     streams = load_streams(Path(args.streams))
-    summary = write_bag(streams, Path(args.out), image_every=args.image_every, max_range=args.max_range)
+    summary = write_bag(streams, Path(args.out), image_every=args.image_every, max_range=args.max_range,
+                        point_layout=args.point_layout)
     if not args.skip_check:
         summary["read_back"] = read_back(Path(args.out))
         if not summary["read_back"]["timestamps_monotonic"]:

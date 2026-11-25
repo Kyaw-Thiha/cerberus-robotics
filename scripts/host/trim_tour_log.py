@@ -16,10 +16,13 @@ import sys
 import numpy as np
 
 
-def trim(log: dict, start_s: float) -> dict:
+def trim(log: dict, start_s: float, end_s: float | None = None) -> dict:
     t = np.asarray(log["t"], dtype=float)
     t0 = float(t[0]) + max(0.0, float(start_s))
     keep = t >= t0
+    if end_s is not None:
+        t1 = float(t[0]) + float(end_s)
+        keep &= t <= t1
     if keep.sum() < 2:
         raise ValueError(f"start {start_s}s leaves {int(keep.sum())} rows")
     out: dict = {}
@@ -36,11 +39,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--log", required=True)
     parser.add_argument("--start", type=float, required=True, help="seconds from the log start")
+    parser.add_argument("--end", type=float, default=None, help="seconds from the log start (drop the tail)")
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     with np.load(args.log, allow_pickle=True) as data:
         source = {k: data[k] for k in data.files}
-    trimmed = trim(source, args.start)
+    trimmed = trim(source, args.start, args.end)
     np.savez_compressed(args.out, **trimmed)
     print(f"trim_tour_log: {len(source['t'])} -> {len(trimmed['t'])} rows, "
           f"t {float(trimmed['t'][0]):.2f}..{float(trimmed['t'][-1]):.2f} -> {args.out}")

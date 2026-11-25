@@ -52,6 +52,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--mdl", action="store_true")
     parser.add_argument("--replay-start-s", type=float, default=0.0,
                         help="skip this many seconds at the start of the replay log (render a later segment)")
+    parser.add_argument("--replay-end-s", type=float, default=0.0,
+                        help="stop this many seconds before the end of the log (drop a stationary tail)")
     parser.add_argument("--replay-log", default=None,
                         help="npz from a tour run: set root pose/joints per frame and render (no physics, no policy)")
     parser.add_argument("--seed", type=int, default=0)
@@ -303,7 +305,11 @@ def record(args) -> int:
         if t0 >= float(times[-1]):
             print(f"[clip] replay start {args.replay_start_s}s is past the log end", file=sys.stderr)
             return 2
-        n_frames = max(1, round((float(times[-1]) - t0) * args.fps) + 1)
+        t1 = float(times[-1]) - max(0.0, float(args.replay_end_s))
+        if t1 <= t0:
+            print("[clip] replay end is before its start", file=sys.stderr)
+            return 2
+        n_frames = max(1, round((t1 - t0) * args.fps) + 1)
         for k in range(n_frames):
             t = t0 + k / float(args.fps)
             idx = max(0, min(int(_np.searchsorted(times, t, side="right") - 1), len(poses) - 1))

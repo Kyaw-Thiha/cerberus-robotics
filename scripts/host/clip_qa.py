@@ -330,6 +330,115 @@ def robot_visible_in_frame(frame: np.ndarray, pixel: tuple[int, int], depth_ok: 
     }
 
 
+# ---- robot in world (segmentation + logged pose) ---------------------------------------------------------------
+#
+# Session 6's clips passed Gate v3 with a robot that never moved: every check judged the LOG or the pixels, and the
+# chase camera supplied the image motion. This check asks the renderer where the robot actually is: the centroid of
+# the robot's instance-segmentation mask must sit on the projection of the LOGGED base pose, and the world position
+# implied by that centroid must travel with the robot (not stay at the spawn point).
+
+ROBOT_IN_WORLD_MIN_FRAMES = 10
+ROBOT_IN_WORLD_MIN_FOUND_FRACTION = 0.8
+ROBOT_IN_WORLD_MAX_MEDIAN_PX = 40.0
+ROBOT_IN_WORLD_MIN_TRAVEL_M = 0.5
+
+
+def _implied_world_xy(cam_pos: np.ndarray, cam_quat: np.ndarray, u: float, v: float,
+                      width: int, height: int, hfov_deg: float, plane_z: float) -> np.ndarray | None:
+    """Where the ray through pixel (u, v) meets the horizontal plane at ``plane_z`` (the logged base height)."""
+    R = quat_to_matrix(cam_quat)
+    f = (width / 2.0) / math.tan(math.radians(hfov_deg) / 2.0)
+    local = np.array([(u - width / 2.0) / f, -(v - height / 2.0) / f, -1.0])
+    direction = R @ local
+    if abs(float(direction[2])) < 1e-6:
+        return None
+    s = (float(plane_z) - float(cam_pos[2])) / float(direction[2])
+    if s <= 0.0:
+        return None
+    return (np.asarray(cam_pos, dtype=float) + s * direction)[:2]
+
+
+def robot_in_world_check(poses: dict[str, Any], mask_path: Path | str | None,
+                         *, width: int | None = None, height: int | None = None) -> dict[str, Any]:
+    """The rendered robot must sit where the log says, and must MOVE through the world like the log does."""
+    frames = poses.get("frames") or []
+    if mask_path is None:
+        return {"passed": False, "reason": "no robot mask (instance segmentation) for this clip"}
+    from common.cerberus_eval.robot_mask import load_masks, mask_centroid
+
+    try:
+        masks, meta = load_masks(mask_path)
+    except Exception as exc:  # noqa: BLE001 - an unreadable mask is a failed check, never a pass
+        return {"passed": False, "reason": f"robot mask unreadable: {type(exc).__name__}: {exc}"}
+    if len(frames) < ROBOT_IN_WORLD_MIN_FRAMES or len(masks) < ROBOT_IN_WORLD_MIN_FRAMES:
+        return {"passed": False, "reason": f"fewer than {ROBOT_IN_WORLD_MIN_FRAMES} frames to judge"}
+    if width is None:
+        width = int(meta["video_width"])
+    if height is None:
+        height = int(meta["video_height"])
+    hfov = float(poses.get("hfov_deg") or 90.0)
+    count = min(len(frames), len(masks))
+    n_samples = max(ROBOT_IN_WORLD_MIN_FRAMES, min(24, count))
+    indices = np.unique(np.linspace(0, count - 1, n_samples).round().astype(int))
+
+    errors: list[float] = []
+    implied: list[np.ndarray] = []
+    samples = []
+    for index in indices:
+        frame = frames[index]
+        mask = masks[index]
+        centroid = mask_centroid(mask)
+        if centroid is None:
+            samples.append({"frame": int(index), "found": False})
+            continue
+        u = centroid[0] * (width / float(mask.shape[1]))
+        v = centroid[1] * (height / float(mask.shape[0]))
+        base_pos = np.asarray(frame["base_pos"], dtype=float)
+        cam_pos = np.asarray(frame["cam_pos"], dtype=float)
+        cam_quat = np.asarray(frame["cam_quat_xyzw"], dtype=float)
+        pu, pv, in_front = project_point(base_pos, cam_pos, cam_quat, hfov, width, height)
+        if not in_front:
+            samples.append({"frame": int(index), "found": True, "projected_base_inside": False,
+                            "centroid_px": [round(u, 1), round(v, 1)]})
+            errors.append(float("inf"))
+            continue
+        error = math.hypot(u - pu, v - pv)
+        errors.append(error)
+        point = _implied_world_xy(cam_pos, cam_quat, u, v, width, height, hfov, float(base_pos[2]))
+        if point is not None:
+            implied.append(point)
+        samples.append({"frame": int(index), "found": True, "centroid_px": [round(u, 1), round(v, 1)],
+                        "projected_base_px": [int(pu), int(pv)], "error_px": round(error, 1)})
+
+    found_fraction = len(errors) / max(1, len(indices))
+    median_error = float(np.median(errors)) if errors else float("inf")
+    spread = 0.0
+    if len(implied) >= 2:
+        points = np.asarray(implied)
+        spread = float(max(np.linalg.norm(points[i] - points[j]) for i in range(len(points))
+                           for j in range(i + 1, len(points))))
+    out: dict[str, Any] = {
+        "samples": int(len(indices)),
+        "found_fraction": round(found_fraction, 3),
+        "median_error_px": round(median_error, 2) if math.isfinite(median_error) else None,
+        "implied_world_travel_m": round(spread, 3),
+        "frames": samples,
+        "checks": {
+            "robot_rendered_in_most_sampled_frames": found_fraction >= ROBOT_IN_WORLD_MIN_FOUND_FRACTION,
+            "centroid_matches_logged_base": median_error <= ROBOT_IN_WORLD_MAX_MEDIAN_PX,
+            "robot_moves_in_world": spread >= ROBOT_IN_WORLD_MIN_TRAVEL_M,
+        },
+    }
+    out["passed"] = all(out["checks"].values())
+    if not out["passed"]:
+        out["reason"] = ("rendered robot does not follow the logged base position"
+                         if not out["checks"]["centroid_matches_logged_base"]
+                         else ("rendered robot does not move through the world"
+                               if not out["checks"]["robot_moves_in_world"]
+                               else "robot missing from too many sampled frames"))
+    return out
+
+
 # ---- driver ---------------------------------------------------------------------------------------------------
 
 # ---- Gate v3: motion, jitter, path, ego frames ------------------------------------------------------------------
@@ -619,8 +728,9 @@ def path_checks(log: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None) -> dict[str, Any]:
-    """The Gate v3 bundle: MOTION, JITTER, PATH, EGO, all judged on the whole clip against its log."""
+def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None,
+            robot_mask_path: Path | None = None) -> dict[str, Any]:
+    """The Gate v3 bundle: MOTION, JITTER, PATH, EGO, ROBOT IN WORLD, judged on the whole clip against its log."""
     log = load_log(log_path)
     report: dict[str, Any] = {"log": str(log_path), "problems": []}
     report["motion"] = log_motion_checks(log)
@@ -629,7 +739,14 @@ def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None) -> dict[str,
     report["ego"] = ego_frame_checks(clip, log)
     report["jitter"] = (jitter_checks(json.loads(Path(poses_path).read_text()))
                         if poses_path is not None else {"passed": False, "reason": "no pose log"})
-    for name in ("motion", "image_motion", "path", "jitter", "ego"):
+    poses = json.loads(Path(poses_path).read_text()) if poses_path is not None else None
+    if poses is not None:
+        info = ffprobe_info(clip)
+        report["robot_in_world"] = robot_in_world_check(poses, robot_mask_path,
+                                                        width=info["width"], height=info["height"])
+    else:
+        report["robot_in_world"] = {"passed": False, "reason": "no pose log"}
+    for name in ("motion", "image_motion", "path", "jitter", "ego", "robot_in_world"):
         if not report[name].get("passed"):
             detail = report[name].get("reason") or report[name].get("checks") or ""
             report["problems"].append(f"gate v3 {name}: {detail}")
@@ -640,7 +757,7 @@ def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None) -> dict[str,
 def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None,
              frames_dir: Path | None = None, min_duration_s: float = 1.0,
              max_duration_s: float | None = None, robot_visible: bool = True,
-             log_path: Path | None = None) -> dict[str, Any]:
+             log_path: Path | None = None, robot_mask_path: Path | None = None) -> dict[str, Any]:
     info = ffprobe_info(clip)
     report: dict[str, Any] = {"clip": str(clip), "camera": camera, "media": info, "problems": []}
     if info["width"] <= 0 or info["height"] <= 0:
@@ -692,7 +809,10 @@ def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None
                 report["problems"].append("robot not visible in every chase frame")
 
     if log_path is not None:
-        v3 = gate_v3(clip, log_path=log_path, poses_path=poses_path)
+        if robot_mask_path is None:
+            sidecar = clip.with_name(clip.stem + ".robot_mask.npz")
+            robot_mask_path = sidecar if sidecar.is_file() else None
+        v3 = gate_v3(clip, log_path=log_path, poses_path=poses_path, robot_mask_path=robot_mask_path)
         report["gate_v3"] = v3
         if not v3["passed"]:
             report["problems"].extend(v3["problems"])
@@ -791,6 +911,8 @@ def main(argv: list[str] | None = None) -> int:
                         choices=["ego", "chase", "overview", "closeup", "none"])
     parser.add_argument("--poses", default=None, help="pose JSON written by the recorder")
     parser.add_argument("--log", default=None, help="record-once tour npz; enables the Gate v3 checks")
+    parser.add_argument("--robot-mask", default=None,
+                        help="instance-segmentation mask npz written by scene_clip (default: <clip>.robot_mask.npz)")
     parser.add_argument("--frames-dir", default=None, help="keep the five judged frames here")
     parser.add_argument("--json", dest="json_out", default=None)
     parser.add_argument("--min-duration", type=float, default=1.0)
@@ -873,7 +995,8 @@ def main(argv: list[str] | None = None) -> int:
                           frames_dir=Path(args.frames_dir) if args.frames_dir else None,
                           min_duration_s=args.min_duration, max_duration_s=args.max_duration,
                           robot_visible=args.robot_visibility,
-                          log_path=Path(args.log) if args.log else None)
+                          log_path=Path(args.log) if args.log else None,
+                          robot_mask_path=Path(args.robot_mask) if args.robot_mask else None)
     except RuntimeError as exc:
         print(f"clip_qa: {exc}", file=sys.stderr)
         return 2
@@ -907,6 +1030,11 @@ def main(argv: list[str] | None = None) -> int:
               f"{'ok' if v3['jitter']['passed'] else 'FAIL'}")
         print(f"           ego black={v3['ego']['black_frames']} ssim_max={v3['ego']['ssim_max']} -> "
               f"{'ok' if v3['ego']['passed'] else 'FAIL'}")
+        riw = v3.get("robot_in_world", {})
+        print(f"           robot-in-world found={riw.get('found_fraction')} "
+              f"median_err={riw.get('median_error_px')} px "
+              f"world_travel={riw.get('implied_world_travel_m')} m -> "
+              f"{'ok' if riw.get('passed') else 'FAIL'}")
     print(("PASS " if report["passed"] else "FAIL ") + str(clip))
     for problem in report["problems"]:
         print(f"  problem: {problem}")

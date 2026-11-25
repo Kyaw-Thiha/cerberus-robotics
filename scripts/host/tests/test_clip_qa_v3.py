@@ -129,6 +129,96 @@ def poses_json(path: Path, *, frames: int = 60, fps: float = 30.0, noise_m: floa
     return path
 
 
+# ---- robot in world ---------------------------------------------------------------------------------------------
+
+
+def chase_poses(path: Path, *, frames: int = 80, fps: float = 5.0, distance: float = 1.6,
+                height: float = 0.9) -> Path:
+    """A base walking 1 m/s along +x with a chase camera rigidly behind it (hfov 70)."""
+    from common.cerberus_eval import camera_rig as cr
+
+    entries = []
+    for i in range(frames):
+        t = i / fps
+        base = np.array([1.0 + t, 1.0, 0.4])
+        cam = base + np.array([-distance, 0.0, height])
+        R = cr.rotation_from_forward(base - cam)
+        w, x, y, z = cr.quat_from_matrix(R)
+        entries.append({"t": t, "base_pos": base.tolist(), "base_quat_xyzw": [0, 0, 0, 1],
+                        "cam_pos": cam.tolist(), "cam_quat_xyzw": [x, y, z, w]})
+    path.write_text(json.dumps({"schema": "cerberus.poses.v1", "hfov_deg": 70.0, "frames": entries}))
+    return path
+
+
+def robot_masks(path: Path, poses_path: Path, *, static_world_point: np.ndarray | None = None,
+                radius: int = 28, width: int = WIDTH, height: int = HEIGHT) -> Path:
+    """Blobs where the renderer would draw the robot: at the logged base, or at one fixed world point."""
+    from common.cerberus_eval import robot_mask as rm
+
+    poses = json.loads(Path(poses_path).read_text())
+    masks = []
+    for entry in poses["frames"]:
+        point = (np.asarray(entry["base_pos"], dtype=float) if static_world_point is None
+                 else np.asarray(static_world_point, dtype=float))
+        u, v, inside = clip_qa.project_point(point, np.array(entry["cam_pos"]),
+                                             np.array(entry["cam_quat_xyzw"]), 70.0, width, height)
+        mask = np.zeros((height, width), dtype=bool)
+        if inside:
+            yy, xx = np.ogrid[:height, :width]
+            mask[(xx - u) ** 2 + (yy - v) ** 2 <= radius * radius] = True
+        masks.append(mask)
+    return rm.save_masks(path, masks, (width, height))
+
+
+def test_robot_in_world_passes_when_the_masks_follow_the_logged_base(tmp_path):
+    poses = chase_poses(tmp_path / "poses.json")
+    masks = robot_masks(tmp_path / "m.npz", poses)
+    report = clip_qa.robot_in_world_check(json.loads(poses.read_text()), masks, width=WIDTH, height=HEIGHT)
+    assert report["passed"], report
+    assert report["median_error_px"] <= clip_qa.ROBOT_IN_WORLD_MAX_MEDIAN_PX
+    assert report["implied_world_travel_m"] >= clip_qa.ROBOT_IN_WORLD_MIN_TRAVEL_M
+
+
+def test_robot_in_world_fails_a_static_robot_while_the_camera_moves(tmp_path):
+    """The session-6 failure: the camera walks off with the logged pose, the rendered robot stays at the spawn."""
+    poses = chase_poses(tmp_path / "poses.json")
+    frames = json.loads(poses.read_text())["frames"]
+    spawn = np.array(frames[0]["base_pos"], dtype=float)
+    masks = robot_masks(tmp_path / "static.npz", poses, static_world_point=spawn)
+    report = clip_qa.robot_in_world_check(json.loads(poses.read_text()), masks, width=WIDTH, height=HEIGHT)
+    assert not report["passed"], report
+    assert not report["checks"]["centroid_matches_logged_base"] or \
+        not report["checks"]["robot_rendered_in_most_sampled_frames"]
+
+
+def test_robot_in_world_fails_without_masks(tmp_path):
+    poses = chase_poses(tmp_path / "poses.json")
+    report = clip_qa.robot_in_world_check(json.loads(poses.read_text()), None, width=WIDTH, height=HEIGHT)
+    assert not report["passed"]
+    assert "no robot mask" in report["reason"]
+
+
+def test_robot_in_world_fails_a_robot_that_never_leaves_its_start(tmp_path):
+    """Masks always at one world point AND a camera that barely moves: error is small, travel must fail."""
+    poses_path = tmp_path / "poses.json"
+    entries = []
+    for i in range(40):
+        t = i / 5.0
+        base = np.array([1.0 + 0.02 * t, 1.0, 0.4])
+        cam = base + np.array([-1.6, 0.0, 0.9])
+        from common.cerberus_eval import camera_rig as cr
+
+        R = cr.rotation_from_forward(np.array([1.6, 0.0, -0.9]))
+        w, x, y, z = cr.quat_from_matrix(R)
+        entries.append({"t": t, "base_pos": base.tolist(), "base_quat_xyzw": [0, 0, 0, 1],
+                        "cam_pos": cam.tolist(), "cam_quat_xyzw": [x, y, z, w]})
+    poses_path.write_text(json.dumps({"schema": "cerberus.poses.v1", "hfov_deg": 70.0, "frames": entries}))
+    masks = robot_masks(tmp_path / "m.npz", poses_path, static_world_point=np.array([1.0, 1.0, 0.4]))
+    report = clip_qa.robot_in_world_check(json.loads(poses_path.read_text()), masks, width=WIDTH, height=HEIGHT)
+    assert not report["checks"]["robot_moves_in_world"]
+    assert not report["passed"]
+
+
 # ---- MOTION -----------------------------------------------------------------------------------------------------
 
 

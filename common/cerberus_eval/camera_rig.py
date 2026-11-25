@@ -259,7 +259,8 @@ class CameraRig:
     parented *under* it, so its transform to the base is constant by construction and the QA gate can verify it.
     """
 
-    def __init__(self, *, robot_prim_path: str, specs: list[CameraSpec], stage: Any = None):
+    def __init__(self, *, robot_prim_path: str, specs: list[CameraSpec], stage: Any = None,
+                 segment_robot: bool = False):
         from pxr import Gf, Usd, UsdGeom
 
         self._Usd, self._UsdGeom, self._Gf = Usd, UsdGeom, Gf
@@ -269,6 +270,8 @@ class CameraRig:
         self.paths: dict[str, str] = {}
         self._render_products: dict[str, Any] = {}
         self._annotators: dict[str, Any] = {}
+        self._seg_annotators: dict[str, Any] = {}
+        self.segment_robot = bool(segment_robot)
         self._chase_yaw: float | None = None
         self._yaw_filter: CriticallyDamped2 | None = None
         self._eye_filter: CriticallyDamped2 | None = None
@@ -427,6 +430,9 @@ class CameraRig:
                 window.viewport_api.camera_path = self.paths[spec.name]
                 self._vp_windows[spec.name] = window
             print("[camera_rig] using headless viewport capture (no replicator)", flush=True)
+            if self.segment_robot:
+                print("[camera_rig] no replicator: robot segmentation masks are UNAVAILABLE; the robot-in-world "
+                      "gate will fail this clip", flush=True)
             return
         for spec in self.specs.values():
             rp = rep.create.render_product(self.paths[spec.name], spec.resolution)
@@ -434,6 +440,14 @@ class CameraRig:
             annotator.attach(rp)
             self._render_products[spec.name] = rp
             self._annotators[spec.name] = annotator
+            if self.segment_robot:
+                try:
+                    seg = rep.annotators.get("instance_segmentation")
+                    seg.attach(rp)
+                    self._seg_annotators[spec.name] = seg
+                except Exception as exc:  # noqa: BLE001 - report once; the gate will refuse the clip
+                    print(f"[camera_rig] instance_segmentation unavailable ({type(exc).__name__}: {exc})",
+                          flush=True)
 
     def _capture_viewport(self, name: str) -> np.ndarray:
         import os
@@ -492,6 +506,7 @@ class CameraRig:
                 pass
         self._render_products.clear()
         self._annotators.clear()
+        getattr(self, "_seg_annotators", {}).clear()
 
 
 def rgb_from_annotator_data(data) -> np.ndarray:

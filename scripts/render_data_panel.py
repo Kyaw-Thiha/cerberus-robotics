@@ -119,12 +119,13 @@ def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: 
     base, scale, (off_x, off_y), to_px, _to_world = map_layout(grid, origin, res, W, H)
     img.paste(base, (off_x, off_y))
 
-    # planned path of the active leg
+    # planned path of the active leg, drawn per CELL: a 3-px polyline bled into the neighbouring (often blocked)
+    # cells at ~2.7 px/cell and cost the PATH gate 5 percent. Dots at cell centres and midpoints between orthogonal
+    # neighbours can only ever land on the path's own free cells.
     leg = int(goal_index[min(index, len(goal_index) - 1)])
     active = np.argwhere(path_leg == leg).reshape(-1)
-    if active.size >= 2:
-        pts = [to_px(float(path_xy[i, 0]), float(path_xy[i, 1])) for i in active]
-        draw.line(pts, fill=(70, 150, 235), width=3)
+    if active.size >= 1:
+        _draw_plan_cells(draw, path_xy[active], grid, origin, res, to_px)
     # travelled trail
     trail = poses[: index + 1]
     if len(trail) >= 2:

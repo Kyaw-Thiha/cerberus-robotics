@@ -56,6 +56,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="stop this many seconds before the end of the log (drop a stationary tail)")
     parser.add_argument("--replay-log", default=None,
                         help="npz from a tour run: set root pose/joints per frame and render (no physics, no policy)")
+    parser.add_argument("--replay-sync", default="step", choices=["step", "render"],
+                        help="how replay pushes the written pose to the renderer: one zero-action physics step per "
+                             "frame (default; Fabric transforms refresh) or render only (session-6 behaviour)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--spawn", default="0,0,0", help="x,y,yaw_rad of the robot in the scene (default 0,0,0)")
     parser.add_argument("--chase-distance", type=float, default=1.6)
@@ -272,7 +275,7 @@ def record(args) -> int:
         spec = cr.CameraSpec("overview", "overview", (width, height), hfov_deg=80.0,
                              world_pose=(base_pos[0] - 2.5, base_pos[1] - 2.5, base_pos[2] + 2.2, look_yaw, 35.0))
 
-    rig = cr.CameraRig(robot_prim_path=robot_prim, specs=[spec])
+    rig = cr.CameraRig(robot_prim_path=robot_prim, specs=[spec], segment_robot=bool(args.replay_log))
     log = cr.pose_log_for(spec)
 
     arm_ids = None
@@ -289,6 +292,15 @@ def record(args) -> int:
 
     writer = imageio.get_writer(str(clip_path), fps=args.fps, macro_block_size=None)
     sim = env.unwrapped.sim
+    scene_isaac = env.unwrapped.scene
+    physics_dt = 1.0 / 200.0
+    try:
+        physics_dt = float(sim.get_physics_dt())
+    except Exception:  # noqa: BLE001 - older stacks expose only the config
+        cfg_sim = getattr(getattr(env.unwrapped, "cfg", None), "sim", None)
+        if cfg_sim is not None and getattr(cfg_sim, "dt", None):
+            physics_dt = float(cfg_sim.dt)
+    masks: list = []
     if args.replay_log:
         import numpy as _np
 
@@ -327,6 +339,16 @@ def record(args) -> int:
                 jp = torch.tensor([joints[idx]], dtype=torch.float32, device=device)
                 if jp.shape[1] == robot.num_joints:
                     robot.write_joint_state_to_sim(jp, torch.zeros_like(jp))
+            # Session 7: the articulation buffers live in Fabric, and writing the root pose alone does NOT refresh the
+            # transform the renderer uses (session 4-6: the camera moved, the robot stayed at its spawn pose). Push
+            # the staged state to the physics view and do ONE zero-action physics step so PhysX publishes the
+            # transforms to Fabric; the next frame rewrites the pose, so a 5 ms drift cannot accumulate.
+            if args.replay_sync == "step":
+                scene_isaac.write_data_to_sim()
+                sim.step(render=False)
+                scene_isaac.update(physics_dt)
+                if _SIM_APP is not None:
+                    _SIM_APP.update()
             sim.render()
             # Read the base back from the sim state the renderer used: this is the proof that the replay APPLIES
             # the logged root pose (a replay that never wrote it would render a standing robot, session 4's bug).
@@ -350,6 +372,9 @@ def record(args) -> int:
             if float(np.asarray(frame).mean()) > 20.0:
                 last_good = frame
             writer.append_data(frame)
+            # Where the renderer ACTUALLY drew the robot this frame (instance segmentation), for the robot-in-world
+            # gate. None when the annotator is unavailable; the gate then refuses the clip rather than guessing.
+            masks.append(rig.capture_robot_mask(spec.name) if args.replay_sync == "step" else None)
             cam_pos, cam_quat = rig.world_pose(spec.name)
             log.append(t=float(t), base_pos=(px, py, pz), base_quat_wxyz=(qw, qx, qy, qz),
                        cam_pos=cam_pos, cam_quat_wxyz=cam_quat)
@@ -358,10 +383,22 @@ def record(args) -> int:
         writer.close()
         rig.close()
         log.write(poses_path)
+        mask_path = out_dir / f"{name}.robot_mask.npz"
+        mask_written = None
+        if any(mask is not None for mask in masks):
+            from common.cerberus_eval.robot_mask import save_masks
+
+            save_masks(mask_path, masks, (width, height))
+            mask_written = str(mask_path)
+            found = sum(1 for mask in masks if mask is not None and bool(np.asarray(mask).any()))
+            print(f"[clip] robot masks: {found}/{len(masks)} frames with the robot -> {mask_path}", flush=True)
+        else:
+            print("[clip] WARNING: no instance-segmentation robot masks; the robot-in-world gate will fail", flush=True)
         write_json_atomic(out_dir / f"{name}.json", {
             "clip": str(clip_path), "poses": str(poses_path), "camera": args.camera,
-            "mode": "replay (root pose + joints, no physics)", "source_log": str(args.replay_log),
+            "mode": f"replay (root pose + joints, sync={args.replay_sync})", "source_log": str(args.replay_log),
             "frames": n_frames, "fps": args.fps, "resolution": [width, height],
+            "robot_mask": mask_written,
         })
         print(f"[clip] wrote {clip_path} and {poses_path}", flush=True)
         return 0

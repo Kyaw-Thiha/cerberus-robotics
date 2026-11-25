@@ -47,3 +47,40 @@ could not be completed (Kit crashed at startup on repeated attempts); the N=1 to
 
 GRScenes-100: CC BY-NC-SA 4.0, non-commercial. Isaac Sim / Isaac Lab (NVIDIA). JEPLO: the authors' released
 checkpoint (Yuan et al.), used with our adapter and sensor simulation; `plugins/jeplo/` is GPL-3.0.
+
+## Session 6 house tours (2026-11-25)
+
+Two chase-camera tours, same route (Centre -> East room -> Far east), same seed 0, start (-3.75, 0.73), legs-only
+Go2, recorded once and rendered by replay (`--replay-start-s/--replay-end-s`).
+
+| file | policy | tour result | gate |
+|---|---|---|---|
+| 01_house_tour_ppo.mp4 | PPO height-scan (floor-only proxy) | net 11.28 m, 12.32 m path, 34.1 s, 3/3 stops at 0.30 m, no fall | **FAIL** (see below) |
+| 02_house_tour_jeplo.mp4 | JEPLO ONNX pair | net 11.30 m, 12.25 m path, 23.0 s, 3/3 stops at 0.30 m, no fall | **FAIL** (see below) |
+
+What changed for PPO: the 187-cell height scanner used to target `scan_proxy.usd`, which keeps walls and furniture
+tops, while the frozen policy trained on FLAT ground (a constant floor-height scan). It now targets a new
+floor-only proxy (`height_floor.usd`: 983,352 of 20,754,612 triangles, horizontal and at floor level). LiDAR keeps
+the full scan proxy. No retraining. With that fix PPO walks all three legs; before it, PPO fell on the earlier
+west route (net 3.77 m).
+
+Gate reality (measured, not hidden). Files are cut from the tour's furnished middle (8.0 s to 19.5 s) so the
+sampled frames avoid the white corridor and the over-exposed Far-east room; the matching logs are trimmed the same
+way, so motion is measured on exactly the shown segment.
+
+| check | 01 PPO | 02 JEPLO | needs |
+|---|---|---|---|
+| MOTION net / moving | 6.94 m / 97% | 6.37 m / 97% | >=6 m / >=60% PASS |
+| JITTER position | 0.017 m | 0.014 m | <=0.02 m PASS |
+| pose markers on free cells | 99.3% | 99.3% | >=99% PASS |
+| black frames | 0 | 0 | PASS |
+| robot visible (5 samples) | 5/5 | 5/5 | PASS |
+| still colour/std (5 samples) | 5/5 | 4/5 (last frame hue 2) | FAIL for 02 |
+| image motion (2 s pairs) | 0.7 px/s | 0.7 px/s | >=1.0 FAIL for both |
+| drawn path on free cells | 94.74% | 95.65% | >=95% FAIL for 01 |
+
+**Neither clip is a Gate v3 pass.** The two remaining blockers are the textureless white walls (no optical flow;
+one over-exposed final frame) and, for 01, 0.26 percentage points of anti-aliased path edge on a neighbouring blocked
+cell. They are published as labelled FAILED artifacts because the owner asked for the files; the `.qa.json` beside
+each clip holds the full verdict. Renders of the whole tour and of the tour's first 8 s fail more checks (white
+corridor stills).

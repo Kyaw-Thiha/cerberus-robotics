@@ -100,3 +100,22 @@ were uploaded to R2 `archive/2026-11-24/repo-tidy/` (21 files, byte-verified) be
 | `scripts/host/r2_channel.{py,sh}`, `tests/test_r2_channel.py` | R2 command channel, not used by the Hyperstack plain-SSH path |
 
 Restore with `git checkout archive/session4-2026-11-24 -- <path>`.
+
+## 2026-11-25 (tag `archive/session8-pre-cleanup` = the commit *before* removal)
+
+Removed from `main` because nothing in the pipeline, tests or README refers to them and their job is done by a
+keeper (live/replay render, `scene_clip.py`; the Kit probes, `launch_gate`/`kit_retry`). Archived to R2
+`archive/2026-11-25_s8/scripts_removed_session8.tgz` (byte copy) before deletion:
+
+| path | why |
+|---|---|
+| `scripts/replay_render.py` | session-4 replay renderer; replaced by `scripts/scene_clip.py` (live chase) and its replay mode |
+| `scripts/host/kit_ab_probe.sh` | one-off A/B Kit probe from the RTX crash investigation |
+| `scripts/host/make_hero_cut.sh` | one-off hand cut of the session-4 film |
+
+Restore with `git checkout archive/session8-pre-cleanup -- <path>`.
+
+The candidate manifest (grep-based reference scan; `archive/2026-11-25_s8/cleanup_manifest.txt` on R2 after the scratch folder was cleared) also lists entry-point
+scripts with no textual reference; those are kept deliberately (scene prep, renders, gate, tour, probes are named
+in README/docs or used by the session recipes). Leftovers under `outputs/` belong to earlier sessions and were
+NOT deleted (the session rule forbids deleting them); they are listed in the manifest only.

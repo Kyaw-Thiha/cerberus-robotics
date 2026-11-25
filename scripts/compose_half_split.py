@@ -49,8 +49,9 @@ def compose(left: Path, right: Path, out: Path, *, left_text: str, right_text: s
     size = 22
     caption = (f"drawtext=fontfile={font}:text='{{text}}':x=18:y=26:fontsize={size}:"
                "fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=6")
-    filt = (f"[0:v]{caption.format(text=_escape(left_text))}[l];"
-            f"[1:v]{caption.format(text=_escape(right_text))}[r];[l][r]hstack=inputs=2[v]")
+    left_filter = f"[0:v]{caption.format(text=_escape(left_text))}[l]" if left_text.strip() else "[0:v]null[l]"
+    right_filter = f"[1:v]{caption.format(text=_escape(right_text))}[r]" if right_text.strip() else "[1:v]null[r]"
+    filt = f"{left_filter};{right_filter};[l][r]hstack=inputs=2[v]"
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(left), "-i", str(right), "-filter_complex", filt,
            "-map", "[v]", "-an", "-c:v", "libx264", "-crf", str(crf), "-preset", preset,

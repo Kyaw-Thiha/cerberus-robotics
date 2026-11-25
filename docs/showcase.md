@@ -128,3 +128,48 @@ evals, showcase/teasers, R2 mirror.
 PPO's best furnished window is [5.5,15.8] s at 5.95 m net; its only >=6 m window ([8,18]) ends in the white corridor.
 JEPLO's [5.5,15.8] reaches 6.02 m and ends 0.2 s before the white frame. A passing clip needs a new route that spends
 longer in furnished rooms, not another render of this one.
+
+## House tours (2026-11-25, folder `outputs/videos/2026-11-25_s8/`)
+
+Robot: **Go2 + ARX5 (embodiment config 72ef0a3)** — the fused 20-DoF body, instantiated through `GO2_ARX5_CFG`
+(no per-run overrides), arm stowed while walking: 27 bodies, 20 joints, 20.096 kg at runtime. Every run json carries
+the identity block; the gate refuses a clip without it or with a different robot.
+
+What changed, and why the earlier replay renders could not be reused:
+
+- **Assembly.** The clips are rendered LIVE: the RTX chase camera draws the articulation PhysX is simulating in the
+  same process, so a link cannot be left behind by a transform-authoring step. The new ASSEMBLY gate check reads the
+  articulation at 48 sampled moments and requires adjacent link origins to keep their rest-pose distance (<=5 mm),
+  the arm base to sit on its mount (<=5 mm) and all ten arm links to be present. A synthetic clip with one detached
+  link fails (test). The stage-vs-physics comparison remains required for USD-authored replays.
+- **Exposure.** Auto exposure/tonemapping was not the lever (a measured no-effect change). All 137 scene lights are
+  scaled by one factor (0.36) in the scene override at prep time, identically for every camera; robot materials and
+  textures are untouched. Calibration sheet: three frames of the final clip at 27 s / 50 s / 36 s measure mean 130 /
+  180 / 188, std 59 / 40 / 42, clipping <=0.01 %. The gate band (80-190, std >=30) passes; two bright furnished
+  rooms sit slightly above the handoff's stricter calibration target of 170 and are recorded, not hidden. The sheet
+  is `outputs/videos/2026-11-25_s8/02_house_tour_jeplo.contact.png` (12-frame contact sheet) and, as a 3-panel,
+  `outputs/scratch/s8/exposure_sheet.png` before the scratch folder is cleared at wrap-up.
+- **Duration.** One continuous 76.2 s tour, whole tour on the chase camera (not a window).
+
+| file | content | policy | gate |
+|---|---|---|---|
+| 02_house_tour_jeplo.mp4 | live chase, 76.2 s, 1280x720, 20 fps, 6 named stops | JEPLO ONNX pair | PASS (long mode): still share 92 %, net 9.89 m, moving 90 %, path 100 %, assembly 48/48 |
+| 03_chase_map.mp4 | same tour beside the planner map (path, trail, stops); chase letterboxed into the left half | JEPLO | PASS: render half PASS, data half PASS, halves frame-matched |
+| 05_chase_lidar_jeplo.mp4 | same tour beside the 25x60 depth image JEPLO sees | JEPLO | PASS: render half PASS, data half PASS, halves frame-matched |
+| 00_cerberus_showcase.mp4 | 99.5 s film, new clips only, a different tour segment per chapter | JEPLO | visual check (14 frames) |
+| 00_cerberus_teaser.mp4 / .gif | 30 s / 10 s, GIF 7.1 MB | JEPLO | visual check |
+
+Tour result (seed 0, deterministic): Living Room -> West Room -> Kitchen -> Far East Room -> Dining Room ->
+Corridor -> East Hall, all 6 stops reached within 0.30 m, net displacement 9.89 m over a 34.5 m planned path, no
+falls, 76.2 s. JEPLO walks with the arm stowed on the fused body; the extra 3.45 kg of arm did not visibly change
+the gait at the commanded 0.6-0.8 m/s (34.5 m in 76 s, stops included).
+
+Not delivered, with reasons:
+
+- **01_house_tour_ppo**: the only PPO checkpoint trained for this fused body
+  (`go2_arx5_locomotion_ga_v1_candidate.pt`) does not translate in the scene: net 0.76 m in a 14 s run, all six
+  stops missed (an earlier measurement that still holds). A legs-only Go2 was NOT substituted in a main clip; the failed run
+  stays in `outputs/scratch/s8/` and no clip is claimed.
+- **04_ppo_vs_jeplo**: impossible honestly for the same reason (one side would be a standing robot).
+- **06_chase_ego**: skipped to keep one RTX camera in memory (the chase alone used 13.8 GB).
+- **SLAM / N=10 evals**: not attempted; the tour data (IMU, dense LiDAR 10 Hz, 25x60 depth) is archived on R2 for a later run.

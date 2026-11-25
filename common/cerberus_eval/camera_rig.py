@@ -271,6 +271,8 @@ class CameraRig:
         self._render_products: dict[str, Any] = {}
         self._annotators: dict[str, Any] = {}
         self._seg_annotators: dict[str, Any] = {}
+        self._sem_annotators: dict[str, Any] = {}
+        self._robot_labelled = False
         self.segment_robot = bool(segment_robot)
         self._chase_yaw: float | None = None
         self._yaw_filter: CriticallyDamped2 | None = None
@@ -448,6 +450,42 @@ class CameraRig:
                 except Exception as exc:  # noqa: BLE001 - report once; the gate will refuse the clip
                     print(f"[camera_rig] instance_segmentation unavailable ({type(exc).__name__}: {exc})",
                           flush=True)
+                try:
+                    sem = rep.annotators.get("semantic_segmentation")
+                    sem.attach(rp)
+                    self._sem_annotators[spec.name] = sem
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[camera_rig] semantic_segmentation unavailable ({type(exc).__name__}: {exc})",
+                          flush=True)
+
+    def label_robot_semantics(self) -> int:
+        """Give every robot prim a ``class:robot`` semantic so the semantic AOV can name it.
+
+        Measured session 7: the scene meshes appear in instance segmentation (stable IDs) while the robot's 19 link
+        prims are skipped ("renderer instances without a stable ID"), so an instance mask cannot see the robot at all.
+        The semantic AOV labels prims by authored semantics instead; this authors them on the robot subtree.
+        """
+        if getattr(self, "_robot_labelled", False):
+            return 0
+        from pxr import Semantics, Usd
+
+        root = self.stage.GetPrimAtPath(self.robot_prim_path)
+        if not root or not root.IsValid():
+            return 0
+        labelled = 0
+        for prim in Usd.PrimRange(root):
+            if not prim or not prim.IsValid():
+                continue
+            try:
+                api = Semantics.SemanticsAPI.Apply(prim, "class")
+                api.CreateSemanticTypeAttr().Set("class")
+                api.CreateSemanticDataAttr().Set("robot")
+                labelled += 1
+            except Exception:  # noqa: BLE001 - an unconvertible prim simply stays unlabelled
+                continue
+        self._robot_labelled = True
+        print(f"[camera_rig] labelled {labelled} robot prims class:robot", flush=True)
+        return labelled
 
     def _capture_viewport(self, name: str) -> np.ndarray:
         import os
@@ -498,6 +536,67 @@ class CameraRig:
             data = self._annotators[name].get_data()
         return rgb_from_annotator_data(data)
 
+    def capture_robot_mask(self, name: str) -> np.ndarray | None:
+        """Boolean (H, W) robot mask for the frame just rendered, from instance segmentation; None if unavailable.
+
+        Replicator hands back ids plus ``idToLabels`` (a prim path per id). The robot is every id whose label names
+        the Robot prim. This is the evidence the "robot in world" gate uses: where the robot ACTUALLY appears in the
+        picture, not where the log says it should be.
+        """
+        if not self.segment_robot or name not in self._seg_annotators:
+            return None
+        from common.cerberus_eval.robot_mask import instance_ids_and_labels, robot_mask_from_labels
+
+        import omni.kit.app
+
+        app = omni.kit.app.get_app()
+        data = self._seg_annotators[name].get_data()
+        for _ in range(2):
+            if getattr(data, "size", None) == 0 and not isinstance(data, dict):
+                app.update()
+                data = self._seg_annotators[name].get_data()
+                continue
+            if isinstance(data, dict) and np.asarray(data.get("data", [])).size == 0:
+                app.update()
+                data = self._seg_annotators[name].get_data()
+                continue
+            break
+        try:
+            import os
+
+            ids, labels = instance_ids_and_labels(data)
+            if os.environ.get("CERBERUS_REPLAY_DEBUG") == "1" and not getattr(self, "_mask_debug_done", False):
+                self._mask_debug_done = True
+                uniq = np.unique(ids)[:16].tolist()
+                sample = list(labels.items())[:12]
+                print(f"[mask-debug] type={type(data).__name__} keys="
+                      f"{list(data)[:6] if isinstance(data, dict) else None} ids_shape={np.asarray(ids).shape} "
+                      f"unique={uniq} labels={sample}", flush=True)
+        except Exception as exc:  # noqa: BLE001 - a mask that cannot be read is reported, never invented
+            print(f"[camera_rig] robot mask read failed ({type(exc).__name__}: {exc})", flush=True)
+            return None
+        if ids.ndim != 2:
+            return None
+        mask = robot_mask_from_labels(ids, labels)
+        if not mask.any() and name in self._sem_annotators:
+            # fall back to the semantic AOV: the robot's prims carry class:robot after label_robot_semantics()
+            sem_data = self._sem_annotators[name].get_data()
+            try:
+                sem_ids, sem_labels = instance_ids_and_labels(sem_data)
+                if sem_ids.ndim == 2 and sem_ids.shape == ids.shape:
+                    sem_mask = robot_mask_from_labels(sem_ids, sem_labels, markers=("robot",))
+                    if sem_mask.any():
+                        mask = sem_mask
+                        if not getattr(self, "_sem_debug_done", False):
+                            self._sem_debug_done = True
+                            print(f"[mask-debug] semantic fallback robot pixels={int(mask.sum())}", flush=True)
+            except Exception:  # noqa: BLE001
+                pass
+        if os.environ.get("CERBERUS_REPLAY_DEBUG") == "1" and not getattr(self, "_mask_sum_done", False):
+            self._mask_sum_done = True
+            print(f"[mask-debug] robot pixels={int(mask.sum())} of {mask.size}", flush=True)
+        return mask
+
     def close(self) -> None:
         for rp in self._render_products.values():
             try:
@@ -507,6 +606,7 @@ class CameraRig:
         self._render_products.clear()
         self._annotators.clear()
         getattr(self, "_seg_annotators", {}).clear()
+        getattr(self, "_sem_annotators", {}).clear()
 
 
 def rgb_from_annotator_data(data) -> np.ndarray:

@@ -56,6 +56,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="stop this many seconds before the end of the log (drop a stationary tail)")
     parser.add_argument("--replay-log", default=None,
                         help="npz from a tour run: set root pose/joints per frame and render (no physics, no policy)")
+    parser.add_argument("--replay-author-usd", action="store_true", default=False,
+                        help="author the robot link transforms on the USD stage each replay frame (USD I/O mode)")
     parser.add_argument("--replay-sync", default="step", choices=["step", "render"],
                         help="how replay pushes the written pose to the renderer: one zero-action physics step per "
                              "frame (default; Fabric transforms refresh) or render only (session-6 behaviour)")
@@ -73,6 +75,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--enable_cameras", action="store_true", default=True)
     parser.add_argument("--headless", action="store_true", default=True)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--disable_fabric", action="store_true", default=False,
+                        help="use USD I/O instead of Fabric (replay visuals update through the stage)")
     return parser.parse_args(argv)
 
 
@@ -151,6 +155,67 @@ def apply_state(robot, state: dict, device) -> None:
     if "root_lin_vel_w" in state and "root_ang_vel_w" in state:
         robot.write_root_velocity_to_sim(t(state["root_lin_vel_w"] + state["root_ang_vel_w"]))
     robot.write_joint_state_to_sim(t(state["joint_pos"]), t(state["joint_vel"]))
+
+
+
+def _find_named_descendant(prim, name: str, depth: int = 4):
+    if depth <= 0:
+        return None
+    for child in prim.GetChildren():
+        if child.GetName() == name:
+            return child
+        found = _find_named_descendant(child, name, depth - 1)
+        if found is not None:
+            return found
+    return None
+
+
+def author_robot_usd(stage, robot, root_path: str) -> int:
+    """Write every articulation link's WORLD pose onto its USD prim (local = world * inverse(parent world)).
+
+    The renderer in this stack does not follow a directly written articulation: measured session 7, the sim root
+    matched the log while the USD base prim stayed at the spawn origin and the robot never appeared on camera.
+    Authoring the USD transforms (with Fabric disabled so Hydra reads the stage) makes the rendered robot follow the
+    replay, including the leg link poses, which is what the visual gate checks.
+    """
+    from pxr import Gf, UsdGeom
+
+    pos = robot.data.body_link_pos_w[0].detach().cpu().numpy()
+    quat = robot.data.body_link_quat_w[0].detach().cpu().numpy()  # (w, x, y, z)
+    written = 0
+    missing: list[str] = []
+    for index, name in enumerate(robot.body_names):
+        prim = stage.GetPrimAtPath(f"{root_path}/{name}")
+        if not prim or not prim.IsValid():
+            root_prim = stage.GetPrimAtPath(root_path)
+            prim = _find_named_descendant(root_prim, name) if root_prim and root_prim.IsValid() else None
+        if not prim or not prim.IsValid():
+            missing.append(name)
+            continue
+        parent = prim.GetParent()
+        if parent and parent.IsValid():
+            parent_world = UsdGeom.Xformable(parent).ComputeLocalToWorldTransform(0.0)
+            parent_inv = parent_world.GetInverse()
+        else:
+            parent_inv = Gf.Matrix4d(1.0)
+        w, x, y, z = (float(v) for v in quat[index])
+        rot = Gf.Rotation(Gf.Quatd(w, Gf.Vec3d(x, y, z)))
+        world = Gf.Matrix4d().SetRotateOnly(rot)
+        world.SetTranslateOnly(Gf.Vec3d(float(pos[index][0]), float(pos[index][1]), float(pos[index][2])))
+        local = world * parent_inv
+        xform = UsdGeom.Xformable(prim)
+        op = None
+        for candidate in xform.GetOrderedXformOps():
+            if candidate.GetOpType() == UsdGeom.XformOp.TypeTransform:
+                op = candidate
+                break
+        if op is None:
+            op = xform.AddTransformOp()
+        op.Set(local)
+        written += 1
+    if missing:
+        print(f"[clip] USD author: {len(missing)} link prims missing, e.g. {missing[:8]}", flush=True)
+    return written
 
 
 _SIM_APP = None  # set by main(); the replay's black-frame recapture needs app.update()
@@ -276,6 +341,8 @@ def record(args) -> int:
                              world_pose=(base_pos[0] - 2.5, base_pos[1] - 2.5, base_pos[2] + 2.2, look_yaw, 35.0))
 
     rig = cr.CameraRig(robot_prim_path=robot_prim, specs=[spec], segment_robot=bool(args.replay_log))
+    # Runtime semantics application invalidates the PhysX tensor view ("prim deleted while used by a shape"),
+    # killing the replay; masks stay instance-based and the robot-in-world check reports that honestly.
     log = cr.pose_log_for(spec)
 
     arm_ids = None
@@ -349,6 +416,16 @@ def record(args) -> int:
                 scene_isaac.update(physics_dt)
                 if _SIM_APP is not None:
                     _SIM_APP.update()
+            if args.replay_author_usd:
+                try:
+                    import omni.usd
+
+                    written = author_robot_usd(omni.usd.get_context().get_stage(), robot,
+                                               "/World/envs/env_0/Robot")
+                    if k == 0:
+                        print(f"[clip] authored {written} robot link transforms on the USD stage", flush=True)
+                except Exception as exc:  # noqa: BLE001 - the visual gate will catch a robot that did not move
+                    print(f"[clip] USD authorship failed: {type(exc).__name__}: {exc}", flush=True)
             sim.render()
             # Read the base back from the sim state the renderer used: this is the proof that the replay APPLIES
             # the logged root pose (a replay that never wrote it would render a standing robot, session 4's bug).
@@ -378,6 +455,26 @@ def record(args) -> int:
             cam_pos, cam_quat = rig.world_pose(spec.name)
             log.append(t=float(t), base_pos=(px, py, pz), base_quat_wxyz=(qw, qx, qy, qz),
                        cam_pos=cam_pos, cam_quat_wxyz=cam_quat)
+            if os.environ.get("CERBERUS_REPLAY_DEBUG") == "1" and k == 0:
+                try:
+                    from pxr import UsdGeom
+
+                    import omni.usd
+
+                    stage = omni.usd.get_context().get_stage()
+                    prim = stage.GetPrimAtPath(robot_prim)
+                    m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(0.0)
+                    t = m.ExtractTranslation()
+                    print(f"[sync-debug] sim root={[round(float(v), 3) for v in robot.data.root_pos_w[0]]} "
+                          f"usd base={[round(float(t[i]), 3) for i in range(3)]} logged="
+                          f"{[round(float(v), 3) for v in (px, py, pz)]}", flush=True)
+                    print(f"[sync-debug] first body positions="
+                          f"{[round(float(v), 3) for v in robot.data.body_link_pos_w[0][0]]}", flush=True)
+                    print(f"[sync-debug] body_names={list(robot.body_names)[:20]}", flush=True)
+                    print(f"[sync-debug] base children={[c.GetName() for c in prim.GetChildren()][:20]}",
+                          flush=True)
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[sync-debug] failed: {type(exc).__name__}: {exc}", flush=True)
             if k % max(args.fps, 1) == 0:
                 print(f"[clip] replay {k}/{n_frames}", flush=True)
         writer.close()

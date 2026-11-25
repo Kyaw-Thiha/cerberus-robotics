@@ -12,6 +12,7 @@ rendered natively at the requested size (default 960x1080), never cropped from a
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import subprocess
 import sys
@@ -103,7 +104,45 @@ def _fit(rgb: np.ndarray, box_w: int, box_h: int) -> tuple[Image.Image, float, f
     return out, scale, (box_w - out.width) / 2.0, (box_h - out.height) / 2.0
 
 
-def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: int) -> Image.Image:
+def _draw_plan_cells(draw, points, grid: np.ndarray, origin_xy, resolution_m: float, to_px) -> None:
+    """Draw a plan ONE CELL at a time: a dot at the centre of each cell the polyline crosses.
+
+    The previous 3-px polyline bled into the neighbouring (often blocked) cells because a cell is only ~2.7 px at
+    this panel scale; the PATH gate then measured 94.74 percent free where the plan itself was clean. The exact grid
+    traversal (the planner's own ``crossed_cells``) gives the true cell chain, including for the long legs a
+    record-once log stores as two points. Cells are drawn whether free or blocked, so a plan that crosses a wall is
+    still visible AND still fails the gate -- sanitising it here would hide the planner fault.
+    """
+    from planning.global_planner.core.astar import crossed_cells
+
+    colour = (70, 150, 235)
+    origin_x, origin_y = float(origin_xy[0]), float(origin_xy[1])
+    res = float(resolution_m)
+    rows, cols = np.asarray(grid).shape
+    cells: list[tuple[int, int]] = []
+    previous: tuple[float, float] | None = None
+    for x, y in np.asarray(points, dtype=float):
+        here = ((float(x) - origin_x) / res, (float(y) - origin_y) / res)
+        crossed = ([(int(math.floor(here[1])), int(math.floor(here[0])))] if previous is None
+                   else crossed_cells(previous, here))
+        for row, col in crossed:
+            if 0 <= row < rows and 0 <= col < cols and (not cells or cells[-1] != (row, col)):
+                cells.append((int(row), int(col)))
+        previous = here
+    centres: dict[tuple[int, int], tuple[int, int]] = {}
+    for row, col in cells:
+        cx, cy = to_px(origin_x + (col + 0.5) * res, origin_y + (row + 0.5) * res)
+        pixel = (int(round(cx)), int(round(cy)))
+        centres[(row, col)] = pixel
+        draw.point([pixel], fill=colour)
+    for (r1, c1), (r2, c2) in zip(cells, cells[1:]):
+        if abs(r2 - r1) + abs(c2 - c1) == 1:  # orthogonal neighbours: bridge the 2.7-px gap at their midpoint
+            p1, p2 = centres[(r1, c1)], centres[(r2, c2)]
+            draw.point([((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2)], fill=colour)
+
+
+def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: int,
+                     rooms: list[dict] | None = None) -> Image.Image:
     grid = log["grid"]
     origin = log["grid_origin_xy"]
     res = float(log["grid_resolution_m"][0])
@@ -138,6 +177,15 @@ def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: 
         colour = (90, 210, 120) if gi < leg else ((250, 210, 90) if gi == leg else (180, 180, 180))
         draw.ellipse([px - r, py - r, px + r, py + r], outline=colour, width=3)
         draw.text((px + 11, py - 9), str(gi + 1), font=_font(20), fill=colour)
+    # room names at the stops (furnished rooms the tour visits), so the panel reads as a house, not a maze
+    for room in rooms or []:
+        try:
+            px, py = to_px(float(room["stop_xy"][0]), float(room["stop_xy"][1]))
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        name = str(room.get("name", ""))
+        if name:
+            draw.text((px + 6, py + 6), name, font=_font(18), fill=(245, 245, 245))
     # robot arrow
     rx, ry, _rz, qx, qy, qz, qw = poses[min(index, len(poses) - 1)]
     px, py = to_px(float(rx), float(ry))
@@ -248,9 +296,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--out", required=True)
     parser.add_argument("--frames-dir", default=None, help="keep PNG frames here (default: a temp dir)")
+    parser.add_argument("--rooms", default=None, help="rooms.json: draw each room name at its stop")
     args = parser.parse_args(argv)
 
     log = np.load(args.log, allow_pickle=True)
+    rooms = json.loads(Path(args.rooms).read_text()) if args.rooms else None
     steps = len(log["pose_xyzw"])
     times = np.asarray(log["t"], dtype=float)
     duration = float(times[-1] - times[0])
@@ -265,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         t = times[0] + k / args.fps
         index = max(0, min(int(np.searchsorted(times, t, side="right") - 1), steps - 1))
         if args.panel == "map":
-            image = render_map_frame(log, index, args.width, args.height)
+            image = render_map_frame(log, index, args.width, args.height, rooms=rooms)
         else:
             image = render_lidar_panel(log, index, index, args.width, args.height,
                                        args.caption or "LiDAR depth as JEPLO sees it (sensed, 25x60, 0-2 m)")

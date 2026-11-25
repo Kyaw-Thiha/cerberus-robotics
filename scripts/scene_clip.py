@@ -198,7 +198,7 @@ def author_robot_usd(stage, robot, root_path: str) -> int:
             parent_inv = parent_world.GetInverse()
         else:
             parent_inv = Gf.Matrix4d(1.0)
-        w, x, y, z = (float(v) for v in quat[index])
+        x, y, z, w = (float(v) for v in quat[index])  # Lab 3.0 reports XYZW
         rot = Gf.Rotation(Gf.Quatd(w, Gf.Vec3d(x, y, z)))
         world = Gf.Matrix4d().SetRotateOnly(rot)
         world.SetTranslateOnly(Gf.Vec3d(float(pos[index][0]), float(pos[index][1]), float(pos[index][2])))
@@ -302,6 +302,20 @@ def record(args) -> int:
     hook = se.VelocityCommandHook(env)
     device = env.unwrapped.device
     robot = env.unwrapped.scene["robot"]
+
+    # A0: the clip's run json must carry the robot identity, and it must be the canonical robot.
+    from common.cerberus_eval import robot_identity
+
+    identity = robot_identity.collect_identity(
+        robot=robot, env_cfg=env.unwrapped.cfg,
+        policy={"kind": "ppo", "checkpoint": args.checkpoint, "task": task},
+    )
+    identity_problems = robot_identity.require_canonical(identity)
+    if identity_problems:
+        print("[clip] FAIL: the robot is not the canonical Go2 + ARX5:", flush=True)
+        for problem in identity_problems:
+            print(f"  - {problem}", flush=True)
+        return 1
 
     # settle, so the clip does not open on the spawn pose; a resumed segment starts from the saved state instead
     zero = torch.zeros((1, 3), device=device)
@@ -495,7 +509,7 @@ def record(args) -> int:
             "clip": str(clip_path), "poses": str(poses_path), "camera": args.camera,
             "mode": f"replay (root pose + joints, sync={args.replay_sync})", "source_log": str(args.replay_log),
             "frames": n_frames, "fps": args.fps, "resolution": [width, height],
-            "robot_mask": mask_written,
+            "robot_mask": mask_written, "identity": identity,
         })
         print(f"[clip] wrote {clip_path} and {poses_path}", flush=True)
         return 0
@@ -544,6 +558,7 @@ def record(args) -> int:
         "scene": args.scene, "embodiment": args.embodiment, "checkpoint": args.checkpoint,
         "seconds": args.seconds, "fps": args.fps, "resolution": [width, height],
         "walk": bool(args.walk), "arm_demo": bool(args.arm_demo), "label": args.label,
+        "identity": identity,
         "mdl_system_path": os.environ.get("MDL_SYSTEM_PATH", ""),
         "wall_clock_s": round(time.perf_counter() - started, 1),
         "note": "camera poses are simulator ground truth logged per frame; motion is scripted or policy-driven "

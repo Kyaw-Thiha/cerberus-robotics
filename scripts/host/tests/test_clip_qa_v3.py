@@ -364,3 +364,216 @@ def test_gate_v3_bundle_passes_a_walk(tmp_path):
     report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses, robot_mask_path=masks)
     assert report["passed"], report["problems"]
     assert report["robot_in_world"]["passed"]
+
+
+# ---- session 8: ASSEMBLY and robot identity ---------------------------------------------------------------------
+
+ARM_CHAIN = ["base_link", "link1", "link2", "link3", "link4", "link5", "link6", "link7", "eef_link"]
+REST_OFFSETS = {"base_link": 0.07, "link1": 0.0605, "link2": 0.20, "link3": 0.20,
+                "link4": 0.10, "link5": 0.10, "link6": 0.10, "link7": 0.09, "eef_link": 0.15}
+
+
+PARENTS = {"base_link": "base", "link1": "base_link", "link2": "link1", "link3": "link2",
+           "link4": "link3", "link5": "link4", "link6": "link5", "link7": "link6", "eef_link": "link6"}
+
+
+def _chain_positions(base_xyz, mount_error: float = 0.0) -> dict:
+    positions = {"base": np.asarray(base_xyz, dtype=float)}
+    for child, offset in REST_OFFSETS.items():
+        parent = PARENTS[child]
+        if child == "base_link":
+            positions[child] = positions["base"] + np.array([0.0, 0.0, offset + mount_error])
+        elif child == "eef_link":
+            positions[child] = positions["link6"] + np.array([offset, 0.0, 0.0])
+        elif child == "link7":
+            positions[child] = positions["link6"] + np.array([0.0, offset, 0.0])
+        else:
+            positions[child] = positions[parent] + np.array([0.0, 0.0, offset])
+    return positions
+
+
+def assembly_sidecar(*, detach: str | None = None, mount_error: float = 0.0, samples: int = 12) -> dict:
+    """A canonical assembled robot moving forward, optionally with one link detached from its parent."""
+    pairs = [[PARENTS[child], child, offset] for child, offset in REST_OFFSETS.items()]
+    out_samples = []
+    for i in range(samples):
+        t = i * 0.5
+        positions = _chain_positions((t * 0.8, 0.0, 0.4), mount_error)
+        stage = [{"body": name, "xyz": [float(v) for v in xyz], "quat_wxyz": [1.0, 0.0, 0.0, 0.0]}
+                 for name, xyz in positions.items()]
+        physics = [dict(item) for item in stage]
+        if detach is not None and i == samples // 2:
+            # the stage prim comes apart from its parent while physics keeps it attached
+            detached = _chain_positions((t * 0.8, 0.0, 0.4))
+            detached[detach] = positions[detach] + np.array([0.0, 0.25, 0.0])
+            for item, name in zip(stage, positions, strict=True):
+                if name == detach:
+                    item["xyz"] = [float(v) for v in detached[name]]
+        out_samples.append({"t": t, "stage": stage, "physics": physics})
+    return {
+        "schema": "cerberus.assembly.v1",
+        "robot": "go2_arx5",
+        "rest": {"adjacent_pairs": pairs, "arm_links": ARM_CHAIN, "mount_local_xyz": [0.0, 0.0, 0.07]},
+        "samples": out_samples,
+        "silhouette": {"iou": 0.95},
+    }
+
+
+def test_assembly_passes_for_a_connected_robot(tmp_path):
+    path = tmp_path / "assembled.assembly.json"
+    path.write_text(json.dumps(assembly_sidecar()))
+    report = clip_qa.assembly_checks(path)
+    assert report["passed"], report
+    assert report["samples"] == 12
+    assert report["silhouette_iou"] == 0.95
+
+
+def test_assembly_fails_when_one_link_is_detached(tmp_path):
+    path = tmp_path / "detached.assembly.json"
+    path.write_text(json.dumps(assembly_sidecar(detach="link3")))
+    report = clip_qa.assembly_checks(path)
+    assert not report["passed"]
+    # a USD-authored replay that places one link wrong is caught by the stage-vs-physics comparison
+    assert report["worst_position_error_m"] > 0.01
+
+
+def test_assembly_fails_when_the_arm_is_off_its_mount(tmp_path):
+    path = tmp_path / "off_mount.assembly.json"
+    path.write_text(json.dumps(assembly_sidecar(mount_error=0.02)))
+    report = clip_qa.assembly_checks(path)
+    assert not report["passed"]
+    assert report["worst_mount_error_m"] > 0.005
+
+
+def test_assembly_fails_without_enough_samples(tmp_path):
+    path = tmp_path / "few.assembly.json"
+    path.write_text(json.dumps(assembly_sidecar(samples=4)))
+    report = clip_qa.assembly_checks(path)
+    assert not report["passed"]
+
+
+def test_assembly_fails_without_a_sidecar(tmp_path):
+    report = clip_qa.assembly_checks(tmp_path / "missing.assembly.json")
+    assert not report["passed"]
+    assert "no assembly sidecar" in report["reason"]
+
+
+def _canonical_run_identity() -> dict:
+    from common.cerberus_description import go2_arx5_spec as spec
+    from common.cerberus_description import identity as ident
+
+    contract = ident.canonical_runtime_contract()
+    joints = list(contract["joints"]["names"])
+    limits = [[-10.0, 10.0] for _ in joints]
+    for name, (lo, hi) in spec.ARX5_JOINT_LIMITS_RAD.items():
+        limits[joints.index(name)] = [lo, hi]
+    for name, finger in spec.ARX5_FINGER_SPECS.items():
+        limits[joints.index(name)] = [finger.lower_m, finger.upper_m]
+    return ident.build_identity(
+        body_names=ident.ASSET_BODY_ORDER, joint_names=joints, joint_pos_limits=limits,
+        total_mass_kg=contract["total_mass_kg"], spawn_xyz=[0.0, 0.0, 0.4],
+        mount_local_xyz=[0.0, 0.0, 0.07], mount_local_quat_wxyz=[1.0, 0.0, 0.0, 0.0],
+        gains={k: {"stiffness": g.stiffness, "damping": g.damping, "effort_limit": g.effort_limit}
+               for k, g in spec.ARX5_ACTUATOR_GAINS.items()},
+        usd_sha256=contract["usd_sha256"],
+    )
+
+
+def test_gate_refuses_a_run_without_identity(tmp_path):
+    run_json = tmp_path / "clip.json"
+    run_json.write_text(json.dumps({"clip": "clip.mp4"}))
+    report = clip_qa.identity_checks(run_json)
+    assert not report["passed"]
+    assert report["problems"]
+
+
+def test_gate_refuses_a_different_robot(tmp_path):
+    identity = _canonical_run_identity()
+    identity["bodies"]["names"].remove("link4")
+    run_json = tmp_path / "clip.json"
+    run_json.write_text(json.dumps({"clip": "clip.mp4", "identity": identity}))
+    report = clip_qa.identity_checks(run_json)
+    assert not report["passed"]
+    assert any("link4" in problem or "missing bodies" in problem for problem in report["problems"])
+
+
+def test_gate_accepts_the_canonical_robot(tmp_path):
+    run_json = tmp_path / "clip.json"
+    run_json.write_text(json.dumps({"clip": "clip.mp4", "identity": _canonical_run_identity()}))
+    report = clip_qa.identity_checks(run_json)
+    assert report["passed"], report["problems"]
+
+
+def test_assembly_passes_when_the_whole_stage_is_teleported(tmp_path):
+    """Live rendering teleports the root through physics, so the USD stage keeps the spawn pose. The check
+    compares the robot's CONFIGURATION (links relative to the root), not its absolute stage placement."""
+    data = assembly_sidecar()
+    import numpy as _np
+
+    yaw = _np.pi  # 180 degrees about z
+    rot = _np.array([[_np.cos(yaw), -_np.sin(yaw), 0.0], [_np.sin(yaw), _np.cos(yaw), 0.0], [0.0, 0.0, 1.0]])
+    offset = _np.array([-3.7, 0.78, 0.0])
+    for sample in data["samples"]:
+        for item in sample["stage"]:
+            item["xyz"] = [float(v) for v in rot @ _np.asarray(item["xyz"]) + offset]
+            item["quat_wxyz"] = [0.0, 0.0, 0.0, 1.0]  # yaw 180 in wxyz
+    path = tmp_path / "teleported.assembly.json"
+    path.write_text(json.dumps(data))
+    report = clip_qa.assembly_checks(path)
+    assert report["passed"], report
+    assert report["stage_root_offset_m"] > 1.0
+
+
+def test_assembly_still_catches_a_detached_link_under_a_teleport(tmp_path):
+    data = assembly_sidecar(detach="link2")
+    for sample in data["samples"]:
+        for item in sample["stage"]:
+            if item["body"] == "link2":
+                item["xyz"] = [item["xyz"][0], item["xyz"][1] + 0.3, item["xyz"][2]]
+    path = tmp_path / "teleported_broken.assembly.json"
+    path.write_text(json.dumps(data))
+    report = clip_qa.assembly_checks(path)
+    assert not report["passed"]
+
+
+def _live_sidecar(*, detach: str | None = None) -> dict:
+    """Live rendering: the stage keeps the spawn pose, the physics articulation is the rendered one."""
+    data = assembly_sidecar()
+    spawn = {item["body"]: dict(item) for item in data["samples"][0]["stage"]}
+    for sample in data["samples"]:
+        sample["stage"] = [dict(item) for item in spawn.values()]
+    data["source"] = "live-fabric"
+    if detach is not None:
+        mid = data["samples"][len(data["samples"]) // 2]
+        for item in mid["physics"]:
+            if item["body"] == detach:
+                item["xyz"] = [item["xyz"][0], item["xyz"][1] + 0.2, item["xyz"][2]]
+    return data
+
+
+def test_live_fabric_assembly_is_judged_from_the_articulation(tmp_path):
+    path = tmp_path / "live.assembly.json"
+    path.write_text(json.dumps(_live_sidecar()))
+    report = clip_qa.assembly_checks(path)
+    assert report["passed"], report
+    assert report["source"] == "live-fabric"
+    assert "stage_note" in report
+
+
+def test_live_fabric_assembly_catches_a_detached_physics_link(tmp_path):
+    path = tmp_path / "live_broken.assembly.json"
+    path.write_text(json.dumps(_live_sidecar(detach="link4")))
+    report = clip_qa.assembly_checks(path)
+    assert not report["passed"]
+    assert report["worst_link_distance_error_m"] > 0.005
+
+
+def test_usd_sidecar_still_requires_the_stage_to_match(tmp_path):
+    data = assembly_sidecar()
+    for item in data["samples"][3]["stage"]:
+        if item["body"] == "link5":
+            item["xyz"] = [item["xyz"][0], item["xyz"][1] + 0.05, item["xyz"][2]]
+    path = tmp_path / "usd_broken.assembly.json"
+    path.write_text(json.dumps(data))
+    report = clip_qa.assembly_checks(path)
+    assert not report["passed"]

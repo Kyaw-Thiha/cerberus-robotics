@@ -46,6 +46,7 @@ import math
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -54,6 +55,8 @@ from PIL import Image
 
 # ---- still checks -----------------------------------------------------------------------------------------------
 
+# Gate v2 band (kept for the historical stills and as the fallback). Session 7 showed it was far too loose for
+# RTX frames: a blown-out white wall at mean 225 passed.
 LUM_MIN, LUM_MAX = 60.0, 240.0
 LUM_STD_MIN = 25.0
 CLIP_LEVEL = 255
@@ -61,6 +64,20 @@ CLIP_MAX_FRAC = 0.05
 HUE_BIN_DEG = 30
 MIN_HUE_BINS = 3
 MIN_HUE_FRAC = 0.05
+
+# Gate v3 band for RTX frames (session 8 handoff B): calibrated so a white wall keeps its shading and the white
+# robot keeps an edge. Per frame at least two hue bins; the clip as a whole must show at least three.
+RTX_LUM_MIN, RTX_LUM_MAX = 80.0, 190.0
+RTX_LUM_STD_MIN = 30.0
+RTX_CLIP_MAX_FRAC = 0.02
+RTX_MIN_HUE_BINS = 2
+CLIP_MIN_HUE_BINS = 3
+# Long clips are judged as a SHARE of sampled frames, not every one: a 90 s tour may contain a single glitched
+# frame without being worthless. 90 percent of 12+ evenly spaced frames.
+LONG_SAMPLE_FRAMES = 12
+LONG_MIN_PASS_SHARE = 0.9
+STILL_BANDS = {"rtx": (RTX_LUM_MIN, RTX_LUM_MAX, RTX_LUM_STD_MIN, RTX_CLIP_MAX_FRAC, RTX_MIN_HUE_BINS),
+               "v2": (LUM_MIN, LUM_MAX, LUM_STD_MIN, CLIP_MAX_FRAC, MIN_HUE_BINS)}
 # Near-grey pixels carry no usable hue. 0.10 rather than 0.15: pale interior surfaces (white walls, light wood)
 # still have a measurable tint, and the flat/single-colour frames the rule exists to reject have saturation ~0.
 SAT_FLOOR = 0.10
@@ -107,22 +124,26 @@ def hue_bin_fractions(rgb: np.ndarray, sat_floor: float = SAT_FLOOR) -> list[flo
     return (counts / total).tolist()
 
 
-def still_checks(rgb: np.ndarray) -> dict[str, Any]:
+def still_checks(rgb: np.ndarray, *, band: str = "rtx") -> dict[str, Any]:
+    """Per-frame still rules. ``band='rtx'`` is the Gate v3 band; ``band='v2'`` the historical one."""
+    lum_min, lum_max, std_min, clip_max, min_bins = STILL_BANDS[band]
     mean = mean_luminance(rgb)
     spread = float(luma(rgb).std())
     clipped = clipped_fraction(rgb)
     fractions = hue_bin_fractions(rgb)
     strong = [i for i, f in enumerate(fractions) if f >= MIN_HUE_FRAC]
     checks = {
+        "band": band,
         "mean_luminance": round(mean, 2),
-        "mean_luminance_ok": LUM_MIN <= mean <= LUM_MAX,
+        "mean_luminance_ok": lum_min <= mean <= lum_max,
         "luminance_std": round(spread, 2),
-        "luminance_std_ok": spread >= LUM_STD_MIN,
+        "luminance_std_ok": spread >= std_min,
         "clipped_fraction": round(clipped, 4),
-        "clipped_ok": clipped <= CLIP_MAX_FRAC,
+        "clipped_ok": clipped <= clip_max,
         "hue_fractions": [round(f, 3) for f in fractions],
         "hue_bins_over_5pct": len(strong),
-        "hue_ok": len(strong) >= MIN_HUE_BINS,
+        "hue_ok": len(strong) >= min_bins,
+        "strong_hue_bins": strong,
     }
     checks["passed"] = bool(checks["mean_luminance_ok"] and checks["luminance_std_ok"]
                             and checks["clipped_ok"] and checks["hue_ok"])
@@ -464,6 +485,185 @@ IMAGE_FLOW_MIN_CORRELATION = 0.4
 MIN_IMAGE_PAIRS = 4
 
 
+# ---- assembly (Gate v3, session 8) ------------------------------------------------------------------------------
+
+ASSEMBLY_MIN_SAMPLES = 12
+ASSEMBLY_POS_TOL_M = 0.01
+ASSEMBLY_ANGLE_TOL_DEG = 1.0
+ASSEMBLY_LINK_DIST_TOL_M = 0.005
+ASSEMBLY_MOUNT_TOL_M = 0.005
+ASSEMBLY_IOU_MIN = 0.9
+
+
+def _quat_angle_deg(a: Sequence[float], b: Sequence[float]) -> float:
+    dot = abs(sum(float(x) * float(y) for x, y in zip(a, b, strict=True)))
+    return math.degrees(2.0 * math.acos(min(1.0, max(-1.0, dot))))
+
+
+def _quat_conj(q: Sequence[float]) -> list[float]:
+    return [float(q[0]), -float(q[1]), -float(q[2]), -float(q[3])]
+
+
+def _quat_mul(a: Sequence[float], b: Sequence[float]) -> list[float]:
+    aw, ax, ay, az = (float(v) for v in a)
+    bw, bx, by, bz = (float(v) for v in b)
+    return [aw * bw - ax * bx - ay * by - az * bz,
+            aw * bx + ax * bw + ay * bz - az * by,
+            aw * by - ax * bz + ay * bw + az * bx,
+            aw * bz + ax * by - ay * bx + az * bw]
+
+
+def _quat_rotate(quat_wxyz: Sequence[float], vector: Sequence[float]) -> list[float]:
+    w, x, y, z = (float(v) for v in quat_wxyz)
+    vx, vy, vz = (float(v) for v in vector)
+    # v' = v + 2w(q x v) + 2 q x (q x v)
+    cx = y * vz - z * vy
+    cy = z * vx - x * vz
+    cz = x * vy - y * vx
+    ccx = y * cz - z * cy
+    ccy = z * cx - x * cz
+    ccz = x * cy - y * cx
+    return [vx + 2 * (w * cx + ccx), vy + 2 * (w * cy + ccy), vz + 2 * (w * cz + ccz)]
+
+
+def assembly_checks(path: Path | str | None) -> dict[str, Any]:
+    """ASSEMBLY: is the robot one connected body with its arm at its mount?
+
+    The renderer writes ``<clip>.assembly.json`` with, at 12+ sampled moments, each link's pose from the
+    physics articulation and (where the USD stage is the render source) from the stage. Checks:
+      * adjacent link origins keep their rest-pose distance (5 mm) -- joint-invariant for revolute/fixed links;
+      * the arm base link sits on its mount point on the body (5 mm);
+      * every arm link is present;
+      * source ``usd`` only: each stage link equals the physics body (1 cm, 1 degree), i.e. the authored replay
+        really places every link. Live rendering draws from Fabric and does NOT update the stage (it keeps the
+        spawn pose), so that comparison is not applicable there and is reported as such.
+      * a spawn-pose silhouette IoU > 0.9 when a reference and a mask were available.
+    A detached link fails: session 7's defect cannot pass this gate again.
+    """
+    out: dict[str, Any] = {"path": str(path) if path else None, "problems": []}
+    if path is None or not Path(path).is_file():
+        out["passed"] = False
+        out["reason"] = "no assembly sidecar (the render did not record link transforms)"
+        return out
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    source = str(data.get("source") or "usd")
+    samples = data.get("samples") or []
+    out["source"] = source
+    out["samples"] = len(samples)
+    if len(samples) < ASSEMBLY_MIN_SAMPLES:
+        out["problems"].append(f"only {len(samples)} assembly samples (< {ASSEMBLY_MIN_SAMPLES})")
+    rest = data.get("rest") or {}
+    pairs = rest.get("adjacent_pairs") or []
+    arm_links = list(rest.get("arm_links") or data.get("arm_links") or [])
+    mount_xyz = rest.get("mount_local_xyz")
+    # Reference distances: from the first sampled pose of the articulation actually being rendered.
+    reference: dict[tuple[str, str], float] = {(a, b): float(d) for a, b, d in pairs}
+    if samples and source != "usd":
+        first_physics = {item["body"]: item for item in samples[0].get("physics") or []}
+        reference = {}
+        for a, b, _d in pairs:
+            if a in first_physics and b in first_physics:
+                pa = np.asarray(first_physics[a]["xyz"], dtype=float)
+                pb = np.asarray(first_physics[b]["xyz"], dtype=float)
+                reference[(a, b)] = float(np.linalg.norm(pa - pb))
+    worst_pos = worst_angle = worst_link = worst_mount = root_offset = 0.0
+    missing_links: list[str] = []
+    for sample in samples:
+        stage = {item["body"]: item for item in sample.get("stage") or []}
+        physics = {item["body"]: item for item in sample.get("physics") or []}
+        body_map = physics if physics else stage
+        root = "base" if "base" in body_map else None
+        if root is not None and stage.get(root) and physics.get(root):
+            s_root = np.asarray(stage[root]["xyz"], dtype=float)
+            p_root = np.asarray(physics[root]["xyz"], dtype=float)
+            root_offset = max(root_offset, float(np.linalg.norm(s_root - p_root)))
+        for link in arm_links:
+            if link not in body_map:
+                missing_links.append(f"{sample.get('t')}:{link}")
+        for (a, b), distance in reference.items():
+            if a in body_map and b in body_map:
+                pa = np.asarray(body_map[a]["xyz"], dtype=float)
+                pb = np.asarray(body_map[b]["xyz"], dtype=float)
+                worst_link = max(worst_link, abs(float(np.linalg.norm(pa - pb)) - float(distance)))
+        if mount_xyz and "base" in body_map and "base_link" in body_map:
+            base = body_map["base"]
+            mount = np.asarray(base["xyz"], dtype=float) + np.asarray(
+                _quat_rotate(base.get("quat_wxyz") or [1.0, 0.0, 0.0, 0.0], mount_xyz), dtype=float)
+            worst_mount = max(worst_mount, float(np.linalg.norm(
+                np.asarray(body_map["base_link"]["xyz"], dtype=float) - mount)))
+        if source != "usd":
+            continue
+        # USD-authored replay: the stage must place every link where physics has it, in the root's frame.
+        if root is None:
+            continue
+        s_q = stage[root].get("quat_wxyz") or [1.0, 0.0, 0.0, 0.0]
+        p_q = physics[root].get("quat_wxyz") or [1.0, 0.0, 0.0, 0.0]
+        inv_s = _quat_conj(s_q)
+        for body, item in stage.items():
+            other = physics.get(body)
+            if other is None or body == root:
+                continue
+            rel_s = np.asarray(_quat_rotate(inv_s, np.asarray(item["xyz"], dtype=float) - s_root), dtype=float)
+            rel_p = np.asarray(_quat_rotate(_quat_conj(p_q), np.asarray(other["xyz"], dtype=float) - p_root),
+                               dtype=float)
+            worst_pos = max(worst_pos, float(np.linalg.norm(rel_s - rel_p)))
+            if item.get("quat_wxyz") and other.get("quat_wxyz"):
+                worst_angle = max(worst_angle, _quat_angle_deg(_quat_mul(inv_s, item["quat_wxyz"]),
+                                                              _quat_mul(_quat_conj(p_q), other["quat_wxyz"])))
+    out["checks"] = {
+        f"adjacent_link_distance_within_{ASSEMBLY_LINK_DIST_TOL_M * 1000:g}mm":
+            bool(reference) and worst_link <= ASSEMBLY_LINK_DIST_TOL_M,
+        f"arm_base_on_mount_within_{ASSEMBLY_MOUNT_TOL_M * 1000:g}mm": worst_mount <= ASSEMBLY_MOUNT_TOL_M,
+        "all_arm_links_present": not missing_links,
+    }
+    if source == "usd":
+        out["checks"].update({
+            f"stage_equals_physics_within_{ASSEMBLY_POS_TOL_M * 100:g}cm": worst_pos <= ASSEMBLY_POS_TOL_M,
+            f"stage_orientation_within_{ASSEMBLY_ANGLE_TOL_DEG:g}deg": worst_angle <= ASSEMBLY_ANGLE_TOL_DEG,
+        })
+    else:
+        out["stage_note"] = ("live render: the stage keeps the spawn pose (Fabric is the render source); the "
+                             "articulation poses below are the rendered ones")
+    out.update({"stage_root_offset_m": round(root_offset, 4),
+                "worst_position_error_m": round(worst_pos, 5), "worst_angle_error_deg": round(worst_angle, 4),
+                "worst_link_distance_error_m": round(worst_link, 5),
+                "worst_mount_error_m": round(worst_mount, 5),
+                "missing_arm_links": missing_links[:12]})
+    silhouette = data.get("silhouette")
+    if silhouette and silhouette.get("iou") is not None:
+        out["silhouette_iou"] = float(silhouette["iou"])
+        out["checks"][f"spawn_silhouette_iou_gt_{ASSEMBLY_IOU_MIN:g}"] = out["silhouette_iou"] > ASSEMBLY_IOU_MIN
+    else:
+        out["silhouette"] = "unavailable (no reference/mask at render time)"
+    for name, ok in out["checks"].items():
+        if not ok:
+            out["problems"].append(f"assembly: {name}")
+    out["passed"] = not out["problems"]
+    return out
+
+
+def identity_checks(run_json: Path | str | None) -> dict[str, Any]:
+    """Does the run json carry the robot identity block, and is it the canonical Go2 + ARX5?"""
+    out: dict[str, Any] = {"path": str(run_json) if run_json else None, "problems": []}
+    if run_json is None or not Path(run_json).is_file():
+        out["passed"] = False
+        out["reason"] = "no run json with the robot identity block"
+        return out
+    import sys
+
+    repo = Path(__file__).resolve().parents[2]
+    if str(repo) not in sys.path:
+        sys.path.insert(0, str(repo))
+    from common.cerberus_description.identity import canonical_runtime_contract, identity_problems
+    payload = json.loads(Path(run_json).read_text(encoding="utf-8"))
+    problems = identity_problems(payload.get("identity"), canonical_runtime_contract())
+    out["identity"] = {k: payload.get("identity", {}).get(k) for k in
+                       ("embodiment", "config_git_hash", "usd_sha256", "total_mass_kg")}
+    out["problems"] = problems
+    out["passed"] = not problems
+    return out
+
+
 def load_log(path: Path | str) -> dict[str, Any]:
     with np.load(path, allow_pickle=True) as data:
         return {key: data[key] for key in data.files}
@@ -577,7 +777,8 @@ def _spearman(x: np.ndarray, y: np.ndarray) -> float:
     return float(np.dot(rx, ry) / denom)
 
 
-def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 480) -> dict[str, Any]:
+def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 480,
+                             long_mode: bool = False) -> dict[str, Any]:
     """Frames 2 s apart: when the log says the base moved, the picture must move too.
 
     This is the check session 4 needed: a replay that does not apply the root pose logs a walk while the render
@@ -620,9 +821,17 @@ def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 48
         "moving_pairs": int(moved.sum()),
         "flow_when_moving_median": round(float(np.median(f[moved])), 2) if moved.any() else 0.0,
     }
-    out["checks"] = {
-        "image_moves_when_log_says_moving": bool(moved.any()) and out["flow_when_moving_median"] >= 1.0,
-    }
+    pair_ok = (d > 0.5) & (f >= 1.0)
+    share = float(pair_ok[moved].mean()) if moved.any() else 0.0
+    out["moving_pairs_ok"] = int(pair_ok.sum())
+    out["share_moving_pairs_ok"] = round(share, 3)
+    if long_mode:
+        out["checks"] = {f"image_move_share_ge_{LONG_MIN_PASS_SHARE:g}":
+                         bool(moved.any()) and share >= LONG_MIN_PASS_SHARE}
+    else:
+        out["checks"] = {
+            "image_moves_when_log_says_moving": bool(moved.any()) and out["flow_when_moving_median"] >= 1.0,
+        }
     out["passed"] = all(out["checks"].values())
     if not out["passed"] and not moved.any():
         out["reason"] = "no textured pair moved more than 0.5 m in the log"
@@ -763,18 +972,24 @@ def path_checks(log: dict[str, Any]) -> dict[str, Any]:
 
 
 def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None,
-            robot_mask_path: Path | None = None) -> dict[str, Any]:
-    """The Gate v3 bundle: MOTION, JITTER, PATH, EGO, ROBOT IN WORLD, judged on the whole clip against its log."""
+            robot_mask_path: Path | None = None, long_mode: bool = False) -> dict[str, Any]:
+    """The Gate v3 bundle: MOTION, JITTER, PATH, EGO, ROBOT IN WORLD, judged on the whole clip against its log.
+
+    ``long_mode`` judges a 60-90 s tour: the image-flow and still rules pass as a SHARE of samples, and the
+    robot-mask check is waived (session 8 replaced it with ASSEMBLY + MOTION + the visual check).
+    """
     log = load_log(log_path)
     report: dict[str, Any] = {"log": str(log_path), "problems": []}
     report["motion"] = log_motion_checks(log)
-    report["image_motion"] = image_motion_consistency(clip, log)
+    report["image_motion"] = image_motion_consistency(clip, log, long_mode=long_mode)
     report["path"] = path_checks(log)
     report["ego"] = ego_frame_checks(clip, log)
     report["jitter"] = (jitter_checks(json.loads(Path(poses_path).read_text()))
                         if poses_path is not None else {"passed": False, "reason": "no pose log"})
     poses = json.loads(Path(poses_path).read_text()) if poses_path is not None else None
-    if poses is not None:
+    if long_mode:
+        report["robot_in_world"] = {"passed": True, "waived": "long clip (assembly + motion + visual check)"}
+    elif poses is not None:
         info = ffprobe_info(clip)
         report["robot_in_world"] = robot_in_world_check(poses, robot_mask_path,
                                                         width=info["width"], height=info["height"])
@@ -786,7 +1001,8 @@ def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None,
     image = report["image_motion"]
     texture_limited = (not image.get("passed")
                        and int(image.get("pairs", 0)) < MIN_IMAGE_PAIRS
-                       and report["robot_in_world"].get("passed"))
+                       and report["robot_in_world"].get("passed")
+                       and not long_mode)
     if texture_limited:
         image["waived_by"] = "robot_in_world"
         image["note"] = "no textured pairs to track; the rendered robot's movement is the evidence"
@@ -803,7 +1019,9 @@ def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None,
 def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None,
              frames_dir: Path | None = None, min_duration_s: float = 1.0,
              max_duration_s: float | None = None, robot_visible: bool = True,
-             log_path: Path | None = None, robot_mask_path: Path | None = None) -> dict[str, Any]:
+             log_path: Path | None = None, robot_mask_path: Path | None = None,
+             long_mode: bool = False, assembly_path: Path | None = None,
+             run_json: Path | None = None) -> dict[str, Any]:
     info = ffprobe_info(clip)
     report: dict[str, Any] = {"clip": str(clip), "camera": camera, "media": info, "problems": []}
     if info["width"] <= 0 or info["height"] <= 0:
@@ -821,18 +1039,43 @@ def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None
 
     keeps = Path(frames_dir) if frames_dir else Path(tempfile.mkdtemp(prefix="clipqa_"))
     keeps.mkdir(parents=True, exist_ok=True)
+    count = LONG_SAMPLE_FRAMES if long_mode else 5
+    if long_mode:
+        at_times = [info["duration_s"] * (i + 0.5) / count for i in range(count)]
+        percents = [round(100 * (i + 0.5) / count) for i in range(count)]
+    else:
+        at_times = sample_times(info["duration_s"])
+        percents = [0, 25, 50, 75, 100]
     stills = []
-    for fraction, at_s in zip((0, 25, 50, 75, 100), sample_times(info["duration_s"]), strict=True):
+    for percent, at_s in zip(percents, at_times, strict=True):
         frame = extract_frame(clip, at_s, info["width"], info["height"])
         checks = still_checks(frame)
-        png = keeps / f"{clip.stem}_{fraction:03d}.png"
+        png = keeps / f"{clip.stem}_{percent:03d}.png"
         Image.fromarray(frame).save(png)
-        checks.update({"at_s": round(at_s, 3), "percent": fraction, "png": str(png)})
+        checks.update({"at_s": round(at_s, 3), "percent": percent, "png": str(png)})
         stills.append(checks)
     report["stills"] = stills
-    failed_stills = [s["percent"] for s in stills if not s["passed"]]
-    if failed_stills:
-        report["problems"].append(f"still check failed at {failed_stills} percent")
+    passed_share = sum(1 for s in stills if s["passed"]) / len(stills)
+    unions = sorted({b for s in stills for b in s.get("strong_hue_bins", [])})
+    report["still_share_passed"] = round(passed_share, 3)
+    report["clip_hue_bins"] = len(unions)
+    if long_mode:
+        report["still_check"] = {
+            "share_passed": round(passed_share, 3),
+            "min_share": LONG_MIN_PASS_SHARE,
+            "hue_bins_across_clip": len(unions),
+            "min_hue_bins_across_clip": CLIP_MIN_HUE_BINS,
+        }
+        if passed_share < LONG_MIN_PASS_SHARE:
+            report["problems"].append(
+                f"still checks pass on {passed_share:.0%} of {count} frames (< {LONG_MIN_PASS_SHARE:.0%})")
+        if len(unions) < CLIP_MIN_HUE_BINS:
+            report["problems"].append(
+                f"clip shows {len(unions)} hue bins (< {CLIP_MIN_HUE_BINS}) across {count} frames")
+    else:
+        failed_stills = [s["percent"] for s in stills if not s["passed"]]
+        if failed_stills:
+            report["problems"].append(f"still check failed at {failed_stills} percent")
 
     if poses_path is not None:
         poses = json.loads(Path(poses_path).read_text())
@@ -840,7 +1083,7 @@ def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None
         report["poses"] = pc
         if not pc.get("passed"):
             report["problems"].append("pose checks failed")
-        if robot_visible and camera == "chase":
+        if robot_visible and camera == "chase" and not long_mode:
             hfov = float(poses.get("hfov_deg") or 90.0)
             vis = []
             for index, fraction in enumerate((0, 25, 50, 75, 100)):
@@ -858,10 +1101,23 @@ def run_gate(clip: Path, *, camera: str = "none", poses_path: Path | None = None
         if robot_mask_path is None:
             sidecar = clip.with_name(clip.stem + ".robot_mask.npz")
             robot_mask_path = sidecar if sidecar.is_file() else None
-        v3 = gate_v3(clip, log_path=log_path, poses_path=poses_path, robot_mask_path=robot_mask_path)
+        v3 = gate_v3(clip, log_path=log_path, poses_path=poses_path, robot_mask_path=robot_mask_path,
+                     long_mode=long_mode)
         report["gate_v3"] = v3
         if not v3["passed"]:
             report["problems"].extend(v3["problems"])
+
+    # A rendered robot clip must prove WHO the robot is and that it is one connected body. Session 7's clips
+    # passed the pose checks while the legs and arm floated away; these two checks make that impossible.
+    if camera in ("chase", "ego", "closeup"):
+        run_json = run_json or clip.with_name(clip.stem + ".json")
+        assembly_path = assembly_path or clip.with_name(clip.stem + ".assembly.json")
+        report["identity"] = identity_checks(run_json)
+        if not report["identity"]["passed"]:
+            report["problems"].extend(f"{p}" for p in report["identity"]["problems"])
+        report["assembly"] = assembly_checks(assembly_path)
+        if not report["assembly"]["passed"]:
+            report["problems"].extend(f"{p}" for p in report["assembly"]["problems"])
 
     report["passed"] = not report["problems"]
     return report
@@ -966,6 +1222,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-robot-visibility", dest="robot_visibility", action="store_false", default=True)
     parser.add_argument("--media-only", action="store_true",
                         help="only the ffprobe checks (schematic animations: a 2D map is not a rendered photo)")
+    parser.add_argument("--long", dest="long_mode", action="store_true",
+                        help="long tour mode: still/flow rules as a >=90%% share of 12 frames, robot mask waived")
+    parser.add_argument("--assembly", default=None,
+                        help="assembly sidecar (default: <clip>.assembly.json)")
+    parser.add_argument("--run-json", default=None,
+                        help="run json with the robot identity block (default: <clip>.json)")
     args = parser.parse_args(argv)
 
     if args.data_half:
@@ -1042,7 +1304,10 @@ def main(argv: list[str] | None = None) -> int:
                           min_duration_s=args.min_duration, max_duration_s=args.max_duration,
                           robot_visible=args.robot_visibility,
                           log_path=Path(args.log) if args.log else None,
-                          robot_mask_path=Path(args.robot_mask) if args.robot_mask else None)
+                          robot_mask_path=Path(args.robot_mask) if args.robot_mask else None,
+                          long_mode=bool(args.long_mode),
+                          assembly_path=Path(args.assembly) if args.assembly else None,
+                          run_json=Path(args.run_json) if args.run_json else None)
     except RuntimeError as exc:
         print(f"clip_qa: {exc}", file=sys.stderr)
         return 2
@@ -1055,7 +1320,11 @@ def main(argv: list[str] | None = None) -> int:
           f"({media['bytes'] / 1e6:.1f} MB, {media['codec']})")
     for still in report["stills"]:
         print(f"  {still['percent']:3d}% lum={still['mean_luminance']:6.1f} clipped={still['clipped_fraction']:.3f} "
-              f"hue_bins={still['hue_bins_over_5pct']} -> {'ok' if still['passed'] else 'FAIL'}")
+              f"std={still['luminance_std']:5.1f} hue_bins={still['hue_bins_over_5pct']} "
+              f"-> {'ok' if still['passed'] else 'FAIL'}")
+    if "still_check" in report:
+        print(f"  still share={report['still_share_passed']:.0%} (min {LONG_MIN_PASS_SHARE:.0%}), "
+              f"clip hue bins={report['clip_hue_bins']} (min {CLIP_MIN_HUE_BINS})")
     if "poses" in report:
         poses = report["poses"]
         print(f"  poses: travel cam={poses['camera_travel_m']} base={poses['base_travel_m']} "
@@ -1076,6 +1345,18 @@ def main(argv: list[str] | None = None) -> int:
               f"{'ok' if v3['jitter']['passed'] else 'FAIL'}")
         print(f"           ego black={v3['ego']['black_frames']} ssim_max={v3['ego']['ssim_max']} -> "
               f"{'ok' if v3['ego']['passed'] else 'FAIL'}")
+        identity = report.get("identity")
+        if identity:
+            print(f"  identity: {identity.get('identity')} -> {'ok' if identity.get('passed') else 'FAIL'}")
+            for problem in identity.get("problems", []):
+                print(f"           problem: {problem}")
+        assembly = report.get("assembly")
+        if assembly:
+            print(f"  assembly: samples={assembly.get('samples')} pos={assembly.get('worst_position_error_m')} m "
+                  f"angle={assembly.get('worst_angle_error_deg')} deg link={assembly.get('worst_link_distance_error_m')} m "
+                  f"mount={assembly.get('worst_mount_error_m')} m -> {'ok' if assembly.get('passed') else 'FAIL'}")
+            for problem in assembly.get("problems", []):
+                print(f"           problem: {problem}")
         riw = v3.get("robot_in_world", {})
         print(f"           robot-in-world found={riw.get('found_fraction')} "
               f"median_err={riw.get('median_error_px')} px "

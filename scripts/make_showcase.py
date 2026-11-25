@@ -11,7 +11,7 @@ The plan is a small JSON (or YAML) file::
      "out_dir": "outputs/videos/2026-11-24"}
 
 Outputs: ``00_cerberus_showcase.mp4`` (1920x1080, 30 fps, H.264 yuv420p crf 18, faststart, no audio),
-``00_cerberus_teaser.mp4`` (60 s) and ``00_cerberus_teaser.gif`` (10 s, <= 8 MB). Chapter cards are 2 s; content
+``00_cerberus_teaser.mp4`` (30 s) and ``00_cerberus_teaser.gif`` (10 s, <= 8 MB). Chapter cards are 2 s; content
 is trimmed to 15-25 s; chapters are joined with 0.5 s cross-dissolves. A missing or broken clip skips its chapter.
 """
 
@@ -178,7 +178,8 @@ def build(plan: dict, out_dir: Path) -> dict:
     film = out_dir / "00_cerberus_showcase.mp4"
     _xfade(segments, film, fade)
     teaser = out_dir / "00_cerberus_teaser.mp4"
-    subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", "60", "-i", str(film), "-an", "-c:v", "libx264",
+    # session 8: the handoff asks for a 30 s teaser (the film's first half, cards included)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-t", "30", "-i", str(film), "-an", "-c:v", "libx264",
                     "-crf", "20", "-preset", "veryfast", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
                     str(teaser)], check=True)
     gif = out_dir / "00_cerberus_teaser.gif"
@@ -187,11 +188,11 @@ def build(plan: dict, out_dir: Path) -> dict:
     gif_start = min(10.0, max(0.0, film_duration * 0.3))
     gif_len = max(1.0, min(10.0, film_duration - gif_start))
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{gif_start:.2f}", "-t", f"{gif_len:.2f}",
-                    "-i", str(film), "-vf", "fps=10,scale=640:-1:flags=lanczos,palettegen=max_colors=128",
+                    "-i", str(film), "-vf", "fps=10,scale=480:-1:flags=lanczos,palettegen=max_colors=96",
                     str(palette)], check=True)
     subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{gif_start:.2f}", "-t", f"{gif_len:.2f}",
                     "-i", str(film), "-i", str(palette),
-                    "-lavfi", "fps=10,scale=640:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer",
+                    "-lavfi", "fps=10,scale=480:-1:flags=lanczos[x];[x][1:v]paletteuse=dither=bayer",
                     str(gif)], check=True)
     return {"film": str(film), "teaser": str(teaser), "gif": str(gif),
             "chapters": used, "size_bytes": film.stat().st_size,

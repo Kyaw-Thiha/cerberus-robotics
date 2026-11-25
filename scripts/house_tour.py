@@ -77,6 +77,19 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--video-resolution", default="960x540")
     parser.add_argument("--video-start-s", type=float, default=0.0)
     parser.add_argument("--video-max-s", type=float, default=0.0, help="0 = the whole tour")
+    parser.add_argument("--footprint", default=None,
+                        help="footprint.json from scripts/host/footprint_probe.py; its radius inflates the grid")
+    parser.add_argument("--planning-radius", type=float, default=None,
+                        help="inflation radius override (m); default = footprint radius. The house's doorways only "
+                             "stay open up to 0.25 m, so the circle is the half-WIDTH + margin, not the half-length")
+    parser.add_argument("--no-speed-cap", action="store_true",
+                        help="disable the clearance/curvature speed cap (A/B runs)")
+    parser.add_argument("--safety-limiter", action="store_true",
+                        help="enable the control-barrier velocity limiter (item 1d); logged per step")
+    parser.add_argument("--max-vx", type=float, default=0.8,
+                        help="cap on the commanded forward speed (m/s); also caps the controller's max_vx")
+    parser.add_argument("--cost-weight", type=float, default=0.0,
+                        help="A* clearance bias: cost multiplier 1 + w*exp(-clearance/0.5 m); 0 = off")
     parser.add_argument("--chase-distance", type=float, default=1.6)
     parser.add_argument("--chase-height", type=float, default=0.9)
     parser.add_argument("--chase-pitch", type=float, default=12.0)
@@ -182,6 +195,20 @@ class StreamRecorder:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         self.scene = env.unwrapped.scene
         self.robot = self.scene["robot"]
+        # IMU at the PHYSICS rate (200 Hz), not at the 50 Hz control rate: the session-8 record sampled the
+        # sensor once per control step, which is the likely cause of FAST-LIO2 segfaulting after 4 scans.
+        self.imu_physics_hz = False
+        self._phys_t = 0.0
+        self._phys_cb = None
+        try:
+            self._phys_cb = "s9_imu_physics"
+            env.unwrapped.sim.add_physics_callback(self._phys_cb, self._physics_sample)
+            self.imu_physics_hz = True
+            print("[house_tour] IMU sampling on the physics callback (200 Hz)", flush=True)
+        except Exception as exc:  # noqa: BLE001 - fall back to control-rate IMU and say so
+            self._phys_cb = None
+            print(f"[house_tour] physics-rate IMU unavailable ({type(exc).__name__}: {exc}); "
+                  f"falling back to control-rate IMU", flush=True)
 
     def gt(self) -> list[float]:
         data = self.robot.data
@@ -191,17 +218,30 @@ class StreamRecorder:
         omega = [float(v) for v in data.root_ang_vel_w[0].detach().cpu()]
         return pos + quat + vel + omega
 
-    def sample(self, sim_time: float) -> None:
-        if not self.enabled:
-            return
+    def _physics_sample(self, dt: float) -> None:
+        """One IMU row per physics step; called by the simulator, so its rate is the physics rate."""
         try:
             imu = self.scene["imu"].data
-            self.imu_t.append(float(sim_time))
+            self.imu_t.append(float(self._phys_t))
             self.imu_rows.append([float(v) for v in imu.lin_acc_b[0].detach().cpu()]
                                  + [float(v) for v in imu.ang_vel_b[0].detach().cpu()])
             self.imu_gt.append(self.gt())
-        except Exception as exc:  # noqa: BLE001 - a missing sensor is a finding, recorded, not fatal
-            print(f"[house_tour] IMU sample skipped: {type(exc).__name__}: {exc}", flush=True)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[house_tour] IMU physics sample skipped: {type(exc).__name__}: {exc}", flush=True)
+        self._phys_t += float(dt)
+
+    def sample(self, sim_time: float) -> None:
+        if not self.enabled:
+            return
+        if not self.imu_physics_hz:
+            try:
+                imu = self.scene["imu"].data
+                self.imu_t.append(float(sim_time))
+                self.imu_rows.append([float(v) for v in imu.lin_acc_b[0].detach().cpu()]
+                                     + [float(v) for v in imu.ang_vel_b[0].detach().cpu()])
+                self.imu_gt.append(self.gt())
+            except Exception as exc:  # noqa: BLE001 - a missing sensor is a finding, recorded, not fatal
+                print(f"[house_tour] IMU sample skipped: {type(exc).__name__}: {exc}", flush=True)
         try:
             lidar = self.scene["lidar"]
             if getattr(lidar.data, "ray_hits_w", None) is not None:
@@ -236,6 +276,11 @@ class StreamRecorder:
     def write(self, *, extrinsics: dict) -> dict:
         if not self.enabled:
             return {"enabled": False}
+        if self._phys_cb is not None:
+            try:
+                self.env.unwrapped.sim.remove_physics_callback(self._phys_cb)
+            except Exception:  # noqa: BLE001 - the record is already complete
+                pass
         # configured rates are what the sensors ASK for; only the measured rates describe the arrays written. The
         # IMU sensor updates internally at 200 Hz, but this recorder reads it once per 50 Hz control step, so the
         # stream is 50 Hz and the summary must say so instead of repeating the configured number.
@@ -465,6 +510,20 @@ def run(args) -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     grid = load_grid(args.scene, None)
+    footprint = None
+    if args.footprint:
+        import json as _json
+
+        from planning.footprint import Footprint
+        from planning.occupancy import inflate
+
+        footprint = Footprint.from_json(_json.loads(Path(args.footprint).read_text(encoding="utf-8")))
+        radius = float(args.planning_radius) if args.planning_radius else footprint.radius_m
+        grid.inflated = inflate(grid.grid, radius, grid.resolution_m)
+        free_before = int((grid.grid == 0).sum())
+        free_after = int(((grid.grid == 0) & ~grid.inflated).sum())
+        print(f"[house_tour] footprint radius {footprint.radius_m:.3f} m, planning radius {radius:.3f} m: "
+              f"free cells {free_before} -> {free_after}", flush=True)
     parts = [float(v) for v in args.start.split(",")]
     start = nearest_free(grid, parts[0], parts[1])
     yaw = parts[2] if len(parts) > 2 else 0.0
@@ -567,17 +626,52 @@ def run(args) -> int:
         recorder.sample(sim_time["t"])
         if renderer is not None:
             renderer.maybe_capture(sim_time["t"])
-        return {
+        row = {
             "root_pos": [float(v) for v in data.root_pos_w[0].detach().cpu()],
             "root_quat_xyzw": [float(v) for v in data.root_quat_w[0].detach().cpu()],
             "joint_pos": [float(v) for v in data.joint_pos[0].detach().cpu()],
         }
+        # item 2: the quantities a thrashing diagnosis needs, at the control rate, guarded so a missing field
+        # cannot kill the tour (a missing field is reported by its absence, not by a crash)
+        try:
+            row["joint_vel"] = [float(v) for v in data.joint_vel[0].detach().cpu()]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            row["joint_torque"] = [float(v) for v in data.applied_torque[0].detach().cpu()]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            row["base_ang_vel"] = [float(v) for v in data.root_ang_vel_b[0].detach().cpu()]
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            forces = data.net_contact_forces_w[0].detach().cpu().numpy()
+            names = list(robot.data.body_names)
+            feet = [names.index(f"{leg}_foot") for leg in ("FR", "FL", "RR", "RL") if f"{leg}_foot" in names]
+            row["foot_force_z"] = [float(forces[i, 2]) for i in feet]
+            row["foot_contact"] = [float(np.linalg.norm(forces[i])) > 1.0 for i in feet]
+        except Exception:  # noqa: BLE001
+            pass
+        return row
 
-    config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time)
+    from common.cerberus_policies.safety_limiter import SafetyLimiterConfig
+    from planning.local_planner.core.speed_cap import SpeedCapConfig
+
+    cap_cfg = None
+    if not args.no_speed_cap:
+        cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=0.30, d_slow_m=0.50, d_stop_m=0.25)
+    safety_cfg = (SafetyLimiterConfig(alpha=1.2, d_min=0.2, max_vx_m_s=args.max_vx)
+                  if args.safety_limiter else None)
+    config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time,
+                        speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight)
     try:
         result = run_tour(backend, grid, goals, config=config,
-                          pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m),
-                          extra=extra)
+                          pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
+                                                    max_vx=args.max_vx, lookahead_m=0.45,
+                                                    min_lookahead_m=0.30, max_lookahead_m=0.90,
+                                                    slow_radius_m=0.8, min_speed_factor=0.6),
+                          limiter=None, extra=extra)
     finally:
         if renderer is not None:
             try:
@@ -614,6 +708,11 @@ def run(args) -> int:
         "policy": policy_kind, "checkpoint": checkpoint, "rooms_file": args.route,
         "identity": identity,
         "video": str(args.video) if args.video else None,
+        "footprint": str(args.footprint) if args.footprint else None,
+        "planning_radius_m": radius if args.footprint else None,
+        "speed_cap": None if cap_cfg is None else cap_cfg.__dict__,
+        "safety_limiter": None if safety_cfg is None else safety_cfg.__dict__,
+        "cost_weight": args.cost_weight,
     }
     (out / "tour.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

@@ -107,6 +107,9 @@ def imu_message(t, row, gt, frame="base_link"):
     return msg
 
 
+LIDAR_SCAN_PERIOD_S = 0.1  # the dense LiDAR is recorded at 10 Hz (house_tour.LIDAR_RATE_HZ)
+
+
 def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0, layout="xyz"):
     """PointCloud2 in the LiDAR frame. ``layout='velodyne'`` adds the intensity/time fields the FAST-LIO family's
     velodyne preprocessor reads (time 0 = one stamp per scan; our synthetic scan has no per-point timing)."""
@@ -119,7 +122,11 @@ def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0, layout
     points = points[finite]
     local = (points - np.asarray(gt[0:3])) @ rot - offset
     ranges = np.linalg.norm(local, axis=1)
-    local = local[(ranges > 0.05) & (ranges <= max_range)]
+    keep = (ranges > 0.05) & (ranges <= max_range)
+    local = local[keep]
+    # per-point timing: the scan is built channel-major over 180 azimuth steps (32 x 180), so the azimuth index is
+    # i % 180 and the sweep takes one scan period. FAST-LIO2's preprocessor uses this time field for deskew.
+    point_index = np.nonzero(finite)[0][keep]
 
     msg = PointCloud2()
     msg.header = _header(t, frame)
@@ -143,7 +150,8 @@ def lidar_message(t, hits, gt, extrinsics, frame="lidar", max_range=30.0, layout
                                                 ("intensity", "<f4"), ("ring", "<u2"), ("time", "<f4")])
         cloud["x"], cloud["y"], cloud["z"] = local[:, 0], local[:, 1], local[:, 2]
         # 32 channels x 180 azimuth steps, channel-major: the ring index is the channel of each ray
-        cloud["ring"] = (np.arange(local.shape[0]) // 180) % 32
+        cloud["ring"] = (point_index // 180) % 32
+        cloud["time"] = ((point_index % 180) / 180.0 * LIDAR_SCAN_PERIOD_S).astype(np.float32)
         msg.point_step = 24
     else:
         cloud = local.astype(np.float32)

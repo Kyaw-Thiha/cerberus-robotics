@@ -31,6 +31,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--scene", default="grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd")
     parser.add_argument("--embodiment", default="go2_arx5", choices=["go2", "go2_arx5"])
     parser.add_argument("--out", default="outputs/scratch/identity.json")
+    parser.add_argument("--footprint-out", default=None,
+                        help="also write the oriented footprint (hull of the robot's visual bounds) as JSON")
     parser.add_argument("--write-canonical", action="store_true",
                         help="record this observation as the canonical runtime identity")
     parser.add_argument("--headless", action="store_true", default=True)
@@ -56,6 +58,48 @@ def main(argv: list[str] | None = None) -> int:
         os._exit(3)
 
 
+def _write_footprint(out: Path) -> None:
+    """Union of the robot subtree's visual world bounds, projected to XY (base frame at the spawn pose)."""
+    import json as _json
+
+    import numpy as np
+    import omni.usd
+    from pxr import Usd, UsdGeom
+
+    from planning.footprint import Footprint
+
+    stage = omni.usd.get_context().get_stage()
+    root = stage.GetPrimAtPath("/World/envs/env_0/Robot")
+    if not root or not root.IsValid():
+        raise RuntimeError("robot prim not found at /World/envs/env_0/Robot")
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+    pts: list[list[float]] = []
+    prims = 0
+    for prim in Usd.PrimRange(root):
+        if not prim.IsA(UsdGeom.Gprim):
+            continue
+        bound = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+        if bound.IsEmpty():
+            continue
+        mn, mx = bound.GetMin(), bound.GetMax()
+        prims += 1
+        for px in (mn[0], mx[0]):
+            for py in (mn[1], mx[1]):
+                pts.append([float(px), float(py)])
+    if len(pts) < 3:
+        raise RuntimeError("no visual bounds found under the robot prim")
+    fp = Footprint.from_points(np.asarray(pts), margin_m=0.10)
+    payload = {**fp.to_dict(),
+               "source": "union of visual world bounds at the spawn pose, /World/envs/env_0/Robot",
+               "prims": prims,
+               "aabb": [float(np.min(np.asarray(pts), axis=0)[0]), float(np.min(np.asarray(pts), axis=0)[1]),
+                        float(np.max(np.asarray(pts), axis=0)[0]), float(np.max(np.asarray(pts), axis=0)[1])]}
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(_json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    print(f"[identity] footprint {out}: radius {fp.radius_m:.3f} m over {len(fp.hull)} hull vertices "
+          f"from {prims} prims, aabb {payload['aabb']}", flush=True)
+
+
 def _probe(args) -> int:
     from common.cerberus_description import identity as ident
     from common.cerberus_eval import robot_identity
@@ -77,6 +121,8 @@ def _probe(args) -> int:
     print(f"[identity] body order: {body_names}", flush=True)
     print(f"[identity] joint order: {joint_names}", flush=True)
 
+    if args.footprint_out:
+        _write_footprint(Path(args.footprint_out))
     if args.write_canonical:
         ident.write_identity(ident.CANONICAL_RUNTIME_JSON, block)
         print(f"[identity] recorded canonical runtime identity -> {ident.CANONICAL_RUNTIME_JSON}", flush=True)

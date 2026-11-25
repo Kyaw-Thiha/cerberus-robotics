@@ -56,9 +56,24 @@ def astar(
     inflated: bool = True,
     allow_unknown: bool = False,
     shortcut: bool = True,
+    cell_cost: object | None = None,
+    cost_weight: float = 0.0,
 ) -> PlanResult:
-    """Shortest 8-connected path from ``start`` to ``goal`` (world metres) on ``grid``."""
+    """Shortest 8-connected path from ``start`` to ``goal`` (world metres) on ``grid``.
+
+    ``cell_cost`` (optional, same shape as the grid, values in [0, 1] by convention) multiplies each cell's entry
+    cost by ``1 + cost_weight * cell_cost[iy, ix]``. Because the multiplier is >= 1 the octile heuristic stays
+    admissible, so the result is still optimal *for that cost* and paths are pushed away from obstacles when the
+    cost field is a distance-transform (high near walls). Off by default: the H4 eval's lengths must not change.
+    """
     import numpy as np
+
+    if cost_weight < 0:
+        raise ValueError("cost_weight must be >= 0")
+    if cell_cost is not None:
+        cell_cost = np.asarray(cell_cost, dtype=np.float64)
+        if cell_cost.shape != grid.grid.shape:
+            raise ValueError(f"cell_cost shape {cell_cost.shape} != grid shape {grid.grid.shape}")
 
     free = traversable_mask(grid, inflated=inflated, allow_unknown=allow_unknown)
     ny, nx = grid.shape
@@ -102,7 +117,8 @@ def astar(
             n = index(y, x)
             if closed[n]:
                 continue
-            tentative = cost + step
+            multiplier = 1.0 + cost_weight * float(cell_cost[y, x]) if cell_cost is not None else 1.0
+            tentative = cost + step * multiplier
             if tentative < g.get(n, math.inf):
                 g[n] = tentative
                 came[n] = current

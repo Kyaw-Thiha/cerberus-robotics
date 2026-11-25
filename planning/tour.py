@@ -20,8 +20,15 @@ from typing import Any, Protocol
 import numpy as np
 
 from common.cerberus_policies.command_limiter import CommandRateLimiter
+from common.cerberus_policies.safety_limiter import (
+    SafetyLimiterConfig,
+    heading_clearance,
+    limit_command,
+)
+from planning.footprint import clearance_field
 from planning.global_planner.core.astar import astar, traversable_mask
 from planning.local_planner.core.pure_pursuit import PurePursuit, PurePursuitConfig
+from planning.local_planner.core.speed_cap import SpeedCapConfig, combined_cap
 from planning.occupancy import OccupancyGrid
 
 
@@ -39,6 +46,12 @@ class TourConfig:
     goal_tolerance_m: float = 0.3
     max_leg_time_s: float = 60.0
     max_total_time_s: float = 180.0
+    #: clearance/curvature speed cap (None keeps the controller's own slowdown)
+    speed_cap: SpeedCapConfig | None = None
+    #: control-barrier limiter between planner and command (None keeps the raw command)
+    safety: SafetyLimiterConfig | None = None
+    #: A* clearance bias: cost multiplier 1 + cost_weight * exp(-clearance / 0.5 m)
+    cost_weight: float = 0.0
 
 
 @dataclass
@@ -175,10 +188,17 @@ def run_tour(
     fallen = False
     t_total = 0.0
 
+    clearance = None
+    cost_field = None
+    if config.safety is not None or config.speed_cap is not None or config.cost_weight > 0:
+        clearance = clearance_field(grid.grid, grid.resolution_m)
+        if config.cost_weight > 0:
+            cost_field = np.exp(-clearance / 0.5)
+
     pose = backend.poses()[0]
     trace.append(pose)
     for index, goal in enumerate(goals):
-        plan = astar(grid, (pose[0], pose[1]), goal)
+        plan = astar(grid, (pose[0], pose[1]), goal, cell_cost=cost_field, cost_weight=config.cost_weight)
         if not plan.success:
             leg_paths.append([])
             reached.append(False)
@@ -190,6 +210,26 @@ def run_tour(
         leg.controller.reset()
         while leg.t < config.max_leg_time_s and t_total < config.max_total_time_s:
             command = leg.controller.command((pose[0], pose[1], pose[2]), leg.path, dt=config.dt)
+            cap_row = None
+            if clearance is not None:
+                iy, ix = grid.cell_of(pose[0], pose[1])
+                d_here = float(clearance[iy, ix]) if grid.inside(iy, ix) else 0.0
+                if config.speed_cap is not None:
+                    cap_row = combined_cap(leg.path, (pose[0], pose[1]), d_here, config.speed_cap)
+                    command["vx"] = min(command["vx"], cap_row["cap"])
+                if config.safety is not None:
+                    speed = math.hypot(float(command["vx"]), float(command["vy"]))
+                    heading = math.atan2(float(command["vy"]), float(command["vx"])) if speed > 1e-6 else pose[2]
+                    d_head = heading_clearance(clearance, grid.origin_xy, pose[0], pose[1], heading,
+                                               resolution_m=grid.resolution_m)
+                    limited = limit_command(command, d_head, config.safety)
+                    command = limited.command
+                    cap_row = dict(cap_row or {})
+                    cap_row["limiter_active"] = limited.active
+                    cap_row["limiter_clearance_m"] = d_head
+                    cap_row["limiter_cap_m_s"] = limited.cap_m_s
+                cap_row = dict(cap_row or {})
+                cap_row["clearance_m"] = d_here
             backend.step([command])
             pose = backend.poses()[0]
             fell = bool(backend.falls()[0])
@@ -204,6 +244,8 @@ def run_tour(
                 "goal_index": index, "goal_x": goal[0], "goal_y": goal[1], "fallen": fell,
                 "contact": not grid.is_free(pose[0], pose[1], inflated=False),
             }
+            if cap_row:
+                row.update(cap_row)
             if extra is not None:
                 row.update(extra())
             rows.append(row)
@@ -259,6 +301,15 @@ def tour_npz_payload(grid: OccupancyGrid, result: TourResult, *, extra_arrays: d
         "metrics": np.asarray([result.net_displacement_m, result.path_length_m, result.duration_s,
                                float(result.fallen), float(result.success)], dtype=np.float64),
     }
+    for key, dtype in (
+        ("clearance_m", np.float32), ("cap_m_s", np.float32), ("cap_clearance_cap", np.float32),
+        ("cap_curvature_cap", np.float32), ("curvature", np.float32), ("limiter_active", bool),
+        ("limiter_clearance_m", np.float32), ("limiter_cap_m_s", np.float32),
+        ("joint_vel", np.float32), ("joint_torque", np.float32), ("base_ang_vel", np.float32),
+        ("foot_force_z", np.float32), ("foot_contact", bool),
+    ):
+        if rows and all(key in row for row in rows):
+            payload[key] = np.asarray([row[key] for row in rows], dtype=dtype)
     if any("joint_pos" in row for row in rows):
         payload["joint_pos"] = np.asarray([row.get("joint_pos", []) for row in rows], dtype=np.float32)
         payload["root_quat_xyzw"] = np.asarray([row.get("root_quat_xyzw", []) for row in rows], dtype=np.float32)

@@ -123,3 +123,8 @@ tour legs on the new grid and the renders show open passages. The physical doorw
 
 Not done: fresh 4-6-stop tours (the session-6 logs were replayed, same route/seed), half-splits 03-08, SLAM, N=10
 evals, showcase/teasers, R2 mirror.
+
+### Session 7 window analysis (why the 6 m rule and the furnished rule collide on this route)
+PPO's best furnished window is [5.5,15.8] s at 5.95 m net; its only >=6 m window ([8,18]) ends in the white corridor.
+JEPLO's [5.5,15.8] reaches 6.02 m and ends 0.2 s before the white frame. A passing clip needs a new route that spends
+longer in furnished rooms, not another render of this one.

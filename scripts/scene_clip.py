@@ -150,6 +150,9 @@ def apply_state(robot, state: dict, device) -> None:
     robot.write_joint_state_to_sim(t(state["joint_pos"]), t(state["joint_vel"]))
 
 
+_SIM_APP = None  # set by main(); the replay's black-frame recapture needs app.update()
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     if args.mdl:
@@ -160,8 +163,10 @@ def main(argv: list[str] | None = None) -> int:
     get_backend("plain_usd").prepare_scene_env(args.scene)
     from isaaclab.app import AppLauncher
 
+    global _SIM_APP
     app_launcher = AppLauncher(args)
     simulation_app = app_launcher.app
+    _SIM_APP = simulation_app
     for _ in range(5):
         simulation_app.update()
     try:
@@ -310,6 +315,7 @@ def record(args) -> int:
             print("[clip] replay end is before its start", file=sys.stderr)
             return 2
         n_frames = max(1, round((t1 - t0) * args.fps) + 1)
+        last_good = None
         for k in range(n_frames):
             t = t0 + k / float(args.fps)
             idx = max(0, min(int(_np.searchsorted(times, t, side="right") - 1), len(poses) - 1))
@@ -329,7 +335,21 @@ def record(args) -> int:
             # low_pass=1.0 keeps the chase offset exactly constant in the base frame (the gate checks that)
             rig.update(base_pos=(px, py, pz), base_quat_wxyz=(qw, qx, qy, qz), low_pass=1.0,
                        occupancy=occupancy, dt=1.0 / float(args.fps))
-            writer.append_data(rig.capture(spec.name))
+            frame = rig.capture(spec.name)
+            # RTX occasionally hands back an all-black frame between samples; the gate checks EVERY frame. Re-render
+            # and re-grab; if the glitch survives, repeat the previous good frame rather than write black.
+            for _ in range(3):
+                if float(np.asarray(frame).mean()) > 20.0:
+                    break
+                if _SIM_APP is not None:
+                    _SIM_APP.update()
+                sim.render()
+                frame = rig.capture(spec.name)
+            if float(np.asarray(frame).mean()) <= 20.0 and last_good is not None:
+                frame = last_good
+            if float(np.asarray(frame).mean()) > 20.0:
+                last_good = frame
+            writer.append_data(frame)
             cam_pos, cam_quat = rig.world_pose(spec.name)
             log.append(t=float(t), base_pos=(px, py, pz), base_quat_wxyz=(qw, qx, qy, qz),
                        cam_pos=cam_pos, cam_quat_wxyz=cam_quat)

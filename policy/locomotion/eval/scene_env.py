@@ -29,6 +29,7 @@ spawns must be far apart (:func:`common.cerberus_eval.scene_assertions.check_spa
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
@@ -204,6 +205,11 @@ def build_loco_env(
     scene = resolve_scene(scene_id)
     t_scene = time.perf_counter()
     env_cfg = load_env_cfg(task)
+    if os.environ.get("CERBERUS_DISABLE_FABRIC") == "1" and hasattr(env_cfg, "sim"):
+        # Replay teleports the articulation directly. With Fabric the renderer keeps the prim transforms from spawn
+        # (measured session 7: sim root = logged, USD base = 0, robot never on camera); USD I/O lets the physics
+        # step publish the transforms the renderer reads.
+        env_cfg.sim.use_fabric = False
     t_cfg = time.perf_counter()
     env_cfg.scene.num_envs = n
     env_cfg.scene.env_spacing = float(env_spacing)

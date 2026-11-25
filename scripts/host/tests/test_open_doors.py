@@ -19,7 +19,10 @@ def make_home(path: Path) -> Path:
     UsdPhysics.CollisionAPI.Apply(door.GetPrim())
     UsdGeom.Xform.Define(stage, "/Scene/living/doorframe")
     UsdGeom.Cube.Define(stage, "/Scene/living/door_handle")
+    group = UsdGeom.Scope.Define(stage, "/Scene/living/entry_door")
+    UsdGeom.Cube.Define(stage, "/Scene/living/entry_door/model_abc_0")
     UsdGeom.Cube.Define(stage, "/Scene/living/sofa")
+    _ = group
     stage.Save()
     return path
 
@@ -46,6 +49,9 @@ def test_apply_deactivates_the_doors_and_keeps_the_walls(tmp_path):
     # hinge/handle trim is not a passage: it stays
     handle = stage.GetPrimAtPath("/Scene/living/door_handle")
     assert handle and handle.IsActive()
+    # the leaf under the door group carries no "door" in its name; the group override must still remove it
+    leaf = stage.GetPrimAtPath("/Scene/living/entry_door/model_abc_0")
+    assert not leaf or not leaf.IsActive()
     assert stage.GetPrimAtPath("/Scene/living/wall").IsActive()
     assert stage.GetPrimAtPath("/Scene/living/sofa").IsActive()
     assert stage.GetDefaultPrim().GetName() == "Scene"

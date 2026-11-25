@@ -327,12 +327,19 @@ def drawn_path_test(grid: OccupancyGrid, log: dict, width: int = PANEL_W, height
     if len(xs) < 20:
         return {"pixels": len(xs), "free_fraction": 0.0, "ok": False, "reason": "plan not drawn"}
     free = 0
+    blocked = 0
     for x, y in zip(xs, ys):
-        if panel.class_at_px(base, float(x), float(y), offset=offset) == FREE:
+        klass = panel.class_at_px(base, float(x), float(y), offset=offset)
+        if klass == FREE:
             free += 1
+        elif klass == BLOCKED:
+            blocked += 1
     fraction = free / max(1, len(xs))
-    return {"pixels": len(xs), "free_fraction": round(fraction, 4), "legacy_orientation": legacy,
-            "ok": fraction >= 0.95}
+    # The plan is drawn per cell now, so a pixel on a blocked cell is a real drawing fault, not line-width bleed:
+    # require both the 95 percent rule and ZERO blocked pixels (the 94.74 percent session-6 clip had both problems).
+    ok = fraction >= 0.95 and blocked == 0
+    return {"pixels": len(xs), "free_fraction": round(fraction, 4), "blocked_pixels": blocked,
+            "legacy_orientation": legacy, "ok": ok}
 
 
 def pose_marker_test(grid: OccupancyGrid, log: dict, width: int = PANEL_W, height: int = PANEL_H,

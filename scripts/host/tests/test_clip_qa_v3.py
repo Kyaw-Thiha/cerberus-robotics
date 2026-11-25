@@ -343,10 +343,12 @@ def test_gate_v3_bundle_fails_a_standing_robot_clip(tmp_path):
         shaken.append(np.roll(frame, dx, axis=1))
     clip = write_clip(tmp_path / "standing.mp4", shaken)
     poses = poses_json(tmp_path / "poses.json", noise_m=0.03, yaw_noise_deg=3.0)
-    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses)
+    masks = robot_masks(tmp_path / "standing_masks.npz", poses)
+    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses, robot_mask_path=masks)
     assert not report["passed"]
     assert not report["motion"]["passed"]
     assert not report["jitter"]["passed"]
+    assert not report["robot_in_world"]["passed"]
     assert report["problems"]
 
 
@@ -357,6 +359,8 @@ def test_gate_v3_bundle_passes_a_walk(tmp_path):
     np.savez_compressed(log_path, **log)
     speed = video_speed(log)
     clip = write_clip(tmp_path / "walk.mp4", panning_frames(speed))
-    poses = poses_json(tmp_path / "poses.json")
-    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses)
+    poses = chase_poses(tmp_path / "poses.json")
+    masks = robot_masks(tmp_path / "walk_masks.npz", poses)
+    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses, robot_mask_path=masks)
     assert report["passed"], report["problems"]
+    assert report["robot_in_world"]["passed"]

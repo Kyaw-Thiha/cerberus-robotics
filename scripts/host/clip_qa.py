@@ -532,11 +532,38 @@ def _decode_gray(path: Path, *, width: int = 480, step: int = 1) -> tuple[list[n
     return frames, fps
 
 
-def _flow_between(a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
+IMAGE_TEXTURE_PERCENTILE = 70.0
+IMAGE_TEXTURE_MIN_GRAD = 12.0
+IMAGE_TEXTURE_MIN_FRACTION = 0.01
+
+
+def _texture_mask(gray: np.ndarray) -> np.ndarray:
+    """Pixels with enough local structure to track (walls are flat, furniture and the robot are not)."""
     import cv2
 
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    magnitude = np.hypot(gx, gy)
+    threshold = max(IMAGE_TEXTURE_MIN_GRAD, float(np.percentile(magnitude, IMAGE_TEXTURE_PERCENTILE)))
+    return magnitude >= threshold
+
+
+def _flow_between(a: np.ndarray, b: np.ndarray) -> tuple[float, float, float, bool]:
+    """Median flow (px per pair) over TEXTURED pixels, plus the textured fraction and whether the pair is scorable.
+
+    Session 6's clips failed on white walls, where there is nothing to track: a flat wall can move across the frame
+    and still report ~0 px/s of flow because the two frames are identical. The flow is measured only on pixels with
+    local structure in BOTH frames; a pair with under 1 percent such pixels carries no evidence either way and is
+    reported as unscorable instead of being counted as "no motion".
+    """
+    import cv2
+
+    texture = _texture_mask(a) & _texture_mask(b)
+    fraction = float(texture.mean())
+    if fraction < IMAGE_TEXTURE_MIN_FRACTION:
+        return 0.0, 0.0, fraction, False
     flow = cv2.calcOpticalFlowFarneback(a, b, None, 0.5, 3, 15, 3, 5, 1.2, 0)
-    return float(np.median(flow[..., 0])), float(np.median(flow[..., 1]))
+    return float(np.median(flow[..., 0][texture])), float(np.median(flow[..., 1][texture])), fraction, True
 
 
 def _spearman(x: np.ndarray, y: np.ndarray) -> float:
@@ -565,6 +592,7 @@ def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 48
     gap = round(IMAGE_PAIR_GAP_S * 5.0)
     flows: list[float] = []
     logged: list[float] = []
+    unscorable = 0
     for i in range(0, len(frames) - gap, max(1, gap)):
         t0 = start + i / 5.0
         t1 = start + (i + gap) / 5.0
@@ -572,17 +600,21 @@ def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 48
             break
         i0 = int(np.searchsorted(times, t0, side="right") - 1)
         i1 = int(np.searchsorted(times, t1, side="right") - 1)
-        dx, dy = _flow_between(frames[i], frames[i + gap])
+        dx, dy, _fraction, scorable = _flow_between(frames[i], frames[i + gap])
+        if not scorable:
+            unscorable += 1
+            continue
         flows.append(math.hypot(dx, dy) / IMAGE_PAIR_GAP_S)
         logged.append(float(np.linalg.norm(xy[max(i1, 0)] - xy[max(i0, 0)])))
     if len(flows) < MIN_IMAGE_PAIRS:
-        return {"pairs": len(flows), "passed": False, "reason": "too few 2 s pairs in the clip"}
+        return {"pairs": len(flows), "unscorable_pairs": unscorable, "passed": False,
+                "reason": f"too few textured 2 s pairs in the clip ({len(flows)} < {MIN_IMAGE_PAIRS})"}
     f = np.asarray(flows)
     d = np.asarray(logged)
     rho = _spearman(d, f)
     moved = d > 0.5
     out = {
-        "pairs": len(f), "spearman_flow_vs_logged": round(rho, 3),
+        "pairs": len(f), "unscorable_pairs": unscorable, "spearman_flow_vs_logged": round(rho, 3),
         "flow_px_per_s_median": round(float(np.median(f)), 2),
         "logged_displacement_median_m": round(float(np.median(d)), 3),
         "moving_pairs": int(moved.sum()),
@@ -592,6 +624,8 @@ def image_motion_consistency(clip: Path, log: dict[str, Any], *, width: int = 48
         "image_moves_when_log_says_moving": bool(moved.any()) and out["flow_when_moving_median"] >= 1.0,
     }
     out["passed"] = all(out["checks"].values())
+    if not out["passed"] and not moved.any():
+        out["reason"] = "no textured pair moved more than 0.5 m in the log"
     return out
 
 
@@ -746,7 +780,19 @@ def gate_v3(clip: Path, *, log_path: Path, poses_path: Path | None,
                                                         width=info["width"], height=info["height"])
     else:
         report["robot_in_world"] = {"passed": False, "reason": "no pose log"}
+    # White walls carry no features, so image flow cannot be measured there. When the segmentation check proves the
+    # rendered robot follows the logged base through the world, a "no textured pairs" image-flow result is
+    # informational rather than a failure -- the picture's motion is then proven by the robot itself.
+    image = report["image_motion"]
+    texture_limited = (not image.get("passed")
+                       and int(image.get("pairs", 0)) < MIN_IMAGE_PAIRS
+                       and report["robot_in_world"].get("passed"))
+    if texture_limited:
+        image["waived_by"] = "robot_in_world"
+        image["note"] = "no textured pairs to track; the rendered robot's movement is the evidence"
     for name in ("motion", "image_motion", "path", "jitter", "ego", "robot_in_world"):
+        if name == "image_motion" and texture_limited:
+            continue
         if not report[name].get("passed"):
             detail = report[name].get("reason") or report[name].get("checks") or ""
             report["problems"].append(f"gate v3 {name}: {detail}")

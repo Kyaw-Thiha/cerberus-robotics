@@ -351,6 +351,7 @@ class TourRender:
         self.max_s = max(0.0, float(max_s))
         self.next_t = self.start_s
         self.frames = 0
+        self.empty_frames = 0
         self.run_meta = dict(run_meta)
         self.env = env
         self.robot = robot
@@ -478,6 +479,16 @@ class TourRender:
                         low_pass=1.0, dt=self.frame_dt)
         self.env.unwrapped.sim.render()
         frame = self.rig.capture("chase")
+        # An empty render product comes back as a 1-D array (measured 2026-11-26 at 960x1080 on this image: the
+        # annotator stayed empty through the orchestrator fallback). Skip it instead of killing the tour: the gate
+        # counts the frames, and a clip with too few frames fails there, honestly.
+        if getattr(frame, "ndim", 0) != 3:
+            self.empty_frames += 1
+            if self.empty_frames <= 3:
+                print(f"[tour-render] empty frame at t={t:.2f}s (shape {getattr(frame, 'shape', None)}); skipped",
+                      flush=True)
+            self.next_t = t + self.frame_dt
+            return
         self.writer.append_data(frame)
         cam_pos, cam_quat = self.rig.world_pose("chase")
         self.log.append(t=t - self.start_s, base_pos=base_pos, base_quat_wxyz=rig_quat,
@@ -511,7 +522,7 @@ class TourRender:
             "camera": "chase", "frames": self.frames, "fps": self.fps,
             **self.run_meta,
         })
-        print(f"[tour-render] wrote {self.path} ({self.frames} frames), {poses_path}, {assembly_path} "
+        print(f"[tour-render] wrote {self.path} ({self.frames} frames, {self.empty_frames} empty), {poses_path}, {assembly_path} "
               f"({len(self.assembly_samples)} assembly samples)", flush=True)
         return self.path
 

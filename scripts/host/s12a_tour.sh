@@ -15,7 +15,7 @@ DATA="${DATA:-/workspace/cerberus-data}"
 REPO="${REPO:-/workspace/cerberus}"
 SCENE="${SCENE:-grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd}"
 SCENE_DIR="${SCENE_DIR:-$DATA/scenes/grscenes/home/scenes/MV7J6NIKTKJZ2AABAAAAADQ8_usd}"
-START="${START:--3.75,0.73}"
+START="${START:--7.35,1.83}"
 OUT="${OUT:-$DATA/s12a}"
 ROUTE="${ROUTE:-$OUT/route.json}"
 JEPLO="${JEPLO:-third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported}"
@@ -111,7 +111,7 @@ preview)
     ;;
 clip)
     run_tour jeplo "$OUT/tour_a0" "$JEPLO" --max-total-time 130 --min-net 6 \
-        --video "$OUT/02_house_tour_jeplo.mp4" --video-fps 25 --video-resolution 960x1080
+        --video "$OUT/02_house_tour_jeplo.mp4" --video-fps 25 --video-resolution "${VIDEO_RES:-1280x720}"
     audit "$OUT/tour_a0"
     gate "$OUT/tour_a0" "$OUT/02_house_tour_jeplo.mp4"
     ;;
@@ -119,13 +119,13 @@ ppo)
     # Track B's payload-trained legs-only policy (R2 s12/b/ppo/) deployed by joint NAME on the fused body
     PPO_CKPT="${PPO_CKPT_S12B:-$DATA/../s12b/ppo/go2_ppo_payload_v1_candidate.pt}"
     run_tour ppo "$OUT/tour_ppo" "$JEPLO" --max-total-time 130 --min-net 6 \
-        --video "$OUT/01_ppo_house_tour.mp4" --video-fps 25 --video-resolution 960x1080
+        --video "$OUT/01_ppo_house_tour.mp4" --video-fps 25 --video-resolution "${VIDEO_RES:-1280x720}"
     audit "$OUT/tour_ppo"
     gate "$OUT/tour_ppo" "$OUT/01_ppo_house_tour.mp4"
     ;;
 adapted)
     run_tour jeplo "$OUT/tour_adapted" "$JEPLO_ADAPTED" --max-total-time 130 --min-net 6 \
-        --video "$OUT/08_jeplo_adapted_tour.mp4" --video-fps 25 --video-resolution 960x1080
+        --video "$OUT/08_jeplo_adapted_tour.mp4" --video-fps 25 --video-resolution "${VIDEO_RES:-1280x720}"
     audit "$OUT/tour_adapted"
     gate "$OUT/tour_adapted" "$OUT/08_jeplo_adapted_tour.mp4"
     ;;

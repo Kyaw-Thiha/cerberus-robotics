@@ -138,13 +138,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lidar", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--max-frames", type=int, default=400)
+    parser.add_argument("--z-min", type=float, default=-0.35,
+                        help="keep sensor-frame points at or above this height (drops the floor, m)")
+    parser.add_argument("--z-max", type=float, default=1.20,
+                        help="keep sensor-frame points at or below this height (drops the ceiling, m)")
     args = parser.parse_args(argv)
 
     data = np.load(args.lidar, allow_pickle=False)
     hits, gt = data["hits"], data["gt"]
     n = min(len(hits), len(gt), args.max_frames)
     clouds = [sensor_cloud(hits[i], gt[i]) for i in range(n)]
+    # A 32-beam scan sees the floor and the ceiling as well as the walls; the floor points sit within centimetres of
+    # the sensor and dominate a 2-D projection, which is what makes plain point-to-point ICP slide. Keep the band a
+    # real LiDAR would use for scan matching.
     clouds = [c[np.isfinite(c).all(axis=1)] for c in clouds]
+    clouds = [c[(c[:, 2] >= args.z_min) & (c[:, 2] <= args.z_max)] for c in clouds]
+    clouds = [c if len(c) >= 24 else np.zeros((0, 3)) for c in clouds]
 
     poses, residuals = odometry(clouds)
     # Align the estimate to the ground truth at the first pose (standard ATE convention), then score.
@@ -155,8 +164,10 @@ def main(argv: list[str] | None = None) -> int:
     metrics.update({"frames": n, "mean_icp_residual_m": float(np.mean(residuals[1:])) if n > 1 else 0.0,
                     "method": "our ICP point-to-point odometry, LiDAR only, no loop closure"})
     Path(args.out).write_text(json.dumps(metrics, indent=2))
+    # est_pos/gt_pos are the keys slam_map_panel.py reads (same convention as the KISS-ICP scorer).
     np.savez_compressed(str(args.out).replace(".json", "_trajectory.npz"),
                         est=poses.astype(np.float64), gt=gt[:n, 0:3].astype(np.float64),
+                        est_pos=est_xy.astype(np.float64), gt_pos=gt_xy.astype(np.float64),
                         t=data["t"][:n].astype(np.float64))
     print(json.dumps(metrics, indent=2))
     return 0

@@ -24,10 +24,12 @@ export CERBERUS_SCENE_USD_OVERRIDE="${CERBERUS_SCENE_USD_OVERRIDE:-$SCENE_DIR/sc
 cd "$REPO" || exit 1
 MODE="${1:-preview}"
 mkdir -p "$OUT"
-# 0.25 m is the largest planner radius that keeps every doorway (measured, session 9); the audit keeps the full
-# oriented footprint. --max-vx 0.6 and a bounded 1 s dwell are the session-8 speed profile, not 0.3 m/s.
-PLAN=(--footprint "$OUT/footprint.json" --planning-radius 0.25 --cost-weight 2.0)
-SPEED=(--max-vx 0.6 --stop-s 1.0)
+# The planner radius is the footprint the planner reserves. 0.25 m is the largest that keeps every doorway on the
+# session-9 grid, but the measured hull is 0.60 x 0.32 m (radius 0.44 m with the margin), so a 0.25 m plan lets the
+# body graze walls: measured 12.7 % of steps with a 0.22 m worst depth on the 3-stop route. PLANNING_RADIUS overrides
+# it for a calmer run; --max-vx 0.6 and a bounded 1 s dwell are the session-8 speed profile, not 0.3 m/s.
+PLAN=(--footprint "$OUT/footprint.json" --planning-radius "${PLANNING_RADIUS:-0.25}" --cost-weight 2.0)
+SPEED=(--max-vx "${MAX_VX:-0.6}" --stop-s 1.0)
 
 run_tour() {  # run_tour <policy> <out-dir> <models> <extra args...>
     # Kit segfaults at startup on a fraction of launches on this host class; kit_retry relaunches until one starts.
@@ -51,6 +53,8 @@ audit() {  # audit <out-dir>: the numbers the report needs, from the log alone
 
 gate() {  # gate <out-dir> <clip>
     local dir="$1" clip="$2"
+    # ffprobe is not in the Isaac image; clip_qa needs it for the media checks. Install once per container.
+    command -v ffprobe >/dev/null 2>&1 || apt-get install -y -qq ffmpeg >/dev/null 2>&1 || true
     $P scripts/host/clip_qa.py "$clip" --camera chase --poses "${clip%.mp4}.poses.json" \
         --log "$dir/tour.npz" --assembly "${clip%.mp4}.assembly.json" --run-json "$dir/tour.json" \
         --long --json "${clip%.mp4}.qa.json"

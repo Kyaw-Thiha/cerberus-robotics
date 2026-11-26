@@ -256,3 +256,42 @@ The limiter A/B is one command (`scripts/host/s10_tour.sh ab`): N=10 seeds on th
 without the limiter, camera-less and resumable, then `scripts/host/limiter_ab_summary.py` reduces the runs to the
 results-card line -- falls per mode and wall penetration per mode, with any unaudited run named rather than counted
 as clean.
+
+## Session 11 (2026-11-26): two VMs, cuboid walls, and what actually blocked PPO
+
+Session 11 ran two Hyperstack VMs side by side for the first time: `cerberus-s11-train` (n3-L40x2-bigroot,
+1.166 USD/h) for training and `cerberus-s11-scene` (n3-L40x1-bigroot, 1.087 USD/h) for the house, renders and
+physics tests. Each had its own freshly generated keypair verified through the API by fingerprint, its own kill timer,
+its own dead-man with a 60 min stale window, and the laptop heartbeat refreshed both SSH rules. The H100x1 the
+handoff preferred was refused by the provider ("Not Enough Stock of H100-80G-PCIe", one creation attempt, nothing
+billed), and the A100x1 ships a 100 GB disk that cannot hold the 53 GB image plus the 35 GB asset pull, so the two-L40
+box was chosen: two GPUs, a 1.65 TB disk and the lowest price per GPU of anything in stock.
+
+The wrapper refused a second live VM by design. It now has `HYPERSTACK_MAX_LIVE` (default 1, so every earlier
+behaviour is unchanged) plus a check that a live VM this run did not create still blocks creation -- an owner VM is
+never adopted.
+
+**A real bug found and fixed.** `train.py --platform go2_arx5 --terrain flat` could not build its environment at all:
+the arm-embodiment hook set `scene.height_scanner.prim_path` unconditionally, and the flat variants have no height
+scanner, so task parsing died with `'NoneType' object has no attribute 'prim_path'`. The rule now lives in
+`common/cerberus_compat/scene_overrides.point_height_scanner` (import-free, three tests).
+
+**Why the PPO baseline is still not walking.** After that fix the flat task parses and builds its action term
+(the 12 leg joints resolve by name, `joint_ids` `[1,0,3,2,...]`), but `--terrain rough` dies with
+`CUDA error: device-side assert triggered` inside `omni.physx.tensors GpuRigidBodyView` at 256, 1024 and 4096
+environments, and the flat run at 64 environments was killed before an iteration printed. The play test in the
+training environment builds the env and runs the loop but prints no episode statistics headless, so "walks in its
+training environment" could not be established either way. `01_house_tour_ppo` and `04_ppo_vs_jeplo` are therefore
+**BLOCKED with the cause**, not silently missing.
+
+**SLAM without KISS-ICP.** KISS-ICP and KISS-SLAM could not be installed on the owner's machine: the pixi environment
+has no pip, and both PyPI sdists need a CMake submodule they do not ship (`add_subdirectory` fails at
+CMakeLists.txt:48; no wheels are published). The fallback is `scripts/host/icp_odometry_npz.py`: numpy
+point-to-point ICP odometry over the recorded scans plus ATE/drift scoring (five tests). Anything it produces is
+labelled "LiDAR odometry and mapping (our ICP)" and never "KISS-ICP" or "loop closure".
+
+**What the fallback actually measured.** On the recorded three-stop tour (200 scans, 5.96 m of ground-truth path) the
+numpy ICP odometry gives ATE RMSE 4.55 m, drift 8.0 m per 10 m; with the floor/ceiling band filter (150 scans) it is
+still 3.83 m on a 4.33 m path. It does not track this simulated LiDAR, so **the SLAM chapter is BLOCKED**, and no
+ATE, drift or loop-closure claim is made anywhere. The scans, IMU and camera frames are archived under
+`outputs/scratch/s11/pull/` for the next attempt.

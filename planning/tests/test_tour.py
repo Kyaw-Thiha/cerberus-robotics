@@ -208,3 +208,28 @@ def test_stuck_detector_backs_off_then_abandons_the_leg():
     assert not result.fallen
     # the back-off is a real reverse command, not another forward push
     assert min(row["vx"] for row in result.rows if row.get("backoff")) < -0.05
+
+
+def test_the_driven_path_ends_at_the_stop_even_when_the_repair_moved_it():
+    """The controller stops at the end of the path: the path must end at the room stop (measured 12:35: 0.31 m short)."""
+    import math as _math
+
+    from planning.footprint import Footprint
+    from planning.local_planner.core.hull_path import HullPathConfig
+
+    mask = np.ones((60, 60), dtype=bool)
+    mask[:, 0] = False
+    grid = make_grid(mask, res=0.1, radius_m=0.2)
+    hull = Footprint.from_points(np.array([[-0.30, -0.16], [0.30, -0.16], [0.30, 0.16], [-0.30, 0.16]]))
+    backend = MockBackend(1)
+    backend.reset([(1.0, 1.0, 0.0)])
+    goal = (4.0, 1.0)
+    config = TourConfig(goal_tolerance_m=0.3, max_leg_time_s=60.0, max_total_time_s=120.0,
+                        hull=hull, hull_config=HullPathConfig(margin_m=0.06))
+    result = run_tour(backend, grid, [goal], config=config)
+    assert result.leg_paths
+    end = result.leg_paths[0][-1]
+    assert _math.dist(end, goal) <= 1e-9, end
+    if result.reached[0]:
+        last = result.trace[-1]
+        assert _math.hypot(last[0] - goal[0], last[1] - goal[1]) <= config.goal_tolerance_m + 0.05

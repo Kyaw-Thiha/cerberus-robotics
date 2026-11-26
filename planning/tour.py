@@ -265,6 +265,11 @@ def run_tour(
                     reached.append(False)
                     distances.append(float(math.hypot(goal[0] - pose[0], goal[1] - pose[1])))
                     continue
+        if leg_path and math.hypot(leg_path[-1][0] - goal[0], leg_path[-1][1] - goal[1]) > 0.05:
+            # The repair may move the last vertex inside the stop tolerance. The controller stops at the END OF THE
+            # PATH, so without this the robot parks 0.1-0.3 m short of the stop and the tour scores it MISSED
+            # (measured 12:35: the robot stood still at 0.31 m from the Kitchen goal with a zero command).
+            leg_path.append((float(goal[0]), float(goal[1])))
         leg_paths.append(list(leg_path))
         leg = _Leg(index=index, goal=goal, path=leg_path, controller=PurePursuit(pursuit_cfg, None))
         leg.controller.reset()

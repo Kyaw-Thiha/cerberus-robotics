@@ -129,6 +129,18 @@ def add_platform_args(parser: argparse.ArgumentParser) -> None:
         choices=["flat", "rough"],
         help="Which of the platform's env variants to use.",
     )
+    parser.add_argument(
+        "--arm-payload",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("LO_KG", "HI_KG"),
+        help=(
+            "Model the stowed ARX5 arm as a randomised payload on the base link with this mass range "
+            "(see policy/locomotion/core/arm_payload.py). Off by default, so every earlier run stays "
+            "bit-identical in configuration."
+        ),
+    )
 
 
 def resolve_task_id(args_cli: argparse.Namespace, *, play: bool) -> str:

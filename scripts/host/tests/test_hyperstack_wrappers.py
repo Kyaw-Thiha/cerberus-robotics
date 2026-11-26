@@ -173,7 +173,8 @@ def hs(tmp_path):
                HYPERSTACK_SSH_KEY=str(key),
                HYPERSTACK_PUBLIC_IP="203.0.113.7")
     for var in ("HYPERSTACK_MAX_PRICE", "HYPERSTACK_MAX_HOURS", "HYPERSTACK_MAX_CREATIONS",
-                "HYPERSTACK_TOTAL_SPEND", "HYPERSTACK_TOTAL_HOURS", "HYPERSTACK_MAX_LIVE"):
+                "HYPERSTACK_TOTAL_SPEND", "HYPERSTACK_TOTAL_HOURS", "HYPERSTACK_MAX_LIVE",
+                "HYPERSTACK_IGNORE_PATTERN"):
         env.pop(var, None)
     yield env, state, tmp_path
     server.shutdown()
@@ -269,6 +270,25 @@ def test_up_refuses_a_second_vm_that_is_not_ours(hs):
     state.vms.append({"id": 5, "name": "owner-box", "status": "ACTIVE"})
     r = up(env, name="cerberus-b")
     assert r.returncode == 6 and "did not create" in r.stderr
+    assert state.last_create is None
+
+
+def test_up_ignores_another_agents_track_vm(hs):
+    """Session 12 runs three agents in one org: the ignore pattern lets each keep its own box."""
+    env, state, _ = hs
+    env["HYPERSTACK_IGNORE_PATTERN"] = r"^cerberus-s12-[ac]($|-)"
+    state.vms.append({"id": 5, "name": "cerberus-s12-a", "status": "ACTIVE"})
+    r = up(env, name="cerberus-s12-b")
+    assert r.returncode == 0, r.stderr
+    assert state.last_create["name"] == "cerberus-s12-b"
+
+
+def test_up_still_refuses_an_owner_vm_with_the_ignore_pattern_set(hs):
+    env, state, _ = hs
+    env["HYPERSTACK_IGNORE_PATTERN"] = r"^cerberus-s12-[ac]($|-)"
+    state.vms.append({"id": 5, "name": "owner-box", "status": "ACTIVE"})
+    r = up(env, name="cerberus-s12-b")
+    assert r.returncode == 6 and "one live" in r.stderr
     assert state.last_create is None
 
 

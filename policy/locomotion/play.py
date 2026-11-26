@@ -61,6 +61,15 @@ parser.add_argument(
     "--disable_fabric", action="store_true", default=False, help="Disable fabric and use USD I/O operations."
 )
 parser.add_argument("--real-time", action="store_true", default=False, help="Run in real-time, if possible.")
+parser.add_argument(
+    "--dump-spec",
+    type=str,
+    default=None,
+    metavar="PATH",
+    help="Write the deployment spec (joint names in policy order, obs term order/scales/clip, action "
+    "scale, default pose, command ranges, the payload in force) as JSON, then exit before rolling out. "
+    "See policy/locomotion/core/policy_spec.py.",
+)
 cli_args.add_rsl_rl_args(parser)
 add_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
@@ -93,6 +102,8 @@ from isaaclab_tasks.utils import get_checkpoint_path
 
 import policy.locomotion  # noqa: F401  -- registers the Cerberus Go2 tasks
 from policy.cli_common import resolve_task_id
+from policy.locomotion.core.arm_payload import add_arm_payload_from_args
+from policy.locomotion.core.policy_spec import dump_policy_spec
 from policy.locomotion.core.script_utils import (
     checkpoints_root,
     configure_video_recorders,
@@ -111,6 +122,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     env_cfg.scene.num_envs = args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
 
     env_cfg.seed = agent_cfg.seed
+    # The stowed ARX5 arm as a randomised base payload (--arm-payload LO HI). No-op when the flag is
+    # absent, so runs without it keep the exact configuration their checkpoints were trained with.
+    if add_arm_payload_from_args(env_cfg, args_cli):
+        print(f"[INFO]: arm payload enabled: base mass += {args_cli.arm_payload[0]}-{args_cli.arm_payload[1]} kg")
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
 
     # per docs/project_structure.md: policy/locomotion/checkpoints/
@@ -131,6 +146,22 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         env = multi_agent_to_single_agent(env)
 
     env = maybe_record_video(env, args_cli, log_dir, phase="play", native=native_video)
+
+    if args_cli.dump_spec:
+        payload = (
+            {"mass_range_kg": [float(v) for v in args_cli.arm_payload],
+             "note": "randomised base payload standing in for the stowed ARX5 arm"}
+            if getattr(args_cli, "arm_payload", None) else None
+        )
+        spec = dump_policy_spec(
+            args_cli.dump_spec, env=env, env_cfg=env_cfg, agent_cfg=agent_cfg,
+            task_id=args_cli.task, checkpoint=resume_path, payload=payload,
+        )
+        print(f"[INFO]: policy spec -> {args_cli.dump_spec} "
+              f"({spec.get('num_joints')} joints, obs groups {sorted((spec.get('obs_groups') or {}).keys())})")
+        env.close()
+        simulation_app.close()
+        return
 
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 

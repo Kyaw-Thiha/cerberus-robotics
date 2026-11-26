@@ -115,6 +115,7 @@ from isaaclab_tasks.utils import get_checkpoint_path
 
 import policy.locomotion  # noqa: F401  -- registers the Cerberus Go2 tasks
 from policy.cli_common import resolve_task_id
+from policy.locomotion.core.arm_payload import add_arm_payload_from_args
 from policy.locomotion.core.best_checkpoint_runner import BestCheckpointOnPolicyRunner
 from policy.locomotion.core.script_utils import (
     checkpoints_root,
@@ -143,6 +144,10 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     )
 
     env_cfg.seed = agent_cfg.seed
+    # The stowed ARX5 arm as a randomised base payload (--arm-payload LO HI). No-op when the flag is
+    # absent, so runs without it keep the exact configuration their checkpoints were trained with.
+    if add_arm_payload_from_args(env_cfg, args_cli):
+        print(f"[INFO]: arm payload enabled: base mass += {args_cli.arm_payload[0]}-{args_cli.arm_payload[1]} kg")
     env_cfg.sim.device = args_cli.device if args_cli.device is not None else env_cfg.sim.device
     if args_cli.distributed and args_cli.device is not None and "cpu" in args_cli.device:
         raise ValueError(

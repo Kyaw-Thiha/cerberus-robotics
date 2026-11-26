@@ -21,6 +21,10 @@ HS_TOTAL_HOURS="${HYPERSTACK_TOTAL_HOURS:-5}"
 # How many VMs this run may keep live at once. 1 is the default (one VM at a time); a session that needs a training
 # box and a scene box side by side sets 2 and still only ever creates VMs the ledger says it owns.
 HS_MAX_LIVE="${HYPERSTACK_MAX_LIVE:-1}"
+# VMs whose name matches this ERE belong to ANOTHER parallel agent (session-12 tracks A/B/C share one org), not to the
+# owner: the live and foreign checks skip them so three agents can each keep one box. Empty (the default) keeps the
+# old behaviour exactly. Never put your own track's prefix here -- your own boxes are then invisible to the live cap.
+HS_IGNORE_PATTERN="${HYPERSTACK_IGNORE_PATTERN:-}"
 HS_DIR="${CERBERUS_HYPERSTACK_DIR:-$HOME/cerberus-results/hyperstack}"
 HS_LEDGER="$HS_DIR/ledger.jsonl"
 HS_ENV_FILE="${HYPERSTACK_ENV_FILE:-$REPO_ROOT/.env}"
@@ -137,23 +141,27 @@ print(f"{spend:.2f} {hours:.2f}")
 PY
 }
 
-hs_live_count() {  # any VM in the org counts as live; unknown refuses creation
+hs_live_count() {  # any VM in the org counts as live (except other agents' boxes, HS_IGNORE_PATTERN); unknown refuses
     local out
     if ! out="$(hs_api list-vms 2>/dev/null)"; then echo unknown; return; fi
-    python3 - "$out" <<'PY'
-import json, sys
-try: rows = json.loads(sys.argv[1]).get("instances", [])
+    python3 - "$out" "$HS_IGNORE_PATTERN" <<'PY'
+import json, re, sys
+raw, pattern = sys.argv[1], sys.argv[2]
+try: rows = json.loads(raw).get("instances", [])
 except ValueError: print("unknown"); raise SystemExit
-print(sum(1 for row in rows if str(row.get("status", "")).upper() not in {"DELETED"}))
+def other_agent(name):
+    return bool(pattern) and re.match(pattern, str(name or "")) is not None
+print(sum(1 for row in rows if str(row.get("status", "")).upper() not in {"DELETED"}
+          and not other_agent(row.get("name"))))
 PY
 }
 
 hs_foreign_live() {  # live VM names this run did not create; "unknown" when the list cannot be read
     local out
     out="$(hs_api list-vms 2>/dev/null)" || { echo unknown; return; }
-    python3 - "$HS_LEDGER" "$out" <<'PY'
-import json, sys
-ledger_path, raw = sys.argv[1], sys.argv[2]
+    python3 - "$HS_LEDGER" "$out" "$HS_IGNORE_PATTERN" <<'PY'
+import json, re, sys
+ledger_path, raw, pattern = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     rows = json.loads(raw).get("instances", [])
 except ValueError:
@@ -167,8 +175,11 @@ try:
         elif row.get("action") == "delete": open_names.discard(row.get("name"))
 except FileNotFoundError:
     pass
+def other_agent(name):
+    return bool(pattern) and re.match(pattern, str(name or "")) is not None
 foreign = [str(r.get("name") or r.get("id")) for r in rows
-           if str(r.get("status", "")).upper() != "DELETED" and r.get("name") not in open_names]
+           if str(r.get("status", "")).upper() != "DELETED" and r.get("name") not in open_names
+           and not other_agent(r.get("name"))]
 print(" ".join(foreign))
 PY
 }

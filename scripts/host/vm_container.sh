@@ -12,12 +12,17 @@ IMAGE="${CERBERUS_IMAGE:-kevinkyawthiha/cerberus-remote-v6:v6-ga}"
 REPO="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
 DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 [[ $# -ge 1 ]] || { echo "usage: vm_container.sh 'CMD ...'" >&2; exit 2; }
-mkdir -p "$DATA/cache/kit" "$DATA/cache/shader" "$DATA/cache/pip" "$DATA/cache/hf"
-exec docker run --rm --gpus all --ipc host --network host \
+# Two containers on one host must not share the Kit/shader caches (they write them at launch):
+# set CERBERUS_CACHE_SUFFIX=-a / -b per job.
+CACHE_SUFFIX="${CERBERUS_CACHE_SUFFIX:-}"
+mkdir -p "$DATA/cache/kit$CACHE_SUFFIX" "$DATA/cache/shader$CACHE_SUFFIX" "$DATA/cache/pip" "$DATA/cache/hf"
+# CERBERUS_GPUS lets one host run two jobs, one per GPU ("device=0" / "device=1"); default keeps "all".
+GPUS="${CERBERUS_GPUS:-all}"
+exec docker run --rm --gpus "$GPUS" --ipc host --network host \
     -v "$REPO":/workspace/cerberus \
     -v "$DATA":/workspace/cerberus-data \
-    -v "$DATA/cache/kit":/isaac-sim/kit/cache \
-    -v "$DATA/cache/shader":/isaac-sim/.cache \
+    -v "$DATA/cache/kit$CACHE_SUFFIX":/isaac-sim/kit/cache \
+    -v "$DATA/cache/shader$CACHE_SUFFIX":/isaac-sim/.cache \
     -v "$DATA/cache/pip":/root/.cache/pip \
     -v "$DATA/cache/hf":/root/.cache/huggingface \
     -e CERBERUS_DATA_DIR=/workspace/cerberus-data \

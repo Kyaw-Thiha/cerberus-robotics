@@ -7,11 +7,16 @@
 # newest run directory.
 #
 # Usage: train_arm_retrain.sh [--iterations 1500] [--envs 4096] [--seed 42] [--max-launches 20]
+#                              [--platform go2_arx5|go2] [--arm-payload LO HI]
+#
+# --platform go2 --arm-payload 1.2 2.2 is the session-12 legs-only PPO run: the stowed arm is modelled as a
+# randomised payload on the base link (policy/locomotion/core/arm_payload.py) instead of a fused body.
 set -uo pipefail
 REPO_ROOT="${REPO_ROOT:-/workspace/cerberus-robotics}"
 cd "$REPO_ROOT" || exit 1
 
 ITERATIONS=1500; ENVS=4096; SEED=42; MAX_LAUNCHES="${CERBERUS_MAX_LAUNCHES:-20}"
+PLATFORM="${CERBERUS_PLATFORM:-go2_arx5}"; ARM_PAYLOAD=""
 RUN_NAME="${CERBERUS_RUN_NAME:-go2_arx5_ga_v1}"
 LOG_ROOT="${CERBERUS_LOG_ROOT:-$REPO_ROOT/policy/locomotion/checkpoints}"
 while [ $# -gt 0 ]; do
@@ -21,6 +26,8 @@ while [ $# -gt 0 ]; do
     --seed) SEED="$2"; shift 2 ;;
     --max-launches) MAX_LAUNCHES="$2"; shift 2 ;;
     --run-name) RUN_NAME="$2"; shift 2 ;;
+    --platform) PLATFORM="$2"; shift 2 ;;
+    --arm-payload) ARM_PAYLOAD="$2 $3"; shift 3 ;;
     *) echo "train_arm_retrain: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -54,9 +61,10 @@ for launch in $(seq 1 "$MAX_LAUNCHES"); do
   echo "[retrain] launch $launch/$MAX_LAUNCHES at $(date -u +%FT%TZ)"
   # shellcheck disable=SC2086
   CERBERUS_MAX_LAUNCHES="${CERBERUS_INNER_LAUNCHES:-25}" bash "$REPO_ROOT/scripts/host/kit_retry.sh" -- \
-      $(python_bin) policy/locomotion/train.py --platform go2_arx5 --terrain rough \
+      $(python_bin) policy/locomotion/train.py --platform "$PLATFORM" --terrain rough \
       --num_envs "$ENVS" --max_iterations "$ITERATIONS" --seed "$SEED" \
-      --logger tensorboard --headless --run_name "$RUN_NAME" $resume_args
+      --logger tensorboard --headless --run_name "$RUN_NAME" $resume_args \
+      ${ARM_PAYLOAD:+--arm-payload $ARM_PAYLOAD}
   rc=$?
   echo "[retrain] launch $launch exited $rc at $(date -u +%FT%TZ)"
   sleep 10

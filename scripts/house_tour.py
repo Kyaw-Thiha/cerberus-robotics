@@ -65,7 +65,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-total-time", type=float, default=120.0)
     parser.add_argument("--min-net", type=float, default=15.0)
     parser.add_argument("--goal-tolerance", type=float, default=0.3)
-    parser.add_argument("--stop-s", type=float, default=1.8, help="pause at each stop (sim seconds)")
+    parser.add_argument("--stop-s", type=float, default=0.8,
+                        help="pause at each stop (sim seconds, clamped to <= 1.0: a long dwell spends the tour "
+                             "standing still and the gate measures that share)")
     parser.add_argument("--no-streams", action="store_true", help="skip IMU/LiDAR/camera (clip-only debug run)")
     parser.add_argument("--no-camera-stream", action="store_true",
                         help="record IMU/LiDAR only (the RTX camera sensor can exceed VRAM on the full scene)")
@@ -73,7 +75,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--video", default=None,
                         help="write a live CHASE mp4 here (the robot is read from the live articulation: always "
                              "assembled). Disables the front camera stream by default to stay inside VRAM.")
-    parser.add_argument("--video-fps", type=int, default=15)
+    parser.add_argument("--video-fps", type=int, default=25,
+                        help="capture rate; 25 with the 50 Hz control step is every second step")
     parser.add_argument("--video-resolution", default="960x540")
     parser.add_argument("--video-start-s", type=float, default=0.0)
     parser.add_argument("--video-max-s", type=float, default=0.0, help="0 = the whole tour")
@@ -86,7 +89,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="disable the clearance/curvature speed cap (A/B runs)")
     parser.add_argument("--safety-limiter", action="store_true",
                         help="enable the control-barrier velocity limiter (item 1d); logged per step")
-    parser.add_argument("--max-vx", type=float, default=0.8,
+    parser.add_argument("--max-vx", type=float, default=0.6,
                         help="cap on the commanded forward speed (m/s); also caps the controller's max_vx")
     parser.add_argument("--cost-weight", type=float, default=0.0,
                         help="A* clearance bias: cost multiplier 1 + w*exp(-clearance/0.5 m); 0 = off")
@@ -645,6 +648,11 @@ def run(args) -> int:
             row["base_ang_vel"] = [float(v) for v in data.root_ang_vel_b[0].detach().cpu()]
         except Exception:  # noqa: BLE001
             pass
+        # the arm hold's target, so the check can tell "wrong target" from "right target, weak hold"
+        try:
+            row["joint_pos_target"] = [float(v) for v in data.joint_pos_target[0].detach().cpu()]
+        except Exception:  # noqa: BLE001
+            pass
         try:
             forces = data.net_contact_forces_w[0].detach().cpu().numpy()
             names = list(robot.data.body_names)
@@ -660,11 +668,17 @@ def run(args) -> int:
 
     cap_cfg = None
     if not args.no_speed_cap:
-        cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=0.30, d_slow_m=0.50, d_stop_m=0.25)
+        # caps only within 0.6 m of a wall or doorway (session 10 item 4a); the floor of 0.35 m/s keeps a capped
+        # command from turning into a crawl that reads as "standing" in the gate's 3 s window
+        cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=0.35, d_slow_m=0.60, d_stop_m=0.25)
     safety_cfg = (SafetyLimiterConfig(alpha=1.2, d_min=0.2, max_vx_m_s=args.max_vx)
                   if args.safety_limiter else None)
+    stop_s = min(max(float(args.stop_s), 0.0), 1.0)
+    if stop_s != float(args.stop_s):
+        print(f"[house_tour] --stop-s {args.stop_s} clamped to {stop_s:.1f} s", flush=True)
     config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time,
-                        speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight)
+                        speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
+                        stop_dwell_s=stop_s, centre_passages=True)
     try:
         result = run_tour(backend, grid, goals, config=config,
                           pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
@@ -680,7 +694,13 @@ def run(args) -> int:
                 print(f"[house_tour] video close failed: {type(exc).__name__}: {exc}", flush=True)
 
     extra_arrays = {
-        "joint_pos": np.asarray([row.get("joint_pos") for row in result.rows], dtype=np.float32)}
+        "joint_pos": np.asarray([row.get("joint_pos") for row in result.rows], dtype=np.float32),
+        # the runtime joint order, so every offline check matches by name instead of by position (session 10: a
+        # positional reader mistook RL_calf_joint for joint1 and reported a walking leg as a swinging arm)
+        "joint_names": np.asarray([str(name) for name in robot.joint_names], dtype="U32")}
+    if result.rows and all("joint_pos_target" in row for row in result.rows):
+        extra_arrays["joint_pos_target"] = np.asarray([row["joint_pos_target"] for row in result.rows],
+                                                      dtype=np.float32)
     if policy_kind == "jeplo":
         extra_arrays["lidar_depth"] = np.asarray(backend._depth_rows, dtype=np.float16).reshape(-1, 25, 60)
         extra_arrays["lidar_depth_scale"] = np.array([2.0])
@@ -711,6 +731,8 @@ def run(args) -> int:
         "footprint": str(args.footprint) if args.footprint else None,
         "planning_radius_m": radius if args.footprint else None,
         "speed_cap": None if cap_cfg is None else cap_cfg.__dict__,
+        "stop_dwell_s": config.stop_dwell_s,
+        "centre_passages": config.centre_passages,
         "safety_limiter": None if safety_cfg is None else safety_cfg.__dict__,
         "cost_weight": args.cost_weight,
     }

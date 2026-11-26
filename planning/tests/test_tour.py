@@ -64,6 +64,27 @@ def test_unreachable_goal_is_reported_not_faked():
     assert math.isclose(result.final_distances_m[0], math.hypot(4.0, 4.0), rel_tol=1e-6)
 
 
+def test_stop_dwell_is_bounded_and_recorded_as_zero_command_rows():
+    grid = make_grid(np.ones((60, 60), dtype=bool))
+    backend = MockBackend(1)
+    backend.reset([(0.5, 0.5, 0.0)])
+    config = TourConfig(goal_tolerance_m=0.3, stop_dwell_s=0.8, max_total_time_s=60.0)
+    result = run_tour(backend, grid, [(2.5, 2.5)], config=config)
+    dwell = [row for row in result.rows if row.get("dwell")]
+    assert result.reached == [True], result.notes
+    assert dwell, "the reached stop must be recorded as a visible pause"
+    assert all(row["vx"] == 0.0 and row["vy"] == 0.0 and row["wz"] == 0.0 for row in dwell)
+    assert math.isclose(len(dwell) * config.dt, 0.8, abs_tol=config.dt)
+    assert len(result.rows) == len(result.commands) == len(result.trace) - 1
+
+
+def test_stop_dwell_cannot_exceed_one_second():
+    import pytest
+
+    with pytest.raises(ValueError):
+        TourConfig(stop_dwell_s=1.5)
+
+
 def test_payload_has_the_record_once_fields():
     grid = make_grid(np.ones((40, 40), dtype=bool))
     backend = MockBackend(1)

@@ -27,7 +27,12 @@ from common.cerberus_policies.safety_limiter import (
 )
 from planning.footprint import clearance_field
 from planning.global_planner.core.astar import astar, traversable_mask
-from planning.local_planner.core.pure_pursuit import PurePursuit, PurePursuitConfig
+from planning.local_planner.core.path_centring import centre_on_passages
+from planning.local_planner.core.pure_pursuit import (
+    ZERO_COMMAND,
+    PurePursuit,
+    PurePursuitConfig,
+)
 from planning.local_planner.core.speed_cap import SpeedCapConfig, combined_cap
 from planning.occupancy import OccupancyGrid
 
@@ -52,6 +57,16 @@ class TourConfig:
     safety: SafetyLimiterConfig | None = None
     #: A* clearance bias: cost multiplier 1 + cost_weight * exp(-clearance / 0.5 m)
     cost_weight: float = 0.0
+    #: pause at each reached stop, in seconds. Off by default (the kinematic callers want the clock to mean the
+    #: drive); bounded at 1 s because a longer pause at five stops is a fifth of a tour standing still, and the
+    #: gate measures that share (session 10).
+    stop_dwell_s: float = 0.0
+    #: nudge passage vertices toward the local clearance maximum (doorway centring, session 10 item 4a)
+    centre_passages: bool = False
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= float(self.stop_dwell_s) <= 1.0:
+            raise ValueError("stop_dwell_s must be within [0, 1] s")
 
 
 @dataclass
@@ -205,8 +220,15 @@ def run_tour(
             distances.append(float(math.hypot(goal[0] - pose[0], goal[1] - pose[1])))
             notes.append(f"goal {index + 1} unreachable: {plan.reason}")
             continue
-        leg_paths.append(list(plan.path))
-        leg = _Leg(index=index, goal=goal, path=plan.path, controller=PurePursuit(pursuit_cfg, limiter))
+        leg_path = list(plan.path)
+        if config.centre_passages:
+            leg_path, centring = centre_on_passages(leg_path, grid)
+            if centring.get("moved"):
+                notes.append(f"goal {index + 1}: centred {centring['moved']} passage vertices "
+                             f"(clearance {centring['clearance_before_min_m']} -> "
+                             f"{centring['clearance_after_min_m']} m)")
+        leg_paths.append(list(leg_path))
+        leg = _Leg(index=index, goal=goal, path=leg_path, controller=PurePursuit(pursuit_cfg, limiter))
         leg.controller.reset()
         while leg.t < config.max_leg_time_s and t_total < config.max_total_time_s:
             command = leg.controller.command((pose[0], pose[1], pose[2]), leg.path, dt=config.dt)
@@ -262,6 +284,30 @@ def run_tour(
         final = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
         distances.append(final)
         reached.append(final <= config.goal_tolerance_m and not fallen)
+        # A stop the viewer can see: a short, bounded pause. Rows are recorded like any other step (vx 0) so the
+        # gate's standing-share measurement includes it honestly.
+        if reached[-1] and not fallen and config.stop_dwell_s > 0:
+            dwell_end = min(t_total + float(config.stop_dwell_s), config.max_total_time_s)
+            while t_total < dwell_end - 1e-9:
+                backend.step([dict(ZERO_COMMAND)])
+                pose = backend.poses()[0]
+                fell = bool(backend.falls()[0])
+                t_total += config.dt
+                trace.append(pose)
+                commands.append((0.0, 0.0, 0.0))
+                row = {
+                    "t": round(t_total, 4), "x": pose[0], "y": pose[1], "yaw": pose[2],
+                    "vx": 0.0, "vy": 0.0, "wz": 0.0,
+                    "goal_index": index, "goal_x": goal[0], "goal_y": goal[1], "fallen": fell,
+                    "contact": not grid.is_free(pose[0], pose[1], inflated=False), "dwell": True,
+                }
+                if extra is not None:
+                    row.update(extra())
+                rows.append(row)
+                if fell:
+                    fallen = True
+                    notes.append(f"fell during the stop after goal {index + 1}")
+                    break
         if fallen:
             for rest in goals[index + 1:]:
                 reached.append(False)

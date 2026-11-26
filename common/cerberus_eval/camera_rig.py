@@ -140,6 +140,40 @@ def clear_boom(base_pos: np.ndarray, base_yaw: float, *, distance: float, height
     return usable, usable < distance - 1e-9
 
 
+def free_distance_ahead(base_pos: np.ndarray, yaw: float, occupancy, *, max_m: float = 1.5,
+                        step: float = 0.1) -> float:
+    """How far the body can drive straight ahead before the inflated grid blocks it (saturated at ``max_m``).
+
+    Used to notice that the robot is facing a wall: a chase camera behind such a robot fills its frame with that
+    wall, which is exactly the blank white frame the still check rejects.
+    """
+    if occupancy is None:
+        return float(max_m)
+    fwd = np.array([math.cos(float(yaw)), math.sin(float(yaw)), 0.0])
+    d = step
+    while d <= max_m + 1e-9:
+        probe = np.asarray(base_pos, dtype=float) + d * fwd
+        if not occupancy.is_free(float(probe[0]), float(probe[1]), inflated=True):
+            return float(d - step)
+        d += step
+    return float(max_m)
+
+
+def chase_adjust_for_wall(base_pos: np.ndarray, yaw: float, occupancy, *, height: float,
+                          wall_m: float = 1.0) -> tuple[float, float]:
+    """Extra eye height (m) and downward pitch (deg) when a wall is close ahead of the body.
+
+    At ``wall_m`` the adjustment is zero; as the free distance ahead falls to zero it adds up to 0.25 m of height and
+    6 degrees of pitch, so the frame shows floor and robot instead of a blank wall. The yaw is untouched: the robot
+    must stay in frame, and turning the camera away from it is not a fix.
+    """
+    ahead = free_distance_ahead(base_pos, yaw, occupancy, max_m=wall_m)
+    if ahead >= wall_m:
+        return 0.0, 0.0
+    t = 1.0 - ahead / wall_m
+    return 0.25 * t * (float(height) / 0.9), 6.0 * t
+
+
 def chase_pose(base_pos: np.ndarray, base_yaw: float, *, distance: float = 1.6, height: float = 0.9,
                pitch_down_deg: float = 12.0) -> tuple[np.ndarray, np.ndarray]:
     """Eye behind the base along its yaw, looking forward and down: world position + rotation matrix."""
@@ -381,13 +415,19 @@ class CameraRig:
             if spec.kind != "chase":
                 continue
             boom = spec.distance
+            extra_height, extra_pitch = 0.0, 0.0
             if occupancy is not None:
                 boom, _pulled = clear_boom(base_pos, float(smoothed_yaw), distance=spec.distance,
                                            height=spec.height, occupancy=occupancy)
-            # scale the height with a pulled-in boom so the look angle (and the robot in frame) stays the same
+                # a robot facing a wall puts that wall in frame: raise and pitch down instead (session 10)
+                extra_height, extra_pitch = chase_adjust_for_wall(base_pos, float(smoothed_yaw), occupancy,
+                                                                  height=spec.height)
+            # scale the height with a pulled-in boom so the look angle (and the robot in frame) stays the same, but
+            # never below 75 % of the nominal height: an eye at knee level looks up at the robot past the floor
             height = spec.height * (boom / spec.distance) if spec.distance > 0 else spec.height
-            eye, R = chase_pose(base_pos, float(smoothed_yaw), distance=boom, height=max(0.3, height),
-                                pitch_down_deg=spec.pitch_down_deg)
+            height = max(0.75 * spec.height, height) + extra_height
+            eye, R = chase_pose(base_pos, float(smoothed_yaw), distance=boom, height=height,
+                                pitch_down_deg=spec.pitch_down_deg + extra_pitch)
             eye = np.asarray(self._eye_filter.update(np.asarray(eye, dtype=float), step), dtype=float)
             self._write_xform(spec.name, eye, quat_from_matrix(R))
         for spec in self.specs.values():

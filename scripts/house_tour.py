@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="lateral heading correction (rad/s per m off the path); 0 disables")
     parser.add_argument("--min-speed-factor", type=float, default=0.6,
                         help="pure-pursuit speed floor as a fraction of max_vx near the goal")
-    parser.add_argument("--goal-anchor", type=float, default=0.05,
+    parser.add_argument("--goal-anchor", type=float, default=0.15,
                         help="how far the hull repair may move the room stop (m); the tour must still arrive")
     parser.add_argument("--hull-margin", type=float, default=0.06,
                         help="required free distance between the oriented hull and the nearest obstacle (m)")

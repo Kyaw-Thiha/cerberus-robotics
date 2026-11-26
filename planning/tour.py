@@ -27,6 +27,7 @@ from common.cerberus_policies.safety_limiter import (
 )
 from planning.footprint import clearance_field
 from planning.global_planner.core.astar import astar, traversable_mask
+from planning.local_planner.core.hull_path import HullPathConfig, repair_path
 from planning.local_planner.core.path_centring import centre_on_passages
 from planning.local_planner.core.pure_pursuit import (
     ZERO_COMMAND,
@@ -63,6 +64,13 @@ class TourConfig:
     stop_dwell_s: float = 0.0
     #: nudge passage vertices toward the local clearance maximum (doorway centring, session 10 item 4a)
     centre_passages: bool = False
+    #: the real oriented hull (planning.footprint.Footprint). When given, every planned leg is resampled at the
+    #: path-tangent heading and repaired until the hull clears the walls (session 12 item A1).
+    hull: Any = None
+    #: tuning for that repair (planning.local_planner.core.hull_path.HullPathConfig)
+    hull_config: HullPathConfig | None = None
+    #: refuse a leg whose repaired path still collides, instead of driving it (the session-11 scrape)
+    require_hull_clear: bool = True
 
     def __post_init__(self) -> None:
         if not 0.0 <= float(self.stop_dwell_s) <= 1.0:
@@ -82,6 +90,7 @@ class TourResult:
     commands: list[tuple[float, float, float]] = field(default_factory=list)
     rows: list[dict[str, Any]] = field(default_factory=list)
     leg_paths: list[list[tuple[float, float]]] = field(default_factory=list)
+    hull_reports: list[dict[str, Any]] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -199,6 +208,7 @@ def run_tour(
     reached: list[bool] = []
     distances: list[float] = []
     leg_paths: list[list[tuple[float, float]]] = []
+    reports: list[dict[str, Any]] = []
     notes: list[str] = []
     fallen = False
     t_total = 0.0
@@ -227,8 +237,23 @@ def run_tour(
                 notes.append(f"goal {index + 1}: centred {centring['moved']} passage vertices "
                              f"(clearance {centring['clearance_before_min_m']} -> "
                              f"{centring['clearance_after_min_m']} m)")
+        if config.hull is not None:
+            leg_path, hull_report = repair_path(grid, config.hull, leg_path, config.hull_config)
+            reports.append(hull_report.to_dict())
+            if hull_report.ok:
+                notes.append(f"goal {index + 1}: hull path clear ({hull_report.blocked_before} blocked samples "
+                             f"repaired, worst margin {hull_report.worst_margin_after_m:.2f} m)")
+            else:
+                notes.append(f"goal {index + 1}: hull path NOT clear after repair "
+                             f"({hull_report.blocked_after} of {hull_report.samples} samples, worst margin "
+                             f"{hull_report.worst_margin_after_m:.2f} m)")
+                if config.require_hull_clear:
+                    leg_paths.append(list(leg_path))
+                    reached.append(False)
+                    distances.append(float(math.hypot(goal[0] - pose[0], goal[1] - pose[1])))
+                    continue
         leg_paths.append(list(leg_path))
-        leg = _Leg(index=index, goal=goal, path=leg_path, controller=PurePursuit(pursuit_cfg, limiter))
+        leg = _Leg(index=index, goal=goal, path=leg_path, controller=PurePursuit(pursuit_cfg, None))
         leg.controller.reset()
         while leg.t < config.max_leg_time_s and t_total < config.max_total_time_s:
             command = leg.controller.command((pose[0], pose[1], pose[2]), leg.path, dt=config.dt)
@@ -252,6 +277,9 @@ def run_tour(
                     cap_row["limiter_cap_m_s"] = limited.cap_m_s
                 cap_row = dict(cap_row or {})
                 cap_row["clearance_m"] = d_here
+            if limiter is not None:
+                # the last stage before the policy: no step changes, whatever the cap or the limiter asked for
+                command = limiter.apply(command, config.dt)
             backend.step([command])
             pose = backend.poses()[0]
             fell = bool(backend.falls()[0])
@@ -286,6 +314,39 @@ def run_tour(
         reached.append(final <= config.goal_tolerance_m and not fallen)
         # A stop the viewer can see: a short, bounded pause. Rows are recorded like any other step (vx 0) so the
         # gate's standing-share measurement includes it honestly.
+        if reached[-1] and not fallen and limiter is not None and config.stop_dwell_s > 0:
+            # deceleration slew: the command walks to zero at the limiter's rate instead of stepping there, and the
+            # steps are recorded like any other (vx falls, no discontinuity in the log)
+            ramp_end = min(t_total + 1.5, config.max_total_time_s)
+            while t_total < ramp_end - 1e-9:
+                ramp = limiter.apply(dict(ZERO_COMMAND), config.dt)
+                backend.step([ramp])
+                pose = backend.poses()[0]
+                fell = bool(backend.falls()[0])
+                t_total += config.dt
+                trace.append(pose)
+                commands.append((float(ramp["vx"]), float(ramp["vy"]), float(ramp["wz"])))
+                row = {
+                    "t": round(t_total, 4), "x": pose[0], "y": pose[1], "yaw": pose[2],
+                    "vx": float(ramp["vx"]), "vy": float(ramp["vy"]), "wz": float(ramp["wz"]),
+                    "goal_index": index, "goal_x": goal[0], "goal_y": goal[1], "fallen": fell,
+                    "contact": not grid.is_free(pose[0], pose[1], inflated=False), "dwell": True,
+                    "braking": True,
+                }
+                if extra is not None:
+                    row.update(extra())
+                rows.append(row)
+                if fell:
+                    fallen = True
+                    notes.append(f"fell while braking after goal {index + 1}")
+                    break
+                if abs(ramp["vx"]) < 1e-3 and abs(ramp["wz"]) < 1e-3:
+                    break
+            if fallen:
+                for rest in goals[index + 1:]:
+                    reached.append(False)
+                    distances.append(float(math.hypot(rest[0] - pose[0], rest[1] - pose[1])))
+                break
         if reached[-1] and not fallen and config.stop_dwell_s > 0:
             dwell_end = min(t_total + float(config.stop_dwell_s), config.max_total_time_s)
             while t_total < dwell_end - 1e-9:
@@ -319,7 +380,7 @@ def run_tour(
     net = float(np.linalg.norm(steps[-1] - steps[0])) if len(steps) > 1 else 0.0
     return TourResult(goals=list(goals), reached=reached, final_distances_m=distances, net_displacement_m=net,
                       path_length_m=path, duration_s=t_total, fallen=fallen, trace=trace, commands=commands,
-                      rows=rows, leg_paths=leg_paths, notes=notes)
+                      rows=rows, leg_paths=leg_paths, hull_reports=reports, notes=notes)
 
 
 def tour_npz_payload(grid: OccupancyGrid, result: TourResult, *, extra_arrays: dict[str, np.ndarray] | None = None,

@@ -82,6 +82,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--video-max-s", type=float, default=0.0, help="0 = the whole tour")
     parser.add_argument("--footprint", default=None,
                         help="footprint.json from scripts/host/footprint_probe.py; its radius inflates the grid")
+    parser.add_argument("--slew-accel", type=float, default=1.0,
+                        help="command slew limit on vx/vy (m/s^2); 0 disables the slew (session 12 A0)")
+    parser.add_argument("--slew-yaw", type=float, default=2.0, help="command slew limit on wz (rad/s^2)")
+    parser.add_argument("--hull-margin", type=float, default=0.04,
+                        help="required free distance between the oriented hull and the nearest obstacle (m)")
+    parser.add_argument("--no-hull-repair", action="store_true",
+                        help="skip the hull-aware path repair (A/B runs); the leg is then driven as planned")
     parser.add_argument("--planning-radius", type=float, default=None,
                         help="inflation radius override (m); default = footprint radius. The house's doorways only "
                              "stay open up to 0.25 m, so the circle is the half-WIDTH + margin, not the half-length")
@@ -673,19 +680,34 @@ def run(args) -> int:
         cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=0.35, d_slow_m=0.60, d_stop_m=0.25)
     safety_cfg = (SafetyLimiterConfig(alpha=1.2, d_min=0.2, max_vx_m_s=args.max_vx)
                   if args.safety_limiter else None)
+    slew = None
+    if args.slew_accel and args.slew_accel > 0:
+        from common.cerberus_policies.command_limiter import CommandRateLimiter
+
+        slew = CommandRateLimiter(
+            max_rate={"vx": float(args.slew_accel), "vy": float(args.slew_accel), "wz": float(args.slew_yaw)},
+            max_abs={"vx": args.max_vx, "vy": args.max_vx, "wz": 0.9})
+    hull_config = None
+    hull = None
+    if footprint is not None and not args.no_hull_repair:
+        from planning.local_planner.core.hull_path import HullPathConfig
+
+        hull = footprint
+        hull_config = HullPathConfig(margin_m=float(args.hull_margin))
     stop_s = min(max(float(args.stop_s), 0.0), 1.0)
     if stop_s != float(args.stop_s):
         print(f"[house_tour] --stop-s {args.stop_s} clamped to {stop_s:.1f} s", flush=True)
     config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time,
                         speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
-                        stop_dwell_s=stop_s, centre_passages=True)
+                        stop_dwell_s=stop_s, centre_passages=True,
+                        hull=hull, hull_config=hull_config, require_hull_clear=not args.no_hull_repair)
     try:
         result = run_tour(backend, grid, goals, config=config,
                           pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
                                                     max_vx=args.max_vx, lookahead_m=0.45,
                                                     min_lookahead_m=0.30, max_lookahead_m=0.90,
                                                     slow_radius_m=0.8, min_speed_factor=0.6),
-                          limiter=None, extra=extra)
+                          limiter=slew, extra=extra)
     finally:
         if renderer is not None:
             try:
@@ -735,6 +757,9 @@ def run(args) -> int:
         "centre_passages": config.centre_passages,
         "safety_limiter": None if safety_cfg is None else safety_cfg.__dict__,
         "cost_weight": args.cost_weight,
+        "slew": None if slew is None else {"max_rate": slew.max_rate, "max_abs": slew.max_abs},
+        "hull_repair": None if hull_config is None else {**hull_config.__dict__,
+                                                         "legs": result.hull_reports},
     }
     (out / "tour.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))

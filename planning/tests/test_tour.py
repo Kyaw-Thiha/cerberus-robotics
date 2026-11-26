@@ -100,3 +100,76 @@ def test_payload_has_the_record_once_fields():
     assert payload["cmd"].shape == (n, 3)
     assert payload["grid"].shape == grid.grid.shape
     np.savez_compressed("/tmp/tour_test.npz", **payload)  # must be serialisable as-is
+
+
+def _slew_limiter(max_vx: float = 0.6, accel: float = 1.0):
+    from common.cerberus_policies.command_limiter import CommandRateLimiter
+
+    return CommandRateLimiter(max_rate={"vx": accel, "vy": accel, "wz": 2.0},
+                              max_abs={"vx": max_vx, "vy": max_vx, "wz": 1.0})
+
+
+def test_slew_limiter_removes_the_step_to_zero_at_a_stop():
+    """Session 12 A0: with the command slew on, no recorded step changes vx by more than rate x dt."""
+    mask = np.ones((80, 80), dtype=bool)
+    grid = make_grid(mask)
+    backend = MockBackend(1)
+    backend.reset([(1.0, 1.0, 0.0)])
+    limiter = _slew_limiter(max_vx=0.6, accel=1.0)
+    config = TourConfig(goal_tolerance_m=0.3, max_leg_time_s=60.0, max_total_time_s=120.0, stop_dwell_s=1.0)
+    result = run_tour(backend, grid, [(6.0, 1.0)], config=config, limiter=limiter)
+    assert result.success, (result.reached, result.notes)
+    vx = [row["vx"] for row in result.rows]
+    steps = [abs(b - a) for a, b in zip(vx[:-1], vx[1:])]
+    assert max(steps) <= 1.0 * config.dt + 1e-9, max(steps)
+    assert max(vx) > 0.3, "the tour still has to walk"
+    assert abs(vx[-1]) < 1e-3, "the stop ends at zero"
+    assert any(row.get("braking") for row in result.rows), "the deceleration is recorded as its own rows"
+    # the first command after a stop is a ramp, not a jump
+    resumed = [s for s in steps if s > 1e-9]
+    assert resumed and max(resumed) <= 1.0 * config.dt + 1e-9
+
+
+def test_hull_check_runs_on_every_leg_and_the_driven_plan_is_clear():
+    """The tour's own plan must pass the hull test it hands to the controller."""
+    from planning.footprint import Footprint
+    from planning.local_planner.core.hull_path import HullPathConfig, check_path
+
+    mask = np.ones((100, 100), dtype=bool)
+    mask[:60, 50:52] = False      # a wall at x = 5.0 .. 5.2, open above y = 6.0: the route has to turn corners
+    grid = make_grid(mask, res=0.1, radius_m=0.2)
+    hull = Footprint.from_points(np.array([[-0.40, -0.18], [0.40, -0.18], [0.40, 0.18], [-0.40, 0.18]]))
+    backend = MockBackend(1)
+    backend.reset([(2.0, 2.0, 0.0)])
+    config = TourConfig(goal_tolerance_m=0.3, max_leg_time_s=90.0, max_total_time_s=240.0,
+                        hull=hull, hull_config=HullPathConfig(margin_m=0.0))
+    result = run_tour(backend, grid, [(7.0, 2.2)], config=config)
+    assert result.hull_reports, "a hull check must run on every leg"
+    assert all(r["ok"] for r in result.hull_reports), result.hull_reports
+    planned = result.leg_paths[0]
+    assert check_path(grid, hull, planned, HullPathConfig(margin_m=0.0)).ok
+    assert result.success, (result.reached, result.notes)
+
+
+def test_a_leg_the_hull_cannot_clear_is_refused_not_driven():
+    """A body far wider than the planner's circle: the repair cannot clear the plan, so the leg is refused."""
+    from planning.footprint import Footprint
+    from planning.local_planner.core.hull_path import HullPathConfig
+
+    mask = np.ones((80, 80), dtype=bool)
+    mask[:, :] = True
+    mask[:, 0] = False
+    mask[0, :] = False
+    mask[:, -1] = False
+    mask[-1, :] = False
+    grid = make_grid(mask, res=0.1, radius_m=0.2)
+    hull = Footprint.from_points(np.array([[-1.2, -1.2], [1.2, -1.2], [1.2, 1.2], [-1.2, 1.2]]))
+    backend = MockBackend(1)
+    backend.reset([(1.0, 1.0, 0.0)])
+    config = TourConfig(goal_tolerance_m=0.3, max_leg_time_s=30.0, max_total_time_s=60.0,
+                        hull=hull, hull_config=HullPathConfig(margin_m=0.0, max_iter=3))
+    result = run_tour(backend, grid, [(3.0, 3.0)], config=config)
+    assert not result.success
+    assert result.reached == [False]
+    assert any("hull path NOT clear" in note for note in result.notes), result.notes
+    assert result.rows == [], "a refused leg must not drive the robot at all"

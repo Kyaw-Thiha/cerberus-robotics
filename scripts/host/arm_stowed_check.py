@@ -1,61 +1,45 @@
 #!/usr/bin/env python3
-"""Checklist addition: the arm must stay stowed and still while the robot walks.
+"""CLI for the ARM STOWED check. The check itself lives in ``clip_qa`` -- one implementation, one threshold.
 
-Reads a tour record's ``joint_pos`` (canonical order: 12 leg joints, then 6 arm joints, then 2 gripper) and reports
-the arm joints' range around the stowed pose. Two failures are distinguished: a wrong pose (mean deviation) and
-motion (peak-to-peak over the tour). Thresholds are deliberately loose enough for the PD hold's own ripple
-(0.10 rad) but tight enough to catch a swinging arm (0.25 rad); both are recorded with the numbers.
+Why this is not a naive column slice: the articulation's runtime joint order is NOT the contract order. Measured on
+the fused Go2 + ARX5 body it is four hips, four thighs, ``joint1``, four calves, ``joint2``..``joint6``, then the two
+fingers. Session 9's checker assumed "12 legs, then joint1..6" and therefore read ``RL_calf_joint`` -- a walking leg,
+mean -1.5 rad, 1.45 rad peak to peak -- as a swinging arm. The arm was in fact stowed to within 0.071 rad. This CLI
+matches joints by the name the tour log records and refuses a log that does not name its joints.
+
+Usage::
+
+    python3 scripts/host/arm_stowed_check.py --tour tour.npz --out arm.json
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
 
-STOWED_ARM_RAD = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
-STOWED_GRIPPER_M = (0.044, 0.044)
-POSE_TOLERANCE_RAD = 0.10
-MOTION_TOLERANCE_RAD = 0.25
-
-
-def check(joint_pos: np.ndarray, *, arm_joints: int = 6, gripper: int = 2) -> dict:
-    pos = np.asarray(joint_pos, dtype=np.float64)
-    expected = arm_joints + gripper + 12
-    if pos.ndim != 2 or pos.shape[1] < expected:
-        return {"ok": False, "reason": f"joint_pos shape {pos.shape}, expected (T, >= {expected})"}
-    arm = pos[:, 12:12 + arm_joints]
-    grip = pos[:, 12 + arm_joints:12 + arm_joints + gripper]
-    mean_dev = np.abs(arm - np.asarray(STOWED_ARM_RAD)).mean(axis=0)
-    motion = arm.max(axis=0) - arm.min(axis=0)
-    grip_mean = np.abs(grip - np.asarray(STOWED_GRIPPER_M)).mean(axis=0)
-    ok = bool(mean_dev.max() <= POSE_TOLERANCE_RAD and motion.max() <= MOTION_TOLERANCE_RAD
-              and grip_mean.max() <= POSE_TOLERANCE_RAD)
-    return {
-        "ok": ok,
-        "steps": len(pos),
-        "arm_mean_deviation_rad": [round(float(v), 4) for v in mean_dev],
-        "arm_peak_to_peak_rad": [round(float(v), 4) for v in motion],
-        "gripper_mean_deviation_m": [round(float(v), 4) for v in grip_mean],
-        "pose_tolerance_rad": POSE_TOLERANCE_RAD,
-        "motion_tolerance_rad": MOTION_TOLERANCE_RAD,
-    }
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import clip_qa
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--tour", required=True)
     parser.add_argument("--out", default=None)
+    parser.add_argument("--pose-tol", type=float, default=clip_qa.STOWED_POSE_TOL_RAD)
+    parser.add_argument("--p2p-tol", type=float, default=clip_qa.STOWED_P2P_TOL_RAD)
     args = parser.parse_args(argv)
     with np.load(args.tour, allow_pickle=False) as data:
-        report = check(data["joint_pos"])
+        log = {key: data[key] for key in data.files}
+    report = clip_qa.arm_stowed_checks(log, pose_tol_rad=args.pose_tol, p2p_tol_rad=args.p2p_tol)
     text = json.dumps(report, indent=2) + "\n"
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")
     print(text)
-    return 0 if report["ok"] else 1
+    return 0 if report["passed"] else 1
 
 
 if __name__ == "__main__":

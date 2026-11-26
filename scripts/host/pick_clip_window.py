@@ -4,7 +4,8 @@
 Session 6 cut its chase clips by hand from the middle of the tour and still failed on a white wall at the last
 sampled frame. This tool measures the actual probe frames: a window is a candidate only when
 
-* ``clip_qa.log_motion_checks`` on the TRIMMED log passes (net >= 6 m, moving >= 60 percent, dwells <= 30 percent);
+* ``clip_qa.log_motion_checks`` on the TRIMMED log passes both tiers (net >= 6 m hard; moving >= 60 percent and
+  dwells <= 50 percent soft), so a window that walks worth keeping is not spent standing still;
 * all five gate still frames pass the Gate v2 colour rule (luminance, std, clipping, >= 3 hue bins), so the corridor
   and the empty far-east room are excluded;
 * the LAST sampled frame alone has >= 3 hue bins (furniture on screen at the end, not a door or a blank wall).
@@ -93,8 +94,10 @@ def pick(frames: list[np.ndarray], fps: float, clip_start_s: float, log: dict, *
         end = min(start + max_duration, last)
         trimmed = trim_log(log, start, end)
         motion = clip_qa.log_motion_checks(trimmed)
-        if not motion["passed"]:
-            rejected.append(f"[{start:.1f},{end:.1f}] motion net={motion['net_displacement_m']}")
+        # both tiers: the window picker's job is the best window, not merely a deliverable one
+        if not (motion["passed"] and motion["soft_passed"]):
+            rejected.append(f"[{start:.1f},{end:.1f}] motion net={motion['net_displacement_m']} "
+                            f"moving={motion['moving_fraction']:.0%} stationary={motion['stationary_fraction']:.0%}")
             start += step
             continue
         stills = []

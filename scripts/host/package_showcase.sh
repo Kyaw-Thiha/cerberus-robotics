@@ -33,7 +33,7 @@ camera_for() {
     esac
 }
 
-PASS=0; FAIL=0; FAILED=()
+PASS=0; FAIL=0; SOFT=0; FAILED=(); SOFTLY=()
 for clip in "$RESULTS"/*.mp4 "$RESULTS"/clips/*.mp4; do
     [[ -f "$clip" ]] || continue
     base="$(basename "$clip")"
@@ -49,15 +49,20 @@ for clip in "$RESULTS"/*.mp4 "$RESULTS"/clips/*.mp4; do
     if python3 scripts/host/clip_qa.py "$clip" "${args[@]}" --json "$STAGE/${base%.mp4}.qa.json" > "$STAGE/${base%.mp4}.qa.txt" 2>&1; then
         PASS=$((PASS + 1))
         cp "$clip" "$STAGE/"
-        echo "PASS $base (camera $cam)"
+        # FAIL is a hard failure (exit 1); SOFT is deliverable but must be named as such on the results card
+        tier=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("tier", "PASS"))' \
+            "$STAGE/${base%.mp4}.qa.json" 2>/dev/null || echo PASS)
+        if [[ "$tier" == "SOFT" ]]; then SOFT=$((SOFT + 1)); SOFTLY+=("$base"); fi
+        echo "$tier $base (camera $cam)"
     else
         FAIL=$((FAIL + 1)); FAILED+=("$base")
         echo "FAIL $base (camera $cam) -- see $STAGE/${base%.mp4}.qa.txt"
     fi
 done
 
-echo "gated: $PASS passed, $FAIL failed"
+echo "gated: $PASS deliverable ($SOFT SOFT), $FAIL failed"
 (( FAIL == 0 )) || printf 'failed: %s\n' "${FAILED[*]}"
+(( SOFT == 0 )) || printf 'soft-gate notes: %s\n' "${SOFTLY[*]}"
 
 if [[ -n "$TAG" ]]; then
     if [[ $DRY -eq 1 ]]; then

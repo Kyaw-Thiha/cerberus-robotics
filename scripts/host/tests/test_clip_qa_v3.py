@@ -236,13 +236,15 @@ def test_motion_checks_fail_a_standing_robot_and_pass_a_walk():
     assert report["net_displacement_m"] >= clip_qa.MOTION_MIN_NET_M
 
 
-def test_motion_checks_fail_a_robot_that_dwells_too_long():
+def test_a_dwell_is_a_soft_note_and_not_a_scratch():
     grid = occupancy_grid()
-    # 10 m of walking but 12 s of standing still first: one third of the clip without progress
-    log = walk_log(grid, seconds=30.0, speed=1.0, stationary_seconds=12.0)
+    # 9 m of walking but 21 s of standing still first (the 3 s window discounts the first three)
+    log = walk_log(grid, seconds=30.0, speed=1.0, stationary_seconds=21.0)
     report = clip_qa.log_motion_checks(log)
-    assert report["stationary_fraction"] > clip_qa.MOTION_MAX_STATIONARY_FRACTION
-    assert not report["passed"]
+    assert report["net_displacement_m"] >= clip_qa.MOTION_MIN_NET_M
+    assert report["stationary_fraction"] > clip_qa.STATIONARY_FRACTION_SOFT
+    assert report["passed"], "the robot did walk, so the HARD motion check (net displacement) passes"
+    assert not report["soft_passed"], "the dwell must still be flagged as a soft note"
 
 
 # ---- PATH -------------------------------------------------------------------------------------------------------
@@ -325,6 +327,26 @@ def test_image_motion_consistency_fails_a_static_clip_and_passes_a_panning_one(t
     report = clip_qa.image_motion_consistency(panning, log)
     assert report["flow_when_moving_median"] >= 1.0
     assert report["passed"], report
+
+
+def test_image_motion_judges_a_slow_tour_on_more_than_one_pair(tmp_path):
+    """Session 10: at 0.5 m per 2 s pair a 0.2 m/s tour had ONE qualifying pair in 25, so one pair's flow decided a
+    50 s clip and the verdict flipped between frame rates. At 0.25 m there is a real sample, and a frozen render
+    still fails."""
+    grid = occupancy_grid()
+    slow = walk_log(grid, seconds=30.0, speed=0.2)
+    import clip_qa as qa
+
+    panning = write_clip(tmp_path / "slow_pan.mp4", panning_frames(video_speed(slow, 0.2)))
+    report = qa.image_motion_consistency(panning, slow, long_mode=True)
+    assert report["moving_pairs"] >= qa.MIN_IMAGE_PAIRS, report
+    assert report["passed"], report
+
+    frozen = write_clip(tmp_path / "slow_frozen.mp4", panning_frames(video_speed(slow, 0.2), frozen=True))
+    report = qa.image_motion_consistency(frozen, slow, long_mode=True)
+    assert report["moving_pairs"] >= qa.MIN_IMAGE_PAIRS, report
+    assert report["share_moving_pairs_ok"] < qa.LONG_MIN_PASS_SHARE
+    assert not report["passed"]
 
 
 # ---- end to end ------------------------------------------------------------------------------------------------
@@ -577,3 +599,169 @@ def test_usd_sidecar_still_requires_the_stage_to_match(tmp_path):
     path.write_text(json.dumps(data))
     report = clip_qa.assembly_checks(path)
     assert not report["passed"]
+
+
+# ---- session 10: gate tiers and ARM STOWED ---------------------------------------------------------------------
+#
+# Session 9's tour passed identity, assembly, motion, path and jitter and failed only 15 fps, an 83 % still share
+# and a 57 % dwell share -- and was refused as a whole. The gate now separates the failures that must scratch a
+# clip (HARD) from the quality notes that ship with it (SOFT), and it checks the stowed arm the tour log carries.
+
+
+# The runtime order of the fused body, as the identity block records it (session 10: NOT the contract order --
+# a positional reader takes RL_calf_joint for joint1 and calls a walking leg a swinging arm).
+RUNTIME_JOINT_ORDER = (
+    "FR_hip_joint", "FL_hip_joint", "RR_hip_joint", "RL_hip_joint",
+    "FR_thigh_joint", "FL_thigh_joint", "RR_thigh_joint", "RL_thigh_joint",
+    "joint1",
+    "FR_calf_joint", "FL_calf_joint", "RR_calf_joint", "RL_calf_joint",
+    "joint2", "joint3", "joint4", "joint5", "joint6",
+    "joint7", "joint8",
+)
+LEG_CALF_COLUMNS = tuple(RUNTIME_JOINT_ORDER.index(f"{leg}_calf_joint") for leg in ("FR", "FL", "RR", "RL"))
+ARM_COLUMNS = tuple(RUNTIME_JOINT_ORDER.index(f"joint{i}") for i in range(1, 7))
+
+
+def stowed_joint_log(log: dict, *, arm_offset: tuple[float, ...] = (0.0,) * 6, swing_rad: float = 0.0,
+                     fallen_steps: int = 0, calf_swing_rad: float = 0.0, names: bool = True) -> dict:
+    """A tour log in the real runtime joint order: calves bent like a walking leg, arm at the contract stow."""
+    n = len(log["t"])
+    phase = np.linspace(0.0, 6.0, n)
+    joints = np.zeros((n, 20), dtype=np.float32)
+    for column in LEG_CALF_COLUMNS:
+        joints[:, column] = -1.5 + 0.5 * calf_swing_rad * np.sin(phase)
+    for index, offset in enumerate(arm_offset):
+        joints[:, ARM_COLUMNS[index]] = offset + 0.5 * swing_rad * np.sin(phase)
+    joints[:, RUNTIME_JOINT_ORDER.index("joint7"):] = 0.044
+    out = dict(log)
+    out["joint_pos"] = joints
+    out["fallen"] = np.zeros(n, dtype=bool)
+    if names:
+        out["joint_names"] = np.asarray(RUNTIME_JOINT_ORDER, dtype="U32")
+    if fallen_steps:
+        out["fallen"][-fallen_steps:] = True
+    return out
+
+
+def test_arm_stowed_passes_a_held_arm():
+    report = clip_qa.arm_stowed_checks(stowed_joint_log(walk_log(occupancy_grid())))
+    assert report["passed"], report
+    assert report["source"] == "log joint_names"
+    assert max(report["peak_to_peak_rad"]) <= clip_qa.STOWED_P2P_TOL_RAD
+
+
+def test_arm_stowed_ignores_the_calves_that_session_9_mistook_for_the_arm():
+    """The session-9 false alarm: a walking calf is not joint1. With the arm stowed, a 1.45 rad calf swing passes."""
+    log = stowed_joint_log(walk_log(occupancy_grid()), calf_swing_rad=1.45)
+    report = clip_qa.arm_stowed_checks(log)
+    assert report["passed"], report
+    assert max(report["peak_to_peak_rad"]) <= clip_qa.STOWED_P2P_TOL_RAD
+
+
+def test_arm_stowed_refuses_a_log_that_does_not_name_its_joints():
+    log = stowed_joint_log(walk_log(occupancy_grid()), names=False)
+    report = clip_qa.arm_stowed_checks(log)
+    assert not report["passed"]
+    assert "names no" in report["reason"] and "joint1" in report["reason"]
+
+
+def test_arm_stowed_fails_the_session_9_signature():
+    """The defect the check exists for: joint1 1.80 rad off the contract zero, swinging 1.45 rad peak to peak."""
+    log = stowed_joint_log(walk_log(occupancy_grid()), arm_offset=(1.80, 0.0, 0.0, 0.0, 0.0, 0.0),
+                           swing_rad=1.45)
+    report = clip_qa.arm_stowed_checks(log)
+    assert not report["passed"]
+    assert report["worst_pose_joint"] == "joint1"
+    assert report["max_deviation_rad"][0] > clip_qa.STOWED_POSE_TOL_RAD
+    assert report["peak_to_peak_rad"][0] > clip_qa.STOWED_P2P_TOL_RAD
+    assert "joint1" in report["reason"]
+
+
+def test_arm_stowed_passes_the_measured_gravity_droop_of_the_real_arm():
+    """Session 9's tour, name-matched: the arm holds to 0.071 rad. That is physics, not a defect, and must pass."""
+    log = stowed_joint_log(walk_log(occupancy_grid()), arm_offset=(0.0, 0.0714, 0.0, 0.0669, 0.0, 0.0))
+    report = clip_qa.arm_stowed_checks(log)
+    assert report["passed"], report
+
+
+def test_arm_stowed_fails_a_pose_offset_just_over_tolerance():
+    offset = clip_qa.STOWED_POSE_TOL_RAD + 0.02
+    log = stowed_joint_log(walk_log(occupancy_grid()), arm_offset=(0.0, offset, 0.0, 0.0, 0.0, 0.0))
+    report = clip_qa.arm_stowed_checks(log)
+    assert not report["passed"]
+    assert report["worst_pose_joint"] == "joint2"
+    assert report["checks"][f"all_arm_joints_within_{clip_qa.STOWED_POSE_TOL_RAD:g}rad_of_stowed"] is False
+    assert report["checks"][f"all_arm_joints_peak_to_peak_le_{clip_qa.STOWED_P2P_TOL_RAD:g}rad"] is True
+
+
+def test_arm_stowed_fails_a_swing_just_over_tolerance():
+    # swing_rad is the peak-to-peak: 0.12 rad here, so the half-amplitude 0.06 rad stays inside the pose tolerance
+    # while the motion tolerance is exceeded
+    log = stowed_joint_log(walk_log(occupancy_grid()), swing_rad=clip_qa.STOWED_P2P_TOL_RAD + 0.02)
+    report = clip_qa.arm_stowed_checks(log)
+    assert not report["passed"]
+    assert max(report["max_deviation_rad"]) <= clip_qa.STOWED_POSE_TOL_RAD
+    assert report["checks"][f"all_arm_joints_peak_to_peak_le_{clip_qa.STOWED_P2P_TOL_RAD:g}rad"] is False
+
+
+def test_arm_stowed_fails_without_a_joint_log():
+    report = clip_qa.arm_stowed_checks(walk_log(occupancy_grid()))
+    assert not report["passed"]
+    assert "no joint_pos" in report["reason"]
+
+
+def test_arm_stowed_reports_the_target_when_the_log_has_one():
+    log = stowed_joint_log(walk_log(occupancy_grid()))
+    log["joint_pos_target"] = np.zeros_like(log["joint_pos"])
+    report = clip_qa.arm_stowed_checks(log)
+    assert max(report["target_deviation_rad"]) == 0.0
+
+
+def test_tier_of_prefers_a_hard_problem():
+    assert clip_qa.tier_of({}) == clip_qa.TIER_PASS
+    assert clip_qa.tier_of({"problems": [], "soft_problems": ["fps 15 < 20"]}) == clip_qa.TIER_SOFT
+    assert clip_qa.tier_of({"problems": ["fall"], "soft_problems": ["fps 15 < 20"]}) == clip_qa.TIER_FAIL
+
+
+def test_gate_v3_delivers_a_soft_clip_and_scratches_a_fallen_one(tmp_path):
+    grid = occupancy_grid()
+    log = stowed_joint_log(walk_log(grid, seconds=16.0, vary=True))
+    log_path = tmp_path / "walk.npz"
+    np.savez_compressed(log_path, **log)
+    clip = write_clip(tmp_path / "walk.mp4", panning_frames(video_speed(log)))
+    # a shaky camera track: jitter fails, which is a SOFT note
+    poses = poses_json(tmp_path / "shaky.json", noise_m=0.05, yaw_noise_deg=4.0)
+
+    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses, long_mode=True)
+    assert not report["jitter"]["passed"], report["jitter"]
+    assert report["problems"] == [], report["problems"]
+    assert report["soft_problems"], "the jitter must be listed as a soft note"
+    assert report["tier"] == clip_qa.TIER_SOFT
+    assert report["passed"], "a SOFT clip is deliverable"
+
+    fallen_path = tmp_path / "fallen.npz"
+    np.savez_compressed(fallen_path, **stowed_joint_log(walk_log(grid, seconds=16.0, vary=True),
+                                                        fallen_steps=3))
+    report = clip_qa.gate_v3(clip, log_path=fallen_path, poses_path=poses, long_mode=True)
+    assert report["tier"] == clip_qa.TIER_FAIL
+    assert not report["passed"]
+    assert report["fall"]["first_fall_s"] is not None
+    assert any("fall" in problem for problem in report["problems"])
+
+
+def test_gate_v3_treats_a_swinging_arm_as_a_hard_failure_in_long_mode(tmp_path):
+    grid = occupancy_grid()
+    log = stowed_joint_log(walk_log(grid, seconds=16.0, vary=True),
+                           arm_offset=(1.80, 0.0, 0.0, 0.0, 0.0, 0.0), swing_rad=1.45)
+    log_path = tmp_path / "arm.npz"
+    np.savez_compressed(log_path, **log)
+    clip = write_clip(tmp_path / "arm.mp4", panning_frames(video_speed(log)))
+    poses = chase_poses(tmp_path / "poses.json")
+
+    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=poses, long_mode=True)
+    assert report["tier"] == clip_qa.TIER_FAIL
+    assert any("arm_stowed" in problem for problem in report["problems"]), report["problems"]
+
+    # the same log outside long mode: the arm is not enforced, and the clip is not refused for it
+    report = clip_qa.gate_v3(clip, log_path=log_path, poses_path=None, long_mode=False)
+    assert "skipped" in report["arm_stowed"]

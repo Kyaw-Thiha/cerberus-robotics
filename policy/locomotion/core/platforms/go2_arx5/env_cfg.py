@@ -32,6 +32,7 @@ from policy.locomotion.core.platforms.go2.env_cfg import (
     UnitreeGo2RoughCerberusEnvCfg,
     UnitreeGo2RoughCerberusEnvCfg_PLAY,
 )
+from common.cerberus_compat.scene_overrides import point_height_scanner
 from policy.locomotion.core.platforms.go2_arx5.arm_hold import (
     randomize_arm_hold,
     randomize_payload_mass,
@@ -63,8 +64,10 @@ def _leg_asset_cfg() -> SceneEntityCfg:
 def _apply_arm_embodiment(env_cfg) -> None:
     """Shared overrides for every go2_arx5 variant."""
     env_cfg.scene.robot = GO2_ARX5_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
-    # height scan frame: the fused USD keeps the Go2 root body under Geometry/base
-    env_cfg.scene.height_scanner.prim_path = "{ENV_REGEX_NS}/Robot/" + GO2_ARX5_BASE_PRIM_REL_PATH
+    # Height scan frame: the fused USD keeps the Go2 root body under Geometry/base. The flat variants have no
+    # height scanner at all (their observation stack omits the ray-cast term), so the override is skipped there
+    # instead of raising 'NoneType has no attribute prim_path' while the task config is being parsed.
+    point_height_scanner(env_cfg.scene, GO2_ARX5_BASE_PRIM_REL_PATH)
 
     env_cfg.actions.joint_pos.joint_names = list(CONTRACT_LEG_JOINTS)
     env_cfg.actions.joint_pos.asset_name = "robot"

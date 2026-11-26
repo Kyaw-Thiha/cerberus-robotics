@@ -6,12 +6,14 @@
 # something to copy.
 #
 # Usage: sudo scripts/host/deadman_setup.sh --id VM_ID [--created-epoch E] [--hours 11.5] [--prefix PREFIX]
+#                                          [--max-age-min 45]
 #        sudo scripts/host/deadman_setup.sh --log-only-test
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"
 ENV_FILE="${CERBERUS_ENV_FILE:-$REPO_ROOT/.env}"
 HOURS="11.5"
+MAX_AGE_MIN="45"
 VM_ID=""
 CREATED="$(date +%s)"
 PREFIX="migration/session4/vm-backup"
@@ -22,6 +24,7 @@ while [[ $# -gt 0 ]]; do
         --created-epoch) CREATED="$2"; shift 2 ;;
         --hours) HOURS="$2"; shift 2 ;;
         --prefix) PREFIX="$2"; shift 2 ;;
+        --max-age-min) MAX_AGE_MIN="$2"; shift 2 ;;
         --log-only-test) TEST_ONLY=1; shift ;;
         -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
         *) echo "deadman_setup: unknown argument $1" >&2; exit 2 ;;
@@ -58,7 +61,7 @@ PY
 
 cat > /etc/default/cerberus-deadman <<EOF
 CERBERUS_DEADMAN_HARD_HOURS=$HOURS
-CERBERUS_DEADMAN_MAX_AGE_MIN=45
+CERBERUS_DEADMAN_MAX_AGE_MIN=$MAX_AGE_MIN
 CERBERUS_DEADMAN_PREFIX=$PREFIX
 CERBERUS_DEADMAN_LOG_ONLY=0
 EOF
@@ -90,4 +93,4 @@ EOF
 systemctl daemon-reload
 systemctl enable --now cerberus-deadman.timer
 systemctl list-timers cerberus-deadman.timer --no-pager
-echo "dead-man installed: heartbeat older than 45 min or VM older than $HOURS h -> sync then delete VM $VM_ID"
+echo "dead-man installed: heartbeat older than $MAX_AGE_MIN min or VM older than $HOURS h -> sync then delete VM $VM_ID"

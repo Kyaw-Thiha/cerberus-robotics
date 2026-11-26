@@ -7,6 +7,7 @@ import os
 import stat
 import subprocess
 import threading
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -172,7 +173,7 @@ def hs(tmp_path):
                HYPERSTACK_SSH_KEY=str(key),
                HYPERSTACK_PUBLIC_IP="203.0.113.7")
     for var in ("HYPERSTACK_MAX_PRICE", "HYPERSTACK_MAX_HOURS", "HYPERSTACK_MAX_CREATIONS",
-                "HYPERSTACK_TOTAL_SPEND", "HYPERSTACK_TOTAL_HOURS"):
+                "HYPERSTACK_TOTAL_SPEND", "HYPERSTACK_TOTAL_HOURS", "HYPERSTACK_MAX_LIVE"):
         env.pop(var, None)
     yield env, state, tmp_path
     server.shutdown()
@@ -190,6 +191,11 @@ def calls(env):
 
 def up(env, *extra, flavor="n3-L40x1-bigroot", name="cerberus-canary"):
     return run("hyperstack_up.sh", "--name", name, "--flavor", flavor, *extra, env=env)
+
+
+def recent_ts(seconds_ago=60):
+    """A create timestamp a minute old: the usage estimate is price x time alive, so a past-dated seed would bill."""
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def seed_ledger(env, rows):
@@ -243,6 +249,38 @@ def test_up_refuses_while_a_vm_is_live(hs):
     state.vms.append({"id": 5, "name": "owner-box", "status": "ACTIVE"})
     r = up(env)
     assert r.returncode == 6 and "one live" in r.stderr
+    assert state.last_create is None
+
+
+def test_up_allows_a_second_vm_when_the_first_is_ours(hs):
+    env, state, _ = hs
+    env["HYPERSTACK_MAX_LIVE"] = "2"
+    seed_ledger(env, [{"ts": recent_ts(), "action": "create", "name": "cerberus-a",
+                       "id": 5, "price": 1.0}])
+    state.vms.append({"id": 5, "name": "cerberus-a", "status": "ACTIVE"})
+    r = up(env, name="cerberus-b")
+    assert r.returncode == 0, r.stderr
+    assert state.last_create["name"] == "cerberus-b"
+
+
+def test_up_refuses_a_second_vm_that_is_not_ours(hs):
+    env, state, _ = hs
+    env["HYPERSTACK_MAX_LIVE"] = "2"
+    state.vms.append({"id": 5, "name": "owner-box", "status": "ACTIVE"})
+    r = up(env, name="cerberus-b")
+    assert r.returncode == 6 and "did not create" in r.stderr
+    assert state.last_create is None
+
+
+def test_up_refuses_when_the_max_live_cap_is_reached(hs):
+    env, state, _ = hs
+    env["HYPERSTACK_MAX_LIVE"] = "2"
+    seed_ledger(env, [{"ts": recent_ts(), "action": "create", "name": f"cerberus-{n}",
+                       "id": i, "price": 1.0} for i, n in ((5, "a"), (6, "b"))])
+    state.vms.extend([{"id": 5, "name": "cerberus-a", "status": "ACTIVE"},
+                      {"id": 6, "name": "cerberus-b", "status": "ACTIVE"}])
+    r = up(env, name="cerberus-c")
+    assert r.returncode == 6 and "allows 2 at once" in r.stderr
     assert state.last_create is None
 
 

@@ -5,7 +5,8 @@
 #   * price       1.20 USD/hour all-in (GPU + root disk + public IP + any volume)
 #   * wall clock  3 hours per VM, enforced by a systemd user timer armed before creation
 #   * creations   3 per run, from the local ledger
-#   * one live    creation is refused while any VM exists in the organisation
+#   * one live    creation is refused while HS_MAX_LIVE VMs exist (default 1), and every live VM must be one this
+#                 run created and has not deleted -- an owner VM is never adopted or shared
 #   * total       6.00 USD and 5 hours across the run, from the ledger
 #   * ownership   down/kill/ssh refuse a VM this run did not create (name prefix plus ledger)
 #
@@ -17,6 +18,9 @@ HS_MAX_HOURS="${HYPERSTACK_MAX_HOURS:-3}"
 HS_MAX_CREATIONS="${HYPERSTACK_MAX_CREATIONS:-3}"
 HS_TOTAL_SPEND="${HYPERSTACK_TOTAL_SPEND:-6.00}"
 HS_TOTAL_HOURS="${HYPERSTACK_TOTAL_HOURS:-5}"
+# How many VMs this run may keep live at once. 1 is the default (one VM at a time); a session that needs a training
+# box and a scene box side by side sets 2 and still only ever creates VMs the ledger says it owns.
+HS_MAX_LIVE="${HYPERSTACK_MAX_LIVE:-1}"
 HS_DIR="${CERBERUS_HYPERSTACK_DIR:-$HOME/cerberus-results/hyperstack}"
 HS_LEDGER="$HS_DIR/ledger.jsonl"
 HS_ENV_FILE="${HYPERSTACK_ENV_FILE:-$REPO_ROOT/.env}"
@@ -144,6 +148,31 @@ print(sum(1 for row in rows if str(row.get("status", "")).upper() not in {"DELET
 PY
 }
 
+hs_foreign_live() {  # live VM names this run did not create; "unknown" when the list cannot be read
+    local out
+    out="$(hs_api list-vms 2>/dev/null)" || { echo unknown; return; }
+    python3 - "$HS_LEDGER" "$out" <<'PY'
+import json, sys
+ledger_path, raw = sys.argv[1], sys.argv[2]
+try:
+    rows = json.loads(raw).get("instances", [])
+except ValueError:
+    print("unknown"); raise SystemExit
+open_names = set()
+try:
+    for line in open(ledger_path):
+        try: row = json.loads(line)
+        except ValueError: continue
+        if row.get("action") == "create": open_names.add(row.get("name"))
+        elif row.get("action") == "delete": open_names.discard(row.get("name"))
+except FileNotFoundError:
+    pass
+foreign = [str(r.get("name") or r.get("id")) for r in rows
+           if str(r.get("status", "")).upper() != "DELETED" and r.get("name") not in open_names]
+print(" ".join(foreign))
+PY
+}
+
 hs_lte() { python3 -c "import sys; sys.exit(0 if float('$1') <= float('$2') else 1)"; }
 
 hs_guard_create() {  # hs_guard_create <name> <price-per-hour> <hours>
@@ -159,7 +188,14 @@ hs_guard_create() {  # hs_guard_create <name> <price-per-hour> <hours>
     hs_lte "$used_h" "$HS_TOTAL_HOURS" || { hs_say "$used_h h already used of the $HS_TOTAL_HOURS h cap; refusing" >&2; return 4; }
     local live; live="$(hs_live_count)"
     [[ "$live" == "unknown" ]] && { hs_say "cannot read the VM list; refusing with an unknown live count" >&2; return 5; }
-    (( live > 0 )) && { hs_say "$live live VM(s) exist; one live at a time, so delete yours first" >&2; return 6; }
+    if (( HS_MAX_LIVE <= 1 )); then
+        (( live > 0 )) && { hs_say "$live live VM(s) exist; one live at a time, so delete yours first" >&2; return 6; }
+    else
+        (( live >= HS_MAX_LIVE )) && { hs_say "$live live VM(s) exist; this run allows $HS_MAX_LIVE at once, so delete one first" >&2; return 6; }
+        local foreign; foreign="$(hs_foreign_live)"
+        [[ "$foreign" == "unknown" ]] && { hs_say "cannot read the VM list; refusing with an unknown live count" >&2; return 5; }
+        [[ -n "$foreign" ]] && { hs_say "live VM(s) this run did not create: $foreign; refusing" >&2; return 6; }
+    fi
     return 0
 }
 

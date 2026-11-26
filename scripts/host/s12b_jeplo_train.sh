@@ -15,10 +15,12 @@ ITERS="${JEPLO_ITERS:-2000}"
 LR="${JEPLO_LR:-3e-4}"
 cd "$TRAINING" || exit 1
 export OMNI_KIT_ACCEPT_EULA=YES PYTHONPATH=/workspace/cerberus PYTHONUNBUFFERED=1 WANDB_MODE=disabled
-exec "$VENV" /workspace/cerberus/scripts/host/jeplo_train_patched.py \
+# Their train.py composes the cfg through Hydra before our code can reach it, and importing their config
+# module before the Kit app is up fails, so the continuation goes through our own thin trainer built on their
+# env class, agent cfg and runner (see the file's docstring).
+exec "$VENV" /workspace/cerberus/scripts/host/jeplo_arm_payload_train.py \
     --payload-range "${JEPLO_PAYLOAD_LO:-1.0}" "${JEPLO_PAYLOAD_HI:-2.5}" \
-    --wandb_proj "" --run_name "${JEPLO_RUN:-s12b_arm_payload}" \
-    --num_envs "${JEPLO_ENVS:-4096}" --max_iterations "$((15000 + ITERS))" \
-    --student_env_ratio 0.25 --warmup_iters 0 0 \
-    --resume --load_run '^pretrained$' --checkpoint model_15000.pt \
-    "agent.algorithm.learning_rate=$LR"
+    --run-name "${JEPLO_RUN:-s12b_arm_payload}" \
+    --num_envs "${JEPLO_ENVS:-4096}" --max-total-iterations "$((15000 + ITERS))" \
+    --student-env-ratio 0.25 --warmup-iters 0 0 --learning-rate "$LR" \
+    --resume-checkpoint "$TRAINING/logs/rsl_rl/go2_loco/pretrained/model_15000.pt"

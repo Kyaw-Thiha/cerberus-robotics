@@ -38,8 +38,10 @@ python_bin() { if [ -x "$LAB" ]; then echo "$LAB -p"; else echo python3; fi; }
 final_marker() {
   # the runner writes <log_root>/<task>/<timestamp>_<run_name>/model_<iter>.pt, and iterations are 0-based
   # (1500 iterations end at model_1499.pt), so accept either name.
+  # Matched on the run name too: the repo ships a finished September run with model_1499.pt, and without
+  # that filter this script declares victory before training starts.
   find "$LOG_ROOT" -maxdepth 3 \( -name "model_${ITERATIONS}.pt" -o -name "model_$((ITERATIONS - 1)).pt" \) \
-    -print -quit 2>/dev/null
+    -path "*_${RUN_NAME}/*" -print -quit 2>/dev/null
 }
 
 for launch in $(seq 1 "$MAX_LAUNCHES"); do
@@ -49,7 +51,7 @@ for launch in $(seq 1 "$MAX_LAUNCHES"); do
     exit 0
   fi
   resume_args=""
-  latest_run="$(ls -1dt "$LOG_ROOT"/*/*/ 2>/dev/null | head -1)"
+  latest_run="$(ls -1dt "$LOG_ROOT"/*/*_"${RUN_NAME}"/ 2>/dev/null | head -1)"
   if [ "$launch" -gt 1 ] && [ -n "$latest_run" ]; then
     ckpt="$(ls -1t "$latest_run"model_*.pt 2>/dev/null | head -1)"
     if [ -n "$ckpt" ]; then

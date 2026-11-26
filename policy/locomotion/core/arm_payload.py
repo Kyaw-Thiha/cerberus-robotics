@@ -174,3 +174,84 @@ def add_arm_payload_from_args(env_cfg, args_cli, *, asset_name: str = "robot") -
         return False
     add_arm_payload(env_cfg, mass_range_kg=(masses[0], masses[1]), asset_name=asset_name)
     return True
+
+
+def apply_jeplo_payload_events(
+    env_cfg,
+    *,
+    payload_kg: float | None = None,
+    mass_range_kg: Iterable[float] | None = None,
+    base_mass_kg: float = GO2_BASE_MASS_KG,
+    mount_xyz_m: Sequence[float] = (0.0, 0.0, 0.07),
+    jitter_m: float = ARM_PAYLOAD_COM_JITTER_M,
+    extend_authors_range: bool = False,
+    mass_term: str = "randomize_rigid_body_mass_base",
+    com_term: str = "randomize_com_positions",
+) -> dict:
+    """Re-point the AUTHORS' JEPLO env events at the arm payload, in place, and report what changed.
+
+    ``payload_kg`` (a fixed mass) is the controlled mass test: the arm is either absent (0.0) or on the
+    body (1.624), with the CoM shifted by the mass-weighted mount offset -- nothing else moves.
+    ``mass_range_kg`` is training: a random payload per environment.
+
+    ``extend_authors_range=True`` adds the payload to the authors' own base-mass range instead of
+    replacing it (their ``(-2.0, +5.0)`` kg hardware variation becomes ``(-2.0 + lo, 5.0 + hi)``), which
+    is the "extend their existing mass randomisation to cover the arm" reading of the session-12 plan.
+    The CoM jitter is widened by the authors' own +-3 cm when extending, since their offset and ours are
+    then both in force.
+
+    Pure python on purpose: it mutates ``params`` dicts on whatever event objects the cfg carries, so it
+    works against the authors' Isaac Lab 2.3.2 (their events are ``EventTermCfg`` instances) without
+    importing Isaac, and is testable on a workstation. Returns a plain dict for the run report.
+    """
+    if (payload_kg is None) == (mass_range_kg is None):
+        raise ValueError("pass exactly one of payload_kg (fixed mass test) or mass_range_kg (training)")
+    if payload_kg is not None:
+        if float(payload_kg) < 0.0:
+            raise ValueError(f"payload_kg must be >= 0, got {payload_kg}")
+        low = high = float(payload_kg)
+    else:
+        low, high = (float(v) for v in mass_range_kg)
+        if low < 0.0 or high < low:
+            raise ValueError(f"mass range must be 0 <= low <= high, got {(low, high)}")
+
+    events = getattr(env_cfg, "events", None)
+    if events is None:
+        raise ValueError("env_cfg has no .events to re-point")
+    mass_event = getattr(events, mass_term, None)
+    com_event = getattr(events, com_term, None)
+    if mass_event is None or com_event is None:
+        raise ValueError(
+            f"env_cfg.events needs {mass_term!r} and {com_term!r}; found "
+            f"{sorted(k for k in vars(events) if not k.startswith('_'))}"
+        )
+
+    before = tuple(mass_event.params.get("mass_distribution_params") or ())
+    after_mass = (low, high)
+    if extend_authors_range and len(before) == 2:
+        after_mass = (float(before[0]) + low, float(before[1]) + high)
+    mass_event.params["mass_distribution_params"] = after_mass
+    mass_event.params["operation"] = "add"
+
+    extra_jitter = ARM_PAYLOAD_COM_JITTER_M if extend_authors_range else 0.0
+    com_range = payload_com_range(
+        (low, high),
+        base_mass_kg=base_mass_kg,
+        mount_xyz_m=mount_xyz_m,
+        jitter_m=float(jitter_m) + extra_jitter,
+    )
+    com_event.params["com_range"] = com_range
+
+    return {
+        "mass_term": mass_term,
+        "mass_distribution_params_before": list(before),
+        "mass_distribution_params_after": list(after_mass),
+        "operation": "add",
+        "com_term": com_term,
+        "com_range": {axis: list(bounds) for axis, bounds in com_range.items()},
+        "payload_kg": payload_kg,
+        "base_mass_kg": float(base_mass_kg),
+        "mount_xyz_m": [float(v) for v in mount_xyz_m],
+        "com_jitter_m": float(jitter_m) + extra_jitter,
+        "extend_authors_range": bool(extend_authors_range),
+    }

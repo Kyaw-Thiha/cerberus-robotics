@@ -104,3 +104,12 @@ def test_write_and_dump_round_trip(tmp_path):
 def test_write_spec_creates_parent_dirs(tmp_path):
     target = write_spec(tmp_path / "a" / "b" / "spec.json", {"schema": SPEC_SCHEMA})
     assert target.is_file()
+
+
+def test_runtime_body_mass_is_read_back_for_the_payload_check():
+    env = _Env()
+    env.unwrapped.scene["robot"].data = SimpleNamespace(body_mass=[[8.5, 0.5], [8.5, 0.5]])
+    spec = build_spec(env=env, env_cfg=_env_cfg(), agent_cfg=SimpleNamespace(), task_id="t")
+    assert spec["body_mass_kg"] == {
+        "base_min": 8.5, "base_max": 8.5, "total_min": 9.0, "total_max": 9.0, "num_envs": 2,
+    }

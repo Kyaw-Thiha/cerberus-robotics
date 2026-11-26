@@ -120,6 +120,24 @@ def build_spec(*, env, env_cfg, agent_cfg, task_id: str, checkpoint: str | None 
         joint_names = [str(name) for name in getattr(robot, "joint_names", [])]
         cfg = getattr(robot, "cfg", None)
         default_joint_pos = _scalar(getattr(cfg, "init_state", None) and cfg.init_state.joint_pos)
+    # Runtime masses, read back from the physics view: the only honest proof that a payload event
+    # actually reached the bodies (a config dump only proves it was configured).
+    try:
+        body_mass = getattr(getattr(robot, "data", None), "body_mass", None)
+        if body_mass is not None:
+            masses = body_mass.tolist() if hasattr(body_mass, "tolist") else body_mass
+            totals = [float(sum(row)) for row in masses]
+            bases = [float(row[0]) for row in masses]
+            spec["body_mass_kg"] = {
+                "base_min": round(min(bases), 4),
+                "base_max": round(max(bases), 4),
+                "total_min": round(min(totals), 4),
+                "total_max": round(max(totals), 4),
+                "num_envs": len(totals),
+            }
+    except Exception as exc:  # noqa: BLE001
+        spec["body_mass_error"] = repr(exc)
+
     spec["joint_names_policy_order"] = joint_names
     spec["default_joint_pos"] = default_joint_pos
     spec["num_joints"] = len(joint_names)

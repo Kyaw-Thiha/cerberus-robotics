@@ -88,3 +88,77 @@ def test_inverted_or_negative_ranges_refused():
         mass_event_params((-1.0, 1.0))
     with pytest.raises(ValueError):
         payload_com_range((3.0, 1.0))
+
+
+# --- the authors' JEPLO env variant -------------------------------------------------------------
+
+
+class _Event:
+    def __init__(self, params):
+        self.params = dict(params)
+
+
+class _Events:
+    def __init__(self):
+        self.randomize_rigid_body_mass_base = _Event(
+            {"mass_distribution_params": (-2.0, 5.0), "operation": "add"}
+        )
+        self.randomize_com_positions = _Event({"com_range": {"x": (-0.03, 0.03)}})
+
+
+class _Cfg:
+    def __init__(self):
+        self.events = _Events()
+
+
+def test_fixed_payload_replaces_the_authors_mass_range_with_a_deterministic_add():
+    cfg = _Cfg()
+    report = _mod.apply_jeplo_payload_events(cfg, payload_kg=1.624)
+    assert cfg.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] == (1.624, 1.624)
+    assert cfg.events.randomize_rigid_body_mass_base.params["operation"] == "add"
+    assert report["mass_distribution_params_before"] == [-2.0, 5.0]
+    assert report["mass_distribution_params_after"] == [1.624, 1.624]
+
+
+def test_zero_payload_is_the_control_arm_mass_test():
+    cfg = _Cfg()
+    _mod.apply_jeplo_payload_events(cfg, payload_kg=0.0)
+    assert cfg.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] == (0.0, 0.0)
+
+
+def test_com_range_is_written_mass_weighted_for_the_payload():
+    cfg = _Cfg()
+    _mod.apply_jeplo_payload_events(cfg, payload_kg=1.624)
+    z_low, z_high = cfg.events.randomize_com_positions.params["com_range"]["z"]
+    expected = 0.07 * 1.624 / (6.921 + 1.624)
+    assert z_low == pytest.approx(expected - 0.03)
+    assert z_high == pytest.approx(expected + 0.03)
+
+
+def test_extend_keeps_the_authors_hardware_range_and_widens_the_com():
+    cfg = _Cfg()
+    report = _mod.apply_jeplo_payload_events(cfg, mass_range_kg=(1.0, 2.5), extend_authors_range=True)
+    assert cfg.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] == (-1.0, 7.5)
+    com = cfg.events.randomize_com_positions.params["com_range"]
+    assert com["x"] == pytest.approx((-0.06, 0.06))
+    assert report["com_jitter_m"] == pytest.approx(0.06)
+
+
+def test_range_without_extend_replaces_the_authors_range():
+    cfg = _Cfg()
+    _mod.apply_jeplo_payload_events(cfg, mass_range_kg=(1.0, 2.5))
+    assert cfg.events.randomize_rigid_body_mass_base.params["mass_distribution_params"] == (1.0, 2.5)
+
+
+def test_exactly_one_mass_spec_is_required():
+    with pytest.raises(ValueError):
+        _mod.apply_jeplo_payload_events(_Cfg())
+    with pytest.raises(ValueError):
+        _mod.apply_jeplo_payload_events(_Cfg(), payload_kg=1.0, mass_range_kg=(1.0, 2.0))
+
+
+def test_missing_event_terms_are_named_in_the_error():
+    cfg = _Cfg()
+    cfg.events.randomize_com_positions = None
+    with pytest.raises(ValueError, match="randomize_com_positions"):
+        _mod.apply_jeplo_payload_events(cfg, payload_kg=1.0)

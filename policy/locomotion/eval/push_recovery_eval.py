@@ -42,6 +42,7 @@ if _REPO_ROOT not in sys.path:
 
 from common.cerberus_compat.rsl_rl_compat import load_cli_args  # isort: skip
 from policy.cli_common import add_launcher_args, add_platform_args  # isort: skip
+from policy.locomotion.core.arm_payload import add_arm_payload_from_args  # isort: skip
 
 # Isaac Lab's RSL-RL cli_args (scripts dir on Lab 2.3.2, isaaclab_rl.entrypoints.backends on Lab 3.0).
 cli_args = load_cli_args()
@@ -310,6 +311,10 @@ def main(env_cfg, agent_cfg):
 
     env_cfg.scene.num_envs = num_envs
     env_cfg.episode_length_s = args_cli.push_time_s + args_cli.window_s + 1.0
+    # --arm-payload LO HI: the same payload model the policy may have been trained with, so "with and
+    # without the arm" is one flag apart on an otherwise identical sweep (a degenerate range = fixed mass).
+    if add_arm_payload_from_args(env_cfg, args_cli):
+        print(f"[INFO]: arm payload on the base: {args_cli.arm_payload[0]}-{args_cli.arm_payload[1]} kg")
 
     env_cfg.events.push_recovery_probe = EventTerm(
         func=apply_single_push,

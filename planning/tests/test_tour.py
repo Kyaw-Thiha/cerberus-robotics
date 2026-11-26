@@ -253,5 +253,41 @@ def test_the_controller_stops_closer_than_the_gate_counts():
                         hull=hull, hull_config=HullPathConfig(margin_m=0.06))
     result = run_tour(backend, grid, [goal], config=config)
     assert result.reached[0], (result.final_distances_m, result.notes)
-    # the controller tolerance is 0.20 m (JEPLO cannot creep), and the gate counts 0.30 m
-    assert result.final_distances_m[0] <= 0.20 + 1e-6, result.final_distances_m
+    # arrival is the tour's own 0.30 m (0.9 x tolerance), which is what the gate counts
+    assert result.final_distances_m[0] <= 0.30 + 1e-6, result.final_distances_m
+
+
+def test_a_robot_that_circles_the_stop_is_counted_as_arrived():
+    """JEPLO orbits a stop it cannot creep into; arrival is the tour's 0.30 m, not the controller's tolerance."""
+    from planning.tour import TourConfig, run_tour
+    from planning.occupancy import OccupancyConfig, OccupancyGrid, FREE
+    import numpy as np
+
+    class Orbiter:
+        """Moves at 0.3 m/s on a 0.25 m circle around the goal: never closer than 0.22 m, never at rest."""
+
+        num_envs = 1
+
+        def __init__(self, goal):
+            self.goal = goal
+            self.theta = 0.0
+
+        def step(self, commands):
+            self.theta += 0.02
+
+        def poses(self):
+            import math as m
+            x = self.goal[0] + 0.25 * m.cos(self.theta)
+            y = self.goal[1] + 0.25 * m.sin(self.theta)
+            return [(x, y, self.theta)]
+
+        def falls(self):
+            return [False]
+
+    grid = np.full((80, 80), FREE, dtype=np.int8)
+    g = OccupancyGrid(grid=grid, origin_xy=(0.0, 0.0), resolution_m=0.1, floor_z=0.0, config=OccupancyConfig())
+    goal = (4.0, 4.0)
+    result = run_tour(Orbiter(goal), g, [goal], config=TourConfig(goal_tolerance_m=0.3, max_leg_time_s=30.0,
+                                                                 max_total_time_s=60.0))
+    assert result.reached == [True], (result.reached, result.final_distances_m, result.notes)
+    assert result.final_distances_m[0] <= 0.3

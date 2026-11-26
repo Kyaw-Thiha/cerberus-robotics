@@ -390,6 +390,12 @@ def run_tour(
                 leg.controller.reset()
                 window_start_t = t_total
                 window_start_d = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
+            # Arrival is measured from the ROOM STOP, not from the path end: JEPLO cannot creep below ~0.15 m/s,
+            # so with a tight controller tolerance it circles a stop instead of entering it (measured 13:06:
+            # 0.22-0.32 m orbit with a live command). The tour's own tolerance (0.30 m) is the contract; take it.
+            if math.hypot(goal[0] - pose[0], goal[1] - pose[1]) <= config.goal_tolerance_m * 0.9:
+                notes.append(f"goal {index + 1}: arrived within {config.goal_tolerance_m * 0.9:.2f} m of the stop")
+                break
             if leg.controller.at_goal(pose, goal):
                 break
             if int(t_total * 50) % 250 == 0:

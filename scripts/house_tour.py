@@ -65,6 +65,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-total-time", type=float, default=120.0)
     parser.add_argument("--min-net", type=float, default=15.0)
     parser.add_argument("--goal-tolerance", type=float, default=0.3)
+    parser.add_argument("--max-leg-time", type=float, default=45.0,
+                        help="per-stop time limit (s): a leg longer than this is a stuck leg in this house")
     parser.add_argument("--stop-s", type=float, default=0.8,
                         help="pause at each stop (sim seconds, clamped to <= 1.0: a long dwell spends the tour "
                              "standing still and the gate measures that share)")
@@ -719,6 +721,7 @@ def run(args) -> int:
     if stop_s != float(args.stop_s):
         print(f"[house_tour] --stop-s {args.stop_s} clamped to {stop_s:.1f} s", flush=True)
     config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time,
+                        max_leg_time_s=float(args.max_leg_time),
                         speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
                         stop_dwell_s=stop_s, centre_passages=True,
                         hull=hull, hull_config=hull_config, require_hull_clear=not args.no_hull_repair)

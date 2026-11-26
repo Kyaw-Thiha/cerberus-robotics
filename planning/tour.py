@@ -215,6 +215,13 @@ def run_tour(
     """Drive env 0 through ``goals`` without teleporting; one record row per control step."""
     config = config or TourConfig()
     pursuit_cfg = pursuit or PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m)
+    # The controller stops at its own tolerance from the end of the path, and the telescope counts a stop from the
+    # GOAL: with both at 0.30 m a repaired path whose end sits 0.05 m off the stop parks the robot 0.31 m out and
+    # scores it MISSED (measured twice, 12:35 and 12:45). The controller therefore stops closer than the gate.
+    import dataclasses as _dc
+
+    leg_pursuit_cfg = _dc.replace(pursuit_cfg, goal_tolerance_m=min(float(pursuit_cfg.goal_tolerance_m), 0.10))
+    pursuit_cfg = leg_pursuit_cfg
     trace: list[tuple[float, float, float]] = []
     commands: list[tuple[float, float, float]] = []
     rows: list[dict[str, Any]] = []

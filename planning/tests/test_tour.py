@@ -233,3 +233,24 @@ def test_the_driven_path_ends_at_the_stop_even_when_the_repair_moved_it():
     if result.reached[0]:
         last = result.trace[-1]
         assert _math.hypot(last[0] - goal[0], last[1] - goal[1]) <= config.goal_tolerance_m + 0.05
+
+
+def test_the_controller_stops_closer_than_the_gate_counts():
+    """A repaired path end 0.15 m off the stop must still land inside the gate's 0.30 m."""
+    import math as _math
+
+    from planning.footprint import Footprint
+    from planning.local_planner.core.hull_path import HullPathConfig
+
+    mask = np.ones((60, 60), dtype=bool)
+    mask[:, 0] = False
+    grid = make_grid(mask, res=0.1, radius_m=0.2)
+    hull = Footprint.from_points(np.array([[-0.30, -0.16], [0.30, -0.16], [0.30, 0.16], [-0.30, 0.16]]))
+    backend = MockBackend(1)
+    backend.reset([(1.0, 1.0, 0.0)])
+    goal = (4.0, 1.0)
+    config = TourConfig(goal_tolerance_m=0.3, max_leg_time_s=60.0, max_total_time_s=120.0,
+                        hull=hull, hull_config=HullPathConfig(margin_m=0.06))
+    result = run_tour(backend, grid, [goal], config=config)
+    assert result.reached[0], (result.final_distances_m, result.notes)
+    assert result.final_distances_m[0] <= 0.10 + 1e-6, result.final_distances_m

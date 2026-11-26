@@ -95,7 +95,10 @@ def main(argv: list[str] | None = None) -> int:
 
     from isaaclab.app import AppLauncher
 
-    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
+    # `enable_cameras=False` made Kit die at startup on the session-12 image (crash reporter, appState
+    # "startup", 8 launches in a row); the tour's launcher runs with cameras enabled and starts reliably, so this
+    # test starts the same way and simply never renders.
+    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True,
                                          livestream=0, kit_args="")).app
     try:
         from policy.locomotion.eval import scene_env as se

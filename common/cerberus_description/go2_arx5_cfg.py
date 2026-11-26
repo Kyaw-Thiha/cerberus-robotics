@@ -60,6 +60,25 @@ _GRIPPER_ACTUATORS = {
 }
 
 
+#: Coulomb joint friction on the LEG actuator group. Isaac Lab's stock Go2 DCMotorCfg ships friction=0.0 while the
+#: JEPLO authors' Go2HV actuator (third_party/jeplo/training/go2_parkour/go2_parkour/assets/unitree.py) ships 0.01,
+#: and the released policy was TRAINED against 0.01. Session 12: with 0.0 our fused body shows a name-matched
+#: front/rear >8 Hz joint-velocity band of 1.766 where the same checkpoint gives 1.008 in the authors' env, so the
+#: gains, mass and action scale are not the difference; the plant is. 0.01 restores the training plant.
+LEG_JOINT_FRICTION = 0.01
+
+
+def _legs_actuator_cfg():
+    """The stock Go2 leg actuator group with the authors' joint friction."""
+    import dataclasses
+
+    stock = UNITREE_GO2_CFG.actuators["base_legs"]
+    try:
+        return dataclasses.replace(stock, friction=LEG_JOINT_FRICTION)
+    except TypeError:  # an actuator cfg without a friction field: keep the stock group unchanged
+        return stock
+
+
 def make_go2_arx5_cfg(fix_base: bool = False):
     """Fused Go2 + ARX5 ArticulationCfg; `fix_base=True` fixes the root link (Go2 `base`) to the world.
 
@@ -83,7 +102,8 @@ def make_go2_arx5_cfg(fix_base: bool = False):
         init_state=UNITREE_GO2_CFG.init_state.replace(
             joint_pos={**UNITREE_GO2_CFG.init_state.joint_pos, **ARX5_STOWED_JOINT_POS}
         ),
-        actuators={**UNITREE_GO2_CFG.actuators, **_ARM_ACTUATORS, **_GRIPPER_ACTUATORS},
+        actuators={**UNITREE_GO2_CFG.actuators, "base_legs": _legs_actuator_cfg(),
+                   **_ARM_ACTUATORS, **_GRIPPER_ACTUATORS},
     )
 
 

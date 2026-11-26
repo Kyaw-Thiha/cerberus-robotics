@@ -46,6 +46,10 @@ class PurePursuitConfig:
     turn_slowdown_rad: float = 1.2
     min_speed_factor: float = 0.25
     dt: float = 0.02
+    #: cross-track heading correction (rad/s per metre of lateral offset). Session 12: JEPLO drifted 0.24 m north
+    #: of the path in a 0.48 m corridor and could not converge at 0.6 m/s; pure pursuit's lookahead alone is too
+    #: weak a lateral term there. 0 disables it (the kinematic callers keep the old behaviour exactly).
+    cross_track_gain: float = 0.0
 
     def __post_init__(self) -> None:
         if self.dt <= 0:
@@ -82,6 +86,22 @@ def _point_at_arclength(path: list[tuple[float, float]], s: float) -> tuple[floa
             return (ax + t * (bx - ax), ay + t * (by - ay))
         acc += seg
     return path[-1]
+
+
+def _cross_track(path: list[tuple[float, float]], s0: float, pose: tuple[float, float, float]) -> float:
+    """Signed lateral offset of ``pose`` from the path at arclength ``s0``: positive = the robot is LEFT of it.
+
+    With a heading of +x along the path, "left" is +y; a positive result must steer right, i.e. produce a negative
+    ``wz``, which is why the caller *adds* ``gain * offset`` to a wz whose sign convention is +ve = turn left.
+    """
+    here = _point_at_arclength(path, s0)
+    ahead = _point_at_arclength(path, s0 + 0.10)
+    tx, ty = ahead[0] - here[0], ahead[1] - here[1]
+    norm = math.hypot(tx, ty)
+    if norm < 1e-9:
+        return 0.0
+    tx, ty = tx / norm, ty / norm
+    return -(tx * (pose[1] - here[1]) - ty * (pose[0] - here[0]))
 
 
 class PurePursuit:
@@ -132,6 +152,9 @@ class PurePursuit:
             speed_factor *= max(cfg.min_speed_factor, 1.0 - abs(alpha) / cfg.turn_slowdown_rad)
             v = cfg.max_vx * max(0.0, min(1.0, speed_factor))
             wz = 2.0 * v * math.sin(alpha) / dist
+            wz = max(-cfg.max_wz, min(cfg.max_wz, wz))
+        if cfg.cross_track_gain > 0.0:
+            wz += cfg.cross_track_gain * _cross_track(path, s0, pose)
             wz = max(-cfg.max_wz, min(cfg.max_wz, wz))
         self._last_speed = v
         return self._emit({**ZERO_COMMAND, "vx": v, "wz": wz}, dt)

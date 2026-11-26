@@ -90,6 +90,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--cap-distance", type=float, default=0.60,
                         help="the clearance cap acts within this distance of a wall or doorway (m)")
     parser.add_argument("--slow-radius", type=float, default=0.8, help="pure-pursuit slowdown radius at the goal")
+    parser.add_argument("--cross-track-gain", type=float, default=1.2,
+                        help="lateral heading correction (rad/s per m off the path); 0 disables")
     parser.add_argument("--min-speed-factor", type=float, default=0.6,
                         help="pure-pursuit speed floor as a fraction of max_vx near the goal")
     parser.add_argument("--hull-margin", type=float, default=0.06,
@@ -715,7 +717,8 @@ def run(args) -> int:
                                                     max_vx=args.max_vx, lookahead_m=0.45,
                                                     min_lookahead_m=0.30, max_lookahead_m=0.90,
                                                     slow_radius_m=float(args.slow_radius),
-                                                    min_speed_factor=float(args.min_speed_factor)),
+                                                    min_speed_factor=float(args.min_speed_factor),
+                                                    cross_track_gain=float(args.cross_track_gain)),
                           limiter=slew, extra=extra)
     finally:
         if renderer is not None:

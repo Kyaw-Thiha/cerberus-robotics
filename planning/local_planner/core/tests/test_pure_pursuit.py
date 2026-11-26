@@ -152,3 +152,24 @@ def test_turns_in_place_when_the_target_is_behind():
             break
         backend.step([controller.command(pose, path)])
     assert controller.at_goal(backend.poses()[0], path[-1])
+
+
+def test_cross_track_term_steers_back_onto_the_path():
+    """Session 12: the robot is 0.25 m LEFT of a path running +x; the correction must steer it right (wz < 0)."""
+    from planning.local_planner.core.pure_pursuit import PurePursuit, PurePursuitConfig
+
+    path = [(0.0, 0.0), (5.0, 0.0)]
+    pose = (1.0, 0.25, 0.0)
+    off = PurePursuit(PurePursuitConfig(max_vx=0.4)).command(pose, path)
+    on = PurePursuit(PurePursuitConfig(max_vx=0.4, cross_track_gain=1.2)).command(pose, path)
+    # the pure-pursuit lookahead already turns toward the path; the added term must make that correction larger
+    assert off["wz"] < 0.0
+    assert on["wz"] < off["wz"] - 0.1, (off, on)
+    # and from the other side the correction flips sign
+    mirrored = PurePursuit(PurePursuitConfig(max_vx=0.4, cross_track_gain=1.2)).command((1.0, -0.25, 0.0), path)
+    baseline = PurePursuit(PurePursuitConfig(max_vx=0.4)).command((1.0, -0.25, 0.0), path)
+    assert mirrored["wz"] > baseline["wz"] + 0.1, (baseline, mirrored)
+    # on the path it changes nothing
+    centred = PurePursuit(PurePursuitConfig(max_vx=0.4, cross_track_gain=1.2)).command((1.0, 0.0, 0.0), path)
+    centred_off = PurePursuit(PurePursuitConfig(max_vx=0.4)).command((1.0, 0.0, 0.0), path)
+    assert abs(centred["wz"] - centred_off["wz"]) < 1e-9

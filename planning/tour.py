@@ -75,6 +75,8 @@ class TourConfig:
     #: for ``stuck_detect_s`` seconds -> back off and re-aim, up to ``max_backoffs`` times per leg
     stuck_speed_fraction: float = 0.30
     stuck_detect_s: float = 3.0
+    #: progress toward the active goal that a detection window must make, in metres (0.05 m over 3 s = 0.017 m/s)
+    stuck_progress_m: float = 0.05
     backoff_s: float = 0.6
     backoff_speed_m_s: float = 0.18
     max_backoffs: int = 3
@@ -269,6 +271,8 @@ def run_tour(
         stuck_steps = 0
         backoffs = 0
         abandoned = False
+        window_start_t = 0.0
+        window_start_d = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
         while leg.t < config.max_leg_time_s and t_total < config.max_total_time_s:
             command = leg.controller.command((pose[0], pose[1], pose[2]), leg.path, dt=config.dt)
             cap_row = None
@@ -298,13 +302,22 @@ def run_tour(
             backend.step([command])
             pose = backend.poses()[0]
             fell = bool(backend.falls()[0])
-            # stuck detector: commanded but not moving (session 11 measured a 15 s crawl at 0.08 m/s)
+            # Stuck detector, measured as PROGRESS TOWARD THE GOAL over a window. Session 12's first preview spun
+            # in place for 25 s at the West Room doorway: the commanded speed was a tiny vx with a large wz, so a
+            # "commanded but not moving" test never fired. Progress cannot be fooled that way.
             moved_speed = math.hypot(pose[0] - previous[0], pose[1] - previous[1]) / config.dt
             commanded_speed = math.hypot(float(command["vx"]), float(command["vy"]))
             if commanded_speed > 0.15 and moved_speed < config.stuck_speed_fraction * commanded_speed:
                 stuck_steps += 1
             else:
                 stuck_steps = 0
+            d_now = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
+            if t_total - window_start_t >= config.stuck_detect_s:
+                progressed = window_start_d - d_now
+                if progressed < config.stuck_progress_m and commanded_speed > 0.10:
+                    stuck_steps = max(stuck_steps, int(config.stuck_detect_s / config.dt))
+                window_start_t = t_total
+                window_start_d = d_now
             leg.t += config.dt
             t_total += config.dt
             step_command = (float(command["vx"]), float(command["vy"]), float(command["wz"]))
@@ -360,6 +373,8 @@ def run_tour(
                 if fell:
                     break
                 leg.controller.reset()
+                window_start_t = t_total
+                window_start_d = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
             if leg.controller.at_goal(pose, goal):
                 break
             if int(t_total * 50) % 250 == 0:

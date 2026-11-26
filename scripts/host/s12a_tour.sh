@@ -19,14 +19,14 @@ START="${START:--3.75,0.73}"
 OUT="${OUT:-$DATA/s12a}"
 ROUTE="${ROUTE:-$OUT/route.json}"
 JEPLO="${JEPLO:-third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported}"
-JEPLO_ADAPTED="${JEPLO_ADAPTED:-$DATA/s12b/jeplo/adapted/exported}"
+JEPLO_ADAPTED="${JEPLO_ADAPTED:-$DATA/s12b/jeplo/adapted_onnx}"
 PPO_CKPT="${PPO_CKPT:-policy/locomotion/checkpoints/go2_arx5_locomotion_ga_v1_candidate.pt}"
-MAX_VX="${MAX_VX:-0.6}"
+MAX_VX="${MAX_VX:-0.5}"
 PLANNING_RADIUS="${PLANNING_RADIUS:-0.25}"
 SLEW_ACCEL="${SLEW_ACCEL:-1.0}"
 HULL_MARGIN="${HULL_MARGIN:-0.06}"
 CAP_MIN_VX="${CAP_MIN_VX:-0.20}"
-CAP_DISTANCE="${CAP_DISTANCE:-0.80}"
+CAP_DISTANCE="${CAP_DISTANCE:-1.00}"
 SLOW_RADIUS="${SLOW_RADIUS:-1.0}"
 MIN_SPEED_FACTOR="${MIN_SPEED_FACTOR:-0.35}"
 export CERBERUS_ON_POD=1 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 CERBERUS_SKIP_MDL_PATH=1
@@ -44,7 +44,7 @@ run_tour() {  # run_tour <policy> <out-dir> <models> <extra args...>
     # rebuilt per call so A/B runs can change the slew without editing the file
     SPEED=(--max-vx "$MAX_VX" --stop-s 1.0 --slew-accel "${SLEW_ACCEL:-1.0}" --hull-margin "$HULL_MARGIN"
            --cap-min-vx "$CAP_MIN_VX" --cap-distance "$CAP_DISTANCE" --slow-radius "$SLOW_RADIUS"
-           --min-speed-factor "$MIN_SPEED_FACTOR")
+           --min-speed-factor "$MIN_SPEED_FACTOR" --cross-track-gain "${CROSS_TRACK_GAIN:-1.2}")
     CERBERUS_MAX_LAUNCHES="${CERBERUS_MAX_LAUNCHES:-8}" bash scripts/host/kit_retry.sh -- \
         $P scripts/house_tour.py --scene "$SCENE" --start="$START" --route "$ROUTE" \
         --embodiment go2_arx5 --policy "$policy" --models "$models" --checkpoint "$PPO_CKPT" \

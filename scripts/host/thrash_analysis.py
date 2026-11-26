@@ -27,9 +27,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-# Go2 leg joint order in the canonical embodiment: FL, FR, RL, RR, each hip/thigh/calf.
-FRONT_JOINTS = tuple(range(6))    # FL_*, FR_*
-REAR_JOINTS = tuple(range(6, 12))    # RL_*, RR_*
+# Legs are matched BY NAME. The runtime order of the fused body is four hips, four thighs, joint1, four calves,
+# joint2..joint6, fingers -- so "the first six columns are the front legs" is false, and it mixes front and rear
+# hips/thighs while pulling joint1 and three calves into the "rear" set. Session 9's front/rear numbers came from
+# that slice and mean nothing. A log without joint names is refused rather than grouped by position.
+FRONT_PREFIXES = ("FR_", "FL_")
+REAR_PREFIXES = ("RR_", "RL_")
+LEG_JOINTS_PER_SIDE = 6
 
 
 def band_power(signal: np.ndarray, fs: float, f_lo: float) -> float:
@@ -66,7 +70,25 @@ def rate_p99(values: np.ndarray, fs: float) -> float:
     return float(np.percentile(np.abs(np.diff(values)) * fs, 99)) if len(values) > 2 else 0.0
 
 
+def leg_columns(joint_names: list[str], prefixes: tuple[str, ...]) -> tuple[int, ...]:
+    """Columns of the leg joints whose names start with one of ``prefixes`` (hip, thigh, calf)."""
+    return tuple(index for index, name in enumerate(joint_names)
+                 if any(str(name).startswith(prefix) for prefix in prefixes))
+
+
+def front_rear_columns(joint_names: list[str]) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Front and rear leg columns by name; raises when the log cannot name all twelve leg joints."""
+    front = leg_columns(joint_names, FRONT_PREFIXES)
+    rear = leg_columns(joint_names, REAR_PREFIXES)
+    if len(front) != LEG_JOINTS_PER_SIDE or len(rear) != LEG_JOINTS_PER_SIDE:
+        raise SystemExit(
+            f"joint_names give {len(front)} front and {len(rear)} rear leg joints, expected "
+            f"{LEG_JOINTS_PER_SIDE} each: {list(joint_names)}")
+    return front, rear
+
+
 def window_report(vel: np.ndarray, t: np.ndarray, cmd: np.ndarray, fs: float, *,
+                  front: tuple[int, ...], rear: tuple[int, ...],
                   window_s: float = 2.0, ratio_threshold: float = 1.5) -> list[dict]:
     """Band-power ratio in sliding windows, with the command context of each flagged window."""
     step = int(round(window_s * fs))
@@ -74,14 +96,14 @@ def window_report(vel: np.ndarray, t: np.ndarray, cmd: np.ndarray, fs: float, *,
     for start in range(0, max(0, len(vel) - step + 1), step):
         sl = slice(start, start + step)
         power = joint_band_power(vel[sl], fs)
-        front = float(power[list(FRONT_JOINTS)].mean())
-        rear = float(power[list(REAR_JOINTS)].mean())
-        ratio = front / rear if rear > 1e-12 else float("inf") if front > 1e-12 else 1.0
+        front_power = float(power[list(front)].mean())
+        rear_power = float(power[list(rear)].mean())
+        ratio = front_power / rear_power if rear_power > 1e-12 else float("inf") if front_power > 1e-12 else 1.0
         speed = np.hypot(cmd[sl, 0], cmd[sl, 1])
         dvx = np.abs(np.diff(cmd[sl, 0]))
         out.append({
             "t0": round(float(t[sl][0]), 2), "t1": round(float(t[sl][-1]), 2),
-            "front_power": front, "rear_power": rear, "ratio": round(float(ratio), 3),
+            "front_power": front_power, "rear_power": rear_power, "ratio": round(float(ratio), 3),
             "flagged": bool(ratio > ratio_threshold),
             "mean_cmd_speed": round(float(speed.mean()), 3),
             "max_dvx_step": round(float(dvx.max()) if dvx.size else 0.0, 4),
@@ -94,19 +116,24 @@ def summarise(tour: dict, *, fs: float = 50.0, audit: dict | None = None) -> dic
     missing = [k for k in needed if k not in tour]
     if missing:
         raise SystemExit(f"tour record lacks {missing}")
+    if "joint_names" not in tour:
+        raise SystemExit("the tour record carries no joint_names: the front/rear grouping cannot be identified by "
+                         "position (the runtime order is not the contract order)")
+    joint_names = [str(name) for name in np.asarray(tour["joint_names"]).reshape(-1)]
+    front, rear = front_rear_columns(joint_names)
     vel = np.asarray(tour["joint_vel"], dtype=np.float64)
-    if vel.ndim != 2 or vel.shape[1] < 12:
-        raise SystemExit(f"joint_vel shape {vel.shape} is not (T, >=12)")
+    if vel.ndim != 2 or vel.shape[1] <= max(front + rear):
+        raise SystemExit(f"joint_vel shape {vel.shape} has no column for every leg joint")
     t = np.asarray(tour["t"], dtype=np.float64)
     cmd = np.asarray(tour["cmd"], dtype=np.float64)
     quat = np.asarray(tour["root_quat_xyzw"], dtype=np.float64)
 
     power = joint_band_power(vel, fs)
-    front = float(power[list(FRONT_JOINTS)].mean())
-    rear = float(power[list(REAR_JOINTS)].mean())
-    ratio_all = front / rear if rear > 1e-12 else float("inf")
+    front_power = float(power[list(front)].mean())
+    rear_power = float(power[list(rear)].mean())
+    ratio_all = front_power / rear_power if rear_power > 1e-12 else float("inf")
     roll, pitch = euler_from_quat_xyzw(quat)
-    windows = window_report(vel, t, cmd, fs)
+    windows = window_report(vel, t, cmd, fs, front=front, rear=rear)
     flagged = [w for w in windows if w["flagged"]]
 
     penetration = [(s["t_start_s"], s["t_end_s"]) for s in (audit or {}).get("segments", [])]
@@ -116,9 +143,11 @@ def summarise(tour: dict, *, fs: float = 50.0, audit: dict | None = None) -> dic
     return {
         "steps": len(vel),
         "duration_s": round(float(t[-1] - t[0]), 2) if len(t) else 0.0,
-        "front_power": front, "rear_power": rear,
+        "front_power": front_power, "rear_power": rear_power,
         "front_rear_ratio": round(float(ratio_all), 3),
         "front_rear_ratio_ok": bool(ratio_all <= 1.5),
+        "front_joints": [joint_names[i] for i in front],
+        "rear_joints": [joint_names[i] for i in rear],
         "roll_rate_p99_deg_s": round(math.degrees(rate_p99(roll, fs)), 2),
         "pitch_rate_p99_deg_s": round(math.degrees(rate_p99(pitch, fs)), 2),
         "windows": windows,

@@ -20,7 +20,9 @@ SPEED_HIGH="${SPEED_HIGH:-0.8}"
 export CERBERUS_ON_POD=1 CERBERUS_SKIP_MDL_PATH=1
 cd "$REPO" || exit 1
 mkdir -p "$OUT/floor"
-$P scripts/open_floor_mass_test.py --scene "$SCENE" --start=-3.75,0.73,0 --out "$OUT/floor" \
+# Kit dies with the startup SIGSEGV on roughly one launch in five on this host class; kit_retry relaunches.
+CERBERUS_MAX_LAUNCHES="${CERBERUS_MAX_LAUNCHES:-8}" bash scripts/host/kit_retry.sh -- \
+    $P scripts/open_floor_mass_test.py --scene "$SCENE" --start=-3.75,0.73,0 --out "$OUT/floor" \
     --distance-m "$DIST" --models "$MODELS" --speed-low "$SPEED_LOW" --speed-high "$SPEED_HIGH"
 for f in "$OUT"/floor/*.npz; do
     [ -e "$f" ] || continue

@@ -220,7 +220,10 @@ def run_tour(
     # scores it MISSED (measured twice, 12:35 and 12:45). The controller therefore stops closer than the gate.
     import dataclasses as _dc
 
-    leg_pursuit_cfg = _dc.replace(pursuit_cfg, goal_tolerance_m=min(float(pursuit_cfg.goal_tolerance_m), 0.10))
+    # 0.20 m: JEPLO cannot creep below ~0.15 m/s, so a tighter tolerance makes it orbit the stop instead of
+    # arriving (measured 12:55: circled at 0.22-0.32 m with a 0.10 m tolerance). 0.20 + a 0.05 m repaired-end
+    # shift keeps every counted stop inside the gate's 0.30 m.
+    leg_pursuit_cfg = _dc.replace(pursuit_cfg, goal_tolerance_m=min(float(pursuit_cfg.goal_tolerance_m), 0.20))
     pursuit_cfg = leg_pursuit_cfg
     trace: list[tuple[float, float, float]] = []
     commands: list[tuple[float, float, float]] = []

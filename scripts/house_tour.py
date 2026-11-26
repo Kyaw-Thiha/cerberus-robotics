@@ -96,6 +96,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="lateral heading correction (rad/s per m off the path); 0 disables")
     parser.add_argument("--min-speed-factor", type=float, default=0.6,
                         help="pure-pursuit speed floor as a fraction of max_vx near the goal")
+    parser.add_argument("--goal-anchor", type=float, default=0.05,
+                        help="how far the hull repair may move the room stop (m); the tour must still arrive")
     parser.add_argument("--hull-margin", type=float, default=0.06,
                         help="required free distance between the oriented hull and the nearest obstacle (m)")
     parser.add_argument("--no-hull-repair", action="store_true",
@@ -716,7 +718,7 @@ def run(args) -> int:
         from planning.local_planner.core.hull_path import HullPathConfig
 
         hull = footprint
-        hull_config = HullPathConfig(margin_m=float(args.hull_margin))
+        hull_config = HullPathConfig(margin_m=float(args.hull_margin), goal_anchor_m=float(args.goal_anchor))
     stop_s = min(max(float(args.stop_s), 0.0), 1.0)
     if stop_s != float(args.stop_s):
         print(f"[house_tour] --stop-s {args.stop_s} clamped to {stop_s:.1f} s", flush=True)

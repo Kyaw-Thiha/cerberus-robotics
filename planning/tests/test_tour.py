@@ -236,7 +236,7 @@ def test_the_driven_path_ends_at_the_stop_even_when_the_repair_moved_it():
 
 
 def test_the_controller_stops_closer_than_the_gate_counts():
-    """A repaired path end 0.15 m off the stop must still land inside the gate's 0.30 m."""
+    """The controller's 0.20 m stop plus a repaired end must still land inside the gate's 0.30 m."""
     import math as _math
 
     from planning.footprint import Footprint
@@ -253,4 +253,5 @@ def test_the_controller_stops_closer_than_the_gate_counts():
                         hull=hull, hull_config=HullPathConfig(margin_m=0.06))
     result = run_tour(backend, grid, [goal], config=config)
     assert result.reached[0], (result.final_distances_m, result.notes)
-    assert result.final_distances_m[0] <= 0.10 + 1e-6, result.final_distances_m
+    # the controller tolerance is 0.20 m (JEPLO cannot creep), and the gate counts 0.30 m
+    assert result.final_distances_m[0] <= 0.20 + 1e-6, result.final_distances_m

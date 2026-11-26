@@ -38,37 +38,48 @@ def _scalar(value: Any) -> Any:
     return str(value)
 
 
-def _term_entries(manager, group: str) -> list[dict]:
-    """Active (name, term_cfg) pairs for one observation group, across Isaac Lab versions."""
+def _term_entries(manager, group: str) -> list[tuple[str, Any]]:
+    """(name, term_cfg) pairs for one observation group, across Isaac Lab versions.
+
+    Lab 3.0: ``active_terms`` is ``{group: [name, ...]}`` and the term cfgs live in ``_group_obs_term_cfgs``.
+    Lab 2.x: ``active_terms`` is ``{group: [(name, cfg), ...]}``. Both shapes are handled, because the spec
+    dumper runs on whichever stack the training box happens to have.
+    """
     active = getattr(manager, "active_terms", None)
-    if isinstance(active, dict):
-        entries = active.get(group) or []
-    else:
-        entries = active or []
+    if not isinstance(active, dict):
+        return []
+    entries = active.get(group) or []
+    cfgs = getattr(manager, "_group_obs_term_cfgs", None)
+    if isinstance(cfgs, dict) and isinstance(cfgs.get(group), list):
+        return [(str(name), cfg) for name, cfg in zip(entries, cfgs[group])]
     out = []
     for entry in entries:
         if isinstance(entry, (list, tuple)) and len(entry) == 2:
             name, cfg = entry
+            out.append((str(name), cfg))
         else:
-            name, cfg = getattr(entry, "name", None), entry
-        out.append((str(name) if name is not None else "", cfg))
+            out.append((str(entry), None))
     return out
 
 
-def _term_dim(manager, group: str, name: str) -> int | None:
-    for attr in ("group_obs_term_dim", "group_observation_term_dim"):
-        table = getattr(manager, attr, None)
-        if isinstance(table, dict):
-            dims = table.get(group) or []
-            names = [n for n, _ in _term_entries(manager, group)]
-            if name in names:
-                index = names.index(name)
-                if index < len(dims):
-                    dim = dims[index]
-                    if isinstance(dim, (list, tuple)) and len(dim) == 1:
-                        dim = dim[0]
-                    return int(dim) if isinstance(dim, (int,)) else _scalar(dim)
-    return None
+def _term_dim(manager, group: str, name: str, index: int) -> int | None:
+    """Flattened dim of one observation term, from the manager's per-term shapes in term order."""
+    table = getattr(manager, "group_obs_term_dim", None)
+    if not isinstance(table, dict):
+        return None
+    dims = table.get(group) or []
+    if index >= len(dims):
+        return None
+    shape = dims[index]
+    if not isinstance(shape, (list, tuple)):
+        return None
+    total = 1
+    for axis in shape:
+        if isinstance(axis, int):
+            total *= axis
+        else:
+            return None
+    return total
 
 
 def _obs_group_dim(manager, group: str) -> Any:
@@ -171,7 +182,7 @@ def build_spec(*, env, env_cfg, agent_cfg, task_id: str, checkpoint: str | None 
         for group in getattr(obs_manager, "active_terms", {}).keys() if hasattr(
             getattr(obs_manager, "active_terms", None), "keys") else ["policy"]:
             terms = []
-            for name, cfg in _term_entries(obs_manager, group):
+            for index, (name, cfg) in enumerate(_term_entries(obs_manager, group)):
                 terms.append({
                     "name": name,
                     "func": getattr(cfg, "func", None) and f"{getattr(cfg.func, '__module__', '?')}:"
@@ -179,7 +190,7 @@ def build_spec(*, env, env_cfg, agent_cfg, task_id: str, checkpoint: str | None 
                     "scale": _scalar(getattr(cfg, "scale", None)),
                     "clip": _scalar(getattr(cfg, "clip", None)),
                     "history_length": _scalar(getattr(cfg, "history_length", None)),
-                    "dim": _term_dim(obs_manager, group, name),
+                    "dim": _term_dim(obs_manager, group, name, index),
                     "noise": _noise(cfg),
                 })
             groups[group] = {

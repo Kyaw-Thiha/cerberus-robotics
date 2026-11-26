@@ -119,8 +119,17 @@ def main(argv: list[str] | None = None) -> int:
     from common.cerberus_compat.launcher import add_launcher_args
 
     add_launcher_args(parser)
+    parser.add_argument(
+        "--no-cameras",
+        action="store_true",
+        help="Do not initialise the RTX renderer for the export. The export needs physics and a runner, not a "
+        "camera; on a host that is also running another Kit process, camera initialisation is what dies with "
+        "'VkResult: ERROR_OUT_OF_DEVICE_MEMORY' and leaves the export stuck.",
+    )
     parser.set_defaults(headless=True, enable_cameras=True)
     args = parser.parse_args(argv)
+    if getattr(args, "no_cameras", False):
+        args.enable_cameras = False
 
     # The ONNX export needs a live Kit app; launch it here, with the full launcher namespace, rather
     # than handing AppLauncher a hand-built Namespace (which leaves the physics manager unimportable:

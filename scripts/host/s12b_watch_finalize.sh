@@ -19,9 +19,11 @@ while :; do
             if [[ -f "$RUN/$want" ]]; then
                 echo "[watch] found $RUN/$want at $(date -u +%H:%M:%S)"
                 echo "$RUN" > "$LOG_DIR/ppo_run_dir.txt"
+                # the run dir is absolute on the host; the container sees the repo at /workspace/cerberus
+                RUN_IN_CONTAINER="/workspace/cerberus/${RUN#"$HOME/cerberus-robotics/"}"
                 export TERM=xterm CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a
                 bash scripts/host/vm_container.sh \
-                    "bash scripts/host/s12b_ppo_finalize.sh /workspace/cerberus/${RUN#./} $GIT" \
+                    "bash scripts/host/s12b_ppo_finalize.sh $RUN_IN_CONTAINER $GIT" \
                     > "$LOG_DIR/ppo_finalize.log" 2>&1
                 echo "[watch] finalize exited $? at $(date -u +%H:%M:%S)"
                 exit 0

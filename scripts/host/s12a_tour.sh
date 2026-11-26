@@ -117,7 +117,7 @@ clip)
     ;;
 ppo)
     # Track B's payload-trained legs-only policy (R2 s12/b/ppo/) deployed by joint NAME on the fused body
-    PPO_CKPT="${PPO_CKPT_S12B:-$DATA/../s12b/ppo/go2_ppo_payload_v1_candidate.pt}"
+    PPO_CKPT="${PPO_CKPT_S12B:-$DATA/s12b/ppo/go2_ppo_payload_v1_candidate.pt}"
     run_tour ppo "$OUT/tour_ppo" "$JEPLO" --max-total-time 130 --min-net 6 \
         --video "$OUT/01_ppo_house_tour.mp4" --video-fps 25 --video-resolution "${VIDEO_RES:-1280x720}"
     audit "$OUT/tour_ppo"

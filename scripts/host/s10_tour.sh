@@ -2,7 +2,7 @@
 # Session 10 tours: one command per step, physics-only previews first, then the full live-rendered clip with the
 # SLAM streams recorded in the SAME run (session 10 item 4d), and the audits + gate immediately after.
 #
-# usage: s10_tour.sh preview|clip|ppo|streams
+# usage: s10_tour.sh preview|clip|ppo|streams|ab
 #
 # Everything the VM needs is in this file so the agent is not editing while the GPU idles. Override with env vars:
 #   SCENE (scene id), SCENE_DIR (usd dir), START (x,y[,yaw]), ROUTE (json), OUT (run dir), DATA (persistent root)
@@ -15,6 +15,7 @@ SCENE_DIR="${SCENE_DIR:-$DATA/scenes/grscenes/home/scenes/MV7J6NIKTKJZ2AABAAAAAD
 START="${START:--7.6,1.4}"
 OUT="${OUT:-$DATA/s10}"
 ROUTE="${ROUTE:-$DATA/s9/route_s9_short.json}"
+ROUTE_AB="${ROUTE_AB:-$DATA/s9/route_corners_s9.json}"
 JEPLO="${JEPLO:-third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported}"
 PPO_CKPT="${PPO_CKPT:-policy/locomotion/checkpoints/go2_arx5_locomotion_ga_v1_candidate.pt}"
 export CERBERUS_ON_POD=1 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 CERBERUS_SKIP_MDL_PATH=1
@@ -76,8 +77,25 @@ streams)
     run_tour jeplo "$OUT/tour_streams" --max-total-time 120 --min-net 6
     audit "$OUT/tour_streams"
     ;;
+ab)
+    # item 9: N seeds on the corner-heavy route with and without the limiter, camera-less, resumable
+    N="${AB_N:-10}"
+    for mode in off on; do
+        extra=()
+        [[ "$mode" == "on" ]] && extra=(--safety-limiter)
+        for seed in $(seq 0 $((N - 1))); do
+            run="$OUT/ab/${mode}_seed${seed}"
+            if [[ -f "$run/tour.npz" ]]; then echo "[ab] skip $run"; continue; fi
+            ROUTE="$ROUTE_AB" run_tour jeplo "$run" --max-total-time 120 --min-net 6 --no-streams \
+                --no-live-video --seed "$seed" "${extra[@]}"
+            $P scripts/host/penetration_audit.py --tour "$run/tour.npz" --footprint "$OUT/footprint.json" \
+                --out "$run/penetration_audit.json" || true
+        done
+    done
+    $P scripts/host/limiter_ab_summary.py --root "$OUT/ab" --json "$OUT/ab/summary.json"
+    ;;
 *)
-    echo "usage: $0 preview|clip|ppo|streams" >&2
+    echo "usage: $0 preview|clip|ppo|streams|ab" >&2
     exit 2
     ;;
 esac

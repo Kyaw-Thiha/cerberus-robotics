@@ -240,3 +240,19 @@ What the soft notes cost: the clip is the short 3-stop route at 0.3 m/s, so it s
 a 0.5 m radius -- a creeping tour, not a stalled one. Session 10's tour changes (60 cm speed-cap window, 0.35 m/s
 floor, 1 s dwell, doorway centring, `--max-vx 0.6`) exist to fix that in the next render, and
 `scripts/host/standing_audit.py` names which cause dominates instead of guessing.
+
+## Session 10, colliders and the A/B card
+
+The wall colliders are rebuilt as static cuboids instead of the session-9 triangle fence (which made PhysX eject the
+robot at 315 m/s at one open-floor point). `scripts/host/build_wall_cuboids.py` merges the non-inflated grid's
+blocked cells into maximal rectangles -- **372 boxes for 22,987 cells**, every blocked cell covered exactly once and
+no free cell touched -- and writes one invisible `UsdGeom.Cube` per rectangle with `CollisionAPI`, no rigid body,
+height 2.0 m, bottom 3 cm above the floor and a 2 cm contact offset. A 0.10 m minimum thickness widens a one-cell
+wall by at most 2.5 cm per side (0.90 m doorway -> 0.85 m). `--check` re-reads the layer and fails a cube that is
+missing collision, carries a rigid body, or sits off the floor. The physical stop test (session-8 corner, six more
+corners, three doorways, 0.3 m/s) runs on the VM against `scene_cuboids.usd`.
+
+The limiter A/B is one command (`scripts/host/s10_tour.sh ab`): N=10 seeds on the corner-heavy route with and
+without the limiter, camera-less and resumable, then `scripts/host/limiter_ab_summary.py` reduces the runs to the
+results-card line -- falls per mode and wall penetration per mode, with any unaudited run named rather than counted
+as clean.

@@ -71,10 +71,21 @@ class TourConfig:
     hull_config: HullPathConfig | None = None
     #: refuse a leg whose repaired path still collides, instead of driving it (the session-11 scrape)
     require_hull_clear: bool = True
+    #: stuck detector (session 12 A2): the actual ground speed stays below this fraction of the commanded speed
+    #: for ``stuck_detect_s`` seconds -> back off and re-aim, up to ``max_backoffs`` times per leg
+    stuck_speed_fraction: float = 0.30
+    stuck_detect_s: float = 3.0
+    backoff_s: float = 0.6
+    backoff_speed_m_s: float = 0.18
+    max_backoffs: int = 3
 
     def __post_init__(self) -> None:
         if not 0.0 <= float(self.stop_dwell_s) <= 1.0:
             raise ValueError("stop_dwell_s must be within [0, 1] s")
+        if not 0.0 < float(self.stuck_speed_fraction) < 1.0:
+            raise ValueError("stuck_speed_fraction must be within (0, 1)")
+        if float(self.stuck_detect_s) <= 0:
+            raise ValueError("stuck_detect_s must be positive")
 
 
 @dataclass
@@ -255,6 +266,9 @@ def run_tour(
         leg_paths.append(list(leg_path))
         leg = _Leg(index=index, goal=goal, path=leg_path, controller=PurePursuit(pursuit_cfg, None))
         leg.controller.reset()
+        stuck_steps = 0
+        backoffs = 0
+        abandoned = False
         while leg.t < config.max_leg_time_s and t_total < config.max_total_time_s:
             command = leg.controller.command((pose[0], pose[1], pose[2]), leg.path, dt=config.dt)
             cap_row = None
@@ -280,9 +294,17 @@ def run_tour(
             if limiter is not None:
                 # the last stage before the policy: no step changes, whatever the cap or the limiter asked for
                 command = limiter.apply(command, config.dt)
+            previous = pose
             backend.step([command])
             pose = backend.poses()[0]
             fell = bool(backend.falls()[0])
+            # stuck detector: commanded but not moving (session 11 measured a 15 s crawl at 0.08 m/s)
+            moved_speed = math.hypot(pose[0] - previous[0], pose[1] - previous[1]) / config.dt
+            commanded_speed = math.hypot(float(command["vx"]), float(command["vy"]))
+            if commanded_speed > 0.15 and moved_speed < config.stuck_speed_fraction * commanded_speed:
+                stuck_steps += 1
+            else:
+                stuck_steps = 0
             leg.t += config.dt
             t_total += config.dt
             step_command = (float(command["vx"]), float(command["vy"]), float(command["wz"]))
@@ -303,6 +325,41 @@ def run_tour(
                 fallen = True
                 notes.append(f"fell during goal {index + 1}; legs after it were not run")
                 break
+            if stuck_steps * config.dt >= config.stuck_detect_s:
+                stuck_steps = 0
+                if backoffs >= config.max_backoffs:
+                    notes.append(f"goal {index + 1}: stuck at ({pose[0]:.2f},{pose[1]:.2f}) after "
+                                 f"{backoffs} back-offs; leg abandoned")
+                    abandoned = True
+                    break
+                backoffs += 1
+                notes.append(f"goal {index + 1}: stuck at ({pose[0]:.2f},{pose[1]:.2f}); backing off "
+                             f"(#{backoffs} of {config.max_backoffs})")
+                back = dict(ZERO_COMMAND)
+                back["vx"] = -abs(config.backoff_speed_m_s)
+                for _ in range(max(1, int(round(config.backoff_s / config.dt)))):
+                    step_back = limiter.apply(back, config.dt) if limiter is not None else dict(back)
+                    backend.step([step_back])
+                    pose = backend.poses()[0]
+                    fell = bool(backend.falls()[0])
+                    t_total += config.dt
+                    trace.append(pose)
+                    commands.append((float(step_back["vx"]), float(step_back["vy"]), float(step_back["wz"])))
+                    row = {
+                        "t": round(t_total, 4), "x": pose[0], "y": pose[1], "yaw": pose[2],
+                        "vx": float(step_back["vx"]), "vy": float(step_back["vy"]),
+                        "wz": float(step_back["wz"]), "goal_index": index, "goal_x": goal[0],
+                        "goal_y": goal[1], "fallen": fell, "backoff": True,
+                        "contact": not grid.is_free(pose[0], pose[1], inflated=False),
+                    }
+                    if extra is not None:
+                        row.update(extra())
+                    rows.append(row)
+                    if fell:
+                        break
+                if fell:
+                    break
+                leg.controller.reset()
             if leg.controller.at_goal(pose, goal):
                 break
             if int(t_total * 50) % 250 == 0:
@@ -311,7 +368,7 @@ def run_tour(
                       f"cmd=({step_command[0]:.2f},{step_command[2]:.2f})", flush=True)
         final = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
         distances.append(final)
-        reached.append(final <= config.goal_tolerance_m and not fallen)
+        reached.append(final <= config.goal_tolerance_m and not fallen and not abandoned)
         # A stop the viewer can see: a short, bounded pause. Rows are recorded like any other step (vx 0) so the
         # gate's standing-share measurement includes it honestly.
         if reached[-1] and not fallen and limiter is not None and config.stop_dwell_s > 0:

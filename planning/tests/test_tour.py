@@ -173,3 +173,38 @@ def test_a_leg_the_hull_cannot_clear_is_refused_not_driven():
     assert result.reached == [False]
     assert any("hull path NOT clear" in note for note in result.notes), result.notes
     assert result.rows == [], "a refused leg must not drive the robot at all"
+
+
+class FrozenBackend:
+    """A robot that accepts commands and never moves: the session-11 stall, without the physics."""
+
+    num_envs = 1
+
+    def __init__(self) -> None:
+        self.commands: list[dict] = []
+
+    def step(self, commands) -> None:
+        self.commands.append(dict(commands[0]))
+
+    def poses(self):
+        return [(1.0, 1.0, 0.0)]
+
+    def falls(self):
+        return [False]
+
+
+def test_stuck_detector_backs_off_then_abandons_the_leg():
+    mask = np.ones((80, 80), dtype=bool)
+    grid = make_grid(mask)
+    backend = FrozenBackend()
+    limiter = _slew_limiter(max_vx=0.6, accel=1.0)
+    config = TourConfig(goal_tolerance_m=0.3, max_leg_time_s=60.0, max_total_time_s=120.0, stop_dwell_s=1.0)
+    result = run_tour(backend, grid, [(6.0, 6.0)], config=config, limiter=limiter)
+    assert not result.success
+    assert result.reached == [False]
+    assert any("stuck" in note for note in result.notes), result.notes
+    assert any("abandoned" in note for note in result.notes), result.notes
+    assert any(row.get("backoff") for row in result.rows), "a back-off must be recorded"
+    assert not result.fallen
+    # the back-off is a real reverse command, not another forward push
+    assert min(row["vx"] for row in result.rows if row.get("backoff")) < -0.05

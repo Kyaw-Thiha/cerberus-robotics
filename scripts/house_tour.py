@@ -85,6 +85,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--slew-accel", type=float, default=1.0,
                         help="command slew limit on vx/vy (m/s^2); 0 disables the slew (session 12 A0)")
     parser.add_argument("--slew-yaw", type=float, default=2.0, help="command slew limit on wz (rad/s^2)")
+    parser.add_argument("--cap-min-vx", type=float, default=0.35,
+                        help="floor of the clearance speed cap (m/s): lower it to actually slow at a doorway")
+    parser.add_argument("--cap-distance", type=float, default=0.60,
+                        help="the clearance cap acts within this distance of a wall or doorway (m)")
+    parser.add_argument("--slow-radius", type=float, default=0.8, help="pure-pursuit slowdown radius at the goal")
+    parser.add_argument("--min-speed-factor", type=float, default=0.6,
+                        help="pure-pursuit speed floor as a fraction of max_vx near the goal")
     parser.add_argument("--hull-margin", type=float, default=0.04,
                         help="required free distance between the oriented hull and the nearest obstacle (m)")
     parser.add_argument("--no-hull-repair", action="store_true",
@@ -677,7 +684,8 @@ def run(args) -> int:
     if not args.no_speed_cap:
         # caps only within 0.6 m of a wall or doorway (session 10 item 4a); the floor of 0.35 m/s keeps a capped
         # command from turning into a crawl that reads as "standing" in the gate's 3 s window
-        cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=0.35, d_slow_m=0.60, d_stop_m=0.25)
+        cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=float(args.cap_min_vx),
+                                 d_slow_m=float(args.cap_distance), d_stop_m=0.25)
     safety_cfg = (SafetyLimiterConfig(alpha=1.2, d_min=0.2, max_vx_m_s=args.max_vx)
                   if args.safety_limiter else None)
     slew = None
@@ -706,7 +714,8 @@ def run(args) -> int:
                           pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
                                                     max_vx=args.max_vx, lookahead_m=0.45,
                                                     min_lookahead_m=0.30, max_lookahead_m=0.90,
-                                                    slow_radius_m=0.8, min_speed_factor=0.6),
+                                                    slow_radius_m=float(args.slow_radius),
+                                                    min_speed_factor=float(args.min_speed_factor)),
                           limiter=slew, extra=extra)
     finally:
         if renderer is not None:

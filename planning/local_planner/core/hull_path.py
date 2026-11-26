@@ -49,14 +49,19 @@ class HullPathConfig:
 
     step_m: float = 0.10
     margin_m: float = 0.04
-    push_step_m: float = 0.05
-    smooth_weight: float = 0.35
-    max_iter: int = 60
+    #: small pushes with light smoothing converge on the tight legs of this house (the East Hall leg needs 67 of
+    #: its 300 iterations at 0.03 m / 0.20 and never converged at 0.05 m / 0.35)
+    push_step_m: float = 0.03
+    smooth_weight: float = 0.20
+    max_iter: int = 300
     max_shift_m: float = 1.5
     #: how far the repaired path's first vertex may sit from the planned one. The controller projects the robot
     #: onto the polyline, so the first vertex is a reference point, not the pose; but a path that starts 0.5 m
     #: away means the robot is already inside geometry and the repair has nothing honest to offer.
     start_anchor_m: float = 0.20
+    #: how far the goal vertex may move. The room stop is a tolerance, not a point (the tour counts a stop within
+    #: 0.30 m), so the repair may place the final vertex anywhere inside that tolerance to keep the hull clear.
+    goal_anchor_m: float = 0.30
 
     def __post_init__(self) -> None:
         if self.step_m <= 0:
@@ -284,6 +289,7 @@ def repair_path(grid, footprint: Footprint, path, config: HullPathConfig | None 
         return [(float(p[0]), float(p[1])) for p in pts], report
 
     start = pts[0].copy()
+    goal_original = pts[-1].copy()
     iterations = 0
     for iterations in range(1, cfg.max_iter + 1):
         yaw = headings(pts)
@@ -291,8 +297,6 @@ def repair_path(grid, footprint: Footprint, path, config: HullPathConfig | None 
         if not hits:
             break
         for i in hits:
-            if i == len(pts) - 1:
-                continue  # the goal vertex is the room stop: moving it would move the stop
             px, py = checker.push(pts[i, 0], pts[i, 1], yaw[i], radius_m=footprint_radius(footprint) + 0.15)
             step = min(cfg.push_step_m, cfg.max_shift_m)
             pts[i, 0] += px * step
@@ -307,10 +311,12 @@ def repair_path(grid, footprint: Footprint, path, config: HullPathConfig | None 
             break  # the band is tangling or the path has left its corridor: stop and report failure
     yaw = headings(pts)
     start_shift = float(np.linalg.norm(pts[0] - start))
+    goal_shift = float(np.linalg.norm(pts[-1] - goal_original))
     blocked_after = sum(1 for i in range(len(pts)) if checker.collides(pts[i, 0], pts[i, 1], yaw[i]))
     margins = [checker.margin_m(pts[i, 0], pts[i, 1], yaw[i]) for i in range(len(pts))]
     report = HullPathReport(
-        ok=blocked_after == 0 and start_shift <= cfg.start_anchor_m, samples=len(pts), blocked_before=blocked_before, blocked_after=blocked_after,
+        ok=blocked_after == 0 and start_shift <= cfg.start_anchor_m and goal_shift <= cfg.goal_anchor_m,
+        samples=len(pts), blocked_before=blocked_before, blocked_after=blocked_after,
         worst_margin_before_m=min(margin_before, math.inf), worst_margin_after_m=min(margins),
         max_shift_m=float(np.linalg.norm(pts - reference, axis=1).max()),
         iterations=iterations, margin_m=cfg.margin_m,

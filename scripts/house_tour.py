@@ -92,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--slow-radius", type=float, default=0.8, help="pure-pursuit slowdown radius at the goal")
     parser.add_argument("--min-speed-factor", type=float, default=0.6,
                         help="pure-pursuit speed floor as a fraction of max_vx near the goal")
-    parser.add_argument("--hull-margin", type=float, default=0.04,
+    parser.add_argument("--hull-margin", type=float, default=0.06,
                         help="required free distance between the oriented hull and the nearest obstacle (m)")
     parser.add_argument("--no-hull-repair", action="store_true",
                         help="skip the hull-aware path repair (A/B runs); the leg is then driven as planned")

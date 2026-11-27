@@ -50,6 +50,17 @@ class PurePursuitConfig:
     #: of the path in a 0.48 m corridor and could not converge at 0.6 m/s; pure pursuit's lookahead alone is too
     #: weak a lateral term there. 0 disables it (the kinematic callers keep the old behaviour exactly).
     cross_track_gain: float = 0.0
+    #: Session 14, from the JEPLO paper (Tables III-IV): the policy was trained on STEP commands whose nonzero planar
+    #: speeds are 0.5-1.0 m/s; a speed between 0 and 0.5 m/s is out of distribution and produced the front-leg
+    #: shaking, the 0.08 m/s crawl and the doorway wedging. With ``min_command_speed_m_s`` set, a command is either
+    #: exactly zero or at least this speed -- never in the untrained gap. 0 keeps the old continuous behaviour.
+    min_command_speed_m_s: float = 0.0
+    #: ...and the stop is commanded at the capture radius, as an exact zero, letting the policy brake: outside it the
+    #: robot does not creep. 0 disables the rule (old behaviour).
+    capture_radius_m: float = 0.0
+    #: sharp-corner rule: above this heading error (rad) the robot stops and rotates in place -- the trained
+    #: in-place rotation mode -- instead of driving a slow arc through the untrained speed band. 0 disables it.
+    rotate_in_place_rad: float = 0.0
 
     def __post_init__(self) -> None:
         if self.dt <= 0:
@@ -86,6 +97,14 @@ def _point_at_arclength(path: list[tuple[float, float]], s: float) -> tuple[floa
             return (ax + t * (bx - ax), ay + t * (by - ay))
         acc += seg
     return path[-1]
+
+
+def _remaining_arc(path: list[tuple[float, float]], s0: float) -> float:
+    """Metres of polyline left after arclength ``s0`` (what the capture radius is measured against)."""
+    total = 0.0
+    for a, b in zip(path, path[1:], strict=False):
+        total += math.hypot(b[0] - a[0], b[1] - a[1])
+    return max(0.0, total - float(s0))
 
 
 def _cross_track(path: list[tuple[float, float]], s0: float, pose: tuple[float, float, float]) -> float:
@@ -141,7 +160,15 @@ class PurePursuit:
         alpha = wrap_angle(math.atan2(dy, dx) - pose[2])
         dist = max(math.hypot(dx, dy), 1e-6)
 
-        if abs(alpha) > math.pi / 2.0:
+        remaining = _remaining_arc(path, s0)
+        rotate_threshold = math.pi / 2.0
+        if cfg.rotate_in_place_rad > 0.0:
+            rotate_threshold = min(rotate_threshold, float(cfg.rotate_in_place_rad))
+        if cfg.capture_radius_m > 0.0 and remaining <= cfg.capture_radius_m:
+            # exact stop, no ramp: the policy brakes better than any slew through 0-0.5 m/s (session 14)
+            self._last_speed = 0.0
+            return self._emit({**ZERO_COMMAND}, dt)
+        if abs(alpha) > rotate_threshold:
             # Pure pursuit's curvature term 2*v*sin(alpha)/dist vanishes at alpha=pi, i.e. a target directly
             # behind commands full speed and almost no yaw: the robot drives away in a huge loop instead of
             # turning round (measured on the scene tour: 14 m travelled away from the next goal). Turn in place.
@@ -153,6 +180,9 @@ class PurePursuit:
             v = cfg.max_vx * max(0.0, min(1.0, speed_factor))
             wz = 2.0 * v * math.sin(alpha) / dist
             wz = max(-cfg.max_wz, min(cfg.max_wz, wz))
+            # step commands: a moving command is never slower than the policy's trained minimum
+            if cfg.min_command_speed_m_s > 0.0 and 0.0 < v < cfg.min_command_speed_m_s:
+                v = float(cfg.min_command_speed_m_s)
         if cfg.cross_track_gain > 0.0:
             wz += cfg.cross_track_gain * _cross_track(path, s0, pose)
             wz = max(-cfg.max_wz, min(cfg.max_wz, wz))

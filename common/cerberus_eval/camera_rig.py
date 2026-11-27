@@ -185,6 +185,312 @@ def chase_pose(base_pos: np.ndarray, base_yaw: float, *, distance: float = 1.6, 
     return eye, rotation_from_forward(look)
 
 
+def effective_hfov(hfov_deg: float, sensor_width: int, crop_width: int) -> float:
+    """Horizontal FOV left after a centre crop of the rendered frame (session 14: portrait tile from a 16:9 render).
+
+    The camera renders 16:9 and the composite tile is 9:16, so the delivered image is the centre strip. The pose log
+    must record the FOV of the DELIVERED pixels, not of the sensor, or every projection in the gate is wrong.
+    """
+    if crop_width >= sensor_width:
+        return float(hfov_deg)
+    ratio = float(crop_width) / float(sensor_width)
+    return math.degrees(2.0 * math.atan(ratio * math.tan(math.radians(float(hfov_deg)) / 2.0)))
+
+
+def tile_crop_box(frame_width: int, frame_height: int, tile_width: int, tile_height: int) -> tuple[int, int, int, int]:
+    """Centre crop (x0, y0, x1, y1) of ``frame`` with the tile's aspect, as large as fits.
+
+    No stretching and no bars: the tile is filled by real render pixels. A 1920x1080 render cropped to 960x1080 is a
+    native 1:1 crop (the crop is exactly half the width); a tile taller than the frame's aspect only trims the sides.
+    """
+    fw, fh = int(frame_width), int(frame_height)
+    tw, th = int(tile_width), int(tile_height)
+    if fw <= 0 or fh <= 0 or tw <= 0 or th <= 0:
+        return 0, 0, fw, fh
+    target_aspect = tw / th
+    frame_aspect = fw / fh
+    if frame_aspect > target_aspect:          # too wide: trim the sides
+        w = int(round(fh * target_aspect))
+        h = fh
+    else:                                      # too tall: trim top and bottom
+        w = fw
+        h = int(round(fw / target_aspect))
+    x0 = max(0, (fw - w) // 2)
+    y0 = max(0, (fh - h) // 2)
+    return x0, y0, x0 + w, y0 + h
+
+
+def look_at(eye: np.ndarray, target: np.ndarray) -> tuple[np.ndarray, float]:
+    """Camera rotation that points at ``target`` from ``eye``, and the resulting downward pitch in degrees.
+
+    Session 14: the chase camera used to look along the base yaw at a fixed pitch, which put the robot on the bottom
+    edge of the frame (owner feedback: "only the robot's head is visible"). Aiming at a point above the robot's
+    centre keeps the whole body in frame, and the pitch falls out of the geometry instead of being a constant.
+    """
+    eye = np.asarray(eye, dtype=float)
+    direction = np.asarray(target, dtype=float) - eye
+    horizontal = float(np.linalg.norm(direction[:2]))
+    pitch = math.degrees(math.atan2(-float(direction[2]), horizontal)) if horizontal > 1e-9 else 90.0
+    return rotation_from_forward(direction), pitch
+
+
+# ---- chase camera policy (session 14) --------------------------------------------------------------------------
+#
+# Owner feedback: the camera could not see the robot leaving a room through a door, and in the open it framed only
+# the head. The policy below keeps a set of candidate camera positions around the robot, scores each one by how much
+# of the robot it actually sees (projection inside the frame with a margin, line of sight clear in the occupancy
+# grid, eye in free space), and switches between them with hysteresis so the frame never jumps. Near a doorway it
+# holds the camera in the room the robot is leaving and watches it walk out, then hands back to the follow camera.
+
+
+#: Height of the Go2 ``base`` origin above the floor when standing (the fused body's layout constant).
+BASE_HEIGHT_M = 0.335
+
+
+@dataclass(frozen=True)
+class ChaseCandidate:
+    """One candidate camera placement, relative to the robot: bearing 0 = directly behind it.
+
+    ``height_m`` is measured from the FLOOR, not from the base origin: the handoff's "2.0-2.5 m behind and 1.2-1.6 m
+    up" is a camera height over the floor, which is what a viewer reads.
+    """
+
+    name: str
+    bearing_deg: float
+    distance_m: float
+    height_m: float
+    aim_lift_m: float = 0.35   # aim this far above the base origin: robot in the lower-middle third
+
+
+DEFAULT_CANDIDATES: tuple[ChaseCandidate, ...] = (
+    ChaseCandidate("behind_high", 0.0, 2.2, 1.45),
+    ChaseCandidate("behind_left", 22.0, 2.2, 1.38),
+    ChaseCandidate("behind_right", -22.0, 2.2, 1.38),
+    ChaseCandidate("above_behind", 0.0, 1.9, 1.60, 0.45),
+    ChaseCandidate("wide", 0.0, 2.5, 1.30, 0.30),
+)
+
+
+def candidate_eyes(base_pos: np.ndarray, base_yaw: float,
+                   candidates: tuple[ChaseCandidate, ...] = DEFAULT_CANDIDATES
+                   ) -> list[tuple[ChaseCandidate, np.ndarray]]:
+    """World eye positions for every candidate: behind the robot at its smoothed yaw, offset by the bearing."""
+    pos = np.asarray(base_pos, dtype=float)
+    out = []
+    for cand in candidates:
+        bearing = math.radians(float(cand.bearing_deg))
+        yaw = float(base_yaw) + bearing
+        back = np.array([math.cos(yaw), math.sin(yaw), 0.0]) * float(cand.distance_m)
+        # height over the floor: subtract the standing base height, so 1.45 m means 1.45 m above the ground
+        eye_z = float(pos[2]) - BASE_HEIGHT_M + float(cand.height_m)
+        out.append((cand, np.array([pos[0] - back[0], pos[1] - back[1], eye_z])))
+    return out
+
+
+def score_camera(eye: np.ndarray, target: np.ndarray, *, base_pos: np.ndarray, base_quat_wxyz,
+                 occupancy, blocked, hfov_deg: float, width: int, height: int,
+                 margin: float = 0.05) -> tuple[float, dict]:
+    """How good is this eye position? Mostly "how much of the robot is in frame and unoccluded".
+
+    Returns a score (higher is better) and the per-candidate evidence, so a clip's log can say WHY a candidate won.
+    """
+    from common.cerberus_eval import robot_visibility as rv
+
+    R, pitch = look_at(eye, target)
+    q = quat_from_matrix(R)
+    info: dict[str, Any] = {"eye": [round(float(v), 3) for v in np.asarray(eye)], "pitch_deg": round(pitch, 2)}
+    score = 0.0
+    if occupancy is not None:
+        if not occupancy.is_free(float(eye[0]), float(eye[1]), inflated=True):
+            score -= 40.0
+            info["eye_free"] = False
+        else:
+            info["eye_free"] = True
+    if pitch < 8.0 or pitch > 30.0:
+        score -= 3.0  # too flat frames the horizon, too steep frames the floor
+        info["pitch_in_range"] = False
+    else:
+        info["pitch_in_range"] = True
+    vis = rv.frame_visibility(np.asarray(base_pos, dtype=float), tuple(float(v) for v in base_quat_wxyz),
+                              np.asarray(eye, dtype=float), q, hfov_deg=hfov_deg, width=width,
+                              height=height, margin=margin, blocked=blocked)
+    info.update({"inside_share": vis["inside_share"], "visible": vis["visible"],
+                 "occluded_centre": vis["occluded_centre"], "occluded_head": vis["occluded_head"]})
+    score += 10.0 * float(vis["inside_share"])
+    if vis["visible"]:
+        score += 6.0
+    if vis["occluded_centre"]:
+        score -= 8.0
+    if vis["occluded_head"]:
+        score -= 5.0
+    return score, info
+
+
+class ChasePolicy:
+    """Pick, smooth and hold a chase camera pose. Pure geometry; no Isaac, no stage.
+
+    ``step`` is called once per rendered frame with the robot's live pose and returns ``(eye, target, info)``.
+    """
+
+    def __init__(self, *, candidates: tuple[ChaseCandidate, ...] = DEFAULT_CANDIDATES,
+                 occupancy=None, hfov_deg: float = 38.6, width: int = 960, height: int = 1080,
+                 margin: float = 0.05, filter_hz: float = 1.1, switch_margin: float = 0.6,
+                 hold_s: float = 0.6, throat_clearance_m: float = 0.58, doorway_release_m: float = 1.0,
+                 doorway_max_hold_m: float = 4.5) -> None:
+        self.candidates = tuple(candidates)
+        self.occupancy = occupancy
+        self.hfov_deg = float(hfov_deg)
+        self.width, self.height = int(width), int(height)
+        self.margin = float(margin)
+        self.filter_hz = float(filter_hz)
+        self.switch_margin = float(switch_margin)
+        self.hold_s = float(hold_s)
+        self.throat_clearance_m = float(throat_clearance_m)
+        self.doorway_radius_m = float(throat_clearance_m)  # kept for callers that still pass it
+        self.doorway_release_m = float(doorway_release_m)
+        self.doorway_max_hold_m = float(doorway_max_hold_m)
+        self.blocked = None
+        if occupancy is not None:
+            from common.cerberus_eval import robot_visibility as rv
+
+            self.blocked = rv.grid_blocked_lookup(occupancy.grid, occupancy.origin_xy, occupancy.resolution_m)
+        self._eye_filter = CriticallyDamped2(self.filter_hz)
+        self._aim_filter = CriticallyDamped2(self.filter_hz)
+        self.current: str | None = None
+        self._challenger: str | None = None
+        self._challenger_s = 0.0
+        self._door: dict | None = None
+        self._door_anchor: np.ndarray | None = None
+        self.log: list[dict] = []
+
+    # -- doorway ---------------------------------------------------------------------------------------------
+    def clearance_at(self, x: float, y: float, *, max_m: float = 1.0) -> float:
+        """Distance (m) from (x, y) to the nearest blocked cell of the raw grid, capped at ``max_m``.
+
+        This is what makes a doorway a doorway here: the house's passages are 0.48-0.55 m, so a robot whose own
+        clearance is under ~0.55 m is inside a throat, i.e. at a door. No route or door list is needed (the renderer
+        is created before the planner runs), and the trigger is the physical narrowness the camera has to survive.
+        """
+        occ = self.occupancy
+        if occ is None:
+            return float(max_m)
+        import numpy as np
+
+        grid = np.asarray(occ.grid)
+        res = float(occ.resolution_m)
+        ox, oy = float(occ.origin_xy[0]), float(occ.origin_xy[1])
+        ix = int((float(x) - ox) // res)
+        iy = int((float(y) - oy) // res)
+        r = max(1, int(round(max_m / res)))
+        ny, nx = grid.shape
+        y0, y1 = max(0, iy - r), min(ny, iy + r + 1)
+        x0, x1 = max(0, ix - r), min(nx, ix + r + 1)
+        blocked = np.argwhere(grid[y0:y1, x0:x1] != 0)
+        if blocked.size == 0:
+            return float(max_m)
+        dx = (blocked[:, 1] + x0 + 0.5) * res + ox - float(x)
+        dy = (blocked[:, 0] + y0 + 0.5) * res + oy - float(y)
+        return float(min(max_m, float(np.hypot(dx, dy).min())))
+
+    def _doorway_step(self, base_pos: np.ndarray, target: np.ndarray, dt: float,
+                      eye_now: np.ndarray, yaw: float) -> tuple[np.ndarray, np.ndarray, dict] | None:
+        """Hold the camera in the room being left while the robot walks out through a doorway.
+
+        Trigger: the robot's own clearance drops below :attr:`throat_clearance_m` (i.e. it is in a door throat). The
+        camera freezes where it is (raised a little), keeps aiming at the robot, and hands back to the follow camera
+        once the robot has left the throat and is :attr:`doorway_release_m` past the trigger point -- "the robot is
+        seen walking out, then it is followed again".
+        """
+        pos = np.asarray(base_pos, dtype=float)
+        clearance = self.clearance_at(float(pos[0]), float(pos[1]))
+        active = self._door
+        if active is None:
+            if clearance > self.throat_clearance_m:
+                return None
+            self._door = {"xy": (float(pos[0]), float(pos[1])),
+                          "dir": (math.cos(float(yaw)), math.sin(float(yaw))),
+                          "clearance_m": round(clearance, 3)}
+            anchor = np.array(eye_now, dtype=float)
+            anchor[2] = max(float(anchor[2]), 1.5)
+            self._door_anchor = anchor
+            self.log.append({"event": "doorway_hold", "at": [round(float(pos[0]), 2), round(float(pos[1]), 2)],
+                             "clearance_m": round(clearance, 3)})
+            return anchor, target, {"doorway": True, "candidate": "doorway_hold",
+                                    "clearance_m": round(clearance, 3)}
+        door = active
+        dx = float(pos[0]) - door["xy"][0]
+        dy = float(pos[1]) - door["xy"][1]
+        along = dx * door["dir"][0] + dy * door["dir"][1]
+        distance = math.hypot(dx, dy)
+        past = along > self.doorway_release_m and clearance > self.throat_clearance_m + 0.15
+        released = past or distance > self.doorway_max_hold_m
+        if released:
+            self.log.append({"event": "doorway_release", "along_m": round(along, 2),
+                             "distance_m": round(distance, 2),
+                             "clearance_m": round(clearance, 3), "reason": "past" if past else "too_far"})
+            self._door = None
+            self._door_anchor = None
+            return None
+        assert self._door_anchor is not None
+        return np.array(self._door_anchor, dtype=float), target, {"doorway": True, "candidate": "doorway_hold",
+                                                                  "clearance_m": round(clearance, 3)}
+
+    # -- main step -------------------------------------------------------------------------------------------
+    def step(self, *, base_pos, base_quat_wxyz, yaw: float, dt: float) -> tuple[np.ndarray, np.ndarray, dict]:
+        pos = np.asarray(base_pos, dtype=float)
+        target = pos + np.array([0.0, 0.0, 0.35])
+        eye_now = (self._eye_filter.first if isinstance(self._eye_filter.first, np.ndarray)
+                   else np.array(self._eye_filter.second if self._eye_filter.second is not None else pos, dtype=float))
+
+        held = self._doorway_step(pos, target, dt, eye_now, yaw)
+        if held is not None:
+            eye, aim, info = held
+            eye = np.asarray(self._eye_filter.update(eye, dt), dtype=float)
+            aim = np.asarray(self._aim_filter.update(aim, dt), dtype=float)
+            return eye, aim, info
+
+        scored = []
+        for cand, eye in candidate_eyes(pos, yaw, self.candidates):
+            score, detail = score_camera(eye, pos + np.array([0.0, 0.0, cand.aim_lift_m]),
+                                         base_pos=pos, base_quat_wxyz=base_quat_wxyz,
+                                         occupancy=self.occupancy, blocked=self.blocked,
+                                         hfov_deg=self.hfov_deg, width=self.width, height=self.height,
+                                         margin=self.margin)
+            if cand.name == self.current:
+                score += 0.5  # incumbent advantage: a switch must be worth it
+            scored.append((score, cand, eye, detail))
+        scored.sort(key=lambda row: row[0], reverse=True)
+        best_score, best, best_eye, best_detail = scored[0]
+        incumbent = next((row for row in scored if row[1].name == self.current), None)
+        chosen = best
+        if incumbent is not None and self.current != best.name:
+            if best_score - incumbent[0] < self.switch_margin:
+                chosen = incumbent[1]
+            else:
+                if self._challenger == best.name:
+                    self._challenger_s += dt
+                else:
+                    self._challenger = best.name
+                    self._challenger_s = 0.0
+                if self._challenger_s < self.hold_s:
+                    chosen = incumbent[1]
+                else:
+                    self._challenger = None
+        if chosen.name != self.current:
+            self.log.append({"t": None, "event": "camera_switch", "from": self.current, "to": chosen.name,
+                             "score": round(float(best_score), 2)})
+        self.current = chosen.name
+        eye = next(row[2] for row in scored if row[1].name == chosen.name)
+        detail = next(row[3] for row in scored if row[1].name == chosen.name)
+        aim = pos + np.array([0.0, 0.0, chosen.aim_lift_m])
+        eye = np.asarray(self._eye_filter.update(np.asarray(eye, dtype=float), dt), dtype=float)
+        aim = np.asarray(self._aim_filter.update(aim, dt), dtype=float)
+        detail = dict(detail)
+        detail["candidate"] = chosen.name
+        detail["score"] = round(float(best_score), 2)
+        return eye, aim, detail
+
+
 class CriticallyDamped2:
     """A critically damped second-order low-pass (two identical first-order lags at ``freq_hz``).
 
@@ -314,6 +620,10 @@ class CameraRig:
         self._yaw_filter: CriticallyDamped2 | None = None
         self._eye_filter: CriticallyDamped2 | None = None
         self.filter_hz: float = 1.5
+        # Session 14: a policy-based chase camera. When set, it replaces the single fixed boom (candidate positions,
+        # line-of-sight scoring, doorway hold); when None the session-13 chase geometry is used unchanged.
+        self.chase_policy: ChasePolicy | None = None
+        self.visibility_log: list[dict] = []
         self._authored: dict[str, tuple[np.ndarray, tuple[float, ...]]] = {}
         self._create()
 
@@ -415,6 +725,16 @@ class CameraRig:
         smoothed_yaw = self._yaw_filter.update(self._chase_yaw, step)
         for spec in self.specs.values():
             if spec.kind != "chase":
+                continue
+            policy = getattr(self, "chase_policy", None)
+            if policy is not None:
+                eye, aim, info = policy.step(base_pos=base_pos, base_quat_wxyz=base_quat,
+                                             yaw=self._chase_yaw, dt=step)
+                R, pitch = look_at(eye, aim)
+                info = dict(info)
+                info["pitch_deg"] = round(float(pitch), 2)
+                self.visibility_log.append(info)
+                self._write_xform(spec.name, eye, quat_from_matrix(R))
                 continue
             boom = spec.distance
             extra_height, extra_pitch = 0.0, 0.0

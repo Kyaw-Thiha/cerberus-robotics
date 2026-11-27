@@ -80,6 +80,11 @@ class TourConfig:
     backoff_s: float = 0.6
     backoff_speed_m_s: float = 0.18
     max_backoffs: int = 3
+    #: how a stop is commanded. "slew" (default, the historical behaviour) walks the command to zero at the limiter's
+    #: rate; "step" commands an exact zero immediately and holds it. Session 14: JEPLO was trained on step commands
+    #: and never on planar speeds below 0.5 m/s, so the slew's ramp through 0-0.5 m/s is out of distribution and is
+    #: what shook the robot after every move. JEPLO tours use "step".
+    stop_mode: str = "slew"
 
     def __post_init__(self) -> None:
         if not 0.0 <= float(self.stop_dwell_s) <= 1.0:
@@ -88,6 +93,8 @@ class TourConfig:
             raise ValueError("stuck_speed_fraction must be within (0, 1)")
         if float(self.stuck_detect_s) <= 0:
             raise ValueError("stuck_detect_s must be positive")
+        if self.stop_mode not in ("slew", "step"):
+            raise ValueError("stop_mode must be 'slew' or 'step'")
 
 
 @dataclass
@@ -412,7 +419,9 @@ def run_tour(
             # steps are recorded like any other (vx falls, no discontinuity in the log)
             ramp_end = min(t_total + 1.5, config.max_total_time_s)
             while t_total < ramp_end - 1e-9:
-                ramp = limiter.apply(dict(ZERO_COMMAND), config.dt)
+                # "step": an exact zero, held -- the trained stop for JEPLO (no ramp through 0-0.5 m/s)
+                ramp = (dict(ZERO_COMMAND) if config.stop_mode == "step"
+                        else limiter.apply(dict(ZERO_COMMAND), config.dt))
                 backend.step([ramp])
                 pose = backend.poses()[0]
                 fell = bool(backend.falls()[0])

@@ -22,6 +22,10 @@ class SpeedCapConfig:
     d_slow_m: float = 0.90
     d_stop_m: float = 0.30
     max_lateral_accel_m_s2: float = 1.2
+    #: Session 14: JEPLO was trained on step commands and never on planar speeds between 0 and 0.5 m/s, so a
+    #: continuously ramped clearance cap feeds it an out-of-distribution command. With ``step_bands`` the clearance
+    #: cap is a two-level switch -- ``min_vx`` inside ``d_slow_m``, ``max_vx`` outside -- and never anything between.
+    step_bands: bool = False
 
     def __post_init__(self) -> None:
         if self.max_vx <= 0 or self.min_vx < 0 or self.min_vx > self.max_vx:
@@ -36,6 +40,8 @@ def clearance_cap(clearance_m: float, config: SpeedCapConfig) -> float:
     """Linear ramp from ``min_vx`` at ``d_stop`` to ``max_vx`` at ``d_slow``."""
     if not math.isfinite(clearance_m):
         return config.max_vx
+    if config.step_bands:
+        return config.min_vx if clearance_m < config.d_slow_m else config.max_vx
     if clearance_m <= config.d_stop_m:
         return config.min_vx
     if clearance_m >= config.d_slow_m:

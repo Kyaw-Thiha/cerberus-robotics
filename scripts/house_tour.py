@@ -85,7 +85,24 @@ def build_parser() -> argparse.ArgumentParser:
                              "assembled). Disables the front camera stream by default to stay inside VRAM.")
     parser.add_argument("--video-fps", type=int, default=25,
                         help="capture rate; 25 with the 50 Hz control step is every second step")
-    parser.add_argument("--video-resolution", default="960x540")
+    parser.add_argument("--video-resolution", default="1920x1080",
+                        help="render (sensor) resolution; 1920x1080 keeps the 960x1080 portrait tile a native "
+                             "centre crop with no upscaling")
+    parser.add_argument("--video-tile", default="960x1080",
+                        help="delivered frame size: the render is centre-cropped to this aspect, never "
+                             "letterboxed (session 14 item 1a)")
+    parser.add_argument("--cap-step-bands", action="store_true",
+                        help="clearance cap switches between --cap-min-vx and --max-vx, never in between (JEPLO)")
+    parser.add_argument("--stop-mode", choices=("slew", "step"), default="slew",
+                        help="step = exact zero command at a stop (JEPLO's trained stop); slew = historical ramp")
+    parser.add_argument("--min-command-speed", type=float, default=0.0,
+                        help="nonzero vx commands are raised to at least this speed (JEPLO: 0.5 m/s)")
+    parser.add_argument("--capture-radius", type=float, default=0.0,
+                        help="command an exact zero inside this distance to the path end (JEPLO: 0.35 m)")
+    parser.add_argument("--rotate-in-place-rad", type=float, default=0.0,
+                        help="above this heading error, stop and rotate in place (JEPLO: 0.7 rad)")
+    parser.add_argument("--no-camera-policy", action="store_true",
+                        help="use the session-13 single-boom chase instead of the candidate camera policy")
     parser.add_argument("--video-start-s", type=float, default=0.0)
     parser.add_argument("--video-max-s", type=float, default=0.0, help="0 = the whole tour")
     parser.add_argument("--footprint", default=None,
@@ -349,7 +366,8 @@ class TourRender:
     """
 
     def __init__(self, env, robot, path: Path, *, fps: int, resolution: str, start_s: float, max_s: float,
-                 distance: float, height: float, pitch: float, run_meta: dict, occupancy=None) -> None:
+                 distance: float, height: float, pitch: float, run_meta: dict, occupancy=None,
+                 tile: str = "960x1080", route_xy=None, camera_policy: bool = True) -> None:
         import imageio
 
         from common.cerberus_eval import camera_rig as cr
@@ -366,11 +384,21 @@ class TourRender:
         self.env = env
         self.robot = robot
         width, height_px = (int(v) for v in str(resolution).lower().split("x"))
+        tile_w, tile_h = (int(v) for v in str(tile).lower().split("x"))
         spec = cr.CameraSpec("chase", "chase", (width, height_px), hfov_deg=70.0, distance=distance,
                              height=height, pitch_down_deg=pitch, near_clip_m=0.12)
         self.rig = cr.CameraRig(robot_prim_path="/World/envs/env_0/Robot", specs=[spec])
         self.occupancy = occupancy
-        self.log = cr.pose_log_for(spec)
+        # The delivered video is the centre crop of the render at the tile's aspect: native pixels, no bars (session
+        # 14 item 1a). The pose log therefore carries the CROPPED field of view, which is what the gate projects with.
+        self.tile = (tile_w, tile_h)
+        crop = cr.tile_crop_box(width, height_px, tile_w, tile_h)
+        self.crop_box = crop
+        self.hfov_deg = cr.effective_hfov(spec.hfov_deg, width, crop[2] - crop[0])
+        self.log = cr.PoseLog(camera="chase", width=tile_w, height=tile_h, hfov_deg=self.hfov_deg)
+        if camera_policy:
+            self.rig.chase_policy = cr.ChasePolicy(occupancy=occupancy, hfov_deg=self.hfov_deg,
+                                                   width=tile_w, height=tile_h)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.writer = imageio.get_writer(str(path), fps=self.fps, macro_block_size=None)
         self.assembly_samples: list[dict] = []
@@ -499,6 +527,14 @@ class TourRender:
                       flush=True)
             self.next_t = t + self.frame_dt
             return
+        # centre crop to the tile's aspect: the delivered frame is the tile size natively (no letterbox, no stretch)
+        x0, y0, x1, y1 = self.crop_box
+        if (x1 - x0, y1 - y0) != (frame.shape[1], frame.shape[0]):
+            frame = frame[y0:y1, x0:x1]
+        if getattr(frame, "size", 0) == 0:
+            self.empty_frames += 1
+            self.next_t = t + self.frame_dt
+            return
         self.writer.append_data(frame)
         cam_pos, cam_quat = self.rig.world_pose("chase")
         self.log.append(t=t - self.start_s, base_pos=base_pos, base_quat_wxyz=rig_quat,
@@ -530,6 +566,9 @@ class TourRender:
         write_json_atomic(self.path.with_name(self.path.stem + ".json"), {
             "clip": str(self.path), "poses": str(poses_path), "assembly": str(assembly_path),
             "camera": "chase", "frames": self.frames, "fps": self.fps,
+            "tile": list(self.tile), "crop_box": list(self.crop_box), "hfov_deg": round(float(self.hfov_deg), 3),
+            "camera_policy": getattr(getattr(self.rig, "chase_policy", None), "current", None),
+            "camera_events": getattr(getattr(self.rig, "chase_policy", None), "log", []),
             **self.run_meta,
         })
         print(f"[tour-render] wrote {self.path} ({self.frames} frames, {self.empty_frames} empty), {poses_path}, {assembly_path} "
@@ -702,7 +741,8 @@ def run(args) -> int:
                               run_meta={"kind": "live chase tour", "embodiment": args.embodiment,
                                         "scene": args.scene, "policy": policy_kind,
                                         "checkpoint": checkpoint, "identity": identity},
-                              occupancy=occupancy)
+                              occupancy=occupancy, tile=args.video_tile,
+                              camera_policy=not args.no_camera_policy)
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 
@@ -756,7 +796,8 @@ def run(args) -> int:
         # caps only within 0.6 m of a wall or doorway (session 10 item 4a); the floor of 0.35 m/s keeps a capped
         # command from turning into a crawl that reads as "standing" in the gate's 3 s window
         cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=float(args.cap_min_vx),
-                                 d_slow_m=float(args.cap_distance), d_stop_m=0.25)
+                                 d_slow_m=float(args.cap_distance), d_stop_m=0.25,
+                                 step_bands=bool(args.cap_step_bands))
     safety_cfg = (SafetyLimiterConfig(alpha=1.2, d_min=0.2, max_vx_m_s=args.max_vx)
                   if args.safety_limiter else None)
     slew = None
@@ -779,7 +820,7 @@ def run(args) -> int:
     config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time,
                         max_leg_time_s=float(args.max_leg_time),
                         speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
-                        stop_dwell_s=stop_s, centre_passages=True,
+                        stop_dwell_s=stop_s, centre_passages=True, stop_mode=args.stop_mode,
                         hull=hull, hull_config=hull_config, require_hull_clear=not args.no_hull_repair)
     try:
         result = run_tour(backend, grid, goals, config=config,
@@ -788,7 +829,10 @@ def run(args) -> int:
                                                     min_lookahead_m=0.30, max_lookahead_m=0.90,
                                                     slow_radius_m=float(args.slow_radius),
                                                     min_speed_factor=float(args.min_speed_factor),
-                                                    cross_track_gain=float(args.cross_track_gain)),
+                                                    cross_track_gain=float(args.cross_track_gain),
+                                                    min_command_speed_m_s=float(args.min_command_speed),
+                                                    capture_radius_m=float(args.capture_radius),
+                                                    rotate_in_place_rad=float(args.rotate_in_place_rad)),
                           limiter=slew, extra=extra)
     finally:
         if renderer is not None:

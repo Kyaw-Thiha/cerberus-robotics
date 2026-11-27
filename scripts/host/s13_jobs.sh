@@ -59,13 +59,15 @@ tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
     if [[ "${NO_VIDEO:-0}" != "1" ]]; then
         video=(--video "$dir/$name.mp4" --video-fps "$VIDEO_FPS" --video-resolution "$VIDEO_RES")
     fi
-    bash scripts/host/kit_retry.sh -- $P scripts/house_tour.py --scene "$SCENE" --start="$START" \
+    # --out keeps tour.npz, tour.json and streams/ beside the clip; without it they land in outputs/scratch/tours
+    bash scripts/host/kit_retry.sh -- $P scripts/house_tour.py --scene "$SCENE" --start="$START" --out "$dir" \
         --route "$route" --seed "$SEED" --embodiment go2_arx5 --policy "$policy" --models "$models" \
         --checkpoint "$PPO_CKPT" --footprint "$OUT/footprint.json" \
         --planning-radius "${PLANNING_RADIUS_ARG:-0.25}" --cost-weight 2.0 \
         --hull-margin "${HULL_MARGIN_ARG:-0.04}" --max-vx "${MAX_VX_ARG:-0.5}" --stop-s 1.0 --slew-accel 1.0 \
         --cap-min-vx 0.20 \
-        --cap-distance 1.00 --slow-radius 1.0 --min-speed-factor 0.35 --cross-track-gain 1.2 \
+        --cap-distance 1.00 --slow-radius 1.0 --min-speed-factor 0.35 \
+        --cross-track-gain "${CROSS_TRACK_GAIN_ARG:-1.2}" \
         --max-total-time "$max_s" --min-net "$min_net" "${video[@]}" "$@"
     local rc=$?
     audit "$dir"
@@ -110,6 +112,9 @@ gate_composed() {  # a half-split has no pose log of its own: media checks + the
 
 MODE="${1:-probe}"; shift || true
 case "$MODE" in
+audit)
+    audit "${2:-$OUT/tour_adapted}"
+    ;;
 prep)
     OUT="$OUT" bash scripts/host/s12a_tour.sh prep
     ;;
@@ -149,6 +154,14 @@ tour)
     which="${1:?tour needs adapted|released|extended|ppo}"
     case "$which" in
         adapted) tour jeplo "$JEPLO_ADAPTED" tour_adapted "$ROUTE" 130 6 ;;
+        short) tour jeplo "$JEPLO_ADAPTED" tour_short "${ROUTE_SHORT:-$OUT/route_short.json}" 50 3 ;;
+        tune1)
+            # camera-less controller iteration: stronger cross-track tracking, slightly slower, no streams
+            NO_VIDEO=1 CROSS_TRACK_GAIN_ARG=2.0 MAX_VX_ARG=0.45 \
+                tour jeplo "$JEPLO_ADAPTED" tour_tune1 "$ROUTE" 130 6 --no-streams ;;
+        tune2)
+            NO_VIDEO=1 CROSS_TRACK_GAIN_ARG=2.5 MAX_VX_ARG=0.40 \
+                tour jeplo "$JEPLO_ADAPTED" tour_tune2 "$ROUTE" 130 6 --no-streams ;;
         adapted_safe)
             MAX_VX_ARG=0.4 HULL_MARGIN_ARG=0.05 PLANNING_RADIUS_ARG=0.30 \
                 tour jeplo "$JEPLO_ADAPTED" tour_adapted_safe "$ROUTE" 170 6 ;;

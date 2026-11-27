@@ -35,6 +35,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None)
     args = parser.parse_args(argv)
 
+    import argparse as _argparse
+
+    from isaaclab.app import AppLauncher
+
+    # the env needs a running Kit app (omni.physics); build it exactly as the tour does
+    launcher = AppLauncher(_argparse.Namespace(headless=True, enable_cameras=True, device="cuda:0"))
+    app = launcher.app
+    for _ in range(5):
+        app.update()
+    try:
+        return _check(args, app)
+    finally:
+        app.close()
+
+
+def _check(args, app) -> int:
     from common.cerberus_compat.cfg_registry import load_agent_cfg
     from policy.locomotion.core import policy_spec
     from policy.locomotion.eval import scene_env as se

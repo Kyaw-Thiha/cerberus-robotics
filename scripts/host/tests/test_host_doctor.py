@@ -4,6 +4,7 @@ import json
 
 import host_doctor as hd
 import pytest
+import redact
 
 ALLOWLIST = json.loads((hd.ALLOWLIST_PATH).read_text())
 UBUNTU_2404 = (
@@ -264,6 +265,11 @@ def test_main_rejects_an_unknown_skip(capsys):
 
 
 def test_main_reads_credentials_from_env_file(tmp_path, monkeypatch):
+    # main() merges the ambient R2_* names with the file, so an exported R2_SECRET_ACCESS_KEY in the developer's shell
+    # both broke the equality and (session 12) put the real key into the pytest assertion diff. Clear them, and compare
+    # redacted dicts so no future failure can print a value either.
+    for name in hd.REQUIRED_BUCKET_VARS:
+        monkeypatch.delenv(name, raising=False)
     seen = {}
 
     def fake_run_checks(**kw):
@@ -274,7 +280,7 @@ def test_main_reads_credentials_from_env_file(tmp_path, monkeypatch):
     env_file = tmp_path / ".env"
     env_file.write_text('R2_ACCOUNT_ID="acct"\nexport R2_BUCKET=b\nOTHER=x\n')
     assert hd.main(["--env-file", str(env_file)]) == 0
-    assert seen == {"R2_ACCOUNT_ID": "acct", "R2_BUCKET": "b"}
+    assert redact.redact(seen) == redact.redact({"R2_ACCOUNT_ID": "acct", "R2_BUCKET": "b"})
 
 
 def test_env_file_values_are_never_printed(tmp_path, monkeypatch, capsys):

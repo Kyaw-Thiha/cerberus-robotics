@@ -61,6 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--models", default="third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported",
                         help="JEPLO ONNX directory (with --policy jeplo)")
     parser.add_argument("--checkpoint", default=None)
+    parser.add_argument("--policy-onnx", default=None,
+                        help="with --policy ppo: an rsl_rl ONNX export (plus its sibling .onnx.data) to drive the env's "
+                             "policy observation group instead of loading --checkpoint; the group is fed unchanged")
     parser.add_argument("--settle-steps", type=int, default=90)
     parser.add_argument("--max-total-time", type=float, default=120.0)
     parser.add_argument("--min-net", type=float, default=15.0)
@@ -616,8 +619,18 @@ def run(args) -> int:
             env.step(torch.tensor([actions], device=env.unwrapped.device, dtype=torch.float32))
     else:
         hook = se.VelocityCommandHook(env)
-        checkpoint = args.checkpoint or "policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt"
-        policy = se.load_policy(env, task=task, checkpoint=checkpoint)
+        if args.policy_onnx:
+            # The PPO candidate ships as an ONNX graph; the env's own policy observation group is fed as-is, so a
+            # layout difference fails here (width) instead of looking like "the policy does not walk".
+            from scripts.host.onnx_policy import OnnxVecPolicy
+
+            checkpoint = str(args.policy_onnx)
+            policy = OnnxVecPolicy(checkpoint)
+            print(f"[house_tour] ONNX actor {checkpoint}: input dim {policy.input_dim} "
+                  f"(the env's policy obs group must have the same width)", flush=True)
+        else:
+            checkpoint = args.checkpoint or "policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt"
+            policy = se.load_policy(env, task=task, checkpoint=checkpoint)
         backend = IsaacBackend(env, hook, policy)
         zero = torch.zeros((1, 3), device=env.unwrapped.device)
         for _ in range(args.settle_steps):

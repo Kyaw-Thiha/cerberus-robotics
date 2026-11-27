@@ -35,8 +35,8 @@ CAPTIONS = {
     "01_ppo_house_tour": "PPO trained by us: legs-only, arm as a randomised payload, deployed on the fused body; "
                         "one run",
     "02_adapted_chase_map": "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth",
-    "03_adapted_chase_lidar": "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated "
-                              "32-beam",
+    "03_adapted_chase_lidar": "JEPLO fine-tuned in our simulation with the arm mass randomised | right: the 25x60 "
+                              "depth image JEPLO senses (simulated 32-beam LiDAR, 0-2 m)",
     "04_ppo_vs_jeplo": "PPO (ours) vs JEPLO fine-tuned, same route and seed, N=1 each",
     "06_slam_map_building": "SLAM on the recorded simulated LiDAR/IMU stream, time-aligned; one run",
     "07_limiter_ab": "Safety limiter on/off, N=10 seeds each; penetrations and falls counted",

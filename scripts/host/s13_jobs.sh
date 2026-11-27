@@ -68,6 +68,7 @@ tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
         --cap-min-vx 0.20 \
         --cap-distance 1.00 --slow-radius 1.0 --min-speed-factor 0.35 \
         --cross-track-gain "${CROSS_TRACK_GAIN_ARG:-1.2}" \
+        --chase-height "${CHASE_HEIGHT_ARG:-0.9}" --chase-pitch "${CHASE_PITCH_ARG:-12.0}" \
         --max-total-time "$max_s" --min-net "$min_net" "${video[@]}" "$@"
     local rc=$?
     audit "$dir"
@@ -169,7 +170,8 @@ tour)
         # so a 190 s cap would cost an hour of wall clock for the same footage
         extended) tour jeplo "$JEPLO_ADAPTED" tour_extended "$(route_for extended)" 100 8 ;;
         released) tour jeplo "$JEPLO" tour_released "$ROUTE" 90 6 ;;
-        ppo) tour jeplo "$JEPLO_ADAPTED" tour_ppo "$ROUTE" 90 6 --policy-onnx "$PPO_ONNX" ;;
+        # PPO: --policy ppo routes to the ONNX actor; with --policy jeplo the JEPLO branch ignores --policy-onnx
+        ppo) tour ppo "$JEPLO_ADAPTED" tour_ppo "$ROUTE" 90 6 --policy-onnx "$PPO_ONNX" ;;
         *) say "unknown tour $which"; exit 2 ;;
     esac
     ;;
@@ -227,6 +229,7 @@ gate)
     rc=0
     for name in "$@"; do
         clip="$OUT/$name"
+        [[ "$clip" == *.mp4 ]] || clip="${clip}.mp4"
         [[ -f "$clip" ]] || { say "gate: $clip missing"; rc=1; continue; }
         case "$name" in
             02_*|03_*|09_*) gate_composed "$clip" || rc=1 ;;
@@ -251,7 +254,7 @@ floor_ab)
 pickplace)
     dir="$OUT/pickplace"; mkdir -p "$dir"
     $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds 16 --resolution 1920x1080 \
-        --start "${START},0,0" --place-offset 0.0,0.30 || say "pick and place failed"
+        --start="${START},0,0" --place-offset 0.0,0.30 || say "pick and place failed"
     if [[ -f "$dir/grasp_closeup.mp4" ]]; then
         cp "$dir/grasp_closeup.mp4" "$OUT/10_pick_and_place_in_house.mp4"
         say "10_pick_and_place_in_house.mp4 from grasp_closeup"

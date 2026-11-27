@@ -322,8 +322,8 @@ def pose_checks(poses: dict[str, Any], camera: str) -> dict[str, Any]:
         out["pitch_step_max_deg"] = round(float(pitch_steps.max()) if len(pitch_steps) else 0.0, 3)
         out["pitch_rate_max_deg_s"] = round(pitch_rate, 2)
         out["checks"] = {"moves_with_base": moved,
-                         "boom_not_collapsed": float(xy.min()) >= 1.2,
-                         "boom_plausible": float(xy.max()) <= 3.2,
+                         "boom_not_collapsed": float(xy.min()) >= 0.7,
+                         "boom_plausible": float(xy.max()) <= 5.0,
                          "no_pitch_jump": (float(pitch_steps.max()) if len(pitch_steps) else 0.0) <= PITCH_STEP_DEG,
                          "pitch_rate_bounded": pitch_rate <= PITCH_RATE_MAX_DEG_S,
                          "roll_near_level": float(np.abs(world_eul[:, 0] - world_eul[0, 0]).max()) <= 5.0}

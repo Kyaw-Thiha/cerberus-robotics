@@ -225,11 +225,16 @@ compose)
             --left-text "Chase camera (render)" --right-text "" --out "$out" || return 1
         rm -rf "$work"
     }
-    # the clip lives beside the tour log; each tour wrote <dir>/<name>.mp4 with <name> = dirname
-    compose_one map "$OUT/tour_adapted" "$OUT/02_adapted_chase_map.mp4" \
+    # the clip lives beside the tour log; each tour wrote <dir>/<name>.mp4 with <name> = dirname.
+    # COMPOSE_TOUR / COMPOSE_MAP_NAME / COMPOSE_LIDAR_NAME let one recording feed the chapter it belongs to
+    # (session 14: each route is recorded once and the layouts are rendered from that recording).
+    CT="${COMPOSE_TOUR:-$OUT/tour_adapted}"
+    MAP_NAME="${COMPOSE_MAP_NAME:-02_adapted_chase_map}"
+    LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_adapted_chase_lidar}"
+    compose_one map "$CT" "$OUT/$MAP_NAME.mp4" \
         "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth" \
         "Map (ground truth, planner occupancy)"
-    compose_one lidar "$OUT/tour_adapted" "$OUT/03_adapted_chase_lidar.mp4" \
+    compose_one lidar "$CT" "$OUT/$LIDAR_NAME.mp4" \
         "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated 32-beam" \
         "LiDAR (simulated, sensor frame, ground-truth pose)"
     if [[ -f "$OUT/tour_released/tour_released.mp4" ]]; then

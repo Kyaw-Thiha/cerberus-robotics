@@ -17,9 +17,9 @@ DATA="${DATA:-$HOME/cerberus-data}"
 OUT="${OUT:-$DATA/s14}"
 QUEUE="${QUEUE:-$OUT/queue}"
 VM_ID=""
-DEAD_HOURS="${DEAD_HOURS:-5.5}"
+DEAD_HOURS="${DEAD_HOURS:-5.4}"
 DRY_RUN="${DRY_RUN:-0}"
-JOBS="${JOBS:-prep probe tour:adapted compose gate:02_adapted_chase_map gate:03_adapted_chase_lidar tour:extended tour:released compose gate:09_released_vs_adapted floor_ab limiter}"
+JOBS="${JOBS:-prep probe routes tour:adapted compose gate:02_adapted_chase_map gate:03_adapted_chase_lidar}"
 mkdir -p "$QUEUE"
 STATUS="$QUEUE/status.jsonl"
 say() { echo "[s14-queue $(date -u +%FT%TZ)] $*"; }
@@ -103,7 +103,7 @@ run_job() {  # run_job <job spec>
     record "$spec" started
     local rc=0
     case "$spec" in
-        prep|probe|compose|floor_ab|limiter|parity|slam06|pickplace)
+        prep|probe|compose|floor_ab|limiter|parity|slam06|pickplace|routes|sweep|ppo_diag)
             timeout 5400 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh $spec" || rc=$?
             ;;

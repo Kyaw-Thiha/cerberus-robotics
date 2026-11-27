@@ -268,6 +268,27 @@ DEFAULT_CANDIDATES: tuple[ChaseCandidate, ...] = (
     ChaseCandidate("behind_right", -22.0, 2.2, 1.38),
     ChaseCandidate("above_behind", 0.0, 1.9, 1.60, 0.45),
     ChaseCandidate("wide", 0.0, 2.5, 1.30, 0.30),
+    # This house's passages are 0.48-0.55 m: a camera 2.2 m behind a robot in one of them sits inside another room,
+    # behind a wall corner. The near candidates are the fallback that keeps the robot on screen there -- a closer,
+    # higher boom, still looking down at the whole body (measured on the real grid: at 2.2 m the centre ray crossed a
+    # wall in every frame of a corridor walk).
+    ChaseCandidate("close_high", 0.0, 1.45, 1.60, 0.40),
+    ChaseCandidate("close_left", 24.0, 1.15, 1.45, 0.38),
+    ChaseCandidate("close", 0.0, 0.85, 1.30, 0.35),
+) + tuple(
+    # a denser ring: in a narrow, turning corridor the only clear line of sight is often a specific bearing at a
+    # specific distance, so the policy samples the space instead of guessing one pose
+    ChaseCandidate(f"ring_b{bearing:+.0f}_d{dist:.1f}_h{height:.1f}", float(bearing), float(dist), float(height),
+                   0.36)
+    for bearing in (-45, -30, -15, 0, 15, 30, 45)
+    for dist in (2.2, 1.7, 1.2, 0.85)
+    for height in (1.55,)
+) + tuple(
+    # side and ahead: when the robot turns a corner, the only clear line of sight is from the corridor it is walking
+    # INTO, so the policy is allowed to walk ahead of it (a leading shot) instead of losing it behind a wall
+    ChaseCandidate(f"lead_b{bearing:+.0f}_d{dist:.1f}", float(bearing), float(dist), 1.50, 0.36)
+    for bearing in (-140, -115, -90, 90, 115, 140)
+    for dist in (1.9, 1.3)
 )
 
 
@@ -336,7 +357,7 @@ class ChasePolicy:
                  occupancy=None, hfov_deg: float = 38.6, width: int = 960, height: int = 1080,
                  margin: float = 0.05, filter_hz: float = 1.1, switch_margin: float = 0.6,
                  hold_s: float = 0.6, throat_clearance_m: float = 0.58, doorway_release_m: float = 1.0,
-                 doorway_max_hold_m: float = 4.5) -> None:
+                 doorway_max_hold_m: float = 4.5, doorway_hold: bool = False) -> None:
         self.candidates = tuple(candidates)
         self.occupancy = occupancy
         self.hfov_deg = float(hfov_deg)
@@ -349,6 +370,10 @@ class ChasePolicy:
         self.doorway_radius_m = float(throat_clearance_m)  # kept for callers that still pass it
         self.doorway_release_m = float(doorway_release_m)
         self.doorway_max_hold_m = float(doorway_max_hold_m)
+        # Session 14, measured on the real grid: freezing the camera at a doorway anchor lost line of sight in 46 of
+        # 47 throats (this house's passages are 0.48-0.55 m and the anchor ends up behind a wall corner), which is
+        # worse than following. The dense near-candidate ring keeps the robot visible instead, so the hold is opt-in.
+        self.doorway_hold = bool(doorway_hold)
         self.blocked = None
         if occupancy is not None:
             from common.cerberus_eval import robot_visibility as rv
@@ -356,6 +381,12 @@ class ChasePolicy:
             self.blocked = rv.grid_blocked_lookup(occupancy.grid, occupancy.origin_xy, occupancy.resolution_m)
         self._eye_filter = CriticallyDamped2(self.filter_hz)
         self._aim_filter = CriticallyDamped2(self.filter_hz)
+        # The robot's own executed track, newest last. A camera placed ON the track behind the robot always has a
+        # clear line of sight (the track is where the planner proved the hull fits), and it swings round a corner the
+        # way a dolly would -- which is the shot the owner asked for. Candidate poses are the fallback when even the
+        # track point is occluded by furniture.
+        self._track: list[np.ndarray] = []
+        self.track_mode = True
         self.current: str | None = None
         self._challenger: str | None = None
         self._challenger_s = 0.0
@@ -401,6 +432,8 @@ class ChasePolicy:
         once the robot has left the throat and is :attr:`doorway_release_m` past the trigger point -- "the robot is
         seen walking out, then it is followed again".
         """
+        if not getattr(self, "doorway_hold", False):
+            return None
         pos = np.asarray(base_pos, dtype=float)
         clearance = self.clearance_at(float(pos[0]), float(pos[1]))
         active = self._door
@@ -424,6 +457,17 @@ class ChasePolicy:
         distance = math.hypot(dx, dy)
         past = along > self.doorway_release_m and clearance > self.throat_clearance_m + 0.15
         released = past or distance > self.doorway_max_hold_m
+        if not released and self.blocked is not None:
+            # a frozen anchor that has lost line of sight is worse than a moving camera: release early
+            from common.cerberus_eval import robot_visibility as rv
+
+            R, _pitch = look_at(np.asarray(self._door_anchor, dtype=float), target)
+            vis = rv.frame_visibility(pos, tuple(float(v) for v in (1.0, 0.0, 0.0, 0.0)), self._door_anchor,
+                                      quat_from_matrix(R), hfov_deg=self.hfov_deg, width=self.width,
+                                      height=self.height, margin=self.margin, blocked=self.blocked)
+            if vis["occluded_centre"] and vis["occluded_head"]:
+                released = True
+                self.log.append({"event": "doorway_release_lost_los", "distance_m": round(distance, 2)})
         if released:
             self.log.append({"event": "doorway_release", "along_m": round(along, 2),
                              "distance_m": round(distance, 2),
@@ -434,6 +478,34 @@ class ChasePolicy:
         assert self._door_anchor is not None
         return np.array(self._door_anchor, dtype=float), target, {"doorway": True, "candidate": "doorway_hold",
                                                                   "clearance_m": round(clearance, 3)}
+
+    def _track_eye(self, pos: np.ndarray, *, behind_m: float = 1.8, height_m: float = 1.55) -> np.ndarray | None:
+        """The point ``behind_m`` back along the robot's executed track, raised to ``height_m`` over the floor.
+
+        Returns None until the track is long enough, or when that point is inside a wall (the track can be shorter
+        than the boom at the start of a run).
+        """
+        track = self._track
+        track.append(np.asarray(pos, dtype=float).copy())
+        if len(track) < 3:
+            return None
+        # walk backwards along the track until behind_m of path is covered
+        accumulated = 0.0
+        index = len(track) - 1
+        while index > 0 and accumulated < behind_m:
+            accumulated += float(np.linalg.norm(track[index][:2] - track[index - 1][:2]))
+            index -= 1
+        point = track[index]
+        floor_z = float(pos[2]) - BASE_HEIGHT_M
+        eye = np.array([point[0], point[1], floor_z + float(height_m)])
+        if self.occupancy is not None and not self.occupancy.is_free(float(eye[0]), float(eye[1]), inflated=True):
+            # slide forward along the track until the eye is in free space (never inside a wall)
+            for step_back in range(index + 1, len(track)):
+                candidate = track[step_back]
+                if self.occupancy.is_free(float(candidate[0]), float(candidate[1]), inflated=True):
+                    return np.array([candidate[0], candidate[1], floor_z + float(height_m)])
+            return None
+        return eye
 
     # -- main step -------------------------------------------------------------------------------------------
     def step(self, *, base_pos, base_quat_wxyz, yaw: float, dt: float) -> tuple[np.ndarray, np.ndarray, dict]:
@@ -448,6 +520,24 @@ class ChasePolicy:
             eye = np.asarray(self._eye_filter.update(eye, dt), dtype=float)
             aim = np.asarray(self._aim_filter.update(aim, dt), dtype=float)
             return eye, aim, info
+
+        if getattr(self, "track_mode", False):
+            track_eye = self._track_eye(pos)
+            if track_eye is not None:
+                aim = pos + np.array([0.0, 0.0, 0.35])
+                R, pitch = look_at(track_eye, aim)
+                q = quat_from_matrix(R)
+                from common.cerberus_eval import robot_visibility as rv
+
+                vis = rv.frame_visibility(pos, tuple(float(v) for v in base_quat_wxyz), track_eye, q,
+                                          hfov_deg=self.hfov_deg, width=self.width, height=self.height,
+                                          margin=self.margin, blocked=self.blocked)
+                if vis["visible"]:
+                    self.current = "track"
+                    eye = np.asarray(self._eye_filter.update(track_eye, dt), dtype=float)
+                    aim = np.asarray(self._aim_filter.update(aim, dt), dtype=float)
+                    return eye, aim, {"candidate": "track", "visible": True, "pitch_deg": round(float(pitch), 2),
+                                      "inside_share": vis["inside_share"]}
 
         scored = []
         for cand, eye in candidate_eyes(pos, yaw, self.candidates):

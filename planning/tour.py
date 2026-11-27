@@ -209,6 +209,33 @@ class _Leg:
     t: float = 0.0
 
 
+def snap_to_free(grid, xy: tuple[float, float], *, max_radius_m: float = 0.4) -> tuple[float, float]:
+    """The nearest cell centre the planner accepts as a start, within ``max_radius_m`` of ``xy``.
+
+    Returns ``xy`` unchanged when it is already passable (so a healthy tour is bit-for-bit the old tour) or when no
+    passable cell is close enough.
+    """
+    x, y = float(xy[0]), float(xy[1])
+    if grid.is_free(x, y, inflated=True):
+        return (x, y)
+    res = float(grid.resolution_m)
+    steps = max(1, int(round(max_radius_m / res)))
+    best = None
+    best_d = float("inf")
+    cx, cy = grid.cell_of(x, y)
+    for iy in range(cy - steps, cy + steps + 1):
+        for ix in range(cx - steps, cx + steps + 1):
+            if not grid.inside(iy, ix):
+                continue
+            wx, wy = grid.centre_of(iy, ix)
+            if not grid.is_free(wx, wy, inflated=True):
+                continue
+            d = math.hypot(wx - x, wy - y)
+            if d < best_d:
+                best_d, best = d, (wx, wy)
+    return best if best is not None else (x, y)
+
+
 def run_tour(
     backend: TourBackend,
     grid: OccupancyGrid,
@@ -253,7 +280,15 @@ def run_tour(
     pose = backend.poses()[0]
     trace.append(pose)
     for index, goal in enumerate(goals):
-        plan = astar(grid, (pose[0], pose[1]), goal, cell_cost=cost_field, cost_weight=config.cost_weight)
+        # Session 14: after a back-off or a doorway squeeze the robot can end up a few centimetres inside the
+        # planner's inflated obstacle band, and every later leg then failed with "start_blocked" (measured: a
+        # 4-stop tour abandoned goals 3 and 4 at 13 s). The leg is planned from the nearest passable cell within
+        # 0.4 m of where the robot actually stands; the controller still drives the robot from its real pose.
+        leg_start = snap_to_free(grid, (pose[0], pose[1]), max_radius_m=0.4)
+        if leg_start != (float(pose[0]), float(pose[1])):
+            notes.append(f"goal {index + 1}: planned from ({leg_start[0]:.2f},{leg_start[1]:.2f}), the nearest "
+                         f"passable cell to the robot at ({pose[0]:.2f},{pose[1]:.2f})")
+        plan = astar(grid, leg_start, goal, cell_cost=cost_field, cost_weight=config.cost_weight)
         if not plan.success:
             leg_paths.append([])
             reached.append(False)

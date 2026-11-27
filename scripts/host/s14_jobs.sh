@@ -291,7 +291,7 @@ sweep)
     for policy in adapted released; do
         models="$JEPLO_ADAPTED"; [[ "$policy" == released ]] && models="$JEPLO"
         dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
-        $P scripts/s14_speed_sweep.py --scene "$SCENE" --start "$START,0" --policy "$policy" --models "$models" \
+        $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
             --speeds "${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}" --seeds "${SWEEP_SEEDS:-0,1,2}" \
             --modes step,slew --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || say "sweep $policy failed"
     done
@@ -301,13 +301,13 @@ ppo_diag)
     # height-scan controls. Physics only.
     dir="$OUT/ppo_diag"; mkdir -p "$dir"
     for mode in dump dump-go2; do
-        $P scripts/s14_ppo_diag.py --scene "$SCENE" --start "$START,0" --onnx "$PPO_ONNX" --mode "$mode" \
+        $P scripts/s14_ppo_diag.py --scene "$SCENE" --start="$START,0" --onnx "$PPO_ONNX" --mode "$mode" \
             --vx 0.5 --steps 200 --out-dir "$dir" --spec "$PPO_SPEC" || say "ppo_diag $mode failed"
     done
     ;;
 routes)
     # Item 3: five routes through DIFFERENT rooms from the occupancy grid (the house asset keeps its real scale).
-    $P scripts/host/route_plan.py --occupancy "$SCENE_DIR/occupancy.npz" --start "$START" \
+    $P scripts/host/route_plan.py --occupancy "$SCENE_DIR/occupancy.npz" --start="$START" \
         --out-prefix "$OUT/route" --count "${ROUTES:-5}" || say "route planning failed"
     ;;
 floor_ab)
@@ -316,7 +316,7 @@ floor_ab)
         models="$JEPLO_ADAPTED"; [[ "$policy" == released ]] && models="$JEPLO"
         for speed in low high; do
             dir="$OUT/floor_${policy}_${speed}"; mkdir -p "$dir"
-            $P scripts/open_floor_mass_test.py --scene "$SCENE" --start "$START,0" --models "$models" \
+            $P scripts/open_floor_mass_test.py --scene "$SCENE" --start="$START,0" --models "$models" \
                 --seed "$SEED" --distance-m 8 --out "$dir" || say "floor $policy $speed failed"
             npz="$(find "$dir" -name '*.npz' | head -1)"
             [[ -n "$npz" ]] && $P scripts/host/thrash_analysis.py --tour "$npz" --out "$dir/thrash.json" || true

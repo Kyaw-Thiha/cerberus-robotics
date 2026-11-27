@@ -102,17 +102,24 @@ run_job() {  # run_job <job spec>
     echo "$spec" > "$QUEUE/current"
     record "$spec" started
     local rc=0
+    # compose / gate / rawgate need ffmpeg+ffprobe+PIL, which the Isaac image does NOT ship and cannot install (no
+    # apt in the container). They run on the HOST with a small venv, against the same $OUT tree.
+    HOSTPY="${COMPOSE_PY:-$HOME/.venvs/s14compose/bin/python}"
     case "$spec" in
-        prep|probe|compose|floor_ab|limiter|parity|slam06|pickplace|routes|sweep|ppo_diag)
+        compose|gate:*|rawgate:*)
+            local py_flag=()
+            [[ -x "$HOSTPY" ]] && py_flag=(PY="$HOSTPY" ISAAC_PY="$HOSTPY")
+            timeout 1800 env REPO="$HOME/cerberus-robotics" DATA="$DATA" OUT="$OUT" FFMPEG=/usr/bin/ffmpeg \
+                SCENE_DIR="$DATA/scenes/grscenes/home/scenes/MV7J6NIKTKJZ2AABAAAAADQ8_usd" "${py_flag[@]}" \
+                bash "$REPO/scripts/host/s14_jobs.sh" "$spec" || rc=$?
+            ;;
+        prep|probe|floor_ab|limiter|parity|slam06|pickplace|routes|sweep|ppo_diag)
             timeout 5400 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh $spec" || rc=$?
             ;;
         tour:*) timeout 5400 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh tour ${spec#tour:}" || rc=$? ;;
-        gate:*) timeout 1800 bash "$REPO/scripts/host/vm_container.sh" \
-                "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh gate ${spec#gate:}" || rc=$? ;;
-        rawgate:*) timeout 1800 bash "$REPO/scripts/host/vm_container.sh" \
-                "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh rawgate ${spec#rawgate:}" || rc=$? ;;
+        gate_host_removed:) : ;;
         *) say "unknown job $spec"; rc=2 ;;
     esac
     rm -f "$QUEUE/current"

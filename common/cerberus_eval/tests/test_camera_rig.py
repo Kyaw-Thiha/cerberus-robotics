@@ -176,7 +176,7 @@ def test_wall_adjustment_raises_and_pitches_only_when_the_wall_is_close():
     assert (height, pitch) == (0.0, 0.0)
     height, pitch = cr.chase_adjust_for_wall(np.array([0.0, 0.0, 0.4]), 0.0,
                                              _TinyGrid(blocked_x=0.5), height=0.9)
-    assert height == pytest.approx(0.15) and pitch == pytest.approx(3.6)
+    assert height == pytest.approx(0.15) and pitch == pytest.approx(1.2)
     # monotone in the distance to the wall: the closer it is, the bigger the correction
     closer, _ = cr.chase_adjust_for_wall(np.array([0.0, 0.0, 0.4]), 0.0,
                                          _TinyGrid(blocked_x=0.3), height=0.9)

@@ -164,14 +164,16 @@ def chase_adjust_for_wall(base_pos: np.ndarray, yaw: float, occupancy, *, height
     """Extra eye height (m) and downward pitch (deg) when a wall is close ahead of the body.
 
     At ``wall_m`` the adjustment is zero; as the free distance ahead falls to zero it adds up to 0.25 m of height and
-    6 degrees of pitch, so the frame shows floor and robot instead of a blank wall. The yaw is untouched: the robot
-    must stay in frame, and turning the camera away from it is not a fix.
+    2 degrees of pitch, so the frame shows floor and robot instead of a blank wall. The yaw is untouched: the robot
+    must stay in frame, and turning the camera away from it is not a fix. The pitch is capped at 2 degrees because
+    the clip gate requires the chase frame's world pitch/roll to stay within 2 degrees over a clip; the height bump
+    does most of the anti-blank-wall work.
     """
     ahead = free_distance_ahead(base_pos, yaw, occupancy, max_m=wall_m)
     if ahead >= wall_m:
         return 0.0, 0.0
     t = 1.0 - ahead / wall_m
-    return 0.25 * t * (float(height) / 0.9), 6.0 * t
+    return 0.25 * t * (float(height) / 0.9), 2.0 * t
 
 
 def chase_pose(base_pos: np.ndarray, base_yaw: float, *, distance: float = 1.6, height: float = 0.9,

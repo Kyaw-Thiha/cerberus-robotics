@@ -101,6 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="command an exact zero inside this distance to the path end (JEPLO: 0.35 m)")
     parser.add_argument("--rotate-in-place-rad", type=float, default=0.0,
                         help="above this heading error, stop and rotate in place (JEPLO: 0.7 rad)")
+    parser.add_argument("--camera-lateral", type=float, default=0.0,
+                        help="offset the track camera sideways, metres (positive = behind-left; hero shot)")
     parser.add_argument("--no-camera-policy", action="store_true",
                         help="use the session-13 single-boom chase instead of the candidate camera policy")
     parser.add_argument("--video-start-s", type=float, default=0.0)
@@ -367,7 +369,8 @@ class TourRender:
 
     def __init__(self, env, robot, path: Path, *, fps: int, resolution: str, start_s: float, max_s: float,
                  distance: float, height: float, pitch: float, run_meta: dict, occupancy=None,
-                 tile: str = "960x1080", route_xy=None, camera_policy: bool = True) -> None:
+                 tile: str = "960x1080", route_xy=None, camera_policy: bool = True,
+                 lateral: float = 0.0) -> None:
         import imageio
 
         from common.cerberus_eval import camera_rig as cr
@@ -398,7 +401,7 @@ class TourRender:
         self.log = cr.PoseLog(camera="chase", width=tile_w, height=tile_h, hfov_deg=self.hfov_deg)
         if camera_policy:
             self.rig.chase_policy = cr.ChasePolicy(occupancy=occupancy, hfov_deg=self.hfov_deg,
-                                                   width=tile_w, height=tile_h)
+                                                   width=tile_w, height=tile_h, lateral_m=lateral)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.writer = imageio.get_writer(str(path), fps=self.fps, macro_block_size=None)
         self.assembly_samples: list[dict] = []
@@ -742,7 +745,8 @@ def run(args) -> int:
                                         "scene": args.scene, "policy": policy_kind,
                                         "checkpoint": checkpoint, "identity": identity},
                               occupancy=occupancy, tile=args.video_tile,
-                              camera_policy=not args.no_camera_policy)
+                              camera_policy=not args.no_camera_policy,
+                              lateral=float(args.camera_lateral))
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 

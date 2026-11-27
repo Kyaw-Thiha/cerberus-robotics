@@ -357,7 +357,8 @@ class ChasePolicy:
                  occupancy=None, hfov_deg: float = 38.6, width: int = 960, height: int = 1080,
                  margin: float = 0.05, filter_hz: float = 1.1, switch_margin: float = 0.6,
                  hold_s: float = 0.6, throat_clearance_m: float = 0.58, doorway_release_m: float = 1.0,
-                 doorway_max_hold_m: float = 4.5, doorway_hold: bool = False) -> None:
+                 doorway_max_hold_m: float = 4.5, doorway_hold: bool = False,
+                 lateral_m: float = 0.0) -> None:
         self.candidates = tuple(candidates)
         self.occupancy = occupancy
         self.hfov_deg = float(hfov_deg)
@@ -387,6 +388,8 @@ class ChasePolicy:
         # track point is occluded by furniture.
         self._track: list[np.ndarray] = []
         self.track_mode = True
+        # a lateral offset for the hero shot: the camera sits behind-LEFT of the robot instead of dead astern
+        self.lateral_m = float(lateral_m)
         self.current: str | None = None
         self._challenger: str | None = None
         self._challenger_s = 0.0
@@ -498,6 +501,11 @@ class ChasePolicy:
         point = track[index]
         floor_z = float(pos[2]) - BASE_HEIGHT_M
         eye = np.array([point[0], point[1], floor_z + float(height_m)])
+        if self.lateral_m:
+            # shift sideways relative to the ROBOT's heading (behind-left when the offset is positive)
+            heading = float(getattr(self, "_last_yaw", 0.0))
+            eye[0] += -math.sin(heading) * self.lateral_m
+            eye[1] += math.cos(heading) * self.lateral_m
         if self.occupancy is not None and not self.occupancy.is_free(float(eye[0]), float(eye[1]), inflated=True):
             # slide forward along the track until the eye is in free space (never inside a wall)
             for step_back in range(index + 1, len(track)):
@@ -510,6 +518,7 @@ class ChasePolicy:
     # -- main step -------------------------------------------------------------------------------------------
     def step(self, *, base_pos, base_quat_wxyz, yaw: float, dt: float) -> tuple[np.ndarray, np.ndarray, dict]:
         pos = np.asarray(base_pos, dtype=float)
+        self._last_yaw = float(yaw)
         target = pos + np.array([0.0, 0.0, 0.35])
         eye_now = (self._eye_filter.first if isinstance(self._eye_filter.first, np.ndarray)
                    else np.array(self._eye_filter.second if self._eye_filter.second is not None else pos, dtype=float))

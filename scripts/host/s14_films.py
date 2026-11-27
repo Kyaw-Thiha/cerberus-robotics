@@ -164,10 +164,13 @@ def title_block(folder: Path, work: Path, title: str, subtitle: str, day: str) -
     out = work / "title.mp4"
     if hero.is_file() and probe_duration(hero) >= 2.0:
         seconds = min(6.0, max(4.0, probe_duration(hero)))
+        # a slow push-in (about 4 % over the shot) on the hero frame, then the gradient panel
+        zoom = ("scale=2112:1188,zoompan=z='min(zoom+0.0009,1.045)':x='iw/2-(iw/zoom/2)':"
+                "y='ih/2-(ih/zoom/2)':d=1:s=1920x1080:fps=25")
         run(["ffmpeg", "-y", "-v", "error", "-t", f"{seconds:.2f}", "-i", str(hero), "-i", str(overlay),
              "-filter_complex",
              (f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase,crop={WIDTH}:{HEIGHT},"
-              f"setsar=1,fps=25[base];[base][1:v]overlay=0:0:format=auto[v]"),
+              f"setsar=1,fps=25,{zoom}[base];[base][1:v]overlay=0:0:format=auto[v]"),
              "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20",
              "-pix_fmt", "yuv420p", str(out)])
         return out

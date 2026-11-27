@@ -201,7 +201,7 @@ tour)
                 --stop-mode step --min-command-speed 0.5 --capture-radius 0.35 --cap-min-vx 0.5 --cap-distance 0.70 \
                 --cap-step-bands --slow-radius 0.45 \
                 --video "$OUT/00_title_hero.mp4" --video-fps 25 --video-resolution "$VIDEO_RES" --video-tile "$VIDEO_TILE" \
-                --video-max-s 9 --no-streams || say "hero render failed"
+                --video-max-s 9 --no-streams --camera-lateral 0.5 || say "hero render failed"
             ;;
         # PPO: --policy ppo routes to the ONNX actor; with --policy jeplo the JEPLO branch ignores --policy-onnx
         ppo) tour ppo "$JEPLO_ADAPTED" tour_ppo "$ROUTE" 90 6 --policy-onnx "$PPO_ONNX" ;;
@@ -261,6 +261,16 @@ PYDUR
     else
         say "09 skipped: no released tour clip yet"
     fi
+    ;;
+rawgate)
+    # gate the RAW render half of a tour (it has the pose log, the tour log and the assembly record): this is where
+    # the ROBOT FULLY VISIBLE check runs and where the per-clip visibility timeline is written
+    dir="$OUT/${2:?rawgate needs a tour dir name}"
+    clip="$dir/$(basename "$dir").mp4"
+    [[ -s "$clip" ]] || { say "rawgate: no render at $clip"; exit 1; }
+    $P scripts/host/clip_qa.py "$clip" --camera chase --poses "$dir/$(basename "$dir").poses.json" \
+        --log "$dir/tour.npz" --assembly "$dir/$(basename "$dir").assembly.json" \
+        --run-json "$dir/$(basename "$dir").json" --long --json "$dir/gate.json" || say "rawgate: HARD failure (see $dir/gate.json)"
     ;;
 gate)
     [[ $# -ge 1 ]] || { say "gate needs at least one name"; exit 2; }
@@ -329,15 +339,17 @@ slam06)
     ensure_ffmpeg || { say "slam06 needs ffmpeg"; exit 1; }
     # 06: left = the final tour's render, right = the SLAM panel, both on the same clock (VIDEO_FPS)
     VENV="${SLAM_VENV:-$HOME/.venvs/s14slam}"
+    # session 14: the SLAM chapter is built from the SLAM route's own recording (SLAM_TOUR), not a shared tour
+    ST="${SLAM_TOUR:-$OUT/tour_adapted}"
     mkdir -p "$OUT/slam"
-    "$VENV/bin/python" scripts/host/slam_validate.py --lidar "$OUT/tour_adapted/streams/lidar.npz" \
+    "$VENV/bin/python" scripts/host/slam_validate.py --lidar "$ST/streams/lidar.npz" \
         --out "$OUT/slam/slam_adapted.json" --method kiss-icp || { say "slam_validate failed"; exit 1; }
     ATE=$(python3 -c "import json;print(json.load(open('$OUT/slam/slam_adapted.json'))['slam']['kiss-icp']['ate_rmse_m'])")
-    "$VENV/bin/python" scripts/host/slam_map_panel.py --lidar "$OUT/tour_adapted/streams/lidar.npz" \
+    "$VENV/bin/python" scripts/host/slam_map_panel.py --lidar "$ST/streams/lidar.npz" \
         --trajectories "$OUT/slam/slam_adapted_kiss-icp_trajectory.npz" --ate "$ATE" --size 960x1080 \
         --sync-fps "$VIDEO_FPS" --out-video "$OUT/slam/panel.mp4" || { say "panel failed"; exit 1; }
     DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT/slam/panel.mp4")
-    ffmpeg -y -v error -i "$OUT/tour_adapted/tour_adapted.mp4" -t "$DUR" \
+    ffmpeg -y -v error -i "$ST/$(basename "$ST").mp4" -t "$DUR" \
         -vf "scale=960:1080:force_original_aspect_ratio=increase,crop=960:1080,fps=$VIDEO_FPS" \
         -c:v libx264 -crf 20 -pix_fmt yuv420p "$OUT/slam/render_half.mp4" || exit 1
     python3 scripts/compose_half_split.py --left "$OUT/slam/render_half.mp4" --right "$OUT/slam/panel.mp4" \

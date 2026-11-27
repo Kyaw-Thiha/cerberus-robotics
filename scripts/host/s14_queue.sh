@@ -111,6 +111,8 @@ run_job() {  # run_job <job spec>
                 "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh tour ${spec#tour:}" || rc=$? ;;
         gate:*) timeout 1800 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh gate ${spec#gate:}" || rc=$? ;;
+        rawgate:*) timeout 1800 bash "$REPO/scripts/host/vm_container.sh" \
+                "cd /workspace/cerberus && bash scripts/host/s14_jobs.sh rawgate ${spec#rawgate:}" || rc=$? ;;
         *) say "unknown job $spec"; rc=2 ;;
     esac
     rm -f "$QUEUE/current"

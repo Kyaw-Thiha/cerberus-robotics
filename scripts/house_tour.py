@@ -61,6 +61,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--models", default="third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported",
                         help="JEPLO ONNX directory (with --policy jeplo)")
     parser.add_argument("--checkpoint", default=None)
+    parser.add_argument("--no-arm-hold", action="store_true",
+                        help="leave the arm joints to the env's implicit default-target hold (the session-12 run, "
+                             "where ARM STOWED read 0.157 rad); default writes the stow targets every control step")
     parser.add_argument("--policy-onnx", default=None,
                         help="with --policy ppo: an rsl_rl ONNX export (plus its sibling .onnx.data) to drive the env's "
                              "policy observation group instead of loading --checkpoint; the group is fed unchanged")
@@ -637,6 +640,44 @@ def run(args) -> int:
             hook.apply(zero)
             env.step(policy(se.fresh_observations(env)))
     print(f"[house_tour] settled for {args.settle_steps} zero-command steps with {policy_kind}", flush=True)
+
+    if not args.no_arm_hold:
+        # ARM STOWED is a HARD gate. The arm is not driven by either policy, and the env's implicit hold let joint2
+        # drift to 0.157 rad in session 12 (limit 0.10). Writing the default (stow) targets every control step is a
+        # hold, not a policy change: the legs are untouched.
+        from common.cerberus_description.go2_arx5_spec import (
+            ARX5_ARM_JOINTS,
+            GRIPPER_JOINT_NAMES,
+        )
+
+        arm_ids, _ = robot.find_joints(list(ARX5_ARM_JOINTS) + list(GRIPPER_JOINT_NAMES), preserve_order=True)
+        arm_targets = robot.data.default_joint_pos[0, arm_ids].detach().clone()
+
+        class ArmHold:
+            """Set the arm's stow targets, then run the wrapped backend."""
+
+            def __init__(self, inner):
+                self.inner = inner
+                self.num_envs = inner.num_envs
+
+            def step(self, commands):
+                robot.set_joint_position_target(arm_targets.view(1, -1), joint_ids=arm_ids)
+                self.inner.step(commands)
+
+            def poses(self):
+                return self.inner.poses()
+
+            def falls(self):
+                return self.inner.falls()
+
+            def __getattr__(self, name):
+                # the tour reads backend._depth_rows and backend.policy after the loop; delegating every unknown
+                # attribute keeps the wrapper transparent instead of silently losing the JEPLO depth record
+                return getattr(self.inner, name)
+
+        backend = ArmHold(backend)
+        print(f"[house_tour] arm hold: {len(arm_ids)} arm joints pinned to the stow targets each control step",
+              flush=True)
 
     if args.video and not args.no_camera_stream:
         # one RTX camera at a time: the chase render owns the render target for the whole tour

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from scripts.host.icp_odometry_npz import icp, odometry, quat_to_rot, score, sensor_cloud
+from scripts.host.icp_odometry_npz import icp, odometry, quat_to_rot, score, sensor_cloud, sensor_offset_z
 
 
 def _room_points(n: int = 900) -> np.ndarray:
@@ -25,7 +25,22 @@ def _room_points(n: int = 900) -> np.ndarray:
 
 
 def test_quat_round_trip_is_identity_for_zero_rotation():
-    assert np.allclose(quat_to_rot(np.array([1.0, 0.0, 0.0, 0.0])), np.eye(3))
+    # XYZW: identity is (0, 0, 0, 1). The old code read WXYZ and would have turned this into a 180-degree rotation.
+    assert np.allclose(quat_to_rot(np.array([0.0, 0.0, 0.0, 1.0])), np.eye(3))
+
+
+def test_a_yaw_is_read_in_xyzw_order():
+    half = np.sqrt(0.5)
+    rot = quat_to_rot(np.array([0.0, 0.0, half, half]))  # +90 degrees about z in XYZW
+    assert np.allclose(rot @ np.array([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0], atol=1e-9)
+    # the WXYZ reading of the same numbers is a different rotation; this is what the 4.55 m fallback measured
+    assert not np.allclose(quat_to_rot(np.array([half, 0.0, 0.0, half])) @ np.array([1.0, 0.0, 0.0]),
+                           [0.0, 1.0, 0.0])
+
+
+def test_the_recorded_mount_is_used():
+    assert sensor_offset_z('{"lidar": {"pos": [0.0, 0.0, 0.35]}}') == 0.35
+    assert sensor_offset_z(None) == 0.35
 
 
 def test_icp_recovers_a_known_planar_motion():
@@ -56,10 +71,13 @@ def test_odometry_tracks_a_straight_walk():
 
 def test_sensor_cloud_undoes_the_sensor_pose():
     hits = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
-    pose = np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])  # origin, identity rotation
+    pose = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])  # origin, identity rotation, XYZW
     cloud = sensor_cloud(hits, pose)
     assert np.allclose(cloud[:, 0], [1.0, 0.0])
     assert np.allclose(cloud[:, 1], [0.0, 1.0])
+    # the mount raises the sensor by 0.35 m: a hit on the base's z=0 plane sits at -0.35 in the sensor frame
+    floor = np.array([[1.0, 0.0, 0.0]])
+    assert np.allclose(sensor_cloud(floor, pose)[0, 2], -0.35)
 
 
 def test_score_reports_zero_for_a_perfect_track():

@@ -52,7 +52,12 @@ def title_card(title: str, subtitle: str, out: Path, seconds: float = 4.0) -> Pa
 
     image = Image.new("RGB", (WIDTH, HEIGHT), (12, 14, 18))
     draw = ImageDraw.Draw(image)
-    big, small = font(78), font(40)
+    size = 78
+    big, small = font(size), font(40)
+    # a long title must not be clipped: shrink until it fits inside the frame with a margin
+    while size > 24 and draw.textlength(title, font=big) > WIDTH - 140:
+        size -= 4
+        big = font(size)
     tw = draw.textlength(title, font=big)
     draw.text(((WIDTH - tw) / 2, HEIGHT / 2 - 90), title, font=big, fill=(235, 238, 242))
     if subtitle:
@@ -79,14 +84,23 @@ def caption_strip(text: str, out: Path) -> Path:
     return png
 
 
-def chapter_clip(clip: Path, start: float, duration: float, caption: str, work: Path, index: int) -> Path:
-    strip = caption_strip(caption, work / f"caption_{index:02d}")
+def chapter_clip(clip: Path, start: float, duration: float, caption: str, work: Path, index: int,
+                 lower_third: str | Path | None = None) -> Path:
+    """Trim one chapter and burn its lower third in.
+
+    ``lower_third`` is an optional ready-made 1920x118 PNG (for example the stack diagram with this chapter's module
+    highlighted plus the caption); without it the plain text strip is drawn.
+    """
+    if lower_third and Path(lower_third).is_file():
+        strip = Path(lower_third)
+    else:
+        strip = caption_strip(caption, work / f"caption_{index:02d}")
     out = work / f"chapter_{index:02d}.mp4"
     run(["ffmpeg", "-y", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", str(clip),
          "-i", str(strip), "-filter_complex",
-         f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
-         f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[base];"
-         f"[base][1:v]overlay=0:{HEIGHT - 118}:format=auto[v]",
+         (f"[0:v]scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
+          f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=25[base];"
+          f"[base][1:v]overlay=0:{HEIGHT - 118}:format=auto[v]"),
          "-map", "[v]", "-an", "-c:v", "libx264", "-preset", "medium", "-crf", "20",
          "-pix_fmt", "yuv420p", str(out)])
     return out
@@ -144,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
             skipped.append(f"{clip.name}: missing")
             continue
         parts.append(chapter_clip(clip, float(chapter.get("start", 0.0)), float(chapter["duration"]),
-                                  chapter["caption"], work, index))
+                                  chapter["caption"], work, index, chapter.get("lower_third")))
     if len(parts) == 1:
         raise SystemExit("no chapters resolved; nothing to build")
     out = Path(args.out)

@@ -1,0 +1,298 @@
+#!/usr/bin/env bash
+# Session 13 jobs, run INSIDE the Isaac container on the scene VM (the host queue calls this through vm_container.sh).
+#
+#   scripts/host/s13_jobs.sh prep                 materials, doors, occupancy, proxies, footprint (no video)
+#   scripts/host/s13_jobs.sh probe                the render gate: one Kit launch + a 4 s house clip whose first
+#                                                 still must pass the clip-QA still checks (non-empty, non-black)
+#   scripts/host/s13_jobs.sh tour adapted|released|extended|ppo
+#                                                 one physics tour with the 02-style chase render and the SLAM streams
+#   scripts/host/s13_jobs.sh compose             02 (chase|map), 03 (chase|LiDAR) and 09 (released vs adapted)
+#   scripts/host/s13_jobs.sh gate NAME...         clip_qa on the named clips in $OUT
+#   scripts/host/s13_jobs.sh floor_ab             open-floor straight test, adapted vs released, low vs high speed
+#   scripts/host/s13_jobs.sh limiter              limiter A/B, N=10 seeds, with and without the limiter
+#
+# Paths are the image's: repo /workspace/cerberus, data /workspace/cerberus-data. Override with env vars.
+set -uo pipefail
+P="${ISAAC_PY:-/workspace/isaaclab/isaaclab.sh -p}"
+DATA="${DATA:-/workspace/cerberus-data}"
+REPO="${REPO:-/workspace/cerberus}"
+SCENE="${SCENE:-grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd}"
+SCENE_DIR="${SCENE_DIR:-$DATA/scenes/grscenes/home/scenes/MV7J6NIKTKJZ2AABAAAAADQ8_usd}"
+OUT="${OUT:-$DATA/s13}"
+ROUTE="${ROUTE:-$OUT/route.json}"
+START="${START:--3.75,0.73}"
+SEED="${SEED:-0}"
+JEPLO="${JEPLO:-third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported}"
+JEPLO_ADAPTED="${JEPLO_ADAPTED:-$DATA/s12b/jeplo/adapted_onnx}"
+PPO_ONNX="${PPO_ONNX:-$DATA/s12b/ppo/go2_ppo_payload_v1_candidate.onnx}"
+PPO_CKPT="${PPO_CKPT:-policy/locomotion/checkpoints/go2_arx5_locomotion_ga_v1_candidate.pt}"
+VIDEO_RES="${VIDEO_RES:-1280x720}"
+VIDEO_FPS="${VIDEO_FPS:-25}"
+export CERBERUS_ON_POD=1 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 CERBERUS_SKIP_MDL_PATH=1
+export CERBERUS_STARTUP_WINDOW_S="${CERBERUS_STARTUP_WINDOW_S:-1500}"
+export CERBERUS_MAX_LAUNCHES="${CERBERUS_MAX_LAUNCHES:-8}"
+export CERBERUS_SCENE_USD_OVERRIDE="${CERBERUS_SCENE_USD_OVERRIDE:-$SCENE_DIR/scene_doors_open.usd}"
+cd "$REPO" || exit 1
+mkdir -p "$OUT"
+say() { echo "[s13-job $(date -u +%H:%M:%S)] $*"; }
+ensure_ffmpeg() {
+    command -v ffmpeg >/dev/null 2>&1 && return 0
+    say "ffmpeg missing in the image; installing (compose/gate need it)"
+    apt-get install -y -qq ffmpeg >/dev/null 2>&1 || say "ffmpeg install failed"
+    command -v ffmpeg >/dev/null 2>&1
+}
+
+# route file: the 3-stop a0 route for the first clip, the 7-stop s9 route for the extended run
+route_for() {
+    case "$1" in
+        extended) echo "${ROUTE_EXT:-$OUT/route_ext.json}" ;;
+        *) echo "$ROUTE" ;;
+    esac
+}
+
+tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
+    local policy="$1" models="$2" name="$3" route="$4" max_s="$5" min_net="$6"; shift 6
+    say "tour $name ($policy) route=$route max=${max_s}s min_net=$min_net m"
+    local dir="$OUT/$name"
+    mkdir -p "$dir"
+    local video=()
+    if [[ "${NO_VIDEO:-0}" != "1" ]]; then
+        video=(--video "$dir/$name.mp4" --video-fps "$VIDEO_FPS" --video-resolution "$VIDEO_RES")
+    fi
+    bash scripts/host/kit_retry.sh -- $P scripts/house_tour.py --scene "$SCENE" --start="$START" \
+        --route "$route" --seed "$SEED" --embodiment go2_arx5 --policy "$policy" --models "$models" \
+        --checkpoint "$PPO_CKPT" --footprint "$OUT/footprint.json" \
+        --planning-radius "${PLANNING_RADIUS_ARG:-0.25}" --cost-weight 2.0 \
+        --hull-margin "${HULL_MARGIN_ARG:-0.04}" --max-vx "${MAX_VX_ARG:-0.5}" --stop-s 1.0 --slew-accel 1.0 \
+        --cap-min-vx 0.20 \
+        --cap-distance 1.00 --slow-radius 1.0 --min-speed-factor 0.35 --cross-track-gain 1.2 \
+        --max-total-time "$max_s" --min-net "$min_net" "${video[@]}" "$@"
+    local rc=$?
+    audit "$dir"
+    return $rc
+}
+
+audit() {  # audit <dir>
+    local dir="$1"
+    $P scripts/host/penetration_audit.py --tour "$dir/tour.npz" --footprint "$OUT/footprint.json" \
+        --out "$dir/penetration_audit.json" || say "penetration audit failed"
+    $P scripts/host/arm_stowed_check.py --tour "$dir/tour.npz" --out "$dir/arm.json" || say "arm check failed"
+    $P scripts/host/standing_audit.py --tour "$dir/tour.npz" --out "$dir/standing.json" || say "standing audit failed"
+    $P scripts/host/thrash_analysis.py --tour "$dir/tour.npz" --audit "$dir/penetration_audit.json" \
+        --out "$dir/thrash.json" || say "thrash analysis failed"
+    python3 - "$dir" <<'PY'
+import json, pathlib, sys
+d = pathlib.Path(sys.argv[1])
+for name in ("penetration_audit.json", "arm.json", "standing.json", "thrash.json"):
+    f = d / name
+    if not f.exists():
+        print(f"[audit] {name}: MISSING"); continue
+    data = json.loads(f.read_text())
+    keep = {k: data[k] for k in ("penetrating_steps", "steps", "max_depth_m", "worst_joint",
+                                 "standing_share", "front_rear_ratio", "roll_pitch_rate_p99") if k in data}
+    print(f"[audit] {name}: {json.dumps(keep)}")
+PY
+}
+
+gate() {  # gate <clip.mp4> [run-dir]
+    local clip="$1" dir="${2:-$(dirname "$1")}"
+    command -v ffprobe >/dev/null 2>&1 || apt-get install -y -qq ffmpeg >/dev/null 2>&1 || true
+    $P scripts/host/clip_qa.py "$clip" --camera chase --poses "${clip%.mp4}.poses.json" \
+        --log "$dir/tour.npz" --assembly "${clip%.mp4}.assembly.json" --run-json "$dir/tour.json" \
+        --long --json "${clip%.mp4}.qa.json"
+}
+
+gate_composed() {  # a half-split has no pose log of its own: media checks + the render it was composed from
+    local clip="$1"
+    command -v ffprobe >/dev/null 2>&1 || apt-get install -y -qq ffmpeg >/dev/null 2>&1 || true
+    $P scripts/host/clip_qa.py "$clip" --media-only --min-duration 5 --json "${clip%.mp4}.qa.json"
+}
+
+MODE="${1:-probe}"; shift || true
+case "$MODE" in
+prep)
+    OUT="$OUT" bash scripts/host/s12a_tour.sh prep
+    ;;
+probe)
+    say "Kit launch probe (no env)"
+    $P scripts/host/kit_min_probe.py --seconds 6 || { say "PROBE FAILED: Kit did not launch"; exit 1; }
+    say "4 s house clip for the render gate"
+    local_dir="$OUT/probe"; mkdir -p "$local_dir"
+    $P scripts/house_tour.py --scene "$SCENE" --start="$START" --route "$ROUTE" --seed "$SEED" \
+        --embodiment go2_arx5 --policy jeplo --models "$JEPLO_ADAPTED" \
+        --footprint "$OUT/footprint.json" --planning-radius 0.25 \
+        --max-total-time 5 --min-net 0 --no-streams --hull-margin 0.04 \
+        --video "$local_dir/probe.mp4" --video-fps 5 --video-resolution "$VIDEO_RES" || \
+        say "probe tour returned non-zero (a 5 s probe reaches no goal; the render test decides)"
+    [[ -s "$local_dir/probe.mp4" ]] || { say "PROBE FAILED: the house clip did not render"; exit 1; }
+    # the image has no ffmpeg binary; imageio (which wrote the clip) can read a frame back with its bundled backend
+    $P - "$local_dir/probe.mp4" "$local_dir/probe_still.json" <<'PYRENDER'
+import json, sys
+import numpy as np
+import imageio.v2 as iio
+reader = iio.get_reader(sys.argv[1], "ffmpeg")
+frames = reader.get_data(2)
+reader.close()
+rgb = np.asarray(frames, dtype=np.float64)[..., :3]
+report = {"frame_index": 2, "shape": list(rgb.shape), "mean": round(float(rgb.mean()), 2),
+          "std": round(float(rgb.std()), 2), "unique_values": int(len(np.unique(rgb)))}
+# 8-bit RGB has at most 256 levels; "not flat" means many of them are used
+report["passed"] = bool(report["mean"] > 10.0 and report["std"] > 8.0 and report["unique_values"] > 32)
+open(sys.argv[2], "w").write(json.dumps(report, indent=2) + "\n")
+print("[probe] render frame " + json.dumps(report))
+raise SystemExit(0 if report["passed"] else 1)
+PYRENDER
+    [[ $? -eq 0 ]] || { say "PROBE FAILED: the rendered frame is empty/black (see probe_still.json)"; exit 1; }
+    say "PROBE PASSED"
+    ;;
+tour)
+    which="${1:?tour needs adapted|released|extended|ppo}"
+    case "$which" in
+        adapted) tour jeplo "$JEPLO_ADAPTED" tour_adapted "$ROUTE" 130 6 ;;
+        adapted_safe)
+            MAX_VX_ARG=0.4 HULL_MARGIN_ARG=0.05 PLANNING_RADIUS_ARG=0.30 \
+                tour jeplo "$JEPLO_ADAPTED" tour_adapted_safe "$ROUTE" 170 6 ;;
+        # 100 s of sim is 60-90 s of walking plus the stop dwells; rendering runs at ~0.3x real time on the L40,
+        # so a 190 s cap would cost an hour of wall clock for the same footage
+        extended) tour jeplo "$JEPLO_ADAPTED" tour_extended "$(route_for extended)" 100 8 ;;
+        released) tour jeplo "$JEPLO" tour_released "$ROUTE" 90 6 ;;
+        ppo) tour jeplo "$JEPLO_ADAPTED" tour_ppo "$ROUTE" 90 6 --policy-onnx "$PPO_ONNX" ;;
+        *) say "unknown tour $which"; exit 2 ;;
+    esac
+    ;;
+compose)
+    ensure_ffmpeg || { say "compose needs ffmpeg"; exit 1; }
+    P2="${PY:-python3}"
+    FFMPEG="${FFMPEG:-ffmpeg}"
+    compose_one() {  # compose_one <panel> <tour-dir> <out>
+        local panel="$1" dir="$2" out="$3"
+        local work; work="$(mktemp -d)"
+        "$P2" scripts/render_data_panel.py --log "$dir/tour.npz" --panel "$panel" --width 960 --height 1080 \
+            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROUTE" --out "$work/$panel.mp4" || return 1
+        "$FFMPEG" -y -loglevel error -i "$dir/$(basename "$dir").mp4" \
+            -vf "scale=960:540:force_original_aspect_ratio=decrease,pad=960:1080:0:(oh-ih)/2:black,fps=$VIDEO_FPS" \
+            -c:v libx264 -crf 20 -pix_fmt yuv420p "$work/chase.mp4" || return 1
+        # the data panel burns its own header; a second caption over it would collide
+        "$P2" scripts/compose_half_split.py --left "$work/chase.mp4" --right "$work/$panel.mp4" \
+            --left-text "Chase camera (render)" --right-text "" --out "$out" || return 1
+        rm -rf "$work"
+    }
+    # the clip lives beside the tour log; each tour wrote <dir>/<name>.mp4 with <name> = dirname
+    compose_one map "$OUT/tour_adapted" "$OUT/02_adapted_chase_map.mp4" \
+        "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth" \
+        "Map (ground truth, planner occupancy)"
+    compose_one lidar "$OUT/tour_adapted" "$OUT/03_adapted_chase_lidar.mp4" \
+        "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated 32-beam" \
+        "LiDAR (simulated, sensor frame, ground-truth pose)"
+    if [[ -f "$OUT/tour_released/tour_released.mp4" ]]; then
+        A_CLIP="$OUT/tour_adapted/tour_adapted.mp4"; B_CLIP="$OUT/tour_released/tour_released.mp4"
+        shorter="$(python3 - "$A_CLIP" "$B_CLIP" <<'PYDUR'
+import subprocess, sys, json
+def dur(p):
+    out = subprocess.run(["ffprobe","-v","error","-show_entries","format=duration","-of","json",p],
+                         capture_output=True, text=True).stdout
+    return float(json.loads(out or "{}").get("format",{}).get("duration",0) or 0)
+print(f"{min(dur(sys.argv[1]), dur(sys.argv[2])):.2f}")
+PYDUR
+)"
+        "$FFMPEG" -y -loglevel error -i "$A_CLIP" -t "$shorter" \
+            -vf "scale=960:540:force_original_aspect_ratio=decrease,pad=960:1080:0:(oh-ih)/2:black,fps=$VIDEO_FPS,drawtext=fontfile=/usr/share/fonts/TTF/DejaVuSans.ttf:text='fine-tuned, arm mass randomised':x=18:y=26:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=6" \
+            -an -c:v libx264 -crf 20 -pix_fmt yuv420p "$OUT/_09_left.mp4"
+        "$FFMPEG" -y -loglevel error -i "$B_CLIP" -t "$shorter" \
+            -vf "scale=960:540:force_original_aspect_ratio=decrease,pad=960:1080:0:(oh-ih)/2:black,fps=$VIDEO_FPS,drawtext=fontfile=/usr/share/fonts/TTF/DejaVuSans.ttf:text='released checkpoint, zero-shot':x=18:y=26:fontsize=22:fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=6" \
+            -an -c:v libx264 -crf 20 -pix_fmt yuv420p "$OUT/_09_right.mp4"
+        "$FFMPEG" -y -loglevel error -i "$OUT/_09_left.mp4" -i "$OUT/_09_right.mp4" \
+            -filter_complex "[0:v][1:v]hstack=inputs=2[v]" -map "[v]" -an -c:v libx264 -crf 20 \
+            -pix_fmt yuv420p -movflags +faststart "$OUT/09_released_vs_adapted.mp4"
+        rm -f "$OUT/_09_left.mp4" "$OUT/_09_right.mp4"
+    else
+        say "09 skipped: no released tour clip yet"
+    fi
+    ;;
+gate)
+    [[ $# -ge 1 ]] || { say "gate needs at least one name"; exit 2; }
+    rc=0
+    for name in "$@"; do
+        clip="$OUT/$name"
+        [[ -f "$clip" ]] || { say "gate: $clip missing"; rc=1; continue; }
+        case "$name" in
+            02_*|03_*|09_*) gate_composed "$clip" || rc=1 ;;
+            *) gate "$clip" "$(dirname "$clip")" || rc=1 ;;
+        esac
+    done
+    exit $rc
+    ;;
+floor_ab)
+    # Item 3: open-floor straight test, adapted vs released, low and high speed (physics only, no video)
+    for policy in adapted released; do
+        models="$JEPLO_ADAPTED"; [[ "$policy" == released ]] && models="$JEPLO"
+        for speed in low high; do
+            dir="$OUT/floor_${policy}_${speed}"; mkdir -p "$dir"
+            $P scripts/open_floor_mass_test.py --scene "$SCENE" --start "$START,0" --models "$models" \
+                --seed "$SEED" --distance-m 8 --out "$dir" || say "floor $policy $speed failed"
+            npz="$(find "$dir" -name '*.npz' | head -1)"
+            [[ -n "$npz" ]] && $P scripts/host/thrash_analysis.py --tour "$npz" --out "$dir/thrash.json" || true
+        done
+    done
+    ;;
+pickplace)
+    dir="$OUT/pickplace"; mkdir -p "$dir"
+    $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds 16 --resolution 1920x1080 \
+        --start "${START},0,0" --place-offset 0.0,0.30 || say "pick and place failed"
+    if [[ -f "$dir/grasp_closeup.mp4" ]]; then
+        cp "$dir/grasp_closeup.mp4" "$OUT/10_pick_and_place_in_house.mp4"
+        say "10_pick_and_place_in_house.mp4 from grasp_closeup"
+    elif [[ -f "$dir/grasp_chase.mp4" ]]; then
+        cp "$dir/grasp_chase.mp4" "$OUT/10_pick_and_place_in_house.mp4"
+        say "10_pick_and_place_in_house.mp4 from grasp_chase"
+    fi
+    ;;
+slam06)
+    ensure_ffmpeg || { say "slam06 needs ffmpeg"; exit 1; }
+    # 06: left = the final tour's render, right = the SLAM panel, both on the same clock (VIDEO_FPS)
+    VENV="${SLAM_VENV:-$HOME/.venvs/s13slam}"
+    mkdir -p "$OUT/slam"
+    "$VENV/bin/python" scripts/host/slam_validate.py --lidar "$OUT/tour_adapted/streams/lidar.npz" \
+        --out "$OUT/slam/slam_adapted.json" --method kiss-icp || { say "slam_validate failed"; exit 1; }
+    ATE=$(python3 -c "import json;print(json.load(open('$OUT/slam/slam_adapted.json'))['slam']['kiss-icp']['ate_rmse_m'])")
+    "$VENV/bin/python" scripts/host/slam_map_panel.py --lidar "$OUT/tour_adapted/streams/lidar.npz" \
+        --trajectories "$OUT/slam/slam_adapted_kiss-icp_trajectory.npz" --ate "$ATE" --size 960x1080 \
+        --sync-fps "$VIDEO_FPS" --out-video "$OUT/slam/panel.mp4" || { say "panel failed"; exit 1; }
+    DUR=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$OUT/slam/panel.mp4")
+    ffmpeg -y -v error -i "$OUT/tour_adapted/tour_adapted.mp4" -t "$DUR" \
+        -vf "scale=960:540:force_original_aspect_ratio=decrease,pad=960:1080:0:(oh-ih)/2:black,fps=$VIDEO_FPS" \
+        -c:v libx264 -crf 20 -pix_fmt yuv420p "$OUT/slam/render_half.mp4" || exit 1
+    python3 scripts/compose_half_split.py --left "$OUT/slam/render_half.mp4" --right "$OUT/slam/panel.mp4" \
+        --left-text "Chase camera (render)" \
+        --right-text "" \
+        --out "$OUT/06_slam_map_building.mp4" || exit 1
+    say "06_slam_map_building.mp4 written (ATE $ATE m)"
+    ;;
+parity)
+    $P scripts/host/s13_obs_parity.py --scene "$SCENE" --spec "$DATA/s12b/ppo/obs_spec.json" \
+        --out "$OUT/obs_parity.json" || say "observation parity check failed (see obs_parity.json)"
+    ;;
+slam)
+    # CPU only: the venv lives beside the repo so a GPU job can run at the same time
+    VENV="${SLAM_VENV:-$HOME/.venvs/s13slam}"
+    "$VENV/bin/python" "$REPO/scripts/host/slam_validate.py" --lidar "$OUT/tour_adapted/streams/lidar.npz" \
+        --out "$OUT/slam/slam_adapted.json" --method both || say "slam_validate failed"
+    ;;
+limiter)
+    N="${N:-10}"
+    for seed in $(seq 0 $((N - 1))); do
+        for mode in off on; do
+            dir="$OUT/limiter_${mode}_seed${seed}"; mkdir -p "$dir"
+            extra=""; [[ "$mode" == on ]] && extra="--safety-limiter"
+            # limiter_matrix.py reads <root>/<mode>_seed<N>/tour.json
+            SEED="$seed" NO_VIDEO=1 tour jeplo "$JEPLO_ADAPTED" "${mode}_seed${seed}" "$ROUTE" 130 6 \
+                --no-streams $extra || true
+        done
+    done
+    python3 scripts/host/limiter_matrix.py "$OUT" --out "$OUT/limiter_ab.json" || true
+    ;;
+*)
+    say "usage: s13_jobs.sh prep|probe|tour <kind>|compose|gate <name...>|floor_ab|limiter|pickplace|slam"
+    exit 2
+    ;;
+esac

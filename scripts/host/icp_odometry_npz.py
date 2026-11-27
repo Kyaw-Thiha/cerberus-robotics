@@ -178,10 +178,12 @@ def main(argv: list[str] | None = None) -> int:
     clouds = [c if len(c) >= 24 else np.zeros((0, 3)) for c in clouds]
 
     poses, residuals = odometry(clouds)
-    # Align the estimate to the ground truth at the first pose (standard ATE convention), then score.
-    est_xy = poses[:, :2, 2]
+    # Align the estimate to the ground truth by the FIRST pose only (standard ATE convention): rotate by the robot's
+    # initial heading, then translate. The old code translated without rotating, which alone added drift.
     gt_xy = gt[:n, 0:2].astype(np.float64)
-    est_xy = est_xy - est_xy[0] + gt_xy[0]
+    rot0 = quat_to_rot(gt[0, 3:7])
+    planar = np.array([[rot0[0, 0], rot0[0, 1]], [rot0[1, 0], rot0[1, 1]]])
+    est_xy = (poses[:, :2, 2] - poses[0, :2, 2]) @ planar.T + gt_xy[0]
     metrics = score(est_xy, gt_xy)
     metrics.update({"frames": n, "mean_icp_residual_m": float(np.mean(residuals[1:])) if n > 1 else 0.0,
                     "method": "our ICP point-to-point odometry, LiDAR only, no loop closure"})

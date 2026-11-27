@@ -43,6 +43,10 @@ def parse_args(argv=None):
     parser.add_argument("--resolution", default="1920x1080")
     parser.add_argument("--mdl", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--start", default="0,0,0,0",
+                        help="x,y,yaw,z spawn (the house start keeps the robot off furniture)")
+    parser.add_argument("--place-offset", default="0.0,0.30",
+                        help="place target in the base frame, metres (x forward, y left); default 0.30 m left")
     parser.add_argument("--enable_cameras", action="store_true", default=True)
     parser.add_argument("--headless", action="store_true", default=True)
     parser.add_argument("--device", default="cuda:0")
@@ -89,7 +93,8 @@ def run(args) -> int:
     width, height = (int(v) for v in args.resolution.lower().split("x"))
 
     task = se.task_for_embodiment("go2_arx5")
-    env, scene = se.build_loco_env(args.scene, [(0.0, 0.0, 0.0, 0.0)], task=task, num_envs=1,
+    sx, sy, syaw, sz = (float(v) for v in args.start.split(","))
+    env, scene = se.build_loco_env(args.scene, [(sx, sy, syaw, sz)], task=task, num_envs=1,
                                    episode_length_s=180.0, seed=args.seed, with_cameras=False)
     policy = se.load_policy(env, task=task, checkpoint=args.checkpoint)
     hook = se.VelocityCommandHook(env)
@@ -171,13 +176,23 @@ def run(args) -> int:
         values = [float(v) for v in q] + [0.0, 0.0, 0.0] + [grip, grip]
         robot.set_joint_position_target(torch.tensor([values[:len(arm_ids)]], device=device), joint_ids=arm_ids)
 
+    # place: a second tabletop point, reached with the same scripted IK; the cube must end within 5 cm of it
+    place_dx, place_dy = (float(v) for v in args.place_offset.split(","))
+    target_local = (cube_local[0] + place_dx, cube_local[1] + place_dy)
+    place_plan = pick_waypoints(target_local, table_top)
+    q_place_pre = differential_ik(arm_model, place_plan["pre_grasp"], q_pre)["q"]
+    q_place = differential_ik(arm_model, place_plan["descend"], q_place_pre)["q"]
     phases = [("stow", q_stow, 0.044, 1.0), ("reach", q_pre, 0.044, 1.0), ("descend", q_grasp, 0.044, 1.0),
-              ("close", q_grasp, 0.0, 0.8), ("lift", q_pre, 0.0, 1.5)]
-    steps = int(args.seconds * args.fps)
+              ("close", q_grasp, 0.0, 0.8), ("lift", q_pre, 0.0, 1.5), ("carry", q_place_pre, 0.0, 1.8),
+              ("lower", q_place, 0.0, 1.2), ("open", q_place, 0.044, 0.8), ("retreat", q_place_pre, 0.044, 1.0),
+              ("stow", q_stow, 0.044, 1.2)]
+    steps = int(max(args.seconds, 14.0) * args.fps)
     phase_index = 0
     phase_t = 0.0
     magic = False
     moved_with_gripper = 0
+    peak_lift_m = 0.0
+    released = False
     sim = env.unwrapped.sim
     t0 = time.perf_counter()
     try:
@@ -197,7 +212,9 @@ def run(args) -> int:
                         magic = True  # physics hold is not going to happen; label and attach kinematically
             hook.apply(zero)
             env.step(policy(se.fresh_observations(env)))
-            if magic and phase_index >= 4:
+            if name == "open" and phase_index >= 7:
+                released = True
+            if magic and 4 <= phase_index <= 7 and not released:
                 # kinematic attach, labelled everywhere: the cube follows the gripper
                 q_now = q_pre
                 tcp = arm_model.fk(q_now) + np.array([base[0], base[1], 0.0])
@@ -205,6 +222,8 @@ def run(args) -> int:
                                                          device=device))
                 cube.write_root_velocity_to_sim(torch.zeros((1, 6), device=device))
                 moved_with_gripper += 1
+            if phase_index >= 4 and not released:
+                peak_lift_m = max(peak_lift_m, float(cube.data.root_pos_w[0][2].detach().cpu()) - table_top)
             rig.update()
             sim.render()
             for name in rig.specs:
@@ -221,12 +240,26 @@ def run(args) -> int:
         rig.close()
 
     cube_final = cube.data.root_pos_w[0].detach().cpu().numpy()
-    lifted = bool(cube_final[2] > table_top + 0.06)
+    # physical grasp: the cube must still be at grip height; kinematic attach: the tracked peak height is the lift
+    lift_height_m = float(max(peak_lift_m, cube_final[2] - table_top))
+    target_world = np.array([base[0] + target_local[0], base[1] + target_local[1], table_top])
+    place_error_m = float(np.linalg.norm(cube_final[:2] - target_world[:2]))
+    arm_now = robot.data.joint_pos[0, arm_ids].detach().cpu().numpy()
+    stow_error_rad = float(np.max(np.abs(arm_now[: len(q_stow)] - q_stow)))
+    lifted = bool(lift_height_m >= 0.10)
+    placed = bool(place_error_m <= 0.05)
+    stowed = bool(stow_error_rad <= 0.10)
+    success = bool(lifted and placed and stowed)
     for name, log in logs.items():
         log.write(out / f"grasp_{name}.poses.json")
     result = {
         "clip_chase": str(out / "grasp_chase.mp4"), "clip_closeup": str(out / "grasp_closeup.mp4"),
-        "magic_grasp": magic, "lifted": lifted, "cube_start": cube_centre.tolist(),
+        "magic_grasp": magic, "lifted": lifted, "lift_height_m": round(lift_height_m, 3),
+        "placed": placed, "place_error_m": round(place_error_m, 3),
+        "place_target": target_world.tolist(), "stowed": stowed, "stow_error_rad": round(stow_error_rad, 3),
+        "success": success,
+        "success_criteria": "lift >= 0.10 m, place within 0.05 m of the target, arm within 0.10 rad of the stow pose",
+        "cube_start": cube_centre.tolist(),
         "cube_end": cube_final.tolist(), "table_top_z": table_top,
         "phases": [p[0] for p in phases], "moved_with_gripper_steps": moved_with_gripper,
         "checkpoint": args.checkpoint, "scene": args.scene, "resolution": [width, height], "fps": args.fps,
@@ -235,7 +268,8 @@ def run(args) -> int:
         "mdl_system_path": os.environ.get("MDL_SYSTEM_PATH", ""),
     }
     write_json_atomic(out / "grasp_result.json", result)
-    print("[grasp] " + json.dumps({k: result[k] for k in ("lifted", "magic_grasp", "moved_with_gripper_steps")}))
+    print("[grasp] " + json.dumps({k: result[k] for k in ("lifted", "lift_height_m", "placed", "place_error_m",
+                                                          "stowed", "success", "magic_grasp")}))
     return 0
 
 

@@ -148,8 +148,12 @@ run_job() {
     local extra=""
     case "$spec" in
         compose:*) extra="COMPOSE_KIND=${spec#compose:}" ;;
-        tour:slow) extra="ROUTE_SLOW=$cout/route_r1.json SLOW_MAX_S=120" ;;
+        # the slow policy is a METRIC comparison (rule 3), not a film chapter: no video, so it costs a few minutes
+        tour:slow) extra="NO_VIDEO=1 ROUTE_SLOW=$cout/route_r1.json SLOW_MAX_S=120" ;;
         hero) extra="ROUTE_HERO=$cout/route_hero.json" ;;
+        # the sweep is ~0.2x real time on this host, so two seeds x 6 s per cell instead of three x 20 s (NOTES.md
+        # says how the sweep was run)
+        sweep) extra="SWEEP_SEEDS=0,1 SWEEP_SECONDS=6" ;;
     esac
     case "$spec" in
         compose|compose:*|gate:*|rawgate:*|slam06|slam06:*)

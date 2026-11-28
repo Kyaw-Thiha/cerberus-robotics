@@ -140,7 +140,7 @@ probe)
     $P scripts/host/kit_min_probe.py --seconds 6 || { say "PROBE FAILED: Kit did not launch"; exit 1; }
     say "4 s house clip for the render gate"
     local_dir="$OUT/probe"; mkdir -p "$local_dir"
-    $P scripts/house_tour.py --scene "$SCENE" --start="$START" --route "$ROUTE" --seed "$SEED" \
+    $P scripts/house_tour.py --scene "$SCENE" --start="$START" --route "${ROUTE_SMOKE:-$ROUTE}" --seed "$SEED" \
         --embodiment go2_arx5 --policy jeplo --models "$JEPLO_ADAPTED" \
         --footprint "$OUT/footprint.json" --planning-radius 0.25 \
         --max-total-time 5 --min-net 0 --no-streams --hull-margin 0.04 \
@@ -196,16 +196,21 @@ tour)
             tour jeplo "$JEPLO_ADAPTED" tour_smoke "${ROUTE_SMOKE:-$ROUTE}" \
                 "${TOUR_SMOKE_MAX_S:-12}" 0 --no-streams ;;
 
-        r1) tour jeplo "$JEPLO_ADAPTED" tour_r1 "${ROUTE_R1:-$OUT/route_r1.json}" 120 8 ;;
-        r2) tour jeplo "$JEPLO_ADAPTED" tour_r2 "${ROUTE_R2:-$OUT/route_r2.json}" 120 8 ;;
-        r3) tour jeplo "$JEPLO_ADAPTED" tour_r3 "${ROUTE_R3:-$OUT/route_r3.json}" 160 10 ;;
-        r5) tour jeplo "$JEPLO_ADAPTED" tour_r5 "${ROUTE_R5:-$OUT/route_r5.json}" 90 5 ;;
+        # session 15: the render is ~0.25x real time, so each chapter is capped at 45-60 s of walking (10-15 min of
+        # wall clock) instead of burning the 120-160 s cap on a route the policy may not finish
+        r1) tour jeplo "$JEPLO_ADAPTED" tour_r1 "${ROUTE_R1:-$OUT/route_r1.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-5}" ;;
+        r2) tour jeplo "$JEPLO_ADAPTED" tour_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-5}" ;;
+        r3) tour jeplo "$JEPLO_ADAPTED" tour_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-6}" ;;
+        r5) tour jeplo "$JEPLO_ADAPTED" tour_r5 "${ROUTE_R5:-$OUT/route_r5.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-4}" ;;
         # session 15 rule 3: the JEPLO-slow export on one route, same seed as the adapted run it is compared with
         slow)
             slow_models="${JEPLO_SLOW:-$DATA/s14slow}"
             slow_route="${ROUTE_SLOW:-$OUT/route_r4.json}"
             [[ -f "$slow_route" ]] || slow_route="$ROUTE"
             tour jeplo "$slow_models" tour_slow "$slow_route" "${SLOW_MAX_S:-120}" "${SLOW_MIN_NET:-8}" ;;
+        # the proven s14 route: 3 stops, walked 4/4 in session 14 -- used when a planned route stalls
+        proven) tour jeplo "$JEPLO_ADAPTED" tour_proven "${ROUTE_PROVEN:-$OUT/route.json}" \
+            "${TOUR_MAX_S:-30}" "${TOUR_MIN_NET:-4}" ;;
         r4slow)
             slow_models="${JEPLO_SLOW:-$DATA/s14slow}"
             tour jeplo "$slow_models" tour_r4slow "${ROUTE_R4:-$OUT/route_r4.json}" "${SLOW_MAX_S:-120}" \
@@ -234,7 +239,7 @@ compose)
         local panel="$1" dir="$2" out="$3"
         local work; work="$(mktemp -d)"
         "$P2" scripts/render_data_panel.py --log "$dir/tour.npz" --panel "$panel" --width 960 --height 1080 \
-            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROUTE" --out "$work/$panel.mp4" || return 1
+            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROOMS" --out "$work/$panel.mp4" || return 1
         "$FFMPEG" -y -loglevel error -i "$dir/$(basename "$dir").mp4" \
             -vf "scale=960:1080:force_original_aspect_ratio=increase,crop=960:1080,fps=$VIDEO_FPS" \
             -c:v libx264 -crf 20 -pix_fmt yuv420p "$work/chase.mp4" || return 1
@@ -247,7 +252,11 @@ compose)
     # COMPOSE_TOUR / COMPOSE_MAP_NAME / COMPOSE_LIDAR_NAME let one recording feed the chapter it belongs to
     # (session 14: each route is recorded once and the layouts are rendered from that recording).
     # session 15: one recording per route, one layout per chapter; COMPOSE_KIND picks which route is being composed
-    case "${COMPOSE_KIND:-r1}" in
+    # the panel needs the route that tour actually drove (room names on the map), not a shared default
+    KIND="${COMPOSE_KIND:-r1}"
+    ROOMS="${ROUTE_ROOMS:-$OUT/route_${KIND}.json}"
+    [[ -f "$ROOMS" ]] || ROOMS="$ROUTE"
+    case "$KIND" in
         r1) CT="${COMPOSE_TOUR:-$OUT/tour_r1}"; MAP_NAME="${COMPOSE_MAP_NAME:-02_route_r1_chase_map}"
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_route_r1_chase_lidar}" ;;
         r2) CT="${COMPOSE_TOUR:-$OUT/tour_r2}"; MAP_NAME="${COMPOSE_MAP_NAME:-04_route_r2_chase_map}"
@@ -310,7 +319,9 @@ gate)
         [[ "$clip" == *.mp4 ]] || clip="${clip}.mp4"
         [[ -f "$clip" ]] || { say "gate: $clip missing"; rc=1; continue; }
         case "$name" in
-            02_*|03_*|09_*) gate_composed "$clip" || rc=1 ;;
+            # composed clips (half-splits) and the scene renders that come from another pipeline have no pose log
+            # of their own: media checks only. The raw tour renders are the ones the visibility gate runs on.
+            00_*|02_*|03_*|04_*|05_*|06_*|07_*|08_*|09_*|10_*) gate_composed "$clip" || rc=1 ;;
             *) gate "$clip" "$(dirname "$clip")" || rc=1 ;;
         esac
     done

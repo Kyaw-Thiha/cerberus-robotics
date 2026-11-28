@@ -145,8 +145,13 @@ def main(argv: list[str] | None = None) -> int:
         task = se.task_for_embodiment(args.embodiment)
         summary: dict = {"policy": args.policy, "speeds": speeds, "modes": modes, "seeds": seeds, "cells": {}}
         for seed in seeds:
+            extra = {}
+            if args.policy in ("adapted", "released", "slow"):
+                from scripts.jeplo_nav import jeplo_lidar_sensors
+
+                extra = jeplo_lidar_sensors(args.embodiment)
             env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw, 0.0)], task=task, seed=seed,
-                                            episode_length_s=900.0, with_cameras=False)
+                                            episode_length_s=900.0, with_cameras=False, extra_sensors=extra)
             robot = env.unwrapped.scene["robot"]
             if args.policy in ("adapted", "released", "slow"):
                 from scripts.jeplo_nav import JeploIsaacBackend

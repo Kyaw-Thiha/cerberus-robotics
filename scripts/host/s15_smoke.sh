@@ -68,7 +68,7 @@ for job in $JOBS; do
             ;;
         render)
             say "render: Kit launch probe + a 4 s house clip + the frame check (the render gate)"
-            run_in_container "$log" "" probe || rc=$?
+            run_in_container "$log" "ROUTE_SMOKE=/workspace/cerberus-data/s15/route_r1.json" probe || rc=$?
             check render "$ROOT/probe/probe.mp4" "$ROOT/probe/probe_still.json" || rc=1
             ;;
         sweep)

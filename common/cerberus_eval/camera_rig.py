@@ -428,12 +428,45 @@ class ChasePolicy:
         ny, nx = grid.shape
         y0, y1 = max(0, iy - r), min(ny, iy + r + 1)
         x0, x1 = max(0, ix - r), min(nx, ix + r + 1)
-        blocked = np.argwhere(grid[y0:y1, x0:x1] != 0)
+        # BLOCKED only (1): an UNKNOWN cell means "not mapped", which is not a wall -- counting it made the
+        # clearance small everywhere and stopped the doorway hold from ever triggering (measured on the real grid)
+        blocked = np.argwhere(grid[y0:y1, x0:x1] == 1)
         if blocked.size == 0:
             return float(max_m)
         dx = (blocked[:, 1] + x0 + 0.5) * res + ox - float(x)
         dy = (blocked[:, 0] + y0 + 0.5) * res + oy - float(y)
         return float(min(max_m, float(np.hypot(dx, dy).min())))
+
+    def _emergency_pose(self, pos, base_quat_wxyz, yaw: float):
+        """A pose that sees the whole robot, searched on a ring around it; None when not even that works.
+
+        Ordered from the usual chase geometry outwards: behind at a usable height first, then the sides, then in
+        front. Only used when every candidate is occluded, so the frame never holds a blind shot while a visible one
+        exists.
+        """
+        from common.cerberus_eval import robot_visibility as rv
+
+        floor_z = float(pos[2]) - BASE_HEIGHT_M
+        aim = np.asarray(pos, dtype=float) + np.array([0.0, 0.0, 0.35])
+        for back, height in ((1.2, 1.9), (0.8, 1.6), (0.5, 1.2), (1.8, 1.5), (2.2, 2.2),
+                             (0.7, 2.3), (1.1, 2.3), (1.5, 2.3)):
+            for offset_deg in (0.0, 20.0, -20.0, 45.0, -45.0, 75.0, -75.0, 110.0, -110.0, 180.0):
+                ang = float(yaw) + math.pi + math.radians(offset_deg)
+                eye = np.array([float(pos[0]) + math.cos(ang) * back,
+                                float(pos[1]) + math.sin(ang) * back, floor_z + height])
+                # NOT the inflated grid here: a 0.5 m corridor's centre line is exactly at the inflation radius, so
+                # the inflated test rejected every pose that could see the robot inside a passage
+                if self.occupancy is not None and not self.occupancy.is_free(float(eye[0]), float(eye[1]),
+                                                                             inflated=False):
+                    continue
+                R, _pitch = look_at(eye, aim)
+                vis = rv.frame_visibility(pos, base_quat_wxyz, eye, quat_from_matrix(R), hfov_deg=self.hfov_deg,
+                                          width=self.width, height=self.height, margin=self.margin,
+                                          blocked=self.blocked)
+                if vis["visible"]:
+                    return eye, aim, {"candidate": "emergency", "visible": True,
+                                      "inside_share": vis["inside_share"]}
+        return None
 
     def _throat_is_short(self, pos: np.ndarray, yaw: float) -> bool:
         """A DOOR is a short constriction; a corridor is not -- free space must open up within ~1.5 m ahead.
@@ -658,7 +691,20 @@ class ChasePolicy:
                     chosen = incumbent[1]
                 else:
                     self._challenger = None
-        # nothing sees the robot? keep the last pose that did (a held shot beats a blind cut)
+        # nothing in the candidate set sees the robot: search a ring around it before settling for a blind hold.
+        # The held pose is what produced the long hidden stretches the gate measures (2.4-2.8 s), so a visible pose,
+        # even an unusual one, wins.
+        if not best_detail.get("visible", False):
+            emergency = self._emergency_pose(pos, base_quat_wxyz, yaw)
+            if emergency is not None:
+                eye_e, aim_e, detail_e = emergency
+                self.current = "emergency"
+                self._last_visible_eye = np.asarray(eye_e, dtype=float)
+                self.log.append({"t": None, "event": "emergency_pose", "inside_share": detail_e.get("inside_share")})
+                eye = np.asarray(self._eye_filter.update(eye_e, dt), dtype=float)
+                aim = np.asarray(self._aim_filter.update(aim_e, dt), dtype=float)
+                return eye, aim, detail_e
+        # still nothing: keep the last pose that did (a held shot beats a blind cut)
         if not best_detail.get("visible", False) and self._last_visible_eye is not None:
             eye_hold = np.array(self._last_visible_eye, dtype=float)
             eye_hold[2] = float(pos[2]) - BASE_HEIGHT_M + 1.55

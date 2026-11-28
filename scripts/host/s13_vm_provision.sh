@@ -42,7 +42,10 @@ drop_old_graphics_packages() {
     local pkgs
     # an aborted dpkg run leaves the package system interrupted; clear that before apt is asked for anything
     as_root dpkg --configure -a >/dev/null 2>&1 || true
-    pkgs="$(dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -E '^libnvidia-(extra|gl|cuda)-570$' || true)"
+    # every 570 package, not just the GL ones: a mixed 570/580 stack makes the container see the wrong libcuda
+    # (measured: torch/torch.cuda.init() in the container answered "No CUDA GPUs are available" while the host
+    # nvidia-smi was fine)
+    pkgs="$(dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -E '^(nvidia|libnvidia)-.*-570(-|$)|^(nvidia|libnvidia)-570$|^nvidia-fabricmanager-570$' || true)"
     if [[ -n "$pkgs" ]]; then
         say "removing old GL packages that block 580: $(echo $pkgs)"
         # shellcheck disable=SC2086

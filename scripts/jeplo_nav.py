@@ -39,6 +39,30 @@ OFFSET_POS = (0.275, 0.0, 0.148)
 OFFSET_QUAT_WXYZ = (0.0, 1.0, 0.0, 0.0)
 
 
+def base_prim_path(embodiment: str = "go2_arx5") -> str:
+    """The Go2 ``base`` link's prim path (the fused robot nests it under Geometry)."""
+    return ("/World/envs/env_0/Robot/Geometry/base" if embodiment == "go2_arx5"
+            else "/World/envs/env_0/Robot/base")
+
+
+def jeplo_lidar_sensors(embodiment: str = "go2_arx5") -> dict:
+    """The RayCaster the JEPLO backend reads, registered as scene sensor ``jeplo_lidar``.
+
+    ``JeploIsaacBackend`` looks the sensor up by name, so any script that builds an env for JEPLO outside
+    ``house_tour`` must pass these as ``extra_sensors`` -- without it the backend raises at construction and the
+    physics-only jobs died silently right after the env build (session 15 smoke test).
+    """
+    from isaaclab.sensors import RayCasterCfg
+
+    from plugins.jeplo.pattern import RaySphericalSlicePatternCfg
+
+    return {"jeplo_lidar": RayCasterCfg(
+        prim_path=base_prim_path(embodiment),
+        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
+        ray_alignment="base", pattern_cfg=RaySphericalSlicePatternCfg(), max_distance=2.0,
+        mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)}
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scene", default="grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd")

@@ -21,13 +21,13 @@ REPO = Path(__file__).resolve().parents[2]
 
 #: clip stem -> (short-film window, extended-film window). Each window belongs to one recording; the routes differ.
 CHAPTERS: list[tuple[str, tuple[float, float] | None, tuple[float, float] | None]] = [
-    ("02_route_r1_chase_map", (1.0, 24.0), (1.0, 18.0)),
-    ("03_route_r1_chase_lidar", (1.0, 18.0), (1.0, 16.0)),
-    ("04_route_r2_chase_map", None, (1.0, 18.0)),
-    ("05_route_r2_chase_lidar", None, (1.0, 16.0)),
-    ("07_route_r3_chase_map", (1.0, 18.0), (1.0, 18.0)),
+    ("02_route_r1_chase_map", (1.0, 28.0), (1.0, 24.0)),
+    ("03_route_r1_chase_lidar", (1.0, 20.0), (1.0, 22.0)),
+    ("04_route_kitchen_dining_chase_map", None, (1.0, 22.0)),
+    ("05_route_kitchen_dining_chase_lidar", None, (1.0, 20.0)),
+    ("07_route_r3_chase_map", (1.0, 24.0), (1.0, 24.0)),
     ("06_slam_map_building", None, (0.0, 18.0)),
-    ("08_route_r5_chase_map", None, (1.0, 14.0)),
+    ("08_route_r5_chase_map", None, (1.0, 22.0)),
     ("09_released_vs_adapted", None, (0.0, 14.0)),
     ("10_pick_and_place_in_house", (0.0, 14.0), (0.0, 14.0)),
 ]
@@ -35,8 +35,8 @@ CHAPTERS: list[tuple[str, tuple[float, float] | None, tuple[float, float] | None
 CAPTIONS = {
     "02_route_r1_chase_map": "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth",
     "03_route_r1_chase_lidar": "JEPLO fine-tuned in our simulation, with the depth image it senses",
-    "04_route_r2_chase_map": "Another wing of the house, planned from the occupancy grid, one recording",
-    "05_route_r2_chase_lidar": "The same run seen through its simulated 32-beam LiDAR",
+    "04_route_kitchen_dining_chase_map": "The kitchen-to-dining route, planned from the occupancy grid",
+    "05_route_kitchen_dining_chase_lidar": "The same run seen through its simulated 32-beam LiDAR",
     "07_route_r3_chase_map": "The longest route, four stops, planned and driven once",
     "06_slam_map_building": "SLAM on the recorded simulated LiDAR stream, time-aligned",
     "08_route_r5_chase_map": "Walking up to the table where the grasp happens",

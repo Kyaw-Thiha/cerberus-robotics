@@ -282,6 +282,10 @@ def write_notes(folder: Path, present: list[str], missing: list[str], results: d
         "  the one-line description and the date; the film ends on the results card.",
     ]
     path = folder / "NOTES.md"
+    if path.is_file() and path.read_text().strip():
+        # NEVER clobber hand-written session notes: the film report goes to FILMS.md, and NOTES.md keeps the
+        # campaign record the owner reads (this file used to overwrite it, which lost a session's notes).
+        path = folder / "FILMS.md"
     existing = path.read_text() if path.is_file() else ""
     # keep any session-specific notes below the generated header
     marker = "\n<!-- keep -->\n"

@@ -37,7 +37,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--scene", required=True)
     parser.add_argument("--start", required=True, help="x,y[,yaw] an open-floor start")
     parser.add_argument("--out-dir", required=True)
-    parser.add_argument("--policy", default="adapted", choices=("adapted", "released", "ppo"))
+    parser.add_argument("--policy", default="adapted", choices=("adapted", "released", "slow", "ppo"))
     parser.add_argument("--speeds", default="0.2,0.35,0.5,0.7,0.9,1.0")
     parser.add_argument("--seeds", default="0,1,2")
     parser.add_argument("--modes", default="step,slew", help="step = hard command, slew = 1.0 m/s^2 ramp")
@@ -148,7 +148,7 @@ def main(argv: list[str] | None = None) -> int:
             env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw, 0.0)], task=task, seed=seed,
                                             episode_length_s=900.0, with_cameras=False)
             robot = env.unwrapped.scene["robot"]
-            if args.policy in ("adapted", "released"):
+            if args.policy in ("adapted", "released", "slow"):
                 from scripts.jeplo_nav import JeploIsaacBackend
 
                 models = args.models or (

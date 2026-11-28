@@ -190,10 +190,26 @@ tour)
         # per-chapter routes planned from the grid (R1 kitchen->dining, R2 another wing, R3 the longest/SLAM, R5 the
         # table). Each route is recorded ONCE; the layouts are rendered from that recording.
         preview) tour jeplo "$JEPLO_ADAPTED" tour_preview "$ROUTE" 70 6 ;;
+        smoke)
+            # session 15 smoke test: a real render, short enough to answer "does this job type produce files"
+            # before a long run is queued (rule 1)
+            tour jeplo "$JEPLO_ADAPTED" tour_smoke "${ROUTE_SMOKE:-$ROUTE}" \
+                "${TOUR_SMOKE_MAX_S:-12}" 0 --no-streams ;;
+
         r1) tour jeplo "$JEPLO_ADAPTED" tour_r1 "${ROUTE_R1:-$OUT/route_r1.json}" 120 8 ;;
         r2) tour jeplo "$JEPLO_ADAPTED" tour_r2 "${ROUTE_R2:-$OUT/route_r2.json}" 120 8 ;;
         r3) tour jeplo "$JEPLO_ADAPTED" tour_r3 "${ROUTE_R3:-$OUT/route_r3.json}" 160 10 ;;
         r5) tour jeplo "$JEPLO_ADAPTED" tour_r5 "${ROUTE_R5:-$OUT/route_r5.json}" 90 5 ;;
+        # session 15 rule 3: the JEPLO-slow export on one route, same seed as the adapted run it is compared with
+        slow)
+            slow_models="${JEPLO_SLOW:-$DATA/s14slow}"
+            slow_route="${ROUTE_SLOW:-$OUT/route_r4.json}"
+            [[ -f "$slow_route" ]] || slow_route="$ROUTE"
+            tour jeplo "$slow_models" tour_slow "$slow_route" "${SLOW_MAX_S:-120}" "${SLOW_MIN_NET:-8}" ;;
+        r4slow)
+            slow_models="${JEPLO_SLOW:-$DATA/s14slow}"
+            tour jeplo "$slow_models" tour_r4slow "${ROUTE_R4:-$OUT/route_r4.json}" "${SLOW_MAX_S:-120}" \
+                "${SLOW_MIN_NET:-8}" ;;
         hero)
             # the title card's hero shot: the robot walking away from a camera behind-left, ARM stowed
             dir="$OUT/hero"; mkdir -p "$dir"
@@ -230,15 +246,27 @@ compose)
     # the clip lives beside the tour log; each tour wrote <dir>/<name>.mp4 with <name> = dirname.
     # COMPOSE_TOUR / COMPOSE_MAP_NAME / COMPOSE_LIDAR_NAME let one recording feed the chapter it belongs to
     # (session 14: each route is recorded once and the layouts are rendered from that recording).
-    CT="${COMPOSE_TOUR:-$OUT/tour_adapted}"
-    MAP_NAME="${COMPOSE_MAP_NAME:-02_adapted_chase_map}"
-    LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_adapted_chase_lidar}"
+    # session 15: one recording per route, one layout per chapter; COMPOSE_KIND picks which route is being composed
+    case "${COMPOSE_KIND:-r1}" in
+        r1) CT="${COMPOSE_TOUR:-$OUT/tour_r1}"; MAP_NAME="${COMPOSE_MAP_NAME:-02_route_r1_chase_map}"
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_route_r1_chase_lidar}" ;;
+        r2) CT="${COMPOSE_TOUR:-$OUT/tour_r2}"; MAP_NAME="${COMPOSE_MAP_NAME:-04_route_r2_chase_map}"
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-05_route_r2_chase_lidar}" ;;
+        r3) CT="${COMPOSE_TOUR:-$OUT/tour_r3}"; MAP_NAME="${COMPOSE_MAP_NAME:-07_route_r3_chase_map}"
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
+        r5) CT="${COMPOSE_TOUR:-$OUT/tour_r5}"; MAP_NAME="${COMPOSE_MAP_NAME:-08_route_r5_chase_map}"
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
+        *) CT="${COMPOSE_TOUR:-$OUT/tour_adapted}"; MAP_NAME="${COMPOSE_MAP_NAME:-02_adapted_chase_map}"
+           LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_adapted_chase_lidar}" ;;
+    esac
     compose_one map "$CT" "$OUT/$MAP_NAME.mp4" \
         "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth" \
         "Map (ground truth, planner occupancy)"
-    compose_one lidar "$CT" "$OUT/$LIDAR_NAME.mp4" \
-        "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated 32-beam" \
-        "LiDAR (simulated, sensor frame, ground-truth pose)"
+    if [[ -n "$LIDAR_NAME" ]]; then
+        compose_one lidar "$CT" "$OUT/$LIDAR_NAME.mp4" \
+            "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated 32-beam" \
+            "LiDAR (simulated, sensor frame, ground-truth pose)"
+    fi
     if [[ -f "$OUT/tour_released/tour_released.mp4" ]]; then
         A_CLIP="$OUT/tour_adapted/tour_adapted.mp4"; B_CLIP="$OUT/tour_released/tour_released.mp4"
         shorter="$(python3 - "$A_CLIP" "$B_CLIP" <<'PYDUR'
@@ -290,8 +318,13 @@ gate)
     ;;
 sweep)
     # Item 4: the command-speed sweep (physics only, no video). Step vs slew, 6 speeds, 3 seeds, adapted and released.
-    for policy in adapted released; do
-        models="$JEPLO_ADAPTED"; [[ "$policy" == released ]] && models="$JEPLO"
+    # SWEEP_POLICIES lets the smoke test run one policy in a few seconds; the default is the full pair.
+    for policy in ${SWEEP_POLICIES:-adapted released slow}; do
+        case "$policy" in
+            released) models="$JEPLO" ;;
+            slow) models="${JEPLO_SLOW:-$DATA/s14slow}" ;;
+            *) models="$JEPLO_ADAPTED" ;;
+        esac
         dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
         $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
             --speeds "${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}" --seeds "${SWEEP_SEEDS:-0,1,2}" \
@@ -303,9 +336,11 @@ ppo_diag)
     # Item 5: the closed-loop dump (command into the observation by value), the plain-12-joint control, and the
     # height-scan controls. Physics only.
     dir="$OUT/ppo_diag"; mkdir -p "$dir"
-    for mode in dump dump-go2; do
+    # PPO_MODES / PPO_STEPS let the smoke test cut this to one mode and a few steps; defaults are the full diagnosis
+    for mode in ${PPO_MODES:-dump dump-go2}; do
         $P scripts/s14_ppo_diag.py --scene "$SCENE" --start="$START,0" --onnx "$PPO_ONNX" --mode "$mode" \
-            --vx 0.5 --steps 200 --out-dir "$dir" --spec "$PPO_SPEC" || { say "ppo_diag $mode failed"; FAILED=1; }
+            --vx 0.5 --steps "${PPO_STEPS:-200}" --out-dir "$dir" --spec "$PPO_SPEC" \
+            || { say "ppo_diag $mode failed"; FAILED=1; }
     done
     [[ "${FAILED:-0}" == "0" ]] || exit 1
     ;;
@@ -329,7 +364,8 @@ floor_ab)
     ;;
 pickplace)
     dir="$OUT/pickplace"; mkdir -p "$dir"
-    $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds 16 --resolution 1920x1080 \
+    $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds "${PICK_SECONDS:-16}" \
+        --resolution 1920x1080 \
         --start="${START},0,0" --place-offset 0.0,0.30 || { say "pick and place failed"; exit 1; }
     [[ -f "$dir/grasp_closeup.mp4" || -f "$dir/grasp_chase.mp4" || -f "$dir/grasp.mp4" ]] || { say "no grasp video produced"; exit 1; }
     if [[ -f "$dir/grasp_closeup.mp4" ]]; then

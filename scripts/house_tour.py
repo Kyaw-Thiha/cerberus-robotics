@@ -107,6 +107,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="use the session-13 single-boom chase instead of the candidate camera policy")
     parser.add_argument("--video-start-s", type=float, default=0.0)
     parser.add_argument("--video-max-s", type=float, default=0.0, help="0 = the whole tour")
+    parser.add_argument("--trim-visible", action="store_true",
+                        help="cut the tail after the last fully visible frame (off by default: fix the camera)")
     parser.add_argument("--footprint", default=None,
                         help="footprint.json from scripts/host/footprint_probe.py; its radius inflates the grid")
     parser.add_argument("--slew-accel", type=float, default=1.0,
@@ -370,12 +372,15 @@ class TourRender:
     def __init__(self, env, robot, path: Path, *, fps: int, resolution: str, start_s: float, max_s: float,
                  distance: float, height: float, pitch: float, run_meta: dict, occupancy=None,
                  tile: str = "960x1080", route_xy=None, camera_policy: bool = True,
-                 lateral: float = 0.0) -> None:
+                 lateral: float = 0.0, trim_visible: bool = False) -> None:
         import imageio
 
         from common.cerberus_eval import camera_rig as cr
 
         self.path = path
+        # Session 15: the tail is no longer cut. The doorway-watch camera keeps the robot in frame through the last
+        # door, so the delivered clip is the run as recorded; a gate failure is fixed in the camera, not in the edit.
+        self.trim_visible = bool(trim_visible)
         self.fps = max(1, int(fps))
         self.frame_dt = 1.0 / self.fps
         self.start_s = max(0.0, float(start_s))
@@ -400,8 +405,11 @@ class TourRender:
         self.hfov_deg = cr.effective_hfov(spec.hfov_deg, width, crop[2] - crop[0])
         self.log = cr.PoseLog(camera="chase", width=tile_w, height=tile_h, hfov_deg=self.hfov_deg)
         if camera_policy:
+            # the doorway hold is on: watching the door from the room being left is what keeps the robot visible
+            # while it walks out (session 14 lost it there and trimmed the tail instead)
             self.rig.chase_policy = cr.ChasePolicy(occupancy=occupancy, hfov_deg=self.hfov_deg,
-                                                   width=tile_w, height=tile_h, lateral_m=lateral)
+                                                   width=tile_w, height=tile_h, lateral_m=lateral,
+                                                   doorway_hold=True)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.writer = imageio.get_writer(str(path), fps=self.fps, macro_block_size=None)
         self.assembly_samples: list[dict] = []
@@ -555,6 +563,8 @@ class TourRender:
         is an edit of the delivered clip, not of the run: the tour log, the pose log and the metrics are untouched,
         and NOTES.md says how much was trimmed.
         """
+        if not self.trim_visible:
+            return 0
         vis = getattr(getattr(self.rig, "chase_policy", None), "log", None)
         log = getattr(self.rig, "visibility_log", None) or []
         if not log:
@@ -786,7 +796,8 @@ def run(args) -> int:
                                         "checkpoint": checkpoint, "identity": identity},
                               occupancy=occupancy, tile=args.video_tile,
                               camera_policy=not args.no_camera_policy,
-                              lateral=float(args.camera_lateral))
+                              lateral=float(args.camera_lateral),
+                              trim_visible=bool(args.trim_visible))
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 

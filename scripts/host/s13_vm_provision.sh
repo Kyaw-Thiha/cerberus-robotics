@@ -25,10 +25,30 @@ as_root() {
 }
 
 apt_install() {
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@"
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        -o Dpkg::Options::=--force-overwrite "$@"
 }
 
-driver_version() { nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' '; }
+# Some driver states print "NVIDIA-SMI has failed ..." on STDOUT, which used to become VERSION and blow up the
+# numeric comparison below with "NVIDIA: unbound variable". Only a real x.y[.z] version is a version.
+driver_version() {
+    nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null \
+        | grep -E '^[0-9]+\.[0-9]+' | head -1 | tr -d ' '
+}
+# The provider image ships 570 packages that own files libnvidia-gl-580 must write
+# (dpkg: "trying to overwrite /usr/lib/x86_64-linux-gnu/gbm/nvidia-drm_gbm.so"), which aborts the install half-way and
+# leaves a machine with no working driver. Purge them first, and let dpkg overwrite anything else of the same kind.
+drop_old_graphics_packages() {
+    local pkgs
+    # an aborted dpkg run leaves the package system interrupted; clear that before apt is asked for anything
+    as_root dpkg --configure -a >/dev/null 2>&1 || true
+    pkgs="$(dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -E '^libnvidia-(extra|gl|cuda)-570$' || true)"
+    if [[ -n "$pkgs" ]]; then
+        say "removing old GL packages that block 580: $(echo $pkgs)"
+        # shellcheck disable=SC2086
+        as_root apt-get purge -y -qq $pkgs || true
+    fi
+}
 version_ge() { python3 - "$1" "$2" <<'PY'
 import sys
 def parts(v):
@@ -48,6 +68,7 @@ MAJOR="${VERSION%%.*}"
 if [[ -z "$VERSION" ]]; then
     say "no NVIDIA driver is loaded; installing 580"
     as_root apt-get update -qq || true
+    drop_old_graphics_packages
     apt_install nvidia-driver-580 libnvidia-gl-580 || true
     say "REBOOT_REQUIRED (driver installed, module not loaded yet)"
     exit 42
@@ -55,6 +76,7 @@ fi
 if (( MAJOR < 580 )); then
     say "driver $VERSION is older than 580 (the image's torch needs >= 580); installing nvidia-driver-580"
     as_root apt-get update -qq || true
+    drop_old_graphics_packages
     apt_install nvidia-driver-580 libnvidia-gl-580 || {
         say "Ubuntu has no 580 package; adding the graphics-drivers PPA"
         apt_install software-properties-common || true

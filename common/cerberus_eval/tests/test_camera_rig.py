@@ -181,3 +181,85 @@ def test_wall_adjustment_raises_and_pitches_only_when_the_wall_is_close():
     closer, _ = cr.chase_adjust_for_wall(np.array([0.0, 0.0, 0.4]), 0.0,
                                          _TinyGrid(blocked_x=0.3), height=0.9)
     assert closer > height
+
+
+# ---- doorway watch (session 15) ---------------------------------------------------------------------------------
+def _doorway_grid():
+    """A room (x < 2.0), a wall with a 0.5 m throat at y = 5.0, and the next room (x > 2.05)."""
+    from planning.occupancy import FREE, OccupancyConfig, OccupancyGrid
+
+    grid = np.full((200, 200), FREE, dtype=np.int8)   # 10 m x 10 m at 5 cm
+    grid[:, 40] = 1                                    # wall at x = 2.00..2.05
+    grid[95:106, 40] = FREE                            # throat: y = 4.75..5.30
+    return OccupancyGrid(grid=grid, origin_xy=(0.0, 0.0), resolution_m=0.05, floor_z=0.0,
+                         config=OccupancyConfig())
+
+
+
+def test_doorway_hold_puts_the_camera_on_the_door_axis_in_the_room_being_left():
+    policy = cr.ChasePolicy(occupancy=_doorway_grid(), doorway_hold=True)
+    pos = np.array([1.9, 5.0, 0.335])
+    eye, _aim, info = policy.step(base_pos=pos, base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0, dt=0.04)
+    assert info["candidate"] == "doorway_hold"
+    # behind the throat along -X (the door axis), in the room being left, raised above the base
+    assert eye[0] < 1.9 - 0.4
+    assert abs(eye[1] - 5.0) < 1e-6
+    assert eye[2] == pytest.approx(1.9, abs=1e-6)
+    assert policy.log and policy.log[-1]["event"] == "doorway_hold"
+
+
+def test_doorway_hold_releases_once_the_robot_is_past_the_throat():
+    policy = cr.ChasePolicy(occupancy=_doorway_grid(), doorway_hold=True)
+    policy.step(base_pos=np.array([1.9, 5.0, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0, dt=0.04)
+    assert policy._door is not None
+    # 1.7 m past the throat and clear of it: hand back to the follow camera
+    out = policy.step(base_pos=np.array([3.6, 5.0, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0,
+                      dt=0.04)
+    assert out is None or out[2].get("candidate") != "doorway_hold"
+    assert policy._door is None
+    assert any(row["event"] == "doorway_release" and row.get("reason") == "past" for row in policy.log)
+
+
+def test_doorway_hold_lets_go_when_the_robot_stays_away():
+    """The hold is bounded: a robot that does not leave the throat in ~4.5 m hands back to the follow camera."""
+    policy = cr.ChasePolicy(occupancy=_doorway_grid(), doorway_hold=True)
+    policy.step(base_pos=np.array([1.9, 5.0, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0, dt=0.04)
+    assert policy._door is not None
+    out = policy.step(base_pos=np.array([1.9, 9.6, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0,
+                      dt=0.04)
+    assert policy._door is None
+    assert any(row["event"] == "doorway_release" and row.get("reason") == "too_far" for row in policy.log)
+    assert out is None or out[2].get("candidate") != "doorway_hold"
+
+
+def test_doorway_hold_stays_off_unless_asked():
+    policy = cr.ChasePolicy(occupancy=_doorway_grid())
+    policy.step(base_pos=np.array([1.9, 5.0, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0, dt=0.04)
+    assert policy._door is None
+    assert not any(row["event"] == "doorway_hold" for row in policy.log)
+
+
+def test_doorway_anchor_never_sits_behind_a_blocker():
+    occ = _doorway_grid()
+    occ.grid[95:106, 24:27] = 1  # a pillar on the door axis between the 1.5 m anchor and the throat
+    policy = cr.ChasePolicy(occupancy=occ, doorway_hold=True)
+    policy.step(base_pos=np.array([1.9, 5.0, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0, dt=0.04)
+    from common.cerberus_eval import robot_visibility as rv
+
+    throat = np.array([1.9, 5.0, 0.335])
+    assert not rv.segment_blocked(policy._door_anchor, throat, policy.blocked)
+    assert policy._door_anchor[0] > 1.0        # pulled in past the pillar, not parked behind it
+
+
+def test_a_long_corridor_is_not_a_doorway():
+    """Clearance alone would freeze the camera for metres inside a corridor; the short-throat test prevents it."""
+    from planning.occupancy import FREE, OccupancyConfig, OccupancyGrid
+
+    grid = np.full((200, 200), 1, dtype=np.int8)      # solid walls everywhere
+    grid[95:106, :] = FREE                            # one straight 0.55 m corridor along +X
+    occ = OccupancyGrid(grid=grid, origin_xy=(0.0, 0.0), resolution_m=0.05, floor_z=0.0,
+                        config=OccupancyConfig())
+    policy = cr.ChasePolicy(occupancy=occ, doorway_hold=True)
+    policy.step(base_pos=np.array([3.0, 5.0, 0.335]), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0), yaw=0.0, dt=0.04)
+    assert policy._door is None
+    assert not any(row["event"] == "doorway_hold" for row in policy.log)

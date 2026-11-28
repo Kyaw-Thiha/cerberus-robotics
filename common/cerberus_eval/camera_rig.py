@@ -360,6 +360,7 @@ class ChasePolicy:
                  margin: float = 0.05, filter_hz: float = 0.8, switch_margin: float = 1.2,
                  hold_s: float = 0.8, throat_clearance_m: float = 0.58, doorway_release_m: float = 1.0,
                  doorway_max_hold_m: float = 4.5, doorway_hold: bool = False,
+                 doorway_back_m: float = 1.5, doorway_height_m: float = 1.9, doorway_nudges: int = 2,
                  lateral_m: float = 0.0) -> None:
         self.candidates = tuple(candidates)
         self.occupancy = occupancy
@@ -373,10 +374,15 @@ class ChasePolicy:
         self.doorway_radius_m = float(throat_clearance_m)  # kept for callers that still pass it
         self.doorway_release_m = float(doorway_release_m)
         self.doorway_max_hold_m = float(doorway_max_hold_m)
-        # Session 14, measured on the real grid: freezing the camera at a doorway anchor lost line of sight in 46 of
-        # 47 throats (this house's passages are 0.48-0.55 m and the anchor ends up behind a wall corner), which is
-        # worse than following. The dense near-candidate ring keeps the robot visible instead, so the hold is opt-in.
+        # Session 14 froze the camera wherever the chase boom happened to be when the robot entered a throat, and
+        # that lost line of sight in 46 of 47 throats: 1.8 m back along the executed track sits OFF the door axis,
+        # behind a jamb. Session 15 puts the anchor ON the axis, ``doorway_back_m`` behind the throat and
+        # ``doorway_height_m`` up (the "watch the doorway from the room being left" shot), and nudges it toward the
+        # throat when line of sight degrades. Still opt-in so a caller that does not want the hold is unchanged.
         self.doorway_hold = bool(doorway_hold)
+        self.doorway_back_m = float(doorway_back_m)
+        self.doorway_height_m = float(doorway_height_m)
+        self.doorway_nudges = int(doorway_nudges)
         self.blocked = None
         if occupancy is not None:
             from common.cerberus_eval import robot_visibility as rv
@@ -429,14 +435,54 @@ class ChasePolicy:
         dy = (blocked[:, 0] + y0 + 0.5) * res + oy - float(y)
         return float(min(max_m, float(np.hypot(dx, dy).min())))
 
+    def _throat_is_short(self, pos: np.ndarray, yaw: float) -> bool:
+        """A DOOR is a short constriction; a corridor is not -- free space must open up within ~1.5 m ahead.
+
+        The house's passages are 0.48-0.55 m wide, so clearance alone cannot tell a doorway from a long corridor:
+        freezing the camera inside a corridor would hold a static shot for metres. Sampling clearance ahead along the
+        heading separates them: past a door the next room is open within about a metre and a half.
+        """
+        for ahead in (1.0, 1.5):
+            x = float(pos[0]) + math.cos(float(yaw)) * ahead
+            y = float(pos[1]) + math.sin(float(yaw)) * ahead
+            if self.clearance_at(x, y) >= 0.8:
+                return True
+        return False
+
+    def _doorway_anchor(self, door: dict) -> tuple[np.ndarray | None, float]:
+        """The camera spot in the room being LEFT: on the door axis, behind the throat, raised.
+
+        Sitting on the axis is the point of it: the throat is the only hole in the wall between this room and the
+        next one, so a camera behind the throat on that axis sees the robot approach, cross and walk out. Session 14
+        put the camera 1.8 m back along the executed TRACK, which at a corner is off-axis and behind a jamb -- it lost
+        line of sight in 46 of 47 throats. Shorter booms are tried in turn; ``None`` when none has line of sight.
+        """
+        throat = np.array([door["xy"][0], door["xy"][1]], dtype=float)
+        axis = np.array([door["dir"][0], door["dir"][1]], dtype=float)
+        floor_z = float(door["floor_z"])
+        from common.cerberus_eval import robot_visibility as rv
+
+        for back in (self.doorway_back_m, 1.25, 1.0, 0.75, 0.55):
+            xy = throat - axis * float(back)
+            if self.occupancy is not None and not self.occupancy.is_free(float(xy[0]), float(xy[1]),
+                                                                         inflated=True):
+                continue
+            eye = np.array([xy[0], xy[1], floor_z + self.doorway_height_m])
+            if self.blocked is not None and rv.segment_blocked(eye, throat, self.blocked):
+                continue
+            return eye, float(back)
+        return None, 0.0
+
     def _doorway_step(self, base_pos: np.ndarray, target: np.ndarray, dt: float,
                       eye_now: np.ndarray, yaw: float) -> tuple[np.ndarray, np.ndarray, dict] | None:
-        """Hold the camera in the room being left while the robot walks out through a doorway.
+        """Watch the doorway from the room being left until the robot is :attr:`doorway_release_m` past it.
 
-        Trigger: the robot's own clearance drops below :attr:`throat_clearance_m` (i.e. it is in a door throat). The
-        camera freezes where it is (raised a little), keeps aiming at the robot, and hands back to the follow camera
-        once the robot has left the throat and is :attr:`doorway_release_m` past the trigger point -- "the robot is
-        seen walking out, then it is followed again".
+        Trigger: the robot's own clearance drops below :attr:`throat_clearance_m` (this house's passages are
+        0.48-0.55 m, so that means it is in a door throat). The camera takes the axis spot behind the throat at
+        :attr:`doorway_height_m` and keeps aiming at the robot; once the robot is ``doorway_release_m`` beyond the
+        throat and clear of it, the follow camera takes over again -- "seen walking out, then followed". When line of
+        sight degrades the anchor steps toward the throat (never through it), and a hold that still cannot see the
+        robot releases, so the follow camera -- which can pick another pose -- takes over instead of showing a wall.
         """
         if not getattr(self, "doorway_hold", False):
             return None
@@ -444,44 +490,72 @@ class ChasePolicy:
         clearance = self.clearance_at(float(pos[0]), float(pos[1]))
         active = self._door
         if active is None:
-            if clearance > self.throat_clearance_m:
+            if clearance > self.throat_clearance_m or not self._throat_is_short(pos, yaw):
                 return None
             self._door = {"xy": (float(pos[0]), float(pos[1])),
                           "dir": (math.cos(float(yaw)), math.sin(float(yaw))),
-                          "clearance_m": round(clearance, 3)}
-            anchor = np.array(eye_now, dtype=float)
-            anchor[2] = max(float(anchor[2]), 1.5)
+                          "floor_z": float(pos[2]) - BASE_HEIGHT_M,
+                          "clearance_m": round(clearance, 3), "nudges": 0}
+            anchor, back = self._doorway_anchor(self._door)
+            if anchor is None:
+                # no axis spot with line of sight: hold where the camera already is (raised), which at least keeps
+                # the frame still while the robot crosses; the release rules below bound how long that lasts
+                anchor = np.array(eye_now, dtype=float)
+                anchor[2] = max(float(anchor[2]), self._door["floor_z"] + self.doorway_height_m)
+                back = -1.0
             self._door_anchor = anchor
+            self._door["back_m"] = round(float(back), 2)
             self.log.append({"event": "doorway_hold", "at": [round(float(pos[0]), 2), round(float(pos[1]), 2)],
-                             "clearance_m": round(clearance, 3)})
+                             "clearance_m": round(clearance, 3), "anchor": [round(float(v), 2) for v in anchor],
+                             "back_m": round(float(back), 2)})
             return anchor, target, {"doorway": True, "candidate": "doorway_hold",
                                     "clearance_m": round(clearance, 3)}
+
         door = active
-        dx = float(pos[0]) - door["xy"][0]
-        dy = float(pos[1]) - door["xy"][1]
-        along = dx * door["dir"][0] + dy * door["dir"][1]
-        distance = math.hypot(dx, dy)
+        assert self._door_anchor is not None
+        axis = np.array([door["dir"][0], door["dir"][1]], dtype=float)
+        along = (float(pos[0]) - door["xy"][0]) * axis[0] + (float(pos[1]) - door["xy"][1]) * axis[1]
+        distance = math.hypot(float(pos[0]) - door["xy"][0], float(pos[1]) - door["xy"][1])
         past = along > self.doorway_release_m and clearance > self.throat_clearance_m + 0.15
-        released = past or distance > self.doorway_max_hold_m
-        if not released and self.blocked is not None:
-            # a frozen anchor that has lost line of sight is worse than a moving camera: release early
+        too_far = distance > self.doorway_max_hold_m
+        if not past and not too_far and self.blocked is not None:
             from common.cerberus_eval import robot_visibility as rv
 
-            R, _pitch = look_at(np.asarray(self._door_anchor, dtype=float), target)
-            vis = rv.frame_visibility(pos, tuple(float(v) for v in (1.0, 0.0, 0.0, 0.0)), self._door_anchor,
-                                      quat_from_matrix(R), hfov_deg=self.hfov_deg, width=self.width,
-                                      height=self.height, margin=self.margin, blocked=self.blocked)
-            if vis["occluded_centre"] and vis["occluded_head"]:
-                released = True
+            if rv.segment_blocked(self._door_anchor, target, self.blocked) \
+                    and int(door.get("nudges", 0)) < self.doorway_nudges:
+                # step toward the throat by 0.25 m but never through it: closer to the doorway, still the room
+                # being left, and still the doorway-watch shot
+                throat = np.array([door["xy"][0], door["xy"][1]], dtype=float)
+                floor_z = float(door["floor_z"])
+                back = float(door.get("back_m", self.doorway_back_m))
+                start_back = back if back > 0 else self.doorway_back_m
+                for candidate_back in (max(0.35, start_back - 0.25), 0.35):
+                    xy = throat - axis * float(candidate_back)
+                    if self.occupancy is not None and not self.occupancy.is_free(
+                            float(xy[0]), float(xy[1]), inflated=True):
+                        continue
+                    eye = np.array([xy[0], xy[1], floor_z + self.doorway_height_m])
+                    if rv.segment_blocked(eye, throat, self.blocked):
+                        continue
+                    self._door_anchor = eye
+                    door["back_m"] = round(float(candidate_back), 2)
+                    door["nudges"] = int(door.get("nudges", 0)) + 1
+                    self.log.append({"event": "doorway_nudge", "back_m": round(float(candidate_back), 2),
+                                     "along_m": round(along, 2)})
+                    break
+            if rv.segment_blocked(self._door_anchor, target, self.blocked) \
+                    and int(door.get("nudges", 0)) >= self.doorway_nudges:
                 self.log.append({"event": "doorway_release_lost_los", "distance_m": round(distance, 2)})
-        if released:
+                self._door = None
+                self._door_anchor = None
+                return None
+        if past or too_far:
             self.log.append({"event": "doorway_release", "along_m": round(along, 2),
                              "distance_m": round(distance, 2),
                              "clearance_m": round(clearance, 3), "reason": "past" if past else "too_far"})
             self._door = None
             self._door_anchor = None
             return None
-        assert self._door_anchor is not None
         return np.array(self._door_anchor, dtype=float), target, {"doorway": True, "candidate": "doorway_hold",
                                                                   "clearance_m": round(clearance, 3)}
 

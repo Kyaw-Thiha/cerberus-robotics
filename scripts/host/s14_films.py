@@ -299,6 +299,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--folder", default=str(REPO / "outputs" / "videos" / f"{datetime.now(UTC).date().isoformat()}_s14"))
     parser.add_argument("--date", default=None, help="the on-screen date (default: today, 'DD Month YYYY')")
     parser.add_argument("--no-build", action="store_true")
+    parser.add_argument("--plan", default=None,
+                        help="JSON with {\"short\": [[clip,start,dur,burn],...], \"extended\": [...]} instead of the "
+                             "built-in session-14 plans (session 15 builds both films from its own chapters)")
     args = parser.parse_args(argv)
     folder = Path(args.folder).resolve()
     folder.mkdir(parents=True, exist_ok=True)
@@ -310,16 +313,24 @@ def main(argv: list[str] | None = None) -> int:
     day = args.date or datetime.now(UTC).strftime("%d %B %Y").lstrip("0")
     title = "Cerberus"
     subtitle = "Go2 + ARX5 in a simulated household"
-    known = list(CAPTIONS)
+    plan_short, plan_extended, plan_captions = SHORT, EXTENDED, {}
+    if args.plan:
+        data = json.loads(Path(args.plan).read_text(encoding="utf-8"))
+        plan_short = [tuple(row) for row in data.get("short") or []]
+        plan_extended = [tuple(row) for row in data.get("extended") or []]
+        plan_captions = dict(data.get("captions") or {})
+        CAPTIONS.update(plan_captions)
+    known = sorted({row[0] for row in list(plan_short) + list(plan_extended)} | set(CAPTIONS))
     present = [n for n in known if (folder / f"{n}.mp4").is_file()]
     missing = [n for n in known if n not in present]
 
     results: dict = {}
     if not args.no_build:
-        if any((folder / f"{n}.mp4").is_file() for n, _s, _d in SHORT):
-            results["short"] = build(folder, work, SHORT, title, subtitle, day, folder / "00_cerberus_showcase.mp4")
-        if any((folder / f"{n}.mp4").is_file() for n, _s, _d in EXTENDED):
-            results["extended"] = build(folder, work, EXTENDED, title, subtitle, day,
+        if any((folder / f"{n}.mp4").is_file() for n, _s, _d in plan_short):
+            results["short"] = build(folder, work, plan_short, title, subtitle, day,
+                                     folder / "00_cerberus_showcase.mp4")
+        if any((folder / f"{n}.mp4").is_file() for n, _s, _d in plan_extended):
+            results["extended"] = build(folder, work, plan_extended, title, subtitle, day,
                                         folder / "00_cerberus_showcase_extended.mp4")
     notes = write_notes(folder, present, missing, results, day)
     report = {"folder": str(folder), "date": day, "present": present, "missing": missing, "films": results,

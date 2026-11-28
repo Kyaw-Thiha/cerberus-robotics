@@ -24,7 +24,7 @@ cd "$REPO" || exit 1
 
 echo "[s14-push] repo -> ubuntu@$IP:cerberus-robotics (no .git, .pixi, outputs, data, third_party except JEPLO export)"
 ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new ubuntu@"$IP" 'mkdir -p ~/cerberus-robotics ~/cerberus-data/s14'
-rsync -az --delete "${SSH_OPTS[@]}" \
+rsync -az --checksum --delete "${SSH_OPTS[@]}" \
     --include 'third_party/jeplo/' --include 'third_party/jeplo/training/' \
     --include 'third_party/jeplo/training/logs/' --include 'third_party/jeplo/training/logs/rsl_rl/' \
     --include 'third_party/jeplo/training/logs/rsl_rl/go2_loco/' \

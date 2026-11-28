@@ -39,10 +39,10 @@ CERBERUS_ON_POD=1 python3 scripts/fetch_grscenes_from_r2.py --scene-id "$SCENE" 
 
 mkdir -p "$DATA/s12b/jeplo" "$DATA/s12b/ppo"
 say "adapted JEPLO pair from R2 s12/b"
-S13_PREFIX=s12/b bash scripts/host/s14_r2.sh "$DATA/s12b/jeplo/adapted_onnx" jeplo/adapted_onnx --down \
+S14_PREFIX=s12/b bash scripts/host/s14_r2.sh "$DATA/s12b/jeplo/adapted_onnx" jeplo/adapted_onnx --down \
     || say "adapted ONNX fetch failed"
 say "PPO artifacts from R2 s12/b"
-S13_PREFIX=s12/b bash scripts/host/s14_r2.sh "$DATA/s12b/ppo" ppo --down || say "PPO fetch failed"
+S14_PREFIX=s12/b bash scripts/host/s14_r2.sh "$DATA/s12b/ppo" ppo --down || say "PPO fetch failed"
 
 say "SLAM venv (CPU; KISS-ICP/KISS-SLAM wheels)"
 VENV="${SLAM_VENV:-$HOME/.venvs/s14slam}"

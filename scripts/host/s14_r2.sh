@@ -40,7 +40,7 @@ export RCLONE_CONFIG_R2_TYPE=s3 \
        RCLONE_CONFIG_R2_NO_CHECK_BUCKET=true \
        RCLONE_CONFIG_R2_ACL=private
 
-PREFIX="${S13_PREFIX:-s14/a}"
+PREFIX="${S14_PREFIX:-s14/a}"
 REMOTE="r2:${R2_BUCKET}/${PREFIX}/${KEY}"
 if [[ $DOWN -eq 1 ]]; then
     mkdir -p "$PATH_ARG"

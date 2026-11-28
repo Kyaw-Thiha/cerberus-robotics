@@ -265,6 +265,10 @@ compose)
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
         r5) CT="${COMPOSE_TOUR:-$OUT/tour_r5}"; MAP_NAME="${COMPOSE_MAP_NAME:-08_route_r5_chase_map}"
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
+        proven) CT="${COMPOSE_TOUR:-$OUT/tour_proven}"
+            MAP_NAME="${COMPOSE_MAP_NAME:-04_route_kitchen_dining_chase_map}"
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-05_route_kitchen_dining_chase_lidar}"
+            ROOMS="${ROUTE_ROOMS:-$OUT/route.json}" ;;
         *) CT="${COMPOSE_TOUR:-$OUT/tour_adapted}"; MAP_NAME="${COMPOSE_MAP_NAME:-02_adapted_chase_map}"
            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_adapted_chase_lidar}" ;;
     esac

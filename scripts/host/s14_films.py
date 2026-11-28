@@ -326,10 +326,10 @@ def main(argv: list[str] | None = None) -> int:
 
     results: dict = {}
     if not args.no_build:
-        if any((folder / f"{n}.mp4").is_file() for n, _s, _d in plan_short):
+        if any((folder / f"{row[0]}.mp4").is_file() for row in plan_short):
             results["short"] = build(folder, work, plan_short, title, subtitle, day,
                                      folder / "00_cerberus_showcase.mp4")
-        if any((folder / f"{n}.mp4").is_file() for n, _s, _d in plan_extended):
+        if any((folder / f"{row[0]}.mp4").is_file() for row in plan_extended):
             results["extended"] = build(folder, work, plan_extended, title, subtitle, day,
                                         folder / "00_cerberus_showcase_extended.mp4")
     notes = write_notes(folder, present, missing, results, day)

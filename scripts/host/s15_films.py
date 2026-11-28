@@ -21,11 +21,12 @@ REPO = Path(__file__).resolve().parents[2]
 
 #: clip stem -> (short-film window, extended-film window). Each window belongs to one recording; the routes differ.
 CHAPTERS: list[tuple[str, tuple[float, float] | None, tuple[float, float] | None]] = [
-    ("02_route_r1_chase_map", (1.0, 28.0), (1.0, 24.0)),
-    ("03_route_r1_chase_lidar", (1.0, 20.0), (1.0, 22.0)),
-    ("04_route_kitchen_dining_chase_map", None, (1.0, 22.0)),
+    ("02_route_r1_chase_map", (1.0, 26.0), (1.0, 24.0)),
+    ("03_route_r1_chase_lidar", None, (1.0, 22.0)),
+    ("04_route_kitchen_dining_chase_map", (1.0, 24.0), (1.0, 22.0)),
     ("05_route_kitchen_dining_chase_lidar", None, (1.0, 20.0)),
-    ("07_route_r3_chase_map", (1.0, 24.0), (1.0, 24.0)),
+    # 07 is delivered as a CLIP but kept out of the films: it shows the planned r3 route wedging (54 % penetrating
+    # steps), which is a finding, not showcase footage
     ("06_slam_map_building", None, (0.0, 18.0)),
     ("08_route_r5_chase_map", None, (1.0, 22.0)),
     ("09_released_vs_adapted", None, (0.0, 14.0)),
@@ -84,7 +85,9 @@ def main(argv: list[str] | None = None) -> int:
     plan = {"short": short, "extended": extended, "captions": CAPTIONS,
             "present": used,
             "missing_routes": [name for name, _s, _e in CHAPTERS if not (folder / f"{name}.mp4").is_file()]}
-    plan_path = build / "plan.json"
+    # NOT inside _build: the film builder wipes _build when it starts, which used to delete this plan before it was
+    # read (the build then failed with FileNotFoundError)
+    plan_path = folder.parent / f"{folder.name}_plan.json"
     plan_path.write_text(json.dumps(plan, indent=2) + "\n")
     print(f"[s15-films] {len(short)} short chapter(s), {len(extended)} extended chapter(s) from "
           f"{len(used)} recording(s): {', '.join(used) or 'none'}")

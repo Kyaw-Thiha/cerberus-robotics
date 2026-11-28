@@ -18,6 +18,8 @@ REPO = Path(__file__).resolve().parents[2]
 
 
 def row_for(run_dir: Path) -> dict | None:
+    if "smoke" in run_dir.name or "probe" in run_dir.name:
+        return None  # the smoke/preview runs are not results
     meta = run_dir / "tour.json"
     if not meta.is_file():
         return None

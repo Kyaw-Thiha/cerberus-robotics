@@ -164,7 +164,10 @@ class JeploIsaacBackend:
         command = commands[0]
         self.policy.set_command(command, dt=0.02)
         actions = self.policy.act(self.observation(command))["actions"]
-        tensor = torch.tensor([actions], device=self.env.unwrapped.device, dtype=torch.float32)
+        # the actor may hand back a list, a numpy array or a tensor; torch.tensor([tensor]) raises, which killed the
+        # physics-only sweep silently after the env build (session 15)
+        tensor = torch.as_tensor(np.asarray(actions, dtype=np.float32).reshape(1, -1),
+                                 device=self.env.unwrapped.device, dtype=torch.float32)
         self.env.step(tensor)
         self._record_depth()
         self._capture()

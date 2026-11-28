@@ -280,8 +280,8 @@ DEFAULT_CANDIDATES: tuple[ChaseCandidate, ...] = (
     # specific distance, so the policy samples the space instead of guessing one pose
     ChaseCandidate(f"ring_b{bearing:+.0f}_d{dist:.1f}_h{height:.1f}", float(bearing), float(dist), float(height),
                    0.36)
-    for bearing in (-45, -30, -15, 0, 15, 30, 45)
-    for dist in (2.2, 1.7, 1.2, 0.85)
+    for bearing in (-30, 0, 30)
+    for dist in (2.2, 1.4, 0.85)
     for height in (1.55,)
 ) + tuple(
     # side and ahead: when the robot turns a corner, the only clear line of sight is from the corridor it is walking
@@ -327,8 +327,10 @@ def score_camera(eye: np.ndarray, target: np.ndarray, *, base_pos: np.ndarray, b
             info["eye_free"] = False
         else:
             info["eye_free"] = True
-    if pitch < 8.0 or pitch > 30.0:
-        score -= 3.0  # too flat frames the horizon, too steep frames the floor
+    if pitch < 10.0 or pitch > 32.0:
+        # outside the handoff's look-down band (15-25 deg, with slack): the frame either loses the floor or turns
+        # into a top-down shot, and switching to/from it produces the pitch jump the clip gate rejects
+        score -= 60.0
         info["pitch_in_range"] = False
     else:
         info["pitch_in_range"] = True
@@ -355,8 +357,8 @@ class ChasePolicy:
 
     def __init__(self, *, candidates: tuple[ChaseCandidate, ...] = DEFAULT_CANDIDATES,
                  occupancy=None, hfov_deg: float = 38.6, width: int = 960, height: int = 1080,
-                 margin: float = 0.05, filter_hz: float = 1.1, switch_margin: float = 0.6,
-                 hold_s: float = 0.6, throat_clearance_m: float = 0.58, doorway_release_m: float = 1.0,
+                 margin: float = 0.05, filter_hz: float = 0.8, switch_margin: float = 1.2,
+                 hold_s: float = 0.8, throat_clearance_m: float = 0.58, doorway_release_m: float = 1.0,
                  doorway_max_hold_m: float = 4.5, doorway_hold: bool = False,
                  lateral_m: float = 0.0) -> None:
         self.candidates = tuple(candidates)
@@ -388,6 +390,7 @@ class ChasePolicy:
         # track point is occluded by furniture.
         self._track: list[np.ndarray] = []
         self.track_mode = True
+        self._last_visible_eye: np.ndarray | None = None
         # a lateral offset for the hero shot: the camera sits behind-LEFT of the robot instead of dead astern
         self.lateral_m = float(lateral_m)
         self.current: str | None = None
@@ -482,7 +485,7 @@ class ChasePolicy:
         return np.array(self._door_anchor, dtype=float), target, {"doorway": True, "candidate": "doorway_hold",
                                                                   "clearance_m": round(clearance, 3)}
 
-    def _track_eye(self, pos: np.ndarray, *, behind_m: float = 1.8, height_m: float = 1.55) -> np.ndarray | None:
+    def _track_eye(self, pos: np.ndarray, *, behind_m: float = 1.8, height_m: float = 1.62) -> np.ndarray | None:
         """The point ``behind_m`` back along the robot's executed track, raised to ``height_m`` over the floor.
 
         Returns None until the track is long enough, or when that point is inside a wall (the track can be shorter
@@ -542,6 +545,7 @@ class ChasePolicy:
                                           hfov_deg=self.hfov_deg, width=self.width, height=self.height,
                                           margin=self.margin, blocked=self.blocked)
                 if vis["visible"]:
+                    self._last_visible_eye = np.asarray(track_eye, dtype=float)
                     self.current = "track"
                     eye = np.asarray(self._eye_filter.update(track_eye, dt), dtype=float)
                     aim = np.asarray(self._aim_filter.update(aim, dt), dtype=float)
@@ -575,11 +579,23 @@ class ChasePolicy:
                     chosen = incumbent[1]
                 else:
                     self._challenger = None
+        # nothing sees the robot? keep the last pose that did (a held shot beats a blind cut)
+        if not best_detail.get("visible", False) and self._last_visible_eye is not None:
+            eye_hold = np.array(self._last_visible_eye, dtype=float)
+            eye_hold[2] = float(pos[2]) - BASE_HEIGHT_M + 1.55
+            eye = np.asarray(self._eye_filter.update(eye_hold, dt), dtype=float)
+            aim = np.asarray(self._aim_filter.update(pos + np.array([0.0, 0.0, 0.35]), dt), dtype=float)
+            detail = dict(best_detail)
+            detail["candidate"] = "hold"
+            detail["visible"] = False
+            return eye, aim, detail
         if chosen.name != self.current:
             self.log.append({"t": None, "event": "camera_switch", "from": self.current, "to": chosen.name,
                              "score": round(float(best_score), 2)})
         self.current = chosen.name
         eye = next(row[2] for row in scored if row[1].name == chosen.name)
+        if detail.get("visible", False):
+            self._last_visible_eye = np.asarray(eye, dtype=float)
         detail = next(row[3] for row in scored if row[1].name == chosen.name)
         aim = pos + np.array([0.0, 0.0, chosen.aim_lift_m])
         eye = np.asarray(self._eye_filter.update(np.asarray(eye, dtype=float), dt), dtype=float)

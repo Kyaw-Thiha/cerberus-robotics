@@ -181,6 +181,18 @@ def title_block(folder: Path, work: Path, title: str, subtitle: str, day: str) -
     return out
 
 
+def still_chapter(png: Path, seconds: float, work: Path, name: str) -> Path | None:
+    """A figure card (the fine-tune evidence plot) as a chapter."""
+    if not png.is_file():
+        return None
+    out = work / f"{name}.mp4"
+    run(["ffmpeg", "-y", "-v", "error", "-loop", "1", "-i", str(png), "-t", f"{seconds:.1f}", "-r", "25",
+         "-vf", (f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
+                 f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=0x0a0b0e,setsar=1,format=yuv420p"),
+         "-c:v", "libx264", "-preset", "medium", "-crf", "20", str(out)])
+    return out
+
+
 def end_block(folder: Path, work: Path) -> Path | None:
     png = folder / "results.png"
     if not png.is_file():
@@ -201,23 +213,12 @@ def concat(parts: list[Path], out: Path, work: Path) -> None:
 
 # (clip stem, start, duration)
 SHORT = [
-    ("02_adapted_chase_map", 3.0, 24.0),
-    ("09_released_vs_adapted", 2.0, 20.0),
-    ("06_slam_map_building", 1.0, 16.0),
-    ("10_pick_and_place_in_house", 0.0, 16.0),
+    ("02_adapted_chase_map", 2.0, 20.0),
+    ("03_adapted_chase_lidar", 1.5, 18.0),
 ]
 EXTENDED = [
-    ("02_adapted_chase_map", 3.0, 20.0),
-    ("05_route_wing", 2.0, 18.0),
-    ("06_slam_map_building", 0.0, 20.0),
-    ("08_map_planning", 0.0, 16.0),
-    ("09_released_vs_adapted", 1.0, 18.0),
-    ("01_ppo_house_tour", 1.0, 16.0),
-    ("04_ppo_vs_jeplo", 1.0, 14.0),
-    ("07_limiter_ab", 0.0, 12.0),
-    ("12_speed_sweep", 0.0, 14.0),
-    ("10_pick_and_place_in_house", 0.0, 20.0),
-    ("11_pick_and_place_arm", 0.0, 12.0),
+    ("03_adapted_chase_lidar", 1.5, 22.0),
+    ("02_adapted_chase_map", 2.0, 22.0),
 ]
 
 
@@ -232,6 +233,9 @@ def build(folder: Path, work: Path, plan, title: str, subtitle: str, day: str, o
         if part is not None:
             parts.append(part)
             used.append(name)
+    evidence = still_chapter(folder / "finetune_evidence.png", 7.0, work, "evidence")
+    if evidence is not None:
+        parts.append(evidence)
     end = end_block(folder, work)
     if end is not None:
         parts.append(end)

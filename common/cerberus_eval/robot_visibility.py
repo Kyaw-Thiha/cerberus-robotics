@@ -151,7 +151,7 @@ def frame_visibility(base_pos: Sequence[float], base_quat_wxyz: Sequence[float],
                      cam_pos: Sequence[float], cam_quat_wxyz: Sequence[float], *,
                      hfov_deg: float, width: int, height: int, margin: float = DEFAULT_MARGIN,
                      blocked: Callable[[float, float], bool] | None = None,
-                     min_depth_m: float = 0.30) -> dict[str, Any]:
+                     min_depth_m: float = 0.30, check_all_points: bool = False) -> dict[str, Any]:
     """Everything the gate needs about one frame: whole robot in frame with margin, and line of sight to it."""
     pts = points_world(base_pos, base_quat_wxyz)
     uv, depth = project_points(pts, cam_pos, cam_quat_wxyz, hfov_deg=hfov_deg, width=width, height=height)
@@ -169,8 +169,9 @@ def frame_visibility(base_pos: Sequence[float], base_quat_wxyz: Sequence[float],
     if blocked is not None:
         occluded_centre = segment_blocked(cam_pos, centre_world, blocked)
         occluded_head = segment_blocked(cam_pos, head_world, blocked)
-        if not (occluded_centre or occluded_head):
-            # the spec's two rays first; the rest only when those are clear (cheap early exit)
+        if check_all_points and not (occluded_centre or occluded_head):
+            # diagnostics only: 13 extra ray marches per candidate per frame is far too slow for a live camera
+            # policy (it turned a 5 s probe into a many-minute render); the gate sets this flag on its own pass
             occluded_any = any(segment_blocked(cam_pos, p, blocked) for p in pts)
     visible = bool(all_inside and not occluded_centre and not occluded_head)
     return {

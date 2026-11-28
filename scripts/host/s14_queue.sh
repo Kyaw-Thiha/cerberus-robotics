@@ -60,6 +60,7 @@ sync_out() {  # sync_out [extra rclone args...]
 
 # background mirror every 10 minutes (rule 2)
 mirror_loop() {
+    exec 9>&-   # never hold the queue lock in a long-lived child
     while true; do
         sleep 600
         sync_out
@@ -69,6 +70,7 @@ mirror_loop &
 MIRROR_PID=$!
 
 deadman_loop() {
+    exec 9>&-
     local started; started="$(date +%s)"
     while true; do
         sleep 60
@@ -109,9 +111,13 @@ run_job() {  # run_job <job spec>
         compose|gate:*|rawgate:*)
             local py_flag=()
             [[ -x "$HOSTPY" ]] && py_flag=(PY="$HOSTPY" ISAAC_PY="$HOSTPY")
+            local job_args=("$spec")
+            [[ "$spec" == gate:* ]] && job_args=(gate "${spec#gate:}")
+            [[ "$spec" == rawgate:* ]] && job_args=(rawgate "${spec#rawgate:}")
             timeout 1800 env REPO="$HOME/cerberus-robotics" DATA="$DATA" OUT="$OUT" FFMPEG=/usr/bin/ffmpeg \
+                PYTHONPATH="$HOME/cerberus-robotics" \
                 SCENE_DIR="$DATA/scenes/grscenes/home/scenes/MV7J6NIKTKJZ2AABAAAAADQ8_usd" "${py_flag[@]}" \
-                bash "$REPO/scripts/host/s14_jobs.sh" "$spec" || rc=$?
+                bash "$REPO/scripts/host/s14_jobs.sh" "${job_args[@]}" || rc=$?
             ;;
         prep|probe|floor_ab|limiter|parity|slam06|pickplace|routes|sweep|ppo_diag)
             timeout 5400 bash "$REPO/scripts/host/vm_container.sh" \

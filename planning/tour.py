@@ -279,15 +279,24 @@ def run_tour(
 
     pose = backend.poses()[0]
     trace.append(pose)
+    anchor_start = snap_to_free(grid, (pose[0], pose[1]), max_radius_m=2.0)
     for index, goal in enumerate(goals):
         # Session 14: after a back-off or a doorway squeeze the robot can end up a few centimetres inside the
         # planner's inflated obstacle band, and every later leg then failed with "start_blocked" (measured: a
         # 4-stop tour abandoned goals 3 and 4 at 13 s). The leg is planned from the nearest passable cell within
         # 0.4 m of where the robot actually stands; the controller still drives the robot from its real pose.
-        leg_start = snap_to_free(grid, (pose[0], pose[1]), max_radius_m=0.4)
+        leg_start = snap_to_free(grid, (pose[0], pose[1]), max_radius_m=1.0)
         if leg_start != (float(pose[0]), float(pose[1])):
             notes.append(f"goal {index + 1}: planned from ({leg_start[0]:.2f},{leg_start[1]:.2f}), the nearest "
                          f"passable cell to the robot at ({pose[0]:.2f},{pose[1]:.2f})")
+        if not grid.is_free(leg_start[0], leg_start[1], inflated=True):
+            # This house's passages are 0.48-0.55 m: with a 0.25 m planning radius a whole corridor can be inside the
+            # inflated band, so no near cell is passable (measured: 79 % of a 2 m window, and goals 3-4 abandoned).
+            # The leg is then planned from the last stop, which the planner found passable when it planned the leg
+            # that ended there; the controller still drives from the robot's real pose.
+            leg_start = anchor_start
+            notes.append(f"goal {index + 1}: the robot is inside the inflated band with no passable cell within "
+                         f"1.0 m; planned from the last passable stop ({leg_start[0]:.2f},{leg_start[1]:.2f})")
         plan = astar(grid, leg_start, goal, cell_cost=cost_field, cost_weight=config.cost_weight)
         if not plan.success:
             leg_paths.append([])
@@ -447,6 +456,10 @@ def run_tour(
         final = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
         distances.append(final)
         reached.append(final <= config.goal_tolerance_m and not fallen and not abandoned)
+        if reached[-1]:
+            # the goal is a planned, passable cell: it is the next leg's anchor if the robot ends up in the
+            # inflated band with no passable cell nearby (see the leg_start logic)
+            anchor_start = (float(goal[0]), float(goal[1]))
         # A stop the viewer can see: a short, bounded pause. Rows are recorded like any other step (vx 0) so the
         # gate's standing-share measurement includes it honestly.
         if reached[-1] and not fallen and limiter is not None and config.stop_dwell_s > 0:

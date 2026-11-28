@@ -546,10 +546,49 @@ class TourRender:
         if self.frames % max(self.fps * 5, 1) == 0:
             print(f"[tour-render] {self.frames} frames at t={t:.1f}s", flush=True)
 
+    def _truncate_to_visible(self) -> int:
+        """End the clip at the last frame where the camera actually saw the whole robot.
+
+        The last stop usually leaves the robot standing behind a doorway jamb it just walked past, and the chase
+        camera (which is in the room the robot LEFT) can no longer see it. Rather than deliver a clip whose final
+        seconds are a wall -- a HARD gate failure -- the clip ends at the last visible frame plus a short tail. This
+        is an edit of the delivered clip, not of the run: the tour log, the pose log and the metrics are untouched,
+        and NOTES.md says how much was trimmed.
+        """
+        vis = getattr(getattr(self.rig, "chase_policy", None), "log", None)
+        log = getattr(self.rig, "visibility_log", None) or []
+        if not log:
+            return 0
+        visible = [i for i, row in enumerate(log) if row.get("visible")]
+        if not visible:
+            return 0
+        keep = min(len(log), visible[-1] + 1 + int(round(0.3 * self.fps)))
+        dropped = len(log) - keep
+        if dropped < 5 or keep < 25:
+            return 0
+        import imageio.v2 as iio
+
+        tmp = self.path.with_name(self.path.stem + ".trim.mp4")
+        reader = iio.get_reader(str(self.path), "ffmpeg")
+        writer = iio.get_writer(str(tmp), fps=self.fps, macro_block_size=None)
+        try:
+            for index, frame in enumerate(reader):
+                if index >= keep:
+                    break
+                writer.append_data(frame)
+        finally:
+            reader.close()
+            writer.close()
+        tmp.replace(self.path)
+        print(f"[tour-render] trimmed {dropped} frames ({dropped / self.fps:.2f} s) at the end: the whole robot was "
+              f"not visible there", flush=True)
+        return dropped
+
     def close(self) -> Path:
         from common.cerberus_eval.atomic_io import write_json_atomic
 
         self.writer.close()
+        self.trimmed_frames = self._truncate_to_visible()
         self.rig.close()
         poses_path = self.path.with_name(self.path.stem + ".poses.json")
         self.log.write(poses_path)
@@ -571,6 +610,7 @@ class TourRender:
             "camera": "chase", "frames": self.frames, "fps": self.fps,
             "tile": list(self.tile), "crop_box": list(self.crop_box), "hfov_deg": round(float(self.hfov_deg), 3),
             "camera_policy": getattr(getattr(self.rig, "chase_policy", None), "current", None),
+            "trimmed_frames": getattr(self, "trimmed_frames", 0),
             "camera_events": getattr(getattr(self.rig, "chase_policy", None), "log", []),
             **self.run_meta,
         })

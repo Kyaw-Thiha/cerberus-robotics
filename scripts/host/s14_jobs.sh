@@ -131,7 +131,9 @@ audit)
     audit "${2:-$OUT/tour_adapted}"
     ;;
 prep)
-    OUT="$OUT" bash scripts/host/s12a_tour.sh prep
+    # session 14 item 1d: the house's white walls pushed the delivered frames past the 200 mean ceiling at light
+    # scale 0.36, so the materials preview is rendered at 0.30 (the exposure gate measures the render, not the probe)
+    LIGHT_SCALE="${LIGHT_SCALE:-0.30}" OUT="$OUT" bash scripts/host/s12a_tour.sh prep
     ;;
 probe)
     say "Kit launch probe (no env)"
@@ -265,7 +267,7 @@ PYDUR
 rawgate)
     # gate the RAW render half of a tour (it has the pose log, the tour log and the assembly record): this is where
     # the ROBOT FULLY VISIBLE check runs and where the per-clip visibility timeline is written
-    dir="$OUT/${2:?rawgate needs a tour dir name}"
+    dir="$OUT/${1:?rawgate needs a tour dir name}"
     clip="$dir/$(basename "$dir").mp4"
     [[ -s "$clip" ]] || { say "rawgate: no render at $clip"; exit 1; }
     $P scripts/host/clip_qa.py "$clip" --camera chase --poses "$dir/$(basename "$dir").poses.json" \
@@ -293,8 +295,9 @@ sweep)
         dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
         $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
             --speeds "${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}" --seeds "${SWEEP_SEEDS:-0,1,2}" \
-            --modes step,slew --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || say "sweep $policy failed"
+            --modes step,slew --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || { say "sweep $policy failed"; FAILED=1; }
     done
+    [[ "${FAILED:-0}" == "0" ]] || exit 1
     ;;
 ppo_diag)
     # Item 5: the closed-loop dump (command into the observation by value), the plain-12-joint control, and the
@@ -302,13 +305,14 @@ ppo_diag)
     dir="$OUT/ppo_diag"; mkdir -p "$dir"
     for mode in dump dump-go2; do
         $P scripts/s14_ppo_diag.py --scene "$SCENE" --start="$START,0" --onnx "$PPO_ONNX" --mode "$mode" \
-            --vx 0.5 --steps 200 --out-dir "$dir" --spec "$PPO_SPEC" || say "ppo_diag $mode failed"
+            --vx 0.5 --steps 200 --out-dir "$dir" --spec "$PPO_SPEC" || { say "ppo_diag $mode failed"; FAILED=1; }
     done
+    [[ "${FAILED:-0}" == "0" ]] || exit 1
     ;;
 routes)
     # Item 3: five routes through DIFFERENT rooms from the occupancy grid (the house asset keeps its real scale).
     $P scripts/host/route_plan.py --occupancy "$SCENE_DIR/occupancy.npz" --start="$START" \
-        --out-prefix "$OUT/route" --count "${ROUTES:-5}" || say "route planning failed"
+        --out-prefix "$OUT/route" --count "${ROUTES:-5}" || { say "route planning failed"; exit 1; }
     ;;
 floor_ab)
     # Item 3: open-floor straight test, adapted vs released, low and high speed (physics only, no video)
@@ -326,7 +330,8 @@ floor_ab)
 pickplace)
     dir="$OUT/pickplace"; mkdir -p "$dir"
     $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds 16 --resolution 1920x1080 \
-        --start="${START},0,0" --place-offset 0.0,0.30 || say "pick and place failed"
+        --start="${START},0,0" --place-offset 0.0,0.30 || { say "pick and place failed"; exit 1; }
+    [[ -f "$dir/grasp_closeup.mp4" || -f "$dir/grasp_chase.mp4" || -f "$dir/grasp.mp4" ]] || { say "no grasp video produced"; exit 1; }
     if [[ -f "$dir/grasp_closeup.mp4" ]]; then
         cp "$dir/grasp_closeup.mp4" "$OUT/10_pick_and_place_in_house.mp4"
         say "10_pick_and_place_in_house.mp4 from grasp_closeup"

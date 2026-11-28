@@ -1,0 +1,98 @@
+{
+  "label": "released15000 p0.0 no",
+  "checkpoint": "/workspace/cerberus/third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/model_15000.pt",
+  "payload_patch": {
+    "mass_term": "randomize_rigid_body_mass_base",
+    "mass_distribution_params_before": [
+      -2.0,
+      5.0
+    ],
+    "mass_distribution_params_after": [
+      0.0,
+      0.0
+    ],
+    "operation": "add",
+    "com_term": "randomize_com_positions",
+    "com_range": {
+      "x": [
+        -0.03,
+        0.03
+      ],
+      "y": [
+        -0.03,
+        0.03
+      ],
+      "z": [
+        -0.03,
+        0.03
+      ]
+    },
+    "payload_kg": 0.0,
+    "base_mass_kg": 6.921,
+    "mount_xyz_m": [
+      0.0,
+      0.0,
+      0.07
+    ],
+    "com_jitter_m": 0.03,
+    "extend_authors_range": false
+  },
+  "base_mass_kg_readback": 7.277,
+  "total_mass_kg_readback": 16.0481,
+  "num_envs": 256,
+  "widened_commands": false,
+  "steps": 500,
+  "policy_dt_s": 0.02,
+  "joint_names": [
+    "FL_hip_joint",
+    "FR_hip_joint",
+    "RL_hip_joint",
+    "RR_hip_joint",
+    "FL_thigh_joint",
+    "FR_thigh_joint",
+    "RL_thigh_joint",
+    "RR_thigh_joint",
+    "FL_calf_joint",
+    "FR_calf_joint",
+    "RL_calf_joint",
+    "RR_calf_joint"
+  ],
+  "front_joints": [
+    "FL_hip_joint",
+    "FR_hip_joint",
+    "FL_thigh_joint",
+    "FR_thigh_joint",
+    "FL_calf_joint",
+    "FR_calf_joint"
+  ],
+  "rear_joints": [
+    "RL_hip_joint",
+    "RR_hip_joint",
+    "RL_thigh_joint",
+    "RR_thigh_joint",
+    "RL_calf_joint",
+    "RR_calf_joint"
+  ],
+  "falls": {
+    "death_events": 39,
+    "env_seconds": 2559.22,
+    "death_rate_per_env_s": 0.01524,
+    "base_z_min_m": -0.2012,
+    "base_z_below_fall_threshold": 10157
+  },
+  "tracking": {
+    "mean_abs_err_mps": 0.1227,
+    "p95_abs_err_mps": 0.3796,
+    "mean_cmd_mps": 0.8667,
+    "mean_actual_mps": 0.8109
+  },
+  "attitude_rate_p99_radps": 2.2411012172698968,
+  "band_energy": {
+    "band_hz_low": 8.0,
+    "window_s": 2.0,
+    "front_mean_frac": 0.15773,
+    "rear_mean_frac": 0.15595,
+    "front_over_rear": 1.0114,
+    "windows": 1241
+  }
+}

@@ -501,6 +501,11 @@ class ChasePolicy:
         while index > 0 and accumulated < behind_m:
             accumulated += float(np.linalg.norm(track[index][:2] - track[index - 1][:2]))
             index -= 1
+        if accumulated < 0.6 * behind_m:
+            # the track is still shorter than a sane boom (the first second of a run): a camera at the robot's own
+            # position is a lens into its flank (measured: the hero shot opened on the trunk filling the frame), so
+            # the candidate set places the camera instead
+            return None
         point = track[index]
         floor_z = float(pos[2]) - BASE_HEIGHT_M
         eye = np.array([point[0], point[1], floor_z + float(height_m)])

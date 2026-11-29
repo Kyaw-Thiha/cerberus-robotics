@@ -419,15 +419,14 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
     returns "normal" in the method string so a report can say which points were decided that way.
     """
     column = grid.column(p, up_m=up_m)
+    parity = False
     if len(column):
         direction = np.asarray([1e-3, 7e-4, 1.0])
         direction = direction / np.linalg.norm(direction)
         hit = _moller_trumbore(p, direction, grid.tris[column])
-        crossings = int(np.count_nonzero(~np.isnan(hit)))
-        if crossings % 2 == 1:
-            return True, "parity"
+        parity = int(np.count_nonzero(~np.isnan(hit))) % 2 == 1
     if not len(cand):
-        return False, "none"
+        return parity, ("parity" if parity else "none")
     close = _closest_on_triangle(p, grid.tris[cand])
     k = int(np.argmin(np.linalg.norm(close - p, axis=-1)))
     tri = grid.tris[cand][k]
@@ -435,7 +434,15 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
     norm = np.linalg.norm(normal)
     if norm < 1e-12:
         return False, "none"
-    return bool(np.dot(p - close[k], normal / norm) < 0.0), "normal"
+    by_normal = bool(np.dot(p - close[k], normal / norm) < 0.0)
+    # Both tests must agree. The house's wall meshes are not guaranteed closed shells (single-sided faces, door
+    # openings), and one face between a point and the sky makes a parity count odd: the first real run declared a
+    # foot 0.30 m from a corridor wall "inside" it. Requiring the nearest face to also point away from the point
+    # costs a few missed grazes and removes those false positives; a missed graze is reported by the separate
+    # contact-force check rather than invented here.
+    if parity and by_normal:
+        return True, "parity+normal"
+    return False, ("parity_only" if parity else ("normal_only" if by_normal else "outside"))
 
 
 def penetration_of_points(points: np.ndarray, grid: TriangleGrid, *, near_m: float = 0.30,

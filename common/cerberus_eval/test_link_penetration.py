@@ -81,7 +81,7 @@ def test_points_inside_the_wall_are_reported_with_a_depth(tmp_path):
     inside_pts = np.asarray([[0.0, 0.5, 0.5]])   # middle of the 0.2 m thick wall
     outside_pts = np.asarray([[0.0, 0.0, 0.5]])
     inside, depth, method = lp.penetration_of_points(inside_pts, grid)
-    assert inside[0] and 0.09 < depth[0] <= 0.1 + 1e-6 and method[0] == "parity"
+    assert inside[0] and 0.09 < depth[0] <= 0.1 + 1e-6 and method[0] in ("parity", "parity+normal")
     inside, depth, method = lp.penetration_of_points(outside_pts, grid)
     assert not inside[0] and depth[0] == 0.0
 

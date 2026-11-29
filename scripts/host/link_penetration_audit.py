@@ -83,7 +83,8 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
             entry["frames"] += 1
             if row["depth_m"] > entry["depth_m"]:
                 entry["depth_m"] = float(row["depth_m"])
-                entry["worst"] = {"t": float(times[i]), "pose_xyzw": [float(v) for v in pose7[i]],
+                entry["worst"] = {"t": float(times[i]), "point": row.get("point", []),
+                                  "pose_xyzw": [float(v) for v in pose7[i]],
                                   "motion": label, "method": row.get("method")}
             if row["contact"]:
                 entry["contact_frames"] += 1

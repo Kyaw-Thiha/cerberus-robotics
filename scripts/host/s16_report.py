@@ -43,7 +43,7 @@ def planner_table(root: Path, harness: Path, footprint_radius: float) -> str:
             continue
         sim = sim_metrics(npz, footprint_radius)
         sim["reached"] = f"{sum(1 for r in tour.get('reached', []) if r)}/{len(tour.get('reached', []))}"
-        hpath = harness / f"{name}_commands.npz"
+        hpath = harness / f"{name}_real" / "commands.npz"
         h = harness_metrics(hpath) if hpath.is_file() else {"duration_s": "-", "stops": "-",
                                                             "heading_rate_jitter_rad_s2": "-"}
         sim["fallen"] = "yes" if tour.get("fallen") else "no"

@@ -244,6 +244,9 @@ tour)
         # session 16 item 1: the s16 stack (lattice_hull + jeplo_adapted) on the s15 house route and its stalls, and
         # the old chain (circle planner + slewed follower) on the same route as the s15-style baseline
         s16) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16 "$ROUTE" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" ;;
+        # item 1: the same route with the time cap lifted, so "did not finish" means the route, not the clock
+        s16_long) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_long "$ROUTE" "${LONG_MAX_S:-150}" \
+            "${LONG_MIN_NET:-8}" ;;
         s16_r1) S16_STACK=1 ROUTE="$OUT/route_r1.json" tour jeplo "$JEPLO_ADAPTED" tour_s16_r1 "$OUT/route_r1.json" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         s16_r2) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         s16_r3) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-75}" "${TOUR_MIN_NET:-5}" ;;

@@ -20,22 +20,15 @@ REPO = Path(__file__).resolve().parents[2]
 
 #: stem -> (short-film window, extended-film window). Different routes/rooms and different layouts per chapter.
 CHAPTERS: list[tuple[str, tuple[float, float] | None, tuple[float, float] | None]] = [
-    # house route A, policy-input (LiDAR depth) layout
-    ("01_house_a_policy_lidar", (2.0, 22.0), (2.0, 20.0)),
-    # house route B, planner footprint layout
-    ("02_house_b_footprint", (2.0, 20.0), (2.0, 18.0)),
-    # house route C, map + trail layout
-    ("03_house_c_chase_map", (2.0, 20.0), (2.0, 18.0)),
-    # the loop route (SLAM chapter source), raw chase
-    ("04_house_loop_chase", None, (2.0, 16.0)),
-    # scripted pick and place, HUD/close-up
-    ("05_pick_and_place", (0.0, 16.0), (0.0, 16.0)),
-    # SLAM: map building beside the robot, estimated vs true trajectory
-    ("06_slam_map_building", None, (0.0, 18.0)),
-    # gait telemetry on a straight
-    ("07_gait_telemetry", (2.0, 18.0), (2.0, 16.0)),
-    # dollhouse cutaway on the longest room-to-room tour
-    ("08_dollhouse_cutaway", (2.0, 80.0), (2.0, 20.0)),
+    # five chapters, five different routes: house (LiDAR layout), r1 (footprint), r2 (map), loop (SLAM), r3 (gait).
+    # The dollhouse cutaway (08) and the raw loop chase (04) are delivered as clips: 08 shares route r3 with the gait
+    # chapter and 04 shares the loop route with the SLAM chapter, so neither is a second film chapter.
+    # short film: 5 x 12 s + title + results ~= 75 s; extended: 5 x 36 s + title + results ~= 3.3 min
+    ("01_house_a_policy_lidar", (2.0, 12.0), (2.0, 36.0)),
+    ("02_house_b_footprint", (2.0, 12.0), (2.0, 36.0)),
+    ("03_house_c_chase_map", (2.0, 12.0), (2.0, 36.0)),
+    ("06_slam_map_building", (2.0, 12.0), (2.0, 36.0)),
+    ("07_gait_telemetry", (2.0, 12.0), (2.0, 36.0)),
 ]
 
 CAPTIONS = {

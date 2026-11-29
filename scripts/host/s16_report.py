@@ -117,6 +117,65 @@ def sweep_table(root: Path) -> str:
     return "\n".join(lines) + "\n"
 
 
+def ppo_table(root: Path) -> str:
+    lines = ["| mode | obs width | command found in obs | action scale | travel m | achieved m/s |",
+             "|---|---|---|---|---|---|"]
+    found = False
+    for mode in ("dump", "dump-go2", "controls"):
+        data = _load(root / "ppo_diag" / mode / "dump.json") or _load(root / "ppo_diag" / f"{mode}.json")
+        if not data:
+            continue
+        found = True
+        cmd = data.get("command_in_obs") or data.get("command_search") or {}
+        lines.append(f"| {mode} | {data.get('obs_width', data.get('obs_dim', '-'))} | "
+                     f"{cmd if cmd else data.get('command_found', '-')} | {data.get('action_scale', '-')} | "
+                     f"{data.get('travel_m', data.get('root_travel_m', '-'))} | "
+                     f"{data.get('achieved_m_s', data.get('speed_m_s', '-'))} |")
+    if not found:
+        lines.append("| no ppo_diag artifact | - | - | - | - | - |")
+    return "\n".join(lines) + "\n"
+
+
+def pickplace_table(root: Path) -> str:
+    data = _load(root / "pickplace" / "success.json")
+    if not data:
+        return "| no pick-and-place artifact | - |\n"
+    rows = data.get("rows", [])
+    header = f"attempts {data.get('attempts')}, successes {data.get('successes')}, rate {data.get('success_rate')}"
+    lines = [header, "", "| attempt | success | magic grasp | lifted | placed | stowed |", "|---|---|---|---|---|---|"]
+    for row in rows:
+        lines.append(f"| {row.get('attempt')} | {row.get('success')} | {row.get('magic_grasp')} | "
+                     f"{row.get('lifted')} | {row.get('placed')} | {row.get('stowed')} |")
+    return "\n".join(lines) + "\n"
+
+
+def slam_table(root: Path) -> str:
+    data = _load(root / "slam" / "slam_both.json")
+    if not data:
+        return "| no SLAM artifact | - | - | - |\n"
+    header = (f"lidar frame {data.get('lidar_frame')}, quaternion order {data.get('quat_order')}, "
+              f"mount {data.get('lidar_mount_offset_m')} m, ground-truth path {data.get('gt_path_length_m')} m")
+    lines = [header, "", "| method | ATE RMSE m | ATE max m | ATE final m | drift /10 m | loop closures |",
+             "|---|---|---|---|---|---|"]
+    for method, cell in (data.get("slam") or {}).items():
+        lines.append(f"| {method} | {cell.get('ate_rmse_m')} | {cell.get('ate_max_m')} | {cell.get('ate_final_m')} | "
+                     f"{cell.get('drift_per_10m_m')} | {cell.get('loop_closures')} |")
+    return "\n".join(lines) + "\n"
+
+
+def push_table(root: Path) -> str:
+    data = _load(root / "push" / "push.json")
+    if not data:
+        return "| no push-into-wall artifact | - |\n"
+    return ("| quantity | value |\n|---|---|\n"
+            f"| wall distance along heading | {data.get('wall_distance_along_heading_m')} m |\n"
+            f"| advanced along heading | {data.get('advanced_along_heading_m')} m |\n"
+            f"| max single-step displacement | {data.get('max_single_step_displacement_m')} m |\n"
+            f"| ejection suspected | {data.get('ejection_suspected')} |\n"
+            f"| tunnelled | {data.get('tunnelled')} |\n"
+            f"| fell | {data.get('fell')} |\n")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", required=True)
@@ -128,7 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     text = ("## Planner integration (item 1)\n\n" + planner_table(root, harness, args.footprint_radius) +
             "\n## Per-link penetration (item 3)\n\n" + penetration_table(root) +
             "\n## In-place rotation drift (item 4a)\n\n" + rotation_table(root) +
-            "\n## Command-speed sweep (item 4b)\n\n" + sweep_table(root))
+            "\n## Command-speed sweep (item 4b)\n\n" + sweep_table(root) +
+            "\n## PPO diagnosis (item 6)\n\n" + ppo_table(root) +
+            "\n## Pick and place (item 7)\n\n" + pickplace_table(root) +
+            "\n## SLAM (item 8)\n\n" + slam_table(root) +
+            "\n## Push into a wall (item 3b)\n\n" + push_table(root))
     print(text)
     if args.out:
         Path(args.out).write_text(text, encoding="utf-8")

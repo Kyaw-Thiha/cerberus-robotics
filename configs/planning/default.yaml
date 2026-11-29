@@ -52,6 +52,13 @@ local:
   waypoint_tolerance_m: 0.2      # non-stop waypoints count as passed inside this radius
   stop_lead_m: 0.05              # hard zero is issued this far (plus lag * min speed) before a stop pose
   stop_hold_s: 0.3
+  stop_merge:
+    enabled: true
+    max_turn_deg: 25.0           # tight space: a corner below this is driven through with continuous yaw
+    open_turn_deg: 60.0          # roomy space (clearance >= open_clearance_m): up to this
+    open_clearance_m: 0.90
+    clearance_margin_m: 0.05     # ... only where clearance >= footprint circumscribed radius + this
+    keep_door_stops: true        # doorway alignment stays a real stop
   shaper:
     dwell_s: 0.3                 # time a raw command must sit on the other side of the gap before 0 <-> min flips
   stuck:

@@ -18,6 +18,10 @@ from typing import Any
 import numpy as np
 
 from planning.global_planner.core.footprints import clearance_map
+from planning.global_planner.core.route_stops import (
+    StopMergeConfig,
+    merge_shallow_stops,
+)
 from planning.interfaces.capabilities import Capabilities
 from planning.interfaces.factory import build_global_planner, build_local_planner
 from planning.interfaces.protocols import LocalStatus
@@ -30,18 +34,22 @@ START_RETRY_RADII_M = (0.3, 0.6, 1.0, 1.5)
 
 
 def plan_from_pose(planner, grid: GridMap, clearance: np.ndarray, pose: Sequence[float],
-                   goal: tuple[float, float], doors: Sequence[Door], notes: list[str], index: int):
+                   goal: tuple[float, float], doors: Sequence[Door], notes: list[str], index: int,
+                   stop_merge: StopMergeConfig | None = None):
     """Plan from the real pose; if the lattice has no valid first step there, retry from the nearest roomy cell.
 
     Measured (session 16, the real house): after a doorway the robot stands 0.05 m from the jamb, where every
     lattice step collides and the search dies after one expansion ("search exhausted"). The planner is right - that
     cell has no move - so the leg is planned from the nearest cell with room to move, facing the goal, and the note
     says so. The follower then drives the robot from where it actually is.
+
+    ``stop_merge`` turns a hard stop at a shallow, roomy corner into a drive-through (see
+    ``planning.global_planner.core.route_stops``); the route geometry is unchanged either way.
     """
     goal_pose = Pose2D(goal[0], goal[1], float("nan"))
     res = planner.plan(grid, Pose2D(float(pose[0]), float(pose[1]), float(pose[2])), goal_pose, doors)
     if res.success:
-        return res
+        return _with_merged_stops(res, grid, clearance, stop_merge, notes, index)
     for radius_m in START_RETRY_RADII_M:
         best = None
         r_cells = math.ceil(radius_m / grid.resolution_m)
@@ -65,7 +73,21 @@ def plan_from_pose(planner, grid: GridMap, clearance: np.ndarray, pose: Sequence
             notes.append(f"goal {index + 1}: the robot stands at ({pose[0]:.2f},{pose[1]:.2f}) where the planner has "
                          f"no valid first step ({res.reason}); planned from ({best[0]:.2f},{best[1]:.2f}) "
                          f"{radius_m:.1f} m away, facing the goal")
-            return retry
+            return _with_merged_stops(retry, grid, clearance, stop_merge, notes, index)
+    return res
+
+
+def _with_merged_stops(res, grid: GridMap, clearance: np.ndarray, stop_merge: StopMergeConfig | None,
+                       notes: list[str], index: int):
+    """Apply the shallow-corner stop merge to a successful plan and put the count in the notes."""
+    if stop_merge is None or not stop_merge.enabled:
+        return res
+    route, report = merge_shallow_stops(res.route, clearance=clearance, grid=grid, cfg=stop_merge)
+    if report["merged"]:
+        notes.append(f"goal {index + 1}: {report['merged']} shallow corner stop(s) turned into drive-throughs "
+                     f"(<= {report['max_turn_deg']:.0f} deg, room to turn while driving); kept "
+                     f"{sorted(report['kept_reasons'].items()) or 'none'}")
+    res.route = route
     return res
 
 
@@ -104,6 +126,11 @@ def run_planned_tour(
     config = config or PlannedTourConfig()
     planner = build_global_planner(cfg, caps, planner_name)
     clearance = clearance_map(grid.occupied, grid.resolution_m)
+    footprint_cfg = cfg.get("footprint") or {}
+    stop_merge = StopMergeConfig.from_config(
+        (cfg.get("local") or {}).get("stop_merge"),
+        footprint_radius_m=0.5 * math.hypot(float(footprint_cfg.get("length_m", 0.0)),
+                                            float(footprint_cfg.get("width_m", 0.0))))
     plan_log: dict[str, Any] = {"routes": [], "legs": [], "events": [], "planner": planner.name,
                                 "capabilities": caps.name, "map_source": grid.label}
     notes: list[str] = []
@@ -141,7 +168,8 @@ def run_planned_tour(
 
     pose = trace[0]
     for index, goal in enumerate(goals):
-        res = plan_from_pose(planner, grid, clearance, pose, (goal[0], goal[1]), doors, notes, index)
+        res = plan_from_pose(planner, grid, clearance, pose, (goal[0], goal[1]), doors, notes, index,
+                             stop_merge=stop_merge)
         plan_log["events"] += [f"plan: {n}" for n in res.snapped]
         if not res.success:
             notes.append(f"goal {index + 1} unreachable: {res.reason}")
@@ -185,7 +213,7 @@ def run_planned_tour(
             fell = bool(backend.falls()[0])
             leg_t += config.dt
             t_total += config.dt
-            record(pose, cmd, index, goal, fell, status=out.status.value)
+            record(pose, cmd, index, goal, fell, status=out.status.value, note=out.note)
             if fell:
                 fallen = True
                 notes.append(f"fell during goal {index + 1}; legs after it were not run")

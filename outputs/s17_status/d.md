@@ -77,7 +77,17 @@ before Kit, not `enable_cameras`, not `headless`/`device`. What the bisect *did*
 single-threaded BLAS suppresses the *random* segfault, but it does **not** explain the failing scripts, so the A/B stays
 "2/6 vs 0/6, Fisher p≈0.45, n too small to call" and the fix is a mitigation, not a proven root cause.
 
-**Next candidate, test in flight when this file was written:** `get_backend("plain_usd").prepare_scene_env(scene)` sets
+**Refuted next candidate:** `prepare_scene_env` (`MDL_SYSTEM_PATH`) — `CERBERUS_SKIP_MDL_PATH=1` on
+`scene_pick_place.py --attempts 1` still died with only `[pp] stage=scene` printed (rc=1).
+
+**So four knobs and three direct countermeasures are ruled out.** What is left, and it is a small window: both failing
+scripts print their last line **before** `AppLauncher(...)` and their next line only **after** `AppLauncher` *and* the
+`for _ in range(5): app.update()` loop — while the smoke entry brackets that same region with `app start` / `app ok`.
+The death may therefore be inside `app.update()` (or the first build call), not inside `AppLauncher` at all, and the
+current prints cannot tell the two apart. The cheap next experiment is five lines: print immediately after
+`AppLauncher(...)` and again after each `app.update()` in `scene_pick_place.py` and `s14_ppo_diag.py`, then one run.
+
+**Earlier candidate, also refuted:** `get_backend("plain_usd").prepare_scene_env(scene)` sets
 `MDL_SYSTEM_PATH` before Kit starts, and the repo's own history records exactly that as a Kit-startup crash
 (`dfffc11 "fix(worlds): allow skipping MDL_SYSTEM_PATH, which crashes Kit at startup"`). Both failing scripts call it;
 the smoke entry does not. `s14_jobs.sh` exports `CERBERUS_SKIP_MDL_PATH=1` for every job (s16 did), **my queue did

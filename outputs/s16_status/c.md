@@ -164,3 +164,42 @@ Fallback taken (as the handoff allows): the adapted policy is used for every tou
 0.160 m/rev drift is written here and in the clip-adjacent notes. What the fine-tune would need: the authors' package
 installed into the Isaac Lab source tree (or a training image that already contains it), then the same command with
 `--track-lin-weight 4.0`.
+
+## Item 6: PPO diagnosis - labelled "PPO baseline, deployment limited" (fallback taken)
+
+What is known without the closed-loop dump (from `s12/b/ppo/obs_spec.json`, the training spec shipped with the
+checkpoint):
+
+- the policy expects a **235-dim observation** in the group order base_lin_vel, base_ang_vel, projected_gravity, ...
+  and **12 actions** with scale 0.25 and `use_default_offset`, at 50 Hz policy rate (decimation 4, sim 5 ms);
+- the policy joint order is **leg-grouped** (FL_hip, FR_hip, RL_hip, RR_hip, then thighs, then calves), while the
+  runtime order interleaves the arm's `joint1` between thighs and calves. The deployment code indexes joints by NAME
+  (`robot.find_joints`), so a positional reordering is not the cause - the failure must be in the observation or the
+  action path;
+- the training command range is +-1.0 m/s, so 0.5 m/s is in-distribution: "it does not walk" is not an
+  out-of-distribution command.
+
+What blocked the measurement: `scripts/s14_ppo_diag.py` (the closed-loop dump that finds a stale/reordered/scaled
+command by value) dies silently at the first *moving* step on this VM - the log ends right after the env build with
+no traceback, the same failure mode the command-speed sweep shows after its first saved cell. Three attempts
+(2c, 4) failed the same way; the artefacts never appear, so the job is marked failed by the queue.
+
+Per the handoff's rule the PPO policy is therefore labelled **"PPO baseline, deployment limited"** on screen and here,
+and no PPO footage is in either film. The two fixes that would settle it are the closed-loop dump and a re-run of the
+push-recovery benchmark only if the fix changes behaviour.
+
+## Item 8: SLAM on the loop route (measured)
+
+Route: loop tour (Kitchen -> Corridor -> Dining -> Corridor -> Kitchen), 5/5 stops in 58.8 s, ground-truth path
+**19.54 m**. Format check: quaternion order **xyzw** (Isaac Lab 3.x, |w| in the last slot for 53 % of kept frames),
+LiDAR mount **0.35 m** (the value that made the old 4.55 m result a frame bug).
+
+| method | ATE RMSE m | ATE final m | loop closures |
+|---|---|---|---|
+| KISS-ICP | 0.243 | - | none (ICP has no loop closure) |
+| KISS-SLAM | 0.243 | - | **0 - "no loop closure detected"** |
+
+Honest reading: on this 19.5 m route both methods land at 0.243 m RMSE, i.e. worse than the earlier 0.097 m on a
+12.7 m route, and KISS-SLAM found no loop closure even though the route returns to the Kitchen stop: the revisit is
+through the same doorway but at a different heading and the descriptor match fails. That is a finding to carry
+forward (the route may need a true revisit of a place it saw from the same heading), not a pass.

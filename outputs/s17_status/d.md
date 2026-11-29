@@ -190,6 +190,34 @@ is the launch, and it dies before the policy is loaded.
 set by the policy, not by the command, and a "faster" command only adds shaking. Speeds are net displacement over the
 cell's time span, the sweep's own definition.
 
+## Item 5: JEPLO-slow, the released checkpoint and the yaw cells (simulator)
+
+`0.6 m/s` straight, same start, one process per cell, cameras off:
+
+| policy | achieved m/s | jitter rad/s^2 | roll p99 deg/s | pitch p99 deg/s | fell |
+|---|---|---|---|---|---|
+| adapted | 0.202 | 2.24 | 75.1 | 44.0 | no |
+| released (zero-shot) | 0.209 | 6.96 | 231.5 | 138.4 | no |
+| JEPLO-slow | 0.201 | 4.87 | 141.8 | 203.0 | no |
+
+Driving with yaw (adapted, 0.6 m/s + yaw):
+`yaw 0.5 rad/s` -> fell (jitter 37.1 rad/s^2, roll p99 109 deg/s); `yaw 1.0 rad/s` -> 0.053 m/s forward with the yaw
+tracked (1.019 rad/s achieved): the policy turns in place instead of driving an arc.
+
+In-place rotation drift (adapted, 5 revolutions per cell):
+
+| rate | mean m/rev | max m/rev | final m | roll peak |
+|---|---|---|---|---|
+| 0.5 rad/s | 0.0908 | 0.1313 | 0.114 | 11.3 deg |
+| 1.0 rad/s | 0.0495 | 0.0766 | 0.150 | (see json) |
+
+**Recommendation, from these numbers:** keep the adapted checkpoint as the tour policy. It is the only one of the three
+that is calm at 0.6 m/s (jitter 2.2 vs 7.0 released and 4.9 slow), it does not fall in a straight line, and its
+rotation drift at 0.5 rad/s (0.091 m/rev) reproduces session 16's measured 0.086. The released checkpoint tracks the
+same mean speed but with three times the shaking; JEPLO-slow is no calmer than adapted here and its pitch p99 is the
+worst of the three (203 deg/s). None of them tracks a fast command: all three saturate near 0.20-0.21 m/s in this
+house, so the tour speed is set by the policy, not by the command, and asking for 0.8-1.0 m/s only adds shaking.
+
 ## Item 2: the leg-in-wall — measured, classified, and the flags file
 
 **(a) The moment.** `07_gait_telemetry.mp4` = `tour_s16_r3.mp4` (960x1080, 25 fps, 66.4 s) side by side with a gait
@@ -270,6 +298,34 @@ are a corner-cutting/path-centring issue, not a stop issue.
 0.8). That is consistent with the s16 tour itself: 9.72 m net in 52.4 s = 0.19 m/s average. So the tour's speed is
 set by the policy, not by the command, and a "faster" command only adds shaking. Speeds are net displacement over the
 cell's time span, the sweep's own definition.
+
+## Item 5: JEPLO-slow, the released checkpoint and the yaw cells (simulator)
+
+`0.6 m/s` straight, same start, one process per cell, cameras off:
+
+| policy | achieved m/s | jitter rad/s^2 | roll p99 deg/s | pitch p99 deg/s | fell |
+|---|---|---|---|---|---|
+| adapted | 0.202 | 2.24 | 75.1 | 44.0 | no |
+| released (zero-shot) | 0.209 | 6.96 | 231.5 | 138.4 | no |
+| JEPLO-slow | 0.201 | 4.87 | 141.8 | 203.0 | no |
+
+Driving with yaw (adapted, 0.6 m/s + yaw):
+`yaw 0.5 rad/s` -> fell (jitter 37.1 rad/s^2, roll p99 109 deg/s); `yaw 1.0 rad/s` -> 0.053 m/s forward with the yaw
+tracked (1.019 rad/s achieved): the policy turns in place instead of driving an arc.
+
+In-place rotation drift (adapted, 5 revolutions per cell):
+
+| rate | mean m/rev | max m/rev | final m | roll peak |
+|---|---|---|---|---|
+| 0.5 rad/s | 0.0908 | 0.1313 | 0.114 | 11.3 deg |
+| 1.0 rad/s | 0.0495 | 0.0766 | 0.150 | (see json) |
+
+**Recommendation, from these numbers:** keep the adapted checkpoint as the tour policy. It is the only one of the three
+that is calm at 0.6 m/s (jitter 2.2 vs 7.0 released and 4.9 slow), it does not fall in a straight line, and its
+rotation drift at 0.5 rad/s (0.091 m/rev) reproduces session 16's measured 0.086. The released checkpoint tracks the
+same mean speed but with three times the shaking; JEPLO-slow is no calmer than adapted here and its pitch p99 is the
+worst of the three (203 deg/s). None of them tracks a fast command: all three saturate near 0.20-0.21 m/s in this
+house, so the tour speed is set by the policy, not by the command, and asking for 0.8-1.0 m/s only adds shaking.
 
 ## Item 2: the leg-in-wall moment, located
 

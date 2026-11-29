@@ -149,7 +149,9 @@ def main(argv: list[str] | None = None) -> int:
 
     from isaaclab.app import AppLauncher
 
-    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True,
+    # cameras OFF: a physics-only cell renders nothing, and enable_cameras makes the build load the scene's MDL
+    # materials (measured session 17: ~80 s without, 450+ s with; 26 GB RSS instead of 7 GB)
+    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
                                          livestream=0, kit_args="")).app
     try:
         from policy.locomotion.eval import scene_env as se

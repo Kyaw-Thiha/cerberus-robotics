@@ -12,6 +12,15 @@ Session 16 lost three jobs (the PPO closed-loop dump, the speed sweep, the scrip
 traceback, while the tour on the same host, image and scene ran. Two different failures were hiding under that one
 symptom, and neither is in the policy code.
 
+**Failure 0 (the big one) — the physics-only jobs turned the camera pipeline on.** `s14_ppo_diag.py`,
+`s14_speed_sweep.py` and `s16_rotation_drift.py` launch Kit with `enable_cameras=True` through a bare
+`argparse.Namespace`, although none of them renders anything. With cameras on, Kit brings up RTX and loads every MDL
+material in the house before the env exists: measured on one host and scene, the env build goes from **61-80 s
+(smoke job, cameras off) to more than 450 s (ppo_diag, cameras on)**, and RSS from 7 GB to 26 GB. Under the queue's
+wall-clock caps (`timeout 900` for pick and place, `run_isaac`'s cap plus its 90 s log-growth watchdog for the rest)
+a job in that state is killed **with nothing in the log after "Using Python"** — the "silent death with no traceback"
+that cost session 16 three jobs. Fixed by launching with `enable_cameras=False` in those scripts.
+
 **Failure 1 — a segfault inside Kit's startup, before any of our code runs.** The process dies with exit code 139 and
 a breakpad block in the log. The backtrace of the crashing thread is
 

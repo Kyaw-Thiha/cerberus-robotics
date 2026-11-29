@@ -182,6 +182,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mesh-rule", default="wall", choices=("wall", "visible"),
                         help="'wall' = the collided wall/jamb triangles (the physics test); 'visible' = every mesh the "
                              "renderer draws (what a viewer sees). Run both to tell a visual overlap from a real one.")
+    parser.add_argument("--mesh-near", default=None,
+                        help="x,y,radius: with --mesh-rule visible, keep only meshes whose bounds come this close "
+                             "(the whole visible house is millions of triangles and does not fit in a window run)")
     parser.add_argument("--t-window", default=None,
                         help="T0,T1 sim seconds: only frames inside this window (re-measure one moment of a clip)")
     parser.add_argument("--flags", default=None,
@@ -199,7 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{args.tour}: not a tour record with root_pos/joint_pos", file=sys.stderr)
         return 2
     model = lp.UrdfModel(args.urdf)
-    tris, wall_paths, tri_prim, prim_bounds = lp.scene_triangles(args.scene_usd, rule=args.mesh_rule)
+    near = None
+    if args.mesh_near:
+        mx, my, mr = (float(v) for v in args.mesh_near.split(","))
+        near = (mx, my, mr)
+    tris, wall_paths, tri_prim, prim_bounds = lp.scene_triangles(args.scene_usd, rule=args.mesh_rule,
+                                                                near_xy_radius=near)
     if not len(tris):
         print(f"{args.scene_usd}: no wall triangles selected", file=sys.stderr)
         return 2

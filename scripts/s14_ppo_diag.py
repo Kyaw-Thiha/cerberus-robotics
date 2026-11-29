@@ -82,7 +82,9 @@ def main(argv: list[str] | None = None) -> int:
 
     from isaaclab.app import AppLauncher
 
-    app = AppLauncher(_argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True,
+    # cameras OFF: this job renders nothing, and enable_cameras drags the RTX/MDL material system into the build
+    # (measured session 17: 80 s build without it, 450+ s with it on this scene, 26 GB RSS instead of 7 GB)
+    app = AppLauncher(_argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
                                           livestream=0, kit_args="")).app
     try:
         return _run(args, out)

@@ -91,6 +91,35 @@ run look the same. What was missing was a stage line that proves which stage was
   log and Isaac exits 0 with an empty directory.
 - Documented in the new root `NOTES.md`.
 
+### Item 1 — ROOT CAUSE FOUND (21:30Z): the physics-only jobs turned the camera pipeline on, and that is what ate them
+
+The measured pair, same VM, same scene, same script, same host:
+
+| job | `enable_cameras` | env build | RSS | Kit uptime when the job is still in the build |
+|---|---|---|---|---|
+| `smoke_policy_path.py --stop-after build` (parser args, no camera flag) | **False** | **61-80 s** | 7.4 GB | finishes, `build ok` |
+| `s14_ppo_diag.py --mode dump` (bare Namespace, `enable_cameras=True`) | **True** | **> 450 s** | **26 GB** | 445 s of uptime still in `Neuray::LoadModule(...)` / `omni.usdMdl` loading the scene's ~3.5k MDL materials |
+
+With the camera pipeline on, Kit loads every MDL material in the house before the env exists. That is the missing
+eight minutes. Every failing job in session 16 ran under a wall-clock cap (`timeout 900` for `pickplace`,
+`run_isaac`'s cap and its 90 s log-growth watchdog for the rest) with **no output at all during those minutes** —
+so it was killed with no traceback and no artifact, which is exactly the "silent death at the first step" every
+session-16 report describes. The tour survives because it genuinely renders (the camera is needed) and because it
+alone ran under `kit_retry.sh`.
+
+Three failure modes, then, in order of how much they cost:
+
+1. **`enable_cameras=True` in three physics-only scripts** (`s14_ppo_diag.py`, `s14_speed_sweep.py`,
+   `s16_rotation_drift.py`): build 450+ s and 26 GB for a job that never renders. **Fixed** (`enable_cameras=False`,
+   with the measurement in the comment). This is the root cause of the dump/sweep deaths.
+2. **No retry wrapper on those jobs.** A pre-startup segfault (fork + OpenBLAS `atfork` in Kit's platform-info probe,
+   backtrace in the log above) hits ~1 launch in 8; `kit_retry.sh` already matches its text and retries, the tour had
+   it and the failing jobs did not. `kit_retry` itself had a bug found while testing this: it never sees
+   `Simulation App Startup Complete` on this image, so a healthy exit-0 run was relabelled LAUNCH_FAIL and relaunched
+   to the cap (measured: 8 attempts, `retry_1=75` in the first A/B). **Fixed**: exit 0 now counts as started.
+3. **Verdicts from exit codes.** Isaac exits 0 with an empty output directory and a killed child exits 137 with a
+   log that looks like a normal stop. Every job now writes a per-stage line and an artifact the queue checks.
+
 ### Item 1, corrected evidence (coordinator review, 21:30Z): one crash mode found with n>1, root cause open
 
 **(a) The diff step (c) the brief asks for — the tour has a retry wrapper, the failing jobs do not.** In

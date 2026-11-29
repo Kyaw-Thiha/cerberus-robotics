@@ -85,17 +85,21 @@ class Surface:
     prim: str
 
     def sample(self, rng: np.random.Generator, reach_m: float) -> tuple[float, float]:
-        """A point on the surface within ``reach_m`` of its centre (the arm has a short reach)."""
+        """A point on the surface within ``reach_m`` of its centre.
+
+        The arm's reach is 0.62 m and the robot stands 0.5 m from the surface, so the sampled patch has to stay
+        inside a hand's width of the point the robot faces; the surface's own extent is much larger.
+        """
         for _ in range(200):
-            dx = rng.uniform(-min(self.half_x * 0.6, reach_m), min(self.half_x * 0.6, reach_m))
-            dy = rng.uniform(-min(self.half_y * 0.6, reach_m), min(self.half_y * 0.6, reach_m))
+            dx = rng.uniform(-reach_m, reach_m)
+            dy = rng.uniform(-reach_m, reach_m)
             if math.hypot(dx, dy) <= reach_m:
                 return self.xy[0] + dx, self.xy[1] + dy
         return self.xy
 
 
 def find_surface(usd_path: str, near_xy: tuple[float, float] | None = None,
-                 top_range: tuple[float, float] = (0.55, 0.95),
+                 top_range: tuple[float, float] = (0.45, 0.80),
                  min_area_m2: float = 0.22) -> Surface | None:
     """The largest horizontal furniture top inside ``top_range`` (a table or counter), or None.
 
@@ -180,7 +184,54 @@ def native_objects_on(usd_path: str, surface: Surface, *, max_xy_m: float = 0.16
     return rows, summary
 
 
-def robot_start_for(surface: Surface, *, stand_off_m: float = 0.72) -> tuple[float, float, float, float]:
+def native_scan(usd_path: str, *, min_xy_m: float = 0.02, max_xy_m: float = 0.16,
+                z_range: tuple[float, float] = (0.30, 1.20)) -> dict:
+    """Scene-wide answer to "are GRScenes assets manipulation-ready?", with no task assumptions.
+
+    Every mesh whose footprint is graspable (2-16 cm) and whose centre sits in ``z_range`` is counted, with what the
+    scene actually gives it: a collision API, a rigid-body API, an authored mass, an articulated parent joint.
+    """
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    stage = Usd.Stage.Open(usd_path)
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+    rows = []
+    for prim in stage.Traverse():
+        if prim.GetTypeName() != "Mesh" or not prim.IsActive():
+            continue
+        box = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+        if box.IsEmpty():
+            continue
+        lo, hi = box.GetMin(), box.GetMax()
+        dx, dy, dz = hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]
+        if not (min_xy_m <= dx <= max_xy_m and min_xy_m <= dy <= max_xy_m):
+            continue
+        cz = float((lo[2] + hi[2]) / 2.0)
+        if not (z_range[0] <= cz <= z_range[1]):
+            continue
+        parent = prim.GetParent()
+        rows.append({"prim": str(prim.GetPath()), "size_m": [round(dx, 3), round(dy, 3), round(dz, 3)],
+                     "centre": [round(float((lo[0] + hi[0]) / 2), 3), round(float((lo[1] + hi[1]) / 2), 3),
+                                round(cz, 3)],
+                     "bottom_z": round(float(lo[2]), 3),
+                     "path_has_furniture_or_animation": ("/Furnitures/" in str(prim.GetPath())
+                                                         or "/Animation/" in str(prim.GetPath())),
+                     "has_collision_api": bool(prim.HasAPI(UsdPhysics.CollisionAPI)),
+                     "has_rigid_body": bool(prim.HasAPI(UsdPhysics.RigidBodyAPI)),
+                     "mass_kg": (float(prim.GetAttribute("physics:mass").Get())
+                                 if prim.GetAttribute("physics:mass").Get() is not None else None),
+                     "articulated_parent": bool(parent and parent.HasAPI(UsdPhysics.Joint))})
+    masses = [r["mass_kg"] for r in rows if r["mass_kg"] is not None]
+    return {"graspable_sized_meshes": len(rows),
+            "with_collision_api": sum(1 for r in rows if r["has_collision_api"]),
+            "with_rigid_body_api": sum(1 for r in rows if r["has_rigid_body"]),
+            "with_authored_mass": len(masses),
+            "mass_values": sorted(set(masses))[:8],
+            "with_articulated_parent": sum(1 for r in rows if r["articulated_parent"]),
+            "examples": rows[:10]}
+
+
+def robot_start_for(surface: Surface, *, stand_off_m: float = 0.50) -> tuple[float, float, float, float]:
     """A pose in front of the surface looking at it, yaw in radians (the arm reaches forward)."""
     xy = surface.xy
     # stand off along +x from the surface centre; the model's forward is +x at yaw 0
@@ -213,7 +264,23 @@ def main(argv: list[str] | None = None) -> int:
     rows, native = [], {"candidates": 0}
     if args.native:
         rows, native = native_objects_on(usd, surface)
-        print(f"[pp] stage=native summary={json.dumps(native)}", flush=True)
+        scan = native_scan(usd)
+        print(f"[pp] stage=native_on_surface summary={json.dumps(native)}", flush=True)
+        print("[pp] stage=native_scan summary=" + json.dumps({k: v for k, v in scan.items() if k != "examples"}),
+              flush=True)
+        for ex in scan["examples"]:
+            print(f"[pp]   scan {ex['prim'][-64:]} size={ex['size_m']} collision={ex['has_collision_api']} "
+                  f"rigid={ex['has_rigid_body']} mass={ex['mass_kg']}", flush=True)
+        native["scene_scan"] = {k: v for k, v in scan.items() if k != "examples"}
+        native["scene_scan_examples"] = scan["examples"]
+        if not rows and scan["examples"]:
+            # use the roomiest scene object as the target and stand in front of where it sits
+            best = max(scan["examples"], key=lambda r: r["size_m"][0] * r["size_m"][1])
+            surface = Surface((best["centre"][0], best["centre"][1]), best["bottom_z"], 0.22, 0.22,
+                              f"scene object {best['prim'].split('/')[-1]}", best["prim"])
+            rows = [best]
+            native["used_scene_object"] = best["prim"]
+            print(f"[pp] stage=native_target {best['prim']} at {surface.xy} top {surface.top_z}", flush=True)
         for row in rows[:6]:
             print(f"[pp]   native {row['prim'][-70:]} size={row['size_m']} collision={row['has_collision_api']} "
                   f"rigid={row['has_rigid_body']} mass={row['mass_kg']}", flush=True)
@@ -316,7 +383,9 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     arm_ids = torch.tensor(arm_ids, device=device)
     arm_model = ArmModel()
     q_stow = np.array([0.0, 0.6, -1.0])
-    origin = np.array([base[0], base[1], 0.0])
+    # the arm model's frame is the robot BASE LINK (ArmModel.fk starts at BASE_HEIGHT_M above it), so a table at
+    # 0.71 m is 0.38 m above the shoulder, not 0.71: using the floor here saturates the IK 0.33 m short.
+    origin = np.array([base[0], base[1], base[2]])
 
     def set_arm(q, grip) -> None:
         values = [float(v) for v in q] + [0.0, 0.0, 0.0] + [grip, grip]
@@ -354,7 +423,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
 
     for attempt in range(args.attempts):
         rng = np.random.default_rng(args.seed + attempt)
-        obj_xy = surface.sample(rng, reach_m=0.30)
+        obj_xy = surface.sample(rng, reach_m=0.12)
         target_xy = (obj_xy[0] + place_dx, obj_xy[1] + place_dy)
         obj.write_root_pose_to_sim(torch.tensor([[obj_xy[0], obj_xy[1], surface.top_z + 0.03, 1.0, 0.0, 0.0, 0.0]],
                                                device=device))

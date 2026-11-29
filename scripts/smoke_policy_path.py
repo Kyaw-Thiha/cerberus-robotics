@@ -72,6 +72,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-lidar", action="store_true", help="do not add the JEPLO ray caster to the env")
     parser.add_argument("--app-style", default="parser", choices=("parser", "namespace"),
                         help="'parser' = the tour's launch args; 'namespace' = the bare Namespace the sweep/dump use")
+    parser.add_argument("--preimport", default="none", choices=("none", "numpy", "torch"),
+                        help="import this BEFORE AppLauncher: the two scripts that die after the env build "
+                             "(s14_ppo_diag.py, scene_arm_grasp.py) both import numpy at module level, and a BLAS "
+                             "thread pool that exists before Kit forks is the standing suspect")
+    parser.add_argument("--record", default=None,
+                        help="write a per-step npz here (cached obs, fresh obs, action, joint targets, joint "
+                             "positions, root pose) in the layout analyze_ppo_diag.py reads")
     parser.add_argument("--imports", default="none", choices=("none", "grasp"),
                         help="after the app starts, import the module list a failing job imports, one flushed line "
                              "each: 'grasp' is scripts/scene_arm_grasp.py's list in its own order")
@@ -216,8 +223,11 @@ def load_policy(args: argparse.Namespace, env, se, journal: Journal):
         def step(cmd: dict) -> None:
             hook.apply(torch.tensor([[float(cmd["vx"]), float(cmd["vy"]), float(cmd["wz"])]],
                                     device=env.unwrapped.device))
-            env.step(policy(se.fresh_observations(env)))
+            action = policy(se.fresh_observations(env))
+            step.last_action = action[0].detach().cpu().numpy()
+            env.step(action)
 
+        step.last_action = None
         label = "PPO ONNX actor"
     else:  # torch: the grasp's loader, a .pt checkpoint through the rsl-rl runner
         hook = se.VelocityCommandHook(env)
@@ -226,19 +236,39 @@ def load_policy(args: argparse.Namespace, env, se, journal: Journal):
         def step(cmd: dict) -> None:
             hook.apply(torch.tensor([[float(cmd["vx"]), float(cmd["vy"]), float(cmd["wz"])]],
                                     device=env.unwrapped.device))
-            env.step(policy(se.fresh_observations(env)))
+            action = policy(se.fresh_observations(env))
+            step.last_action = action[0].detach().cpu().numpy()
+            env.step(action)
 
+        step.last_action = None
         label = f"torch {Path(args.checkpoint).name}"
     journal.stage("load", "ok", label=label)
     return step, label
 
 
-def run_stage(journal: Journal, name: str, steps: int, step, command: dict, env) -> dict:
+def run_stage(journal: Journal, name: str, steps: int, step, command: dict, env, record: dict | None = None) -> dict:
     """Step the policy ``steps`` times; print the first and last step so a death dates itself inside the stage."""
     journal.stage(name, "start", steps=steps)
-    start = env.unwrapped.scene["robot"].data.root_pos_w[0, :2].detach().cpu().numpy().copy()
+    robot = env.unwrapped.scene["robot"]
+    start = robot.data.root_pos_w[0, :2].detach().cpu().numpy().copy()
     for i in range(steps):
         step(command)
+        if record is not None:
+            import numpy as np
+
+            data = robot.data
+            target = getattr(data, "joint_pos_target", None)
+            last = getattr(step, "last_action", None)
+            record.setdefault("action", []).append(np.asarray(last if last is not None else np.zeros(12),
+                                                              dtype=np.float32))
+            record.setdefault("joint_pos", []).append(data.joint_pos[0].detach().cpu().numpy())
+            record.setdefault("joint_pos_target", []).append(
+                target[0].detach().cpu().numpy() if target is not None else np.zeros(0))
+            record.setdefault("root_pos", []).append(data.root_pos_w[0].detach().cpu().numpy())
+            if i == 0:  # the observation the policy is fed, for the command-index check
+                obs = env.unwrapped.observation_manager.compute()
+                row = obs[0] if getattr(obs, "ndim", 1) > 1 else obs
+                record.setdefault("obs_window", []).append(row.detach().cpu().numpy())
         if i in (0, steps - 1):
             journal.stage(name, f"step{i}", steps=steps)
     end = env.unwrapped.scene["robot"].data.root_pos_w[0, :2].detach().cpu().numpy()
@@ -262,6 +292,10 @@ def main(argv: list[str] | None = None) -> int:
     limit = STAGES.index(args.stop_after)
     print(f"[smoke] pid={os.getpid()} policy={args.policy} stages={'<=' + args.stop_after} argv={sys.argv[1:]}",
           flush=True)
+    if args.preimport != "none":
+        journal.stage("preimport", "start", module=args.preimport)
+        __import__(args.preimport)
+        journal.stage("preimport", "ok", module=args.preimport)
     app = None
     try:
         app = launch_app(args, journal)
@@ -277,6 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         if limit < STAGES.index("steps"):
             journal.write("PASS_LOAD", label=label)
             return 0
+        record: dict = {}
         zero = {"vx": 0.0, "vy": 0.0, "wz": 0.0}
         run_stage(journal, "steps", args.steps, step, zero, env)
         if limit < STAGES.index("episode"):
@@ -284,7 +319,21 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         moving = {"vx": float(args.vx), "vy": float(args.vy), "wz": float(args.wz)}
         steps = max(1, round(float(args.episode_seconds) / 0.02))
-        run_stage(journal, "episode", steps, step, moving, env)
+        run_stage(journal, "episode", steps, step, moving, env, record if args.record else None)
+        if args.record and record:
+            import numpy as np
+
+            robot = env.unwrapped.scene["robot"]
+            np.savez_compressed(
+                args.record,
+                action=np.asarray(record["action"], dtype=np.float32),
+                joint_pos=np.asarray(record["joint_pos"], dtype=np.float32),
+                joint_pos_target=np.asarray(record["joint_pos_target"], dtype=np.float32),
+                root_pos=np.asarray(record["root_pos"], dtype=np.float32),
+                joint_names=np.asarray(list(robot.data.joint_names), dtype=object),
+                cached_cmd_window=np.asarray(record.get("obs_window") or [np.zeros(235)], dtype=np.float32),
+                fresh_cmd_window=np.asarray(record.get("obs_window") or [np.zeros(235)], dtype=np.float32))
+            journal.stage("record", "ok", path=str(args.record))
         journal.write("PASS", label=label, command=moving, episode_steps=steps)
         print(f"SMOKE PASS {label}: {args.steps} zero-command steps + {steps} steps at "
               f"({moving['vx']}, {moving['vy']}, {moving['wz']})", flush=True)

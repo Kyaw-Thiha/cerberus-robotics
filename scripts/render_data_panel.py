@@ -141,8 +141,94 @@ def _draw_plan_cells(draw, points, grid: np.ndarray, origin_xy, resolution_m: fl
             draw.point([((p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2)], fill=colour)
 
 
+def yaw_from_quat_vec(poses: np.ndarray) -> np.ndarray:
+    """Yaw per recorded row, XYZW quaternions (the simulator's order)."""
+    q = np.asarray(poses, dtype=np.float64)
+    x, y, z, w = q[:, 3], q[:, 4], q[:, 5], q[:, 6]
+    return np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+def _draw_footprint_trail(draw, poses: np.ndarray, index: int, length_m: float, width_m: float,
+                          yaws: np.ndarray, to_px, every_s: float = 1.0, max_rects: int = 40) -> None:
+    """The robot's oriented rectangle every metre of the travelled trail: the swept area the planner must keep free."""
+    poses = np.asarray(poses)
+    if len(poses) == 0:
+        return
+    every = max(1, round(every_s / 0.02))
+    half_l, half_w = length_m / 2.0, width_m / 2.0
+    colour = (240, 200, 70)
+    for i in range(0, min(index, len(poses) - 1) + 1, every)[-max_rects:]:
+        x, y = float(poses[i, 0]), float(poses[i, 1])
+        yaw = float(yaws[i])
+        c, s = math.cos(yaw), math.sin(yaw)
+        corners = []
+        for dx, dy in ((half_l, half_w), (half_l, -half_w), (-half_l, -half_w), (-half_l, half_w)):
+            wx, wy = x + c * dx - s * dy, y + s * dx + c * dy
+            corners.append(to_px(wx, wy))
+        draw.polygon(corners, outline=colour)
+
+
+def render_gait_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: int,
+                      caption: str = "Gait telemetry: commanded vs measured speed, foot contact") -> Image.Image:
+    """Commanded speed against the measured one, and the four foot-contact timelines, up to ``index``."""
+    W, H = width, height
+    img = Image.new("RGB", (W, H), (24, 26, 30))
+    draw = ImageDraw.Draw(img)
+    poses = np.asarray(log["pose_xyzw"], dtype=np.float64)
+    t = np.asarray(log["t"], dtype=np.float64)
+    cmd = np.asarray(log["cmd"], dtype=np.float64)
+    n = min(index + 1, len(poses))
+    draw.text((20, 18), caption, font=_font(22), fill=(235, 235, 235))
+    top, plot_h = 110, int(H * 0.38)
+    draw.rectangle([60, top, W - 40, top + plot_h], outline=(90, 90, 96))
+    if n > 1:
+        dt = np.diff(t[:n])
+        step = np.linalg.norm(np.diff(poses[:n, :2], axis=0), axis=1)
+        measured = step / np.maximum(dt, 1e-6)
+        commanded = np.hypot(cmd[:n - 1, 0], cmd[:n - 1, 1])
+        vmax = max(1.0, float(np.max(measured)), float(np.max(commanded)))
+        span = max(float(t[n - 1] - t[0]), 1e-6)
+
+        def px(i, v):
+            return 60 + (float(t[i] - t[0]) / span) * (W - 100), top + plot_h - (float(v) / vmax) * (plot_h - 10)
+
+        draw.line([px(0, commanded[0]), px(len(commanded) - 1, commanded[-1])], fill=(0, 0, 0))
+        for i in range(len(commanded) - 1):
+            draw.line([px(i, commanded[i]), px(i + 1, commanded[i + 1])], fill=(120, 180, 250), width=2)
+            draw.line([px(i, measured[i]), px(i + 1, measured[i + 1])], fill=(250, 170, 70), width=2)
+        draw.text((70, top + 6), "commanded (blue) / measured (orange)", font=_font(18), fill=(225, 225, 225))
+        draw.text((70, top + plot_h - 26), f"{vmax:.2f} m/s", font=_font(18), fill=(200, 200, 200))
+        err = float(np.median(np.abs(commanded - measured)))
+        draw.text((70, top + plot_h + 14), f"median tracking error {err:.2f} m/s over {span:.1f} s",
+                  font=_font(20), fill=(235, 235, 235))
+    contact = log["foot_contact"] if "foot_contact" in log.files else None
+    if contact is not None:
+        contact = np.asarray(contact, dtype=bool)
+        rows = min(4, contact.shape[1]) if contact.ndim == 2 else 0
+        base = int(H * 0.62)
+        names = ["FR", "FL", "RR", "RL"]
+        for r in range(rows):
+            y = base + r * 62
+            draw.text((20, y + 12), names[r], font=_font(20), fill=(220, 220, 220))
+            draw.rectangle([70, y, W - 40, y + 44], outline=(80, 80, 86))
+            m = min(n, len(contact))
+            span = max(float(t[m - 1] - t[0]), 1e-6) if m > 1 else 1.0
+            for i in range(m - 1):
+                if contact[i, r]:
+                    x0 = 70 + (float(t[i] - t[0]) / span) * (W - 110)
+                    x1 = 70 + (float(t[i + 1] - t[0]) / span) * (W - 110)
+                    draw.rectangle([x0, y + 4, max(x1, x0 + 1), y + 40], fill=(90, 210, 140))
+        draw.text((20, base - 34), "foot contact (green = force > 1 N)", font=_font(20), fill=(225, 225, 225))
+    t_now = float(t[min(index, len(t) - 1)])
+    draw.text((20, H - 40), f"{int(t_now // 60):02d}:{t_now % 60:04.1f}", font=_font(20), fill=(225, 225, 225))
+    return img
+
+
 def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: int,
-                     rooms: list[dict] | None = None) -> Image.Image:
+                     rooms: list[dict] | None = None,
+                     caption: str = "Occupancy grid (ground truth, planner input)",
+                     footprint: tuple[float, float] | None = None,
+                     door_zones: list[tuple[float, float]] | None = None) -> Image.Image:
     grid = log["grid"]
     origin = log["grid_origin_xy"]
     res = float(log["grid_resolution_m"][0])
@@ -196,7 +282,15 @@ def render_map_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: 
     right = (px + 9 * math.cos(yaw - 2.5), py - 9 * math.sin(yaw - 2.5))
     draw.polygon([tip, left, right], fill=(235, 80, 80), outline=(255, 255, 255))
 
-    caption = "Occupancy grid (ground truth, planner input)"
+    if door_zones:
+        # door alignment zones: a marker where the plan's door segment starts and ends, as a small cross
+        for dx, dy in door_zones:
+            zx, zy = to_px(float(dx), float(dy))
+            draw.line([zx - 7, zy - 7, zx + 7, zy + 7], fill=(90, 220, 230), width=2)
+            draw.line([zx - 7, zy + 7, zx + 7, zy - 7], fill=(90, 220, 230), width=2)
+    if footprint is not None:
+        _draw_footprint_trail(draw, poses, index, float(footprint[0]), float(footprint[1]), yaw_from_quat_vec(poses),
+                              to_px)
     draw.text((20, 18), caption, font=_font(22), fill=(235, 235, 235))
     t = float(log["t"][min(index, len(log["t"]) - 1)])
     clock = f"{int(t // 60):02d}:{t % 60:04.1f}"
@@ -286,10 +380,28 @@ def render_lidar_panel(log: np.lib.npyio.NpzFile, index: int, step_index: int, w
                               f"goal {leg + 1}/{len(goals)}")
 
 
+def _door_zones(plan_path: str | None) -> list[tuple[float, float]] | None:
+    """Door segment endpoints from a plan_s16.json (the places the planner aligns on the door normal)."""
+    if not plan_path:
+        return None
+    try:
+        plan = json.loads(Path(plan_path).read_text())
+    except (OSError, ValueError):
+        return None
+    out: list[tuple[float, float]] = []
+    for route in plan.get("routes", []):
+        for pose in route:
+            if pose.get("door_segment"):
+                out.append((float(pose["x"]), float(pose["y"])))
+    return out or None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--log", required=True)
-    parser.add_argument("--panel", choices=["map", "lidar"], default="map")
+    parser.add_argument("--panel", choices=["map", "lidar", "footprint", "gait", "minimap"], default="map")
+    parser.add_argument("--footprint", default=None, help="length_m,width_m for the footprint panel")
+    parser.add_argument("--door-zones", default=None, help="plan_s16.json: door_segment poses become markers")
     parser.add_argument("--caption", default=None)
     parser.add_argument("--width", type=int, default=960)
     parser.add_argument("--height", type=int, default=1080)
@@ -314,8 +426,19 @@ def main(argv: list[str] | None = None) -> int:
     for k in range(frames):
         t = times[0] + k / args.fps
         index = max(0, min(int(np.searchsorted(times, t, side="right") - 1), steps - 1))
-        if args.panel == "map":
-            image = render_map_frame(log, index, args.width, args.height, rooms=rooms)
+        if args.panel in ("map", "footprint", "minimap"):
+            fp = None
+            if args.footprint:
+                fp = tuple(float(v) for v in str(args.footprint).split(","))
+            zones = _door_zones(args.door_zones)
+            caption = {"map": "Occupancy grid (ground truth, planner input)",
+                       "footprint": "Planner footprint: map, plan, swept rectangle, door zones",
+                       "minimap": "Minimap and travelled trail (ground-truth map)"}[args.panel]
+            image = render_map_frame(log, index, args.width, args.height, rooms=rooms, caption=caption,
+                                     footprint=(fp if args.panel == "footprint" else None),
+                                     door_zones=(zones if args.panel == "footprint" else None))
+        elif args.panel == "gait":
+            image = render_gait_frame(log, index, args.width, args.height)
         else:
             image = render_lidar_panel(log, index, index, args.width, args.height,
                                        args.caption or "LiDAR depth as JEPLO sees it (sensed, 25x60, 0-2 m)")

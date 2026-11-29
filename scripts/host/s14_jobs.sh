@@ -146,6 +146,23 @@ prep)
     # scale 0.36, so the materials preview is rendered at 0.30 (the exposure gate measures the render, not the probe)
     LIGHT_SCALE="${LIGHT_SCALE:-0.30}" OUT="$OUT" bash scripts/host/s12a_tour.sh prep
     ;;
+penlink)
+    # session 16 item 3: per-link penetration against the real wall/jamb triangles, for every tour this run recorded.
+    # Pure numpy+pxr, so it runs in this python without Kit. The gate threshold is the audit's flag (config default
+    # PENLINK_GATE_M). A tour over the gate FAILS the job: this audit IS the penetration gate now.
+    FAILED=0
+    for dir in ${PENLINK_TOURS:-$OUT/tour_s16 $OUT/tour_baseline $OUT/tour_s16_r1 $OUT/tour_s16_r2 $OUT/tour_s16_r3 $OUT/tour_dollhouse $OUT/push}; do
+        [[ -f "$dir/tour.npz" ]] || { [[ -f "$dir/push.npz" ]] && tour_file="$dir/push.npz" || continue; }
+        tour_file="${tour_file:-$dir/tour.npz}"
+        $P scripts/host/link_penetration_audit.py --tour "$tour_file" \
+            --urdf data/assets/go2_arx5/urdf/go2_arx5.urdf \
+            --scene-usd "$SCENE_DIR/scene_walls_colliders.usd" \
+            --plan "$dir/plan_s16.json" --gate-threshold-m "${PENLINK_GATE_M:-0.02}" \
+            --out "$dir/link_penetration.json" || { say "penetration gate failed for $dir"; FAILED=1; }
+        unset tour_file
+    done
+    [[ "$FAILED" == "0" ]] || exit 1
+    ;;
 colliders)
     # session 16 item 3: author exact triangle colliders on every wall and door-jamb mesh, then verify by re-opening
     # the composed wrapper (exit 1 if any selected mesh lacks the APIs) and inventory what the scene actually has.

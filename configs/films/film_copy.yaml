@@ -84,16 +84,13 @@ beats:
         icon: footprint
   slam:
     title: SLAM
-    subtitle: Mapping and localization
+    subtitle: Creating the map and finding robot position
     rows:
       - keyword: "KISS-ICP."
-        text: "Real-time LiDAR odometry, no prior map."
+        text: "LiDAR odometry with no prior map"
         icon: lidar
-      - keyword: "Live map."
-        text: "Built as the robot walks around."
-        icon: map
       - keyword: "0.24 m."
-        text: "Trajectory error over a 19.5 m loop."
+        text: "Trajectory error over a 19.5 m loop"
         icon: ruler
   execution:
     title: Execution

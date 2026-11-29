@@ -151,8 +151,20 @@ def build_chapter(chapter: dict, data: Path, style: Style, copy: dict, folder: P
     if chapter["panel"] == "slam":
         clip = data / "_clips" / SLAM_CLIP
         left = trim(clip, chapter["start"], duration, work / f"{stem}_left.mp4", f"crop={HALF_W}:{HALF_H}:0:0")
-        right = trim(clip, chapter["start"], duration, work / f"{stem}_right.mp4",
-                     f"crop={HALF_W}:{HALF_H}:{HALF_W}:0")
+        # the SLAM panel comes from the session 16 composed clip; the right half is the panel itself, so a beat is
+        # cut into it exactly as for a drawn panel (this branch used to drop the beat silently)
+        panel_duration = duration - hold if beat else duration
+        right_panel = trim(clip, chapter["start"], panel_duration, work / f"{stem}_panel.mp4",
+                           f"crop={HALF_W}:{HALF_H}:{HALF_W}:0")
+        if beat:
+            beat_video = render_beat_video(style, copy, beat, hold + dissolve, work / f"{stem}_beat.mp4", work)
+            right = work / f"{stem}_right.mp4"
+            sh(["ffmpeg", "-y", "-v", "error", "-i", beat_video, "-i", right_panel, "-filter_complex",
+                f"[0:v][1:v]xfade=transition=fade:duration={dissolve:.3f}:offset={hold:.3f},format=yuv420p[v]",
+                "-map", "[v]", "-an", "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-t",
+                f"{duration:.3f}", right])
+        else:
+            right = right_panel
     else:
         left = trim(data / chapter["route"] / f"{chapter['route']}.mp4", chapter["start"], duration,
                     work / f"{stem}_left.mp4",

@@ -90,6 +90,41 @@ def test_split_proposal_spans_the_size_range_and_is_not_locked(tmp_path):
     assert len(set(picks)) == 5
 
 
+def test_a_run_that_died_before_report_still_gets_a_row_from_its_stage_details(tmp_path):
+    """The fallback path: a manifest with no `report` stage (a run that stopped early) must not crash the catalogue."""
+    import json as _json
+
+    from common.cerberus_worlds.compiler.pipeline import package_dir_for
+    from common.cerberus_worlds.compiler.types import (
+        REQUIRED_TIER1,
+        STATUS_OK,
+        Manifest,
+        Profile,
+        SceneRef,
+        StageResult,
+    )
+
+    profile = Profile.load()
+    scene = SceneRef("EARLY0000000000000000000001_usd", "grscenes", "commercial")
+    pkg = package_dir_for(scene, profile, tmp_path / "compiled")
+    pkg.mkdir(parents=True)
+    manifest = Manifest(scene=scene, profile_name=profile.name, profile_hash=profile.hash,
+                        compiler_version="x", source_hash="s")
+    for name in REQUIRED_TIER1:
+        manifest.record(StageResult(name, STATUS_OK))
+    manifest.record(StageResult("inspect", STATUS_OK, detail={"triangles": 123, "mesh_prims": 5,
+                                                              "keyword_hits": {"shelf": 9}}))
+    manifest.record(StageResult("proxies", STATUS_OK, detail={"depth_proxy": {"faces_out": 99}}))
+    manifest.record(StageResult("occupancy", STATUS_OK, detail={"metrics": {"free_fraction": 0.5}}))
+    (pkg / "manifest.json").write_text(_json.dumps(manifest.to_dict()), encoding="utf-8")
+
+    rows = collect(tmp_path / "compiled", tmp_path)
+    assert len(rows) == 1
+    assert rows[0]["triangles"] == 123
+    assert rows[0]["depth_proxy_faces"] == 99
+    assert rows[0]["commercial_kind_heuristic"] == "retail"
+
+
 def test_summary_counts_failed_and_assets_missing(tmp_path):
     root, _ = make_scene_root(tmp_path, scene_id="OK00000000000000000000000001_usd", category="home")
     run_scene(SceneRef("OK00000000000000000000000001_usd", "grscenes", "home"), Profile.load(), tier=1, root=root,

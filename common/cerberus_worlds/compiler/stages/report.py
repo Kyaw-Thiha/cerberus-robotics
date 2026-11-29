@@ -43,7 +43,7 @@ def catalogue_row(ctx) -> dict[str, Any]:
         "profile_hash": m.profile_hash,
         "tier": m.tier,
         "status": m.status,
-        "reason": m.blocking_failure(),
+        "reason": m.first_note(),
         "assets_present": m.detail("fetch_check", "assets_present"),
         "triangles": m.detail("inspect", "triangles"),
         "mesh_prims": m.detail("inspect", "mesh_prims"),

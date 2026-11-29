@@ -64,14 +64,17 @@ def peak_ram_mib() -> float:
 
 
 def peak_vram_mib() -> float:
-    try:
-        import torch
+    """Memory in use on the GPU, from the driver, not from torch: Kit/PhysX allocate outside torch's allocator, so
+    ``torch.cuda.max_memory_reserved()`` reported 2 MiB for a 12 GB Kit run (measured)."""
+    import subprocess
 
-        if torch.cuda.is_available():
-            return round(torch.cuda.max_memory_reserved() / (1024.0 * 1024.0), 1)
-    except Exception:  # noqa: BLE001 - a CPU-only run simply has no number
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=20, check=False).stdout
+        values = [float(v) for v in out.split() if v.strip().replace(".", "").isdigit()]
+        return round(max(values), 1) if values else 0.0
+    except (OSError, subprocess.SubprocessError):
         return 0.0
-    return 0.0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -114,8 +117,12 @@ def run(args, package, meta, spawn, stops) -> int:
     import numpy as np
     import torch
 
-    import jeplo_nav  # scripts/ is on sys.path under the Isaac launcher
+    from common.cerberus_worlds.compiler import repo_scripts
     from policy.locomotion.eval import scene_env as se
+
+    # loaded by path, not by `import jeplo_nav`: under the Isaac launcher `scripts/` is NOT on sys.path (measured --
+    # the first smoke run died on ModuleNotFoundError after paying for a Kit launch).
+    jeplo_nav = repo_scripts.load_script("jeplo_nav")
 
     scene_id = package.scene_id
     task = se.task_for_embodiment(args.embodiment)
@@ -155,6 +162,27 @@ def run(args, package, meta, spawn, stops) -> int:
         sim.render()
 
     sensor = env.unwrapped.scene["jeplo_lidar"]
+    # Diagnostics for the one thing that must not be assumed: is the proxy actually in the stage, and does the sensor
+    # see it? Printed AND recorded, because "no hits" has several causes (an empty target prim, a sensor that never
+    # updated, a proxy referenced at the wrong path) and they look identical in a hit count.
+    proxy_facts: dict[str, object] = {}
+    try:
+        import omni.usd
+        from pxr import UsdGeom
+
+        stage = omni.usd.get_context().get_stage()
+        prim = stage.GetPrimAtPath("/World/scan_proxy")
+        proxy_facts["prim_valid"] = bool(prim and prim.IsValid())
+        if prim and prim.IsValid():
+            rng = UsdGeom.Imageable(prim).ComputeWorldBound(0.0, UsdGeom.Tokens.default_).ComputeAlignedRange()
+            proxy_facts["bbox_min"] = [round(float(v), 2) for v in rng.GetMin()]
+            proxy_facts["bbox_max"] = [round(float(v), 2) for v in rng.GetMax()]
+            proxy_facts["children"] = [child.GetName() for child in prim.GetChildren()][:5]
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never fail the test
+        proxy_facts["error"] = f"{type(exc).__name__}: {exc}"
+    proxy_facts["sensor_update_period_s"] = float(getattr(sensor.cfg, "update_period", -1.0) or -1.0)
+    proxy_facts["base_pos_w"] = [round(float(v), 3) for v in robot.data.root_pos_w[0].detach().cpu().tolist()]
+
     ranges = sensor.data.ray_hits_w  # (M, 1500, 3) world hit points
     hits = ranges[0].detach().cpu().numpy()
     d = np.linalg.norm(hits - hits.mean(axis=0, keepdims=True), axis=1)
@@ -202,6 +230,7 @@ def run(args, package, meta, spawn, stops) -> int:
         "standing_band_m": [STANDING_Z_MIN_M, STANDING_Z_MAX_M],
         "lidar_ok": lidar_ok,
         "lidar": depth,
+        "lidar_diagnostics": proxy_facts,
         "lidar_proxy": str(package.lidar_proxy),
         "render_layer": str(package.render_layer),
         "exposure_stops": stops,

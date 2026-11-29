@@ -206,6 +206,9 @@ def run_scene(
     source_hash, records = source_fingerprint(source.folder) if source.folder.is_dir() else ("missing", [])
     (pkg / "source_files.json").write_text(json.dumps({"hash": source_hash, "files": records}, indent=2) + "\n",
                                           encoding="utf-8")
+    # An incremental run (`--only`) must not erase what an earlier run recorded: the manifest is the package's evidence,
+    # and a Tier-2 run for one stage has to leave the Tier-1 stage records in place. The stage markers stay either way;
+    # this keeps the REPORT honest.
     manifest = Manifest(
         scene=scene,
         profile_name=profile.name,
@@ -216,6 +219,15 @@ def run_scene(
         tier=int(tier),
         environment=_environment(),
     )
+    previous_path = pkg / MANIFEST
+    if previous_path.is_file():
+        try:
+            previous = Manifest.from_dict(json.loads(previous_path.read_text(encoding="utf-8")))
+            if previous.profile_hash == manifest.profile_hash and previous.scene == manifest.scene:
+                manifest.stages = dict(previous.stages)
+                manifest.started_utc = previous.started_utc or manifest.started_utc
+        except (OSError, ValueError, KeyError):
+            pass  # a corrupt previous manifest is not a reason to refuse to compile
     budget = Budget.from_profile(profile)
     tier2 = frozenset(profile.tier2_stages) or DEFAULT_TIER2
 

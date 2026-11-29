@@ -208,6 +208,25 @@ def run(ctx) -> dict[str, Any]:
                       "reason": f"no horizontal triangles within {scan_high - floor_z:.2f} m of the floor "
                                 f"(floor_z {floor_z})"}
 
+    # The height scanner's consumer (policy/locomotion/eval/scene_env.apply_loco_scene) looks for the repo's established
+    # name `height_floor.usd` NEXT TO THE SCENE USD, and the package's render layer is that USD. A relative symlink keeps
+    # one file with two names instead of two copies that can drift; a filesystem without symlinks gets a copy.
+    def _alias(alias_name: str, target) -> None:
+        """Give a product the repo's established file name as well, as a relative symlink (one file, two names)."""
+        if not target.is_file():
+            return
+        alias = ctx.path(alias_name)
+        alias.unlink(missing_ok=True)
+        try:
+            alias.symlink_to(target.name)
+        except OSError:  # a filesystem without symlinks gets a copy
+            import shutil as _shutil
+
+            _shutil.copyfile(target, alias)
+
+    _alias("height_floor.usd", floor_out)   # the height scanner's target (scene_env.apply_loco_scene)
+    _alias("scan_proxy.usd", depth_out)     # the depth camera's target (scene_env.apply_loco_scene)
+
     # collision budget: 1 box = 6 quads = 12 triangles, ranked by footprint area (largest first)
     boxes.sort(key=lambda b: -((b[3] - b[0]) * (b[4] - b[1])))
     max_boxes = max(1, max_collision // 12)

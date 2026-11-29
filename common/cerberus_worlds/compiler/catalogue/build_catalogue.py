@@ -46,7 +46,8 @@ def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
         return dict(row)
     # no report stage (a run that died early): build what we can from the stages that did run
     occ = manifest.detail("occupancy", "metrics") or {}
-    prox = manifest.detail("proxies") or {}
+    proxies = manifest.result("proxies")
+    prox = proxies.detail if proxies is not None else {}
     return {
         "scene_id": manifest.scene.scene_id,
         "source": manifest.scene.source,
@@ -135,6 +136,11 @@ def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -
                 continue
             row = _row_from_manifest(manifest, manifest_path.parent)
             row.setdefault("manifest_path", str(manifest_path))
+            # Status and reason are recomputed from the MANIFEST, never trusted from the report's cached row: the status
+            # is a property of the stages present, and a report written by an older compiler version would otherwise
+            # pin a wrong verdict into the catalogue forever.
+            row["status"] = manifest.status
+            row["reason"] = manifest.first_note()
             # the classifier needs the keyword counts, which live in the inspect stage
             hits = manifest.detail("inspect", "keyword_hits") or {}
             row["_keyword_hits"] = hits

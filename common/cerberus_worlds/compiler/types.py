@@ -310,10 +310,41 @@ class Manifest:
                 if str((self.stages.get(name) or {}).get("status")) not in (STATUS_OK, STATUS_CACHED)]
 
     def blocking_failure(self) -> str:
-        """The first stage that failed outright (empty when the package is usable)."""
-        for name, data in self.stages.items():
-            if str(data.get("status")) in (STATUS_FAILED, STATUS_BUDGET):
+        """The first REQUIRED stage that failed outright (empty when the package is usable).
+
+        Only a tier-1 stage can block. A Tier-2 failure (``lighting``/``smoke`` on a host with no GPU, or a Kit launch
+        that ran out of time) says nothing about the grid, the proxies or the plan, so it makes a package *partial* with
+        the reason recorded -- not failed (measured: two validated homes were flipped to "failed" by a smoke run whose
+        floor-proxy name was wrong).
+        """
+        for name in REQUIRED_TIER1:
+            data = self.stages.get(name)
+            if data and str(data.get("status")) in (STATUS_FAILED, STATUS_BUDGET):
                 return f"{name}: {data.get('error') or data.get('status')}"
+        return ""
+
+    def first_note(self) -> str:
+        """One line a reader needs: the blocking failure, else the first non-ok stage with a reason.
+
+        Used by the catalogue's ``reason`` column and by ``report.md``: a package whose Tier-2 smoke failed is *partial*
+        (the grid, proxies and plan are fine) and this is where the failure is still visible.
+        """
+        blocking = self.blocking_failure()
+        if blocking:
+            return blocking
+        # The most useful single line for a scene that never compiled: WHY its assets are missing, with the counts
+        # fetch_check measured (an unresolved-path count and the first few paths).
+        if self.detail("fetch_check", "assets_present") is False:
+            problems = self.detail("fetch_check", "problems") or []
+            if problems:
+                more = f" (+{len(problems) - 1} more)" if len(problems) > 1 else ""
+                return f"assets missing: {problems[0]}{more}"
+            return "assets missing (fetch_check reported no detail)"
+        for name, data in self.stages.items():
+            status = str(data.get("status"))
+            note = data.get("error") or (data.get("detail") or {}).get("reason") or ""
+            if status not in (STATUS_OK, STATUS_CACHED) and note:
+                return f"{name} {status}: {note}"
         return ""
 
     @property
@@ -391,6 +422,30 @@ class CompiledScene:
     @property
     def profile_name(self) -> str:
         return str((self.manifest.get("profile") or {}).get("name", ""))
+
+    def first_note(self) -> str:
+        """One line a reader needs: the blocking failure, else the first non-ok stage with a reason.
+
+        Used by the catalogue's ``reason`` column and by ``report.md``: a package whose Tier-2 smoke failed is *partial*
+        (the grid, proxies and plan are fine) and this is where the failure is still visible.
+        """
+        blocking = self.blocking_failure()
+        if blocking:
+            return blocking
+        # The most useful single line for a scene that never compiled: WHY its assets are missing, with the counts
+        # fetch_check measured (an unresolved-path count and the first few paths).
+        if self.detail("fetch_check", "assets_present") is False:
+            problems = self.detail("fetch_check", "problems") or []
+            if problems:
+                more = f" (+{len(problems) - 1} more)" if len(problems) > 1 else ""
+                return f"assets missing: {problems[0]}{more}"
+            return "assets missing (fetch_check reported no detail)"
+        for name, data in self.stages.items():
+            status = str(data.get("status"))
+            note = data.get("error") or (data.get("detail") or {}).get("reason") or ""
+            if status not in (STATUS_OK, STATUS_CACHED) and note:
+                return f"{name} {status}: {note}"
+        return ""
 
     @property
     def status(self) -> str:

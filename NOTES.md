@@ -79,6 +79,10 @@ healthy slow run does not also print.
 * **"The launch segfault is the session-16 root cause."** Only one of the causes, and the s16 pick-and-place logs have
   no crash block at all. The dominant cause was the camera pipeline being enabled (450 s+ build), and the reason the
   deaths left nothing behind is `close()` exiting 0.
+* **"The job exited 0, so it worked."** Twice this session a green exit was a lie: `SimulationApp.close()` exits 0
+  and eats the traceback (every unguarded Kit entry point), and `diag_job`/the queue counted those as done — including
+  a run whose env build failed on a missing robot USD. A job's verdict comes from its artifact; exit 0 with no
+  artifact is a failure.
 * **A short A/B on launch crashes (n=8) is enough to state a rate, not to prove a mechanism.** The mechanism came from
   the backtrace plus the diff against the tour's launcher.
 

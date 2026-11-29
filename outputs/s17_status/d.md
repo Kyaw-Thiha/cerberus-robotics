@@ -58,6 +58,42 @@ live VM, 4.2 h per-VM timer. Note the org also has `cerberus-s17-e-round2` live 
   `_to_delete/` move of other homes is safe for this track as long as `MV7J6NIKTKJZ2AABAAAAADQ8_usd` stays where
   `fetch_grscenes_from_r2.py` expects it.
 
+## New VM bring-up findings (host `cerberus-s17-d-main3`, id 1190368, 62.169.159.211)
+
+**Which robot asset was missing.** `data/assets/go2_arx5/go2_arx5.usd` — the composed **Go2 + ARX5 robot USD** that
+every house job loads (it lives in the repo's gitignored `data/`, built by `scripts/build_go2_arx5_urdf.py` +
+`convert_go2_arx5_urdf_to_usd.py`). It is **not** a policy checkpoint and it is **not** on R2. Present in the laptop
+worktree (7.8 MB), absent on this VM because my bring-up rsync excluded `data/` to keep the push small — while the
+repo's own `scripts/host/s14_push.sh` explicitly includes `data/assets/go2_arx5/**` for exactly this reason.
+
+**Did it block the queue: yes, and silently.** Every *house* env build died with
+`FileNotFoundError: Unable to resolve the file: /workspace/cerberus/data/assets/go2_arx5/go2_arx5.usd`; the flat-terrain
+runs were unaffected (they spawn the robot from `isaaclab_assets` inside the image). Worse, the VM's copy of
+`smoke_policy_path.py` predates the traceback-guard commit, so those failures **exited 0** and the queue counted them
+as done — the same "exit 0 with no artifact" trap the session is about. Nothing after it in the queue was valid until
+it was fixed.
+
+**How it is fixed.** `rsync -az data/assets/go2_arx5 <host>:~/cerberus-robotics/data/assets/` from the laptop
+worktree (mkdir first: the parent did not exist either), verified 7 805 106 bytes on the VM; then the queue was
+restarted. The bring-up script now excludes `.env` only and pushes the asset with the repo, and `diag_job.sh` is
+time-bounded so a hung `docker run` cannot block the queue either. **The queue still starts with
+`scripts/smoke_policy_path.py`** (`say "0: smoke"` is the first step of `/tmp/s17d_queue.sh`, and `smokepath` is the
+first job of `s15_queue.sh`), which is what makes a missing asset fail in ~32 s instead of after the long jobs; the
+phase-2 queue skips it only because smoke had already passed twice on this host. The VM's repo is re-pushed after any
+commit that matters, so the guard is live from the next job.
+
+**Measured launch-crash rate on this host.** The pre-startup segfault (fork + OpenBLAS `atfork` in Kit's
+platform-info probe, exit 139) is much more frequent here than on the previous host (1 in 8):
+
+| window | app launches that got as far as a build | died with the 139 segfault |
+|---|---|---|
+| 22:29-22:34Z | 11 (smoke, smoke_ppo, flat_adapted, flat_ppo, house_adapted, house_ppo; retries counted) | **5** (flat_adapted 3/3, flat_ppo 2/3, house_ppo 1/2) |
+| after the asset fix, 22:36Z | 1 (ppo_dump attempt 3) | 1 |
+
+So ~45 % of launches die before any of our code runs on this host. That is why every job in the queue is retried three
+times and why `kit_retry.sh` (with the exit-0 fix) is the launcher for real jobs. Per-attempt logs are truncated on
+each retry, so the crash block survives only in the last attempt's log (`q/flat_adapted.log` at 22:30Z).
+
 ## VM (real state, checked after the laptop suspend)
 
 - `cerberus-s17-d-main`, id **1190195**, n3-L40x1-bigroot (L40 48 GB, 28 cores, 56 GB RAM), floating IP

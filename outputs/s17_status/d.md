@@ -174,6 +174,22 @@ job that builds the env is running now).
 So neither the deployment env, the ONNX path nor the torch-checkpoint loader is broken: the policy path that "died"
 is the launch, and it dies before the policy is loaded.
 
+## Item 5: speed sweep (first cells, simulator, one process per cell, cameras off)
+
+| speed cmd | achieved m/s | tracking error | jitter rad/s^2 | roll p99 deg/s | pitch p99 | min height | fell |
+|---|---|---|---|---|---|---|---|
+| 0.00 | 0.014 | 0.014 | 0.73 | 44.1 | 14.4 | 0.322 | no |
+| 0.50 | 0.203 | 0.297 | 1.55 | 73.3 | 58.5 | 0.301 | no |
+| 0.60 | 0.202 | 0.398 | 2.24 | 75.1 | 44.0 | 0.308 | no |
+| 0.80 | 0.203 | 0.597 | 4.52 | 213.3 | 132.7 | 0.277 | no |
+| 1.00 | 0.204 | 0.796 | 2.94 | 74.4 | 70.9 | 0.269 | no |
+
+**The adapted policy saturates at ~0.20 m/s in the house whatever it is commanded** (0.5 -> 0.203, 0.6 -> 0.202,
+0.8 -> 0.203, 1.0 -> 0.204), and the shaking grows with the command (jitter 1.5 -> 4.5 rad/s^2, roll p99 213 deg/s at
+0.8). That is consistent with the s16 tour itself: 9.72 m net in 52.4 s = 0.19 m/s average. So the tour's speed is
+set by the policy, not by the command, and a "faster" command only adds shaking. Speeds are net displacement over the
+cell's time span, the sweep's own definition.
+
 ## Item 2: the leg-in-wall — measured, classified, and the flags file
 
 **(a) The moment.** `07_gait_telemetry.mp4` = `tour_s16_r3.mp4` (960x1080, 25 fps, 66.4 s) side by side with a gait
@@ -238,6 +254,22 @@ on r2. So the remaining 4–5 corner stops are 45–67 deg turns in 0.42 m clear
 behaviour. **The <=6 target is not met (8–9 stops = 4 goal stops + 4–5 tight corners)** and that is written here
 rather than bought with wall contact. r2's 34–37 collision ticks are pre-existing (identical with the merge off) and
 are a corner-cutting/path-centring issue, not a stop issue.
+
+## Item 5: speed sweep (first cells, simulator, one process per cell, cameras off)
+
+| speed cmd | achieved m/s | tracking error | jitter rad/s^2 | roll p99 deg/s | pitch p99 | min height | fell |
+|---|---|---|---|---|---|---|---|
+| 0.00 | 0.014 | 0.014 | 0.73 | 44.1 | 14.4 | 0.322 | no |
+| 0.50 | 0.203 | 0.297 | 1.55 | 73.3 | 58.5 | 0.301 | no |
+| 0.60 | 0.202 | 0.398 | 2.24 | 75.1 | 44.0 | 0.308 | no |
+| 0.80 | 0.203 | 0.597 | 4.52 | 213.3 | 132.7 | 0.277 | no |
+| 1.00 | 0.204 | 0.796 | 2.94 | 74.4 | 70.9 | 0.269 | no |
+
+**The adapted policy saturates at ~0.20 m/s in the house whatever it is commanded** (0.5 -> 0.203, 0.6 -> 0.202,
+0.8 -> 0.203, 1.0 -> 0.204), and the shaking grows with the command (jitter 1.5 -> 4.5 rad/s^2, roll p99 213 deg/s at
+0.8). That is consistent with the s16 tour itself: 9.72 m net in 52.4 s = 0.19 m/s average. So the tour's speed is
+set by the policy, not by the command, and a "faster" command only adds shaking. Speeds are net displacement over the
+cell's time span, the sweep's own definition.
 
 ## Item 2: the leg-in-wall moment, located
 

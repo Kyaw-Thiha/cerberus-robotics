@@ -333,7 +333,7 @@ compose)
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-01_house_a_policy_lidar}" ;;
         s16b) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r1}"; MAP_NAME=""
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-02_house_b_footprint}"
-            PANEL_KIND="footprint"; export PANEL_ARGS="--footprint 0.604,0.324 --door-zones $CT/plan_s16.json" ;;
+            LIDAR_PANEL="footprint"; export PANEL_ARGS="--footprint 0.604,0.324 --door-zones $CT/plan_s16.json" ;;
         s16c) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r2}"; MAP_NAME="${COMPOSE_MAP_NAME:-03_house_c_chase_map}"
             LIDAR_NAME="" ;;
         s16g) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r3}"; MAP_NAME="${COMPOSE_MAP_NAME:-07_gait_telemetry}"
@@ -352,7 +352,7 @@ compose)
         "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth" \
         "Map (ground truth, planner occupancy)"
     if [[ -n "$LIDAR_NAME" ]]; then
-        compose_one lidar "$CT" "$OUT/$LIDAR_NAME.mp4" \
+        compose_one "${LIDAR_PANEL:-lidar}" "$CT" "$OUT/$LIDAR_NAME.mp4" \
             "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated 32-beam" \
             "LiDAR (simulated, sensor frame, ground-truth pose)"
     fi

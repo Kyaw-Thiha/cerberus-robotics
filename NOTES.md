@@ -50,7 +50,10 @@ PhysX mesh cooking, height scanner) takes minutes on this host, and a killed chi
 
 ### The fix
 
-1. `scripts/smoke_policy_path.py` is now the **first job on every VM**: launch Kit, build the deployment env, load one
+1. `scripts/smoke_policy_path.py` is now the **first job on every VM**: it is the `smokepath` job in
+   `scripts/host/s14_jobs.sh` and the first entry of `scripts/host/s15_queue.sh`'s job list, whose expected artifacts
+   (`smoke/adapted/smoke.json`, `smoke/ppo/smoke.json`, `smoke/flat/smoke.json`) the queue checks before it runs
+   anything else. It: launch Kit, build the deployment env, load one
    policy, step 50 times, then step it while it moves, printing one flushed line per stage with wall clock, RSS and GPU
    memory, with `faulthandler` on and a stack dump registered for SIGTERM/SIGINT. It writes `smoke.json` (verdict +
    per-stage records) so a queue judges it by artifact. `--stop-after`, `--no-lidar` and `--app-style` bisect one
@@ -66,6 +69,18 @@ A record of the check: the three session-16 pick-and-place attempts' logs (`s16/
 end at 93 lines, on Kit's `[INFO] Using Python:` line after the platform-info table — the same place a *healthy* run
 prints nothing for the next two to four minutes. Nothing was wrong with the log; there was simply nothing in it that a
 healthy slow run does not also print.
+
+## What I got wrong in session 17 (kept, so it is not repeated)
+
+* **"The policy saturates at 0.20 m/s in the house."** Wrong. The cells started 1.2 m from a wall, drove into it and
+  stood there; net displacement over 6 s then reports the distance to the wall. The per-second trace shows 0.48/0.56/
+  0.83 m in the first second (96/94/83 % tracking). **Read a speed cell per second, and put the start on a known free
+  line** (`planning/occupancy.py`'s grid gives the longest free run: 8.4 m at y=-0.85 here).
+* **"The launch segfault is the session-16 root cause."** Only one of the causes, and the s16 pick-and-place logs have
+  no crash block at all. The dominant cause was the camera pipeline being enabled (450 s+ build), and the reason the
+  deaths left nothing behind is `close()` exiting 0.
+* **A short A/B on launch crashes (n=8) is enough to state a rate, not to prove a mechanism.** The mechanism came from
+  the backtrace plus the diff against the tour's launcher.
 
 ## Session 17: the leg in the wall (item 2) and the sweep/stop numbers (items 5, 6)
 

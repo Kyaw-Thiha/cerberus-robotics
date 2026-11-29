@@ -45,15 +45,15 @@ def two_rooms(door_w_m: float = 0.8) -> tuple[GridMap, list[Door]]:
 
 
 def corridor_house(door_w_m: float = 0.55) -> tuple[GridMap, list[Door]]:
-    """Corridor y in [2.2, 3.0] with three rooms to the south and two to the north, 0.55 m doors (house-like)."""
+    """Corridor y in [2.2, 3.4] (1.2 m wide: rotation-safe along its centre line) with three rooms to the south and two to the north, 0.55 m doors (house-like)."""
     occ = _blank(12.0, 6.0)
     _wall_y(occ, 2.2, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (2.0, 6.0, 10.0)))
-    _wall_y(occ, 3.0, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (3.0, 9.0)))
+    _wall_y(occ, 3.4, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (3.0, 9.0)))
     for x in (4.0, 8.0):
         occ[:int(round(2.2 / RES)), int(round((x - 0.075) / RES)):int(round((x + 0.075) / RES))] = True
-    occ[int(round(3.0 / RES)):, int(round((6.0 - 0.075) / RES)):int(round((6.0 + 0.075) / RES))] = True
+    occ[int(round(3.4 / RES)):, int(round((6.0 - 0.075) / RES)):int(round((6.0 + 0.075) / RES))] = True
     doors = [Door(f"s{i}", (cx, 2.2), (0.0, 1.0), door_w_m) for i, cx in enumerate((2.0, 6.0, 10.0))]
-    doors += [Door(f"n{i}", (cx, 3.0), (0.0, 1.0), door_w_m) for i, cx in enumerate((3.0, 9.0))]
+    doors += [Door(f"n{i}", (cx, 3.4), (0.0, 1.0), door_w_m) for i, cx in enumerate((3.0, 9.0))]
     return GridMap(occ, (0.0, 0.0), RES, "synthetic"), doors
 
 

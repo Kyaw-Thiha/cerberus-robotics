@@ -16,7 +16,7 @@ footprint:
 global:
   lattice_hull:
     heading_bins: 16
-    step_lengths_m: [0.25, 0.5]
+    step_lengths_m: [0.1, 0.25, 0.5]
     rotation_penalty: 0.4        # cost per heading-bin change, in metres-equivalent
     proximity_radius_m: 0.35     # clearance below this adds cost
     proximity_weight: 1.0

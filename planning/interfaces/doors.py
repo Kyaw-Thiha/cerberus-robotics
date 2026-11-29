@@ -2,7 +2,7 @@
 
 ``YamlDoorProvider`` reads ``doors.yaml`` (per scene: id, center xy, normal, width), the preferred source.
 ``GridGapDoorProvider`` is the fallback: a doorway is a short run of free cells bounded by walls on both sides that
-opens into wider free space at both ends (width 0.45-1.2 m by default).
+opens into wider free space at both ends (width 0.45-1.2 m by default) and both flanks are long wall runs (>= 0.5 m).
 """
 
 from __future__ import annotations
@@ -45,8 +45,9 @@ def _runs(row: np.ndarray):
 
 class GridGapDoorProvider:
     def __init__(self, min_width_m: float = 0.45, max_width_m: float = 1.2, max_depth_m: float = 0.6,
-                 open_extra_m: float = 0.2):
+                 open_extra_m: float = 0.2, min_wall_m: float = 0.5):
         self.min_w, self.max_w, self.max_depth, self.open_extra = min_width_m, max_width_m, max_depth_m, open_extra_m
+        self.min_wall = min_wall_m  # both flanks must be wall-like (a long occupied run), not a furniture blob
 
     def doors(self, grid: GridMap) -> list[Door]:
         found: list[Door] = []
@@ -90,6 +91,10 @@ class GridGapDoorProvider:
             b = int(np.median([c[2] for c in ch]))
             if not (self._opens(occ, y0 - 1, a, b, extra_c) and self._opens(occ, y1 + 1, a, b, extra_c)):
                 continue
+            mid = (y0 + y1) // 2
+            wall_c = int(round(self.min_wall / res))
+            if not (self._flank(occ[mid], a - 1, -1) >= wall_c and self._flank(occ[mid], b + 1, +1) >= wall_c):
+                continue
             iy_c = 0.5 * (y0 + y1)
             ix_c = 0.5 * (a + b)
             cx, cy = (grid.origin_xy[0] + (ix_c + 0.5) * res, grid.origin_xy[1] + (iy_c + 0.5) * res)
@@ -100,6 +105,14 @@ class GridGapDoorProvider:
                 normal = (0.0, 1.0)
             doors.append(Door("tmp", (cx, cy), normal, (b - a + 1) * res))
         return doors
+
+    @staticmethod
+    def _flank(row: np.ndarray, i: int, step: int) -> int:
+        n = 0
+        while 0 <= i < len(row) and row[i]:
+            n += 1
+            i += step
+        return n
 
     @staticmethod
     def _opens(occ: np.ndarray, iy: int, a: int, b: int, extra: int) -> bool:

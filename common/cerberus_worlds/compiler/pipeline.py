@@ -188,6 +188,7 @@ def run_scene(
     only: Sequence[str] = (),
     skip: Sequence[str] = (),
     rebuild: bool = False,
+    allow_unresolved_assets: bool = False,
 ) -> Manifest:
     """Compile one scene. Returns the manifest (also written to the package).
 
@@ -308,7 +309,15 @@ def run_scene(
             stop_reason = f"not run: upstream stage {name} ended {result.status}"
             continue  # a later stage on a broken input only produces noise
         if name == "fetch_check" and not result.detail.get("assets_present", True):
-            stop_reason = "assets missing (see the fetch_check stage for the measured counts)"
+            if allow_unresolved_assets:
+                # Geometry can be complete while MATERIAL modules are missing (GRScenes ships per-instance .mdl files
+                # that an archive extraction does not deliver). A geometry/physics/proxy stress test does not need the
+                # materials, so the caller may say so explicitly; the manifest keeps the unresolved count as a note.
+                ctx.log("fetch_check: proceeding with unresolved assets at the caller's request "
+                        f"({(result.detail.get('closure') or [{}])[0].get('unresolved_count', '?')} paths)")
+                manifest.stages[name].setdefault("detail", {})["override"] = "allow-unresolved-assets"
+            else:
+                stop_reason = "assets missing (see the fetch_check stage for the measured counts)"
 
     # report: always, with whatever the run has
     report_module = load_stage("report")

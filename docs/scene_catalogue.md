@@ -9,118 +9,118 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | metric | value |
 |---|---|
 | total | 99 |
-| complete | 15 |
-| partial | 84 |
+| complete | 18 |
+| partial | 81 |
 | failed | 0 |
 | not_compiled | 0 |
 | assets_missing | 81 |
 | homes | 69 |
 | commercial | 30 |
-| validated | 16 |
+| validated | 19 |
 
 ## Scenes
 
-| scene | category | status | triangles | free | largest area (m2) | aisle p50/p90 (m) | doors | rooms | proxy faces | peak MiB | tour | reason |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `MV4AFHQKTKJZ2AABAAAAADQ8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 989 USD asset path(s) do not resolve |
-| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 3501 USD asset path(s) do not resolve |
-| `MV4AFHQKTKJZ2AABAAAAAEA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1965 USD asset path(s) do not resolve |
-| `MV4AFHQKTKJZ2AABAAAAAEI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 2189 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 796 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 598 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAAQ8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 712 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAAY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1259 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAEI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1574 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1283 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1164 USD asset path(s) do not resolve |
-| `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1448 USD asset path(s) do not resolve |
-| `MVSGSAIKTKJ66AABAAAAADY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 423 USD asset path(s) do not resolve |
-| `MVSGSAIKTKJ66AABAAAAAEA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 623 USD asset path(s) do not resolve |
-| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1141 USD asset path(s) do not resolve |
-| `MVSYCXYKTKJ66AABAAAAACY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1213 USD asset path(s) do not resolve |
-| `MVSYCXYKTKJ66AABAAAAADA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 414 USD asset path(s) do not resolve |
-| `MVSYCXYKTKJ66AABAAAAADI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1402 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAABY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1471 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAACA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1082 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAACI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 343 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAACQ8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 1330 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAACY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 2508 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAADA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 599 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAADI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 371 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 782 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAADY8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 3760 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 2121 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 350 USD asset path(s) do not resolve |
-| `MWHLEPQKTIFZIAABAAAAAAA8_usd` | commercial | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 358 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAADA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 141 | - | assets missing: 1107 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAADI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 155 | - | assets missing: 726 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | complete | 20754612 | 0.48 | 50.8 | 0.5/1.059 | 1 passable/1 | 3 | 2000000 | 3919 | 0/2 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MV7J6NIKTKJZ2AABAAAAADY8_usd` | home | complete | 18542954 | 0.406 | 46.5 | 0.4/1.12 | 1 passable/3 | 2 | 2000000 | 2387 | 0/2 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MV7J6NIKTKJZ2AABAAAAAEA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 2387 | - | assets missing: 646 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | home | complete | 15855060 | 0.422 | 67.2 | 0.5/1.299 | 4 passable/4 | 4 | 2000000 | 3550 | 2/3 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MVUCSQAKTKJ5EAABAAAAAAA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3550 | - | assets missing: 957 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | home | complete | 18890771 | 0.375 | 52.9 | 0.4/1.1 | 3 passable/13 | 4 | 2000000 | 3714 | 0/3 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MVUCSQAKTKJ5EAABAAAAAAQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 653 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAAAY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 681 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAABA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 817 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAABI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 672 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAABQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 717 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAABY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 923 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAACA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 608 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | - | - | report failed: AttributeError: 'Manifest' object has no attribute 'first_note' |
-| `MVUCSQAKTKJ5EAABAAAAACQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 761 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAACY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 1757 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAADA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 724 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAADI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 798 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | home | complete | 35136957 | 0.329 | 50 | 0.439/1.1 | 2 passable/2 | 3 | 2000000 | 3714 | 2/2 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | home | complete | 14925193 | 0.494 | 62.3 | 0.5/1.238 | 1 passable/1 | 5 | 2000000 | 3714 | 0/4 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MVUCSQAKTKJ5EAABAAAAAEA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3714 | - | assets missing: 1267 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAAEI8_usd` | home | partial | 13732970 | 0.363 | 41.4 | 0.42/1.039 | 3 passable/7 | 2 | 2000000 | 3869 | - | smoke failed: RuntimeError: smoke driver wrote no report (exit 1); log: smoke.log rror: he |
-| `MVUHL5YKTKJ5EAABAAAAAAA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1042 USD asset path(s) do not resolve |
-| `MVUHL5YKTKJ5EAABAAAAAAI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 801 USD asset path(s) do not resolve |
-| `MVUHL5YKTKJ5EAABAAAAAAQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1011 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAAAA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 809 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAAAI8_usd` | home | complete | 14433854 | 0.33 | 40.4 | 0.4/1.159 | 2 passable/5 | 2 | 2000000 | 3869 | 0/1 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MVUHLWYKTKJ5EAABAAAAAAQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 755 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAAAY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 755 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAABA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 621 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAABI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 777 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAABQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 889 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAABY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 698 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAACA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 654 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAACI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1147 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAACQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 970 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAACY8_usd` | home | complete | 14583457 | 0.52 | 49 | 0.5/1.239 | 4 passable/8 | 3 | 2000000 | 3869 | 0/3 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MVUHLWYKTKJ5EAABAAAAADA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 738 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAADI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 661 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAADQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1226 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAADY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1157 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAAEA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1038 USD asset path(s) do not resolve |
-| `MVUHLWYKTKJ5EAABAAAAAEI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1309 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAAAA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 1328 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | home | complete | 14732944 | 0.447 | 55.1 | 0.5/1.2 | 2 passable/2 | 3 | 2000000 | 3869 | 0/2 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWAX5JYKTKJZ2AABAAAAAAQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 686 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAAAY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 629 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAABA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 791 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 35.7 | - | smoke failed: RuntimeError: smoke driver wrote no report (exit 1); log: smoke.log rror: he |
-| `MWAX5JYKTKJZ2AABAAAAABQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 759 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAABY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 680 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAACA8_usd` | home | complete | 16671300 | 0.467 | 48.2 | 0.4/1 | 6 passable/6 | 1 | 2000000 | 3869 | - | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWAX5JYKTKJZ2AABAAAAADA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 711 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAADI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 960 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | home | complete | 18921272 | 0.489 | 62.5 | 0.5/1.2 | 1 passable/2 | 2 | 2000000 | 3869 | 1/1 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWAX5JYKTKJZ2AABAAAAADY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 3869 | - | assets missing: 571 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | home | complete | 18528574 | 0.426 | 46.9 | 0.5/1.079 | 1 passable/1 | 2 | 2000000 | 4211 | 0/2 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWAX5JYKTKJZ2AABAAAAAEI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 4211 | - | assets missing: 646 USD asset path(s) do not resolve |
-| `MWBGLKQKTKJZ2AABAAAAAAA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 4211 | - | assets missing: 534 USD asset path(s) do not resolve |
-| `MWBGLKQKTKJZ2AABAAAAAAI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 4211 | - | assets missing: 699 USD asset path(s) do not resolve |
-| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | home | complete | 18136990 | 0.424 | 48.7 | 0.4/0.939 | 3 passable/4 | 4 | 2000000 | 4211 | 1/3 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWBGLKQKTKJZ2AABAAAAAAY8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 4211 | - | assets missing: 545 USD asset path(s) do not resolve |
-| `MWBGLKQKTKJZ2AABAAAAABA8_usd` | home | complete | 21056444 | 0.412 | 55.2 | 0.5/1.2 | 3 passable/3 | 5 | 2000000 | 5025 | 0/4 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWBGLKQKTKJZ2AABAAAAABI8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 960 USD asset path(s) do not resolve |
-| `MWBGLKQKTKJZ2AABAAAAABQ8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 862 USD asset path(s) do not resolve |
-| `MWBGLKQKTKJZ2AABAAAAABY8_usd` | home | complete | 15969518 | 0.385 | 49.4 | 0.42/1 | 6 passable/6 | 2 | 2000000 | 5025 | 0/1 | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWBGLKQKTKJZ2AABAAAAACA8_usd` | home | partial | - | - | - | -/- | - passable/- | - | - | 5025 | - | assets missing: 618 USD asset path(s) do not resolve |
+| scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | aisle p50/p90 | doors (passable) | rooms | tour | status | reason |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `MV4AFHQKTKJZ2AABAAAAADQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 989 USD asset path(s) do not resolve |
+| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 3501 USD asset path(s) do not resolve |
+| `MV4AFHQKTKJZ2AABAAAAAEA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1965 USD asset path(s) do not resolve |
+| `MV4AFHQKTKJZ2AABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 2189 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 796 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 598 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAAQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 712 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAAY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1259 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1574 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1283 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1164 USD asset path(s) do not resolve |
+| `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1448 USD asset path(s) do not resolve |
+| `MVSGSAIKTKJ66AABAAAAADY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 423 USD asset path(s) do not resolve |
+| `MVSGSAIKTKJ66AABAAAAAEA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 623 USD asset path(s) do not resolve |
+| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1141 USD asset path(s) do not resolve |
+| `MVSYCXYKTKJ66AABAAAAACY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1213 USD asset path(s) do not resolve |
+| `MVSYCXYKTKJ66AABAAAAADA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 414 USD asset path(s) do not resolve |
+| `MVSYCXYKTKJ66AABAAAAADI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1402 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAABY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1471 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAACA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1082 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAACI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 343 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAACQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1330 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAACY8_usd` | commercial | retail | raw | open plan | 53549332 | 16000000 | 2000000 | 0.497 | 149 | 0.6/1.2 | 3/3 | 6 | 0/4 | complete | assets missing: 2508 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAADA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 599 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAADI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 371 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 782 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAADY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 3760 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 2121 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 350 USD asset path(s) do not resolve |
+| `MWHLEPQKTIFZIAABAAAAAAA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 358 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1107 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 726 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 20754612 | 13040040 | 2000000 | 0.48 | 50.8 | 0.5/1.059 | 1/1 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MV7J6NIKTKJZ2AABAAAAADY8_usd` | home | - | raw | open plan | 18542954 | 6981708 | 2000000 | 0.406 | 46.5 | 0.4/1.12 | 1/3 | 2 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MV7J6NIKTKJZ2AABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 646 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | home | - | raw | open plan | 15855060 | 10678632 | 2000000 | 0.422 | 67.2 | 0.5/1.299 | 4/4 | 4 | 2/3 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUCSQAKTKJ5EAABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 957 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | home | - | raw | open plan | 18890771 | 10711351 | 2000000 | 0.375 | 52.9 | 0.4/1.1 | 3/13 | 4 | 0/3 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUCSQAKTKJ5EAABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 653 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 681 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 817 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAABI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 672 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 717 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 923 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 608 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | home | - | raw | open plan | 12974274 | 8575541 | 2000000 | 0.382 | 51.4 | 0.5/1.298 | 3/8 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUCSQAKTKJ5EAABAAAAACQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 761 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAACY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1757 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 724 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 798 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | home | - | raw | open plan | 35136957 | 9097917 | 2000000 | 0.329 | 50 | 0.439/1.1 | 2/2 | 3 | 2/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | home | - | raw | open plan | 14925193 | 8257554 | 2000000 | 0.494 | 62.3 | 0.5/1.238 | 1/1 | 5 | 0/4 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUCSQAKTKJ5EAABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1267 USD asset path(s) do not resolve |
+| `MVUCSQAKTKJ5EAABAAAAAEI8_usd` | home | - | raw | open plan | 13732970 | 10708528 | 2000000 | 0.363 | 41.4 | 0.42/1.039 | 3/7 | 2 | - | partial | smoke failed: RuntimeError: smoke driver wrote no report (exit 1); log |
+| `MVUHL5YKTKJ5EAABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1042 USD asset path(s) do not resolve |
+| `MVUHL5YKTKJ5EAABAAAAAAI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 801 USD asset path(s) do not resolve |
+| `MVUHL5YKTKJ5EAABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1011 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 809 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAAAI8_usd` | home | - | raw | open plan | 14433854 | 8597219 | 2000000 | 0.33 | 40.4 | 0.4/1.159 | 2/5 | 2 | 0/1 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUHLWYKTKJ5EAABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 755 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 755 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 621 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAABI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 777 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 889 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 698 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 654 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAACI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1147 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAACQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 970 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAACY8_usd` | home | - | raw | open plan | 14583457 | 9620387 | 2000000 | 0.52 | 49 | 0.5/1.239 | 4/8 | 3 | 0/3 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUHLWYKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 738 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 661 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAADQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1226 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAADY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1157 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1038 USD asset path(s) do not resolve |
+| `MVUHLWYKTKJ5EAABAAAAAEI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1309 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1328 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | home | - | raw | open plan | 14732944 | 8325396 | 2000000 | 0.447 | 55.1 | 0.5/1.2 | 2/2 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWAX5JYKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 686 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 629 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 791 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | - | raw | open plan | 13160776 | 7493915 | 2000000 | 0.342 | 39.8 | 0.5/1.198 | 7/7 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWAX5JYKTKJZ2AABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 759 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 680 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAACA8_usd` | home | - | raw | open plan | 16671300 | 8712499 | 2000000 | 0.467 | 48.2 | 0.4/1 | 6/6 | 1 | - | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWAX5JYKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 711 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 960 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 18921272 | 8451578 | 2000000 | 0.489 | 62.5 | 0.5/1.2 | 1/2 | 2 | 1/1 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWAX5JYKTKJZ2AABAAAAADY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 571 USD asset path(s) do not resolve |
+| `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | home | - | raw | open plan | 18528574 | 10646988 | 2000000 | 0.426 | 46.9 | 0.5/1.079 | 1/1 | 2 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWAX5JYKTKJZ2AABAAAAAEI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 646 USD asset path(s) do not resolve |
+| `MWBGLKQKTKJZ2AABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 534 USD asset path(s) do not resolve |
+| `MWBGLKQKTKJZ2AABAAAAAAI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 699 USD asset path(s) do not resolve |
+| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | open plan | 18136990 | 7797705 | 2000000 | 0.424 | 48.7 | 0.4/0.939 | 3/4 | 4 | 1/3 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWBGLKQKTKJZ2AABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 545 USD asset path(s) do not resolve |
+| `MWBGLKQKTKJZ2AABAAAAABA8_usd` | home | - | raw | open plan | 21056444 | 13449779 | 2000000 | 0.412 | 55.2 | 0.5/1.2 | 3/3 | 5 | 0/4 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWBGLKQKTKJZ2AABAAAAABI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 960 USD asset path(s) do not resolve |
+| `MWBGLKQKTKJZ2AABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 862 USD asset path(s) do not resolve |
+| `MWBGLKQKTKJZ2AABAAAAABY8_usd` | home | - | raw | open plan | 15969518 | 10534532 | 2000000 | 0.385 | 49.4 | 0.42/1 | 6/6 | 2 | 0/1 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWBGLKQKTKJZ2AABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 618 USD asset path(s) do not resolve |
 
 ## Commercial classification (HEURISTIC)
 
@@ -150,7 +150,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAACA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAACI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAACQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MWF4WLIKTIFZIAABAAAAACY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
+| `MWF4WLIKTIFZIAABAAAAACY8_usd` | retail | 7169 | 12 | 0 | 0.998 | 1.2 | 149 |
 | `MWF4WLIKTIFZIAABAAAAADA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
@@ -169,16 +169,22 @@ id prefixes are not layout families, so no prefix needs holding out wholesale.
 
 | scene | triangles | free | largest area (m2) | kind |
 |---|---|---|---|---|
+| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | 12974274 | 0.382 | 51.4 | - |
 | `MVUCSQAKTKJ5EAABAAAAAEI8_usd` | 13732970 | 0.363 | 41.4 | - |
 | `MVUHLWYKTKJ5EAABAAAAACY8_usd` | 14583457 | 0.52 | 49 | - |
-| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | 14732944 | 0.447 | 55.1 | - |
-| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | 15855060 | 0.422 | 67.2 | - |
+| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | 14925193 | 0.494 | 62.3 | - |
+| `MWBGLKQKTKJZ2AABAAAAABY8_usd` | 15969518 | 0.385 | 49.4 | - |
 | `MWAX5JYKTKJZ2AABAAAAACA8_usd` | 16671300 | 0.467 | 48.2 | - |
-| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | 18136990 | 0.424 | 48.7 | - |
-| `MV7J6NIKTKJZ2AABAAAAADY8_usd` | 18542954 | 0.406 | 46.5 | - |
-| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | 18921272 | 0.489 | 62.5 | - |
+| `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | 18528574 | 0.426 | 46.9 | - |
+| `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | 18890771 | 0.375 | 52.9 | - |
 | `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | 20754612 | 0.48 | 50.8 | - |
 | `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | 35136957 | 0.329 | 50 | - |
+
+**commercial** (1 scenes)
+
+| scene | triangles | free | largest area (m2) | kind |
+|---|---|---|---|---|
+| `MWF4WLIKTIFZIAABAAAAACY8_usd` | 53549332 | 0.497 | 149 | retail |
 
 ## How to regenerate
 

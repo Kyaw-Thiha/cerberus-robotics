@@ -54,6 +54,7 @@ def catalogue_row(ctx) -> dict[str, Any]:
         "depth_proxy_faces": depth.get("faces_out"),
         "collision_boxes": coll.get("boxes"),
         "free_fraction": occ.get("free_fraction"),
+        "free_area_m2": occ.get("free_area_m2"),
         "largest_area_m2": occ.get("largest_area_m2"),
         "n_areas_ge_5m2": occ.get("n_areas_ge_min"),
         "aisle_p50_m": occ.get("aisle_p50_m"),

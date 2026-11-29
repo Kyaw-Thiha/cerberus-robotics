@@ -81,6 +81,9 @@ def _add_common(p: argparse.ArgumentParser) -> None:
     p.add_argument("--only", action="append", default=[], metavar="STAGE", help="run only this stage (repeatable)")
     p.add_argument("--rebuild", action="store_true", help="clear every stage marker for the scene (slow)")
     p.add_argument("--json", action="store_true", help="print the manifest as JSON instead of a summary")
+    p.add_argument("--allow-unresolved-assets", action="store_true",
+                   help="compile even when fetch_check cannot resolve every dependency (recorded as an override). Use it "
+                        "only for a geometry-only question: missing material modules do not affect geometry or physics")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -122,7 +125,8 @@ def cmd_compile(args) -> int:
     profile = Profile.load(args.profile)
     scene = _scene_arg(args.scene, args.category)
     manifest = run_scene(scene, profile, tier=args.tier, root=args.scenes_root, compiled=args.compiled,
-                         force=args.force, skip=args.skip, only=args.only, rebuild=args.rebuild)
+                         force=args.force, skip=args.skip, only=args.only, rebuild=args.rebuild,
+                         allow_unresolved_assets=args.allow_unresolved_assets)
     if args.json:
         print(json.dumps(manifest.to_dict(), indent=2))
     else:

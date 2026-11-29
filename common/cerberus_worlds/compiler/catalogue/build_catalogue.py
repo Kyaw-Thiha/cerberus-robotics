@@ -35,7 +35,7 @@ CSV_COLUMNS = (
     "triangles", "mesh_prims", "empty_meshes", "band_faces", "depth_proxy_faces", "floor_proxy_faces",
     "collision_boxes", "peak_mib",
     # what a robot can do in it
-    "free_fraction", "largest_area_m2", "n_areas_ge_5m2", "aisle_p50_m", "aisle_p90_m", "open_span_m",
+    "free_fraction", "free_area_m2", "largest_area_m2", "n_areas_ge_5m2", "aisle_p50_m", "aisle_p90_m", "open_span_m",
     "sightline_max_m", "footprint_feasible_m2", "doors", "passable_doors", "door_provider",
     "materials", "materials_textured", "validate_passes", "tour_reachable", "tour_attempted",
     "commercial_kind_heuristic", "profile", "profile_hash",
@@ -80,7 +80,7 @@ def _layout_type(row: dict[str, Any]) -> str:
     if not free:
         return ""
     share = float(largest) / float(free)
-    if share >= 0.7 and int(areas) <= 2:
+    if share >= 0.7 and int(areas) <= 3:
         return "open plan"
     if share <= 0.45 and int(areas) >= 3:
         return "corridors/rooms"
@@ -163,6 +163,41 @@ def classify_commercial(row: dict[str, Any], keyword_hits: dict[str, int]) -> di
             "labelled": "HEURISTIC (prim-name counts + measured layout), not a ground-truth label"}
 
 
+def _free_area_from_grid(package: Path) -> float | None:
+    """Free floor area from the package's own grid, so a column an older report lacks can still be filled.
+
+    ``occupancy.npz`` is the planner's grid and it is part of the package: reading it is cheaper than re-running a stage
+    and keeps the catalogue honest when the report predates a column.
+    """
+    npz = package / "occupancy.npz"
+    if not npz.is_file():
+        return None
+    try:
+        import numpy as np
+
+        with np.load(npz, allow_pickle=False) as data:
+            grid = np.asarray(data["grid"])
+            resolution = float(np.asarray(data["resolution_m"]).reshape(()))
+        return round(float((grid == 0).sum()) * resolution * resolution, 2)
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _door_widths_from_yaml(package: Path) -> list[float]:
+    """Passable door widths from the package's own ``doors.yaml`` (same fallback idea as the grid above)."""
+    path = package / "doors.yaml"
+    if not path.is_file():
+        return []
+    try:
+        import yaml
+
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    except (OSError, ValueError):
+        return []
+    return [float(d["width_m"]) for d in doc.get("doors") or []
+            if d.get("passable") and d.get("width_m")]
+
+
 def _scene_folder(manifest: Manifest, scenes_root_dir: Path | None) -> Path | None:
     """The dataset folder for a manifest's scene (None when the dataset is not on this host)."""
     if scenes_root_dir is None:
@@ -227,11 +262,13 @@ def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -
             row.update(_dataset_facts(scene_folder))
             row["usd_variant"] = "navigation" if row.get("interaction_layer") else (
                 "navigation" if "navigation" in str(row.get("usd_variants_present")) else "raw")
+            if not row.get("free_area_m2"):
+                row["free_area_m2"] = _free_area_from_grid(manifest_path.parent)
             row["layout_type"] = _layout_type(row)
             tag_faces = ((manifest.detail("band_geometry", "tags") or {}).get("clutter") or {})
             row["clutter_prims_in_band"] = tag_faces.get("prims")
             row["clutter_faces_in_band"] = tag_faces.get("faces_kept")
-            door_widths = _door_widths(manifest)
+            door_widths = _door_widths(manifest) or _door_widths_from_yaml(manifest_path.parent)
             row["door_width_min_m"] = min(door_widths) if door_widths else None
             row["door_width_p50_m"] = sorted(door_widths)[len(door_widths) // 2] if door_widths else None
             row["door_width_max_m"] = max(door_widths) if door_widths else None

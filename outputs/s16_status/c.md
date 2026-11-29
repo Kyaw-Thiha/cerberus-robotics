@@ -82,3 +82,11 @@ harness run on the scene's own occupancy grid):
   inside the footprint radius (narrow doorways).
 - Jitter: simulator 1.93-2.26 rad/s^2 against 0.15-0.71 in the harness - the harness has no leg dynamics, so its
   jitter is a lower bound.
+
+### Update: the fixed s16 stack on the house route (round 2)
+
+With `plan_from_pose` (plan from the nearest roomy cell when the robot's own cell has no valid lattice first step),
+the same route and seed now reach **4/4 in 52.4 s, no fall, net 9.72 m**, versus the s15-style baseline's 4/4 in
+32.4 s on the same route. Both fallbacks fired (goals 3 and 4), so the fix is what changed the result, not luck.
+The remaining gap is time: the s16 follower stops 10+ times per route against 4 for the baseline - a follower tuning
+gap (align threshold at every corner and door), recorded, not fixed this session.

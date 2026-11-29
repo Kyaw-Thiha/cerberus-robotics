@@ -66,8 +66,14 @@ tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
     # whose nonzero planar speeds are 0.5-1.0 m/s, so a nonzero planar command is never below 0.5 m/s, a stop is an
     # exact zero, the clearance cap is a two-level switch (0.5 / 0.9 m/s) and there is no slew through 0-0.5 m/s.
     # Sharp corners are taken by stopping and rotating in place (their trained rotation mode).
-    local cmd=()
-    if [[ "$policy" == "jeplo" ]]; then
+    local cmd=() s16=()
+    if [[ "${S16_STACK:-0}" == "1" ]]; then
+        # session 16 planner stack on the physics robot: the global backend + local follower + capability shaper
+        # replace the circle-planner/pure-pursuit/slew chain, so its speed flags do not apply
+        cmd=()
+        s16=(--planner "${S16_PLANNER:-lattice_hull}" --capabilities "${S16_CAPS:-jeplo_adapted}")
+        say "s16 stack: ${s16[*]}"
+    elif [[ "$policy" == "jeplo" ]]; then
         cmd=(--max-vx "${MAX_VX_ARG:-0.9}" --stop-s 0.6 --slew-accel 50 --slew-yaw 3.0 \
              --cap-min-vx 0.5 --cap-distance 0.70 --cap-step-bands \
              --stop-mode step --min-command-speed 0.5 --capture-radius "${CAPTURE_RADIUS_ARG:-0.35}" \
@@ -83,7 +89,7 @@ tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
         --hull-margin "${HULL_MARGIN_ARG:-0.04}" \
         --cross-track-gain "${CROSS_TRACK_GAIN_ARG:-2.0}" \
         --chase-height "${CHASE_HEIGHT_ARG:-1.45}" --chase-pitch "${CHASE_PITCH_ARG:-18.0}" \
-        --max-total-time "$max_s" --min-net "$min_net" "${cmd[@]}" "${video[@]}" "$@"
+        --max-total-time "$max_s" --min-net "$min_net" "${cmd[@]}" "${s16[@]}" "${video[@]}" "$@"
     local rc=$?
     audit "$dir"
     return $rc
@@ -202,6 +208,14 @@ tour)
         r2) tour jeplo "$JEPLO_ADAPTED" tour_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-5}" ;;
         r3) tour jeplo "$JEPLO_ADAPTED" tour_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-6}" ;;
         r5) tour jeplo "$JEPLO_ADAPTED" tour_r5 "${ROUTE_R5:-$OUT/route_r5.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-4}" ;;
+        # session 16 item 1: the s16 stack (lattice_hull + jeplo_adapted) on the s15 house route and its stalls, and
+        # the old chain (circle planner + slewed follower) on the same route as the s15-style baseline
+        s16) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16 "$ROUTE" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" ;;
+        s16_r1) S16_STACK=1 ROUTE="$OUT/route_r1.json" tour jeplo "$JEPLO_ADAPTED" tour_s16_r1 "$OUT/route_r1.json" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
+        s16_r2) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
+        s16_r3) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-75}" "${TOUR_MIN_NET:-5}" ;;
+        baseline) tour jeplo "$JEPLO_ADAPTED" tour_baseline "$ROUTE" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" ;;
+        baseline_r1) tour jeplo "$JEPLO_ADAPTED" tour_baseline_r1 "${ROUTE_R1:-$OUT/route_r1.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         # session 15 rule 3: the JEPLO-slow export on one route, same seed as the adapted run it is compared with
         slow)
             slow_models="${JEPLO_SLOW:-$DATA/s14slow}"
@@ -343,7 +357,27 @@ sweep)
         dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
         $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
             --speeds "${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}" --seeds "${SWEEP_SEEDS:-0,1,2}" \
-            --modes step,slew --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || { say "sweep $policy failed"; FAILED=1; }
+            --modes "${SWEEP_MODES:-step,slew}" --yaw-rates "${SWEEP_YAW_RATES:-0}" \
+            --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || { say "sweep $policy failed"; FAILED=1; }
+    done
+    [[ "${FAILED:-0}" == "0" ]] || exit 1
+    ;;
+rot)
+    # session 16 item 4a: in-place rotation drift, ONE cell per process with the faulthandler on (the last sweep
+    # lost a cell to a silent process death, so a crash now costs one cell and leaves a cause on disk)
+    mkdir -p "$OUT/rot"
+    for policy in ${ROT_POLICIES:-adapted released slow}; do
+        case "$policy" in
+            released) models="$JEPLO" ;;
+            slow) models="${JEPLO_SLOW:-$DATA/s14slow}" ;;
+            *) models="$JEPLO_ADAPTED" ;;
+        esac
+        for rate in ${ROT_RATES:-0.5,1.0,2.0}; do
+            env PYTHONFAULTHANDLER=1 timeout 1200 $P scripts/s16_rotation_drift.py --scene "$SCENE" \
+                --start="${START},0" --policy "$policy" --models "$models" --rates "$rate" --revs "${ROT_REVS:-10}" \
+                --seed "$SEED" --out-dir "$OUT/rot/$policy" \
+                || { say "rotation drift $policy at $rate failed"; FAILED=1; }
+        done
     done
     [[ "${FAILED:-0}" == "0" ]] || exit 1
     ;;

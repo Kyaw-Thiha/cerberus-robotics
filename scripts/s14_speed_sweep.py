@@ -41,6 +41,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--speeds", default="0.2,0.35,0.5,0.7,0.9,1.0")
     parser.add_argument("--seeds", default="0,1,2")
     parser.add_argument("--modes", default="step,slew", help="step = hard command, slew = 1.0 m/s^2 ramp")
+    parser.add_argument("--yaw-rates", default="0",
+                        help="wz held while driving, rad/s (session 16 item 4b: straight and with yaw); "
+                             "0 = straight. JEPLO's driving yaw is clipped at +-1 rad/s")
     parser.add_argument("--seconds", type=float, default=20.0)
     parser.add_argument("--settle-steps", type=int, default=60)
     parser.add_argument("--slew-accel", type=float, default=1.0)
@@ -51,7 +54,7 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _metrics(arrays: dict, *, fs: float, speed: float) -> dict:
+def _metrics(arrays: dict, *, fs: float, speed: float, yaw_rate: float = 0.0) -> dict:
     from host.thrash_analysis import (
         band_power,
         euler_from_quat_xyzw,
@@ -71,12 +74,22 @@ def _metrics(arrays: dict, *, fs: float, speed: float) -> dict:
     span = max(float(t[-1] - t[0]), 1e-6) if len(t) else 1e-6
     travelled = float(np.linalg.norm(pos[-1, :2] - pos[0, :2])) if len(pos) else 0.0
     achieved = travelled / span
+    quat = np.asarray(arrays["root_quat_xyzw"], dtype=np.float64)
+    if len(quat):
+        yaw_travel = float(np.abs(np.unwrap(2.0 * np.arctan2(quat[:, 2], quat[:, 3])))[-1])
+    else:
+        yaw_travel = 0.0
+    achieved_yaw = yaw_travel / span
     return {
         "steps": len(t),
         "seconds": round(span, 2),
         "travelled_m": round(travelled, 3),
         "achieved_m_s": round(achieved, 3),
         "tracking_error_m_s": round(abs(speed - achieved), 3),
+        "yaw_rate_target_rad_s": yaw_rate,
+        "achieved_yaw_rate_rad_s": round(achieved_yaw, 3),
+        "yaw_tracking_error_rad_s": round(abs(yaw_rate - achieved_yaw), 3),
+        "lateral_drift_m": round(float(np.linalg.norm(pos[-1, :2] - pos[0, :2])), 3) if len(pos) else 0.0,
         "front_power": round(front_p, 4),
         "rear_power": round(rear_p, 4),
         "front_rear_ratio": round(front_p / rear_p, 3) if rear_p > 1e-12 else None,
@@ -88,7 +101,7 @@ def _metrics(arrays: dict, *, fs: float, speed: float) -> dict:
 
 
 def _record(env, backend, *, speed: float, seconds: float, settle_steps: int, mode: str,
-            slew_accel: float, robot) -> dict:
+            slew_accel: float, robot, yaw_rate: float = 0.0) -> dict:
     zero = {"vx": 0.0, "vy": 0.0, "wz": 0.0}
     for _ in range(settle_steps):
         backend.step([zero])
@@ -106,7 +119,7 @@ def _record(env, backend, *, speed: float, seconds: float, settle_steps: int, mo
             current += max(-max_delta, min(max_delta, delta))
         else:
             current = target
-        command = {"vx": current, "vy": 0.0, "wz": 0.0}
+        command = {"vx": current, "vy": 0.0, "wz": float(yaw_rate)}
         backend.step([command])
         data = robot.data
         rows["t"].append(step * 0.02)
@@ -114,7 +127,7 @@ def _record(env, backend, *, speed: float, seconds: float, settle_steps: int, mo
         rows["root_quat_xyzw"].append(data.root_quat_w[0].detach().cpu().numpy().copy())
         rows["root_pos"].append(data.root_pos_w[0].detach().cpu().numpy().copy())
         rows["root_lin_vel_b"].append(data.root_lin_vel_b[0].detach().cpu().numpy().copy())
-        rows["cmd"].append([current, 0.0, 0.0])
+        rows["cmd"].append([current, 0.0, float(yaw_rate)])
         if hasattr(backend, "falls") and bool(backend.falls()[0]):
             fallen = True
             break
@@ -132,6 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     speeds = [float(v) for v in args.speeds.split(",") if v.strip()]
     seeds = [int(v) for v in args.seeds.split(",") if v.strip()]
     modes = [m.strip() for m in args.modes.split(",") if m.strip()]
+    yaw_rates = [float(v) for v in args.yaw_rates.split(",") if v.strip()]
 
     from isaaclab.app import AppLauncher
 
@@ -143,7 +157,8 @@ def main(argv: list[str] | None = None) -> int:
         parts = [float(v) for v in args.start.split(",")]
         yaw = parts[2] if len(parts) > 2 else 0.0
         task = se.task_for_embodiment(args.embodiment)
-        summary: dict = {"policy": args.policy, "speeds": speeds, "modes": modes, "seeds": seeds, "cells": {}}
+        summary: dict = {"policy": args.policy, "speeds": speeds, "modes": modes, "seeds": seeds,
+                         "yaw_rates": yaw_rates, "cells": {}}
         for seed in seeds:
             extra = {}
             if args.policy in ("adapted", "released", "slow"):
@@ -192,18 +207,20 @@ def main(argv: list[str] | None = None) -> int:
                 backend = _Proxy(env, hook, policy)
 
             for mode in modes:
-                for speed in speeds:
-                    key = f"{mode}_{speed:.2f}_s{seed}"
-                    arrays = _record(env, backend, speed=speed, seconds=args.seconds,
-                                     settle_steps=args.settle_steps, mode=mode,
-                                     slew_accel=args.slew_accel, robot=robot)
-                    np.savez_compressed(out / f"{key}.npz", **{k: v for k, v in arrays.items()})
-                    cell = _metrics(arrays, fs=50.0, speed=speed)
-                    cell.update({"mode": mode, "speed": speed, "seed": seed})
-                    summary["cells"][key] = cell
-                    print(f"[sweep] {key}: achieved {cell['achieved_m_s']:.2f} m/s "
-                          f"(err {cell['tracking_error_m_s']:.2f}), front/rear {cell['front_rear_ratio']}, "
-                          f"roll p99 {cell['roll_rate_p99_deg_s']}, fell {cell['fell']}", flush=True)
+                for yaw_rate in yaw_rates:
+                    for speed in speeds:
+                        key = f"{mode}_{speed:.2f}_y{yaw_rate:.2f}_s{seed}"
+                        arrays = _record(env, backend, speed=speed, seconds=args.seconds,
+                                         settle_steps=args.settle_steps, mode=mode,
+                                         slew_accel=args.slew_accel, robot=robot, yaw_rate=yaw_rate)
+                        np.savez_compressed(out / f"{key}.npz", **{k: v for k, v in arrays.items()})
+                        cell = _metrics(arrays, fs=50.0, speed=speed, yaw_rate=yaw_rate)
+                        cell.update({"mode": mode, "speed": speed, "seed": seed})
+                        summary["cells"][key] = cell
+                        print(f"[sweep] {key}: achieved {cell['achieved_m_s']:.2f} m/s "
+                              f"(err {cell['tracking_error_m_s']:.2f}), yaw {cell['achieved_yaw_rate_rad_s']:.2f} "
+                              f"(err {cell['yaw_tracking_error_rad_s']:.2f}), front/rear {cell['front_rear_ratio']}, "
+                              f"roll p99 {cell['roll_rate_p99_deg_s']}, fell {cell['fell']}", flush=True)
             env.close()
         (out / "sweep.json").write_text(json.dumps(summary, indent=2) + "\n")
         return 0

@@ -24,6 +24,7 @@ import numpy as np
 
 DEFAULT_NECK_M = 1.0
 DEFAULT_MIN_AREA_M2 = 5.0
+MAX_FRAGMENTED_ZONES = 8   # cap when nothing reaches min_area (callers flag the result as fragmented)
 
 
 @dataclass(frozen=True)
@@ -111,7 +112,12 @@ def zone_labels(
             )
         )
     zones.sort(key=lambda z: z.area_m2, reverse=True)
-    return labels, [z for z in zones if z.area_m2 >= min_area_m2] or zones
+    kept = [z for z in zones if z.area_m2 >= min_area_m2]
+    if kept:
+        return labels, kept
+    # Nothing reached min_area: the space is fragmented (a cluttered shop splits into slivers). Return the largest
+    # few and let the caller say so, rather than pretending 900 slivers are 900 rooms.
+    return labels, zones[:MAX_FRAGMENTED_ZONES]
 
 
 def zones_from_grid(grid: Any, resolution_m: float, *, neck_m: float = DEFAULT_NECK_M,

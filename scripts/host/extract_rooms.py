@@ -55,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         print("extract_rooms: no free space found", file=sys.stderr)
         return 1
 
+    fragmented = len(zones) < 2 or (zones and max(z["area_m2"] for z in zones) < 0.5 * args.min_area)
     doc = {
         "schema_version": SCHEMA_VERSION,
         "scene_id": scene.scene_id,
@@ -63,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         "method": f"planning.zones neck split (neck={args.neck} m, min_area={args.min_area} m2)",
         "naming": "positional (zone_0 = largest); GRScenes scenes carry no room labels, so these are STRUCTURAL areas",
         "count": len(zones),
+        "fragmented": bool(fragmented),
         "areas": [dict(z, name=z["id"]) for z in zones],
     }
     out = Path(args.out) if args.out else scene.folder / "rooms.yaml"

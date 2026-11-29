@@ -337,8 +337,13 @@ class TriangleGrid:
                         seen.update(self.cells.get((kx + dx, ky + dy, kz + dz), ()))
         return np.asarray(sorted(seen), dtype=int)
 
-    def column(self, point: np.ndarray, up_m: float = 3.0, radius: int = 1) -> np.ndarray:
-        """Triangles in the vertical column above ``point``: the cells a +Z parity ray can cross."""
+    def column(self, point: np.ndarray, up_m: float = 3.0, radius: int = 0) -> np.ndarray:
+        """Triangles in the vertical column above ``point``: the cells a +Z parity ray can cross.
+
+        ``radius`` stays 0 in x/y: a wider prism lets a wall BESIDE the point contribute a crossing, so a foot 0.3 m
+        from a corridor wall was declared inside it (measured on the first real run and checked against the frame).
+        The ray is vertical, so only its own column can hold the triangles it crosses.
+        """
         if not len(self.tris):
             return np.zeros(0, dtype=int)
         kx, ky, kz = self._key(point)

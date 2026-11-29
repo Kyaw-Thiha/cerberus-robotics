@@ -283,6 +283,7 @@ def scene_triangles(usd_path: str | Path, max_triangles: int | None = None
         idx = mesh.GetFaceVertexIndicesAttr().Get()
         counts = mesh.GetFaceVertexCountsAttr().Get()
         if not pts or not idx or not counts:
+            bounds.append([math.nan] * 6)   # keeps the bounds row index equal to the selected-path index
             continue
         world = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
         m = np.asarray(world, dtype=np.float64)  # Gf.Matrix4d: row-vector convention, translation in row 3
@@ -361,6 +362,8 @@ class TriangleGrid:
         if self.tri_prim is None or self.prim_bounds is None or not len(self.prim_bounds):
             return True
         b = self.prim_bounds[int(self.tri_prim[candidate])]
+        if not np.isfinite(b).all():
+            return False
         return bool(b[0] - margin <= point[0] <= b[3] + margin and b[1] - margin <= point[1] <= b[4] + margin
                     and b[2] - margin <= point[2] <= b[5] + margin)
 

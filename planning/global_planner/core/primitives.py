@@ -24,8 +24,12 @@ class Primitive:
     yaw_rate: float = 0.0
 
 
-def lattice_offset(yaw: float, step_m: float, resolution_m: float, length_tol: float = 0.25, search: int = 40):
-    """Integer cell offset whose direction matches ``yaw`` best (length within +-length_tol of ``step_m``)."""
+MAX_ANGLE_ERR_RAD = math.radians(3.0)  # a primitive whose lattice direction misses the heading bin by more is dropped
+
+
+def lattice_offset(yaw: float, step_m: float, resolution_m: float, length_tol: float = 0.45, search: int = 40):
+    """Integer cell offset whose direction matches ``yaw`` best (length within +-length_tol of ``step_m``), or None
+    if no offset is within MAX_ANGLE_ERR_RAD (short steps are only exact on a few headings)."""
     target = step_m / resolution_m
     best, best_key = (0, 0), None
     for dy in range(-search, search + 1):
@@ -35,9 +39,9 @@ def lattice_offset(yaw: float, step_m: float, resolution_m: float, length_tol: f
                 continue
             err = abs(math.atan2(math.sin(math.atan2(dy, dx) - yaw), math.cos(math.atan2(dy, dx) - yaw)))
             key = (round(err, 6), abs(n - target))
-            if best_key is None or key < best_key:
+            if err <= MAX_ANGLE_ERR_RAD and (best_key is None or key < best_key):
                 best, best_key = (dx, dy), key
-    return best
+    return best if best_key is not None else None
 
 
 def build_primitives(caps: Capabilities, resolution_m: float, n_bins: int, step_lengths_m: list[float]
@@ -51,9 +55,12 @@ def build_primitives(caps: Capabilities, resolution_m: float, n_bins: int, step_
         yaw = heading_of_bin(k, n_bins)
         prims: list[Primitive] = []
         for i, L in enumerate(steps):
-            dx, dy = lattice_offset(yaw, L, resolution_m)
+            off = lattice_offset(yaw, L, resolution_m)
+            if off is None:
+                continue
+            dx, dy = off
             # shortest step runs at the tight speed (door/tight spaces); longer steps at the straight speed
-            speed = caps.tight_speed if i == 0 else caps.straight_speed_range[0]
+            speed = caps.tight_speed if L == steps[0] else caps.straight_speed_range[0]
             if 0.0 < speed < caps.min_nonzero_speed:
                 raise ValueError(f"primitive speed {speed} lies in the forbidden gap (0, {caps.min_nonzero_speed})")
             prims.append(Primitive("forward", dx, dy, 0, math.hypot(dx, dy) * resolution_m, speed))

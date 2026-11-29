@@ -69,7 +69,7 @@ class AStarSE2SimplePlanner:
         if not valid[k0][s]:
             k0 = int(np.argmax(valid[:, s[0], s[1]]))
             snaps.append(f"start heading snapped to bin {k0}")
-        offs = [lattice_offset(heading_of_bin(k, self.nb), float(self.p["step_m"]), res) for k in range(self.nb)]
+        offs = [lattice_offset(heading_of_bin(k, self.nb), float(self.p["step_m"]), res) or (0, 0) for k in range(self.nb)]
         start_s = (s[0], s[1], k0)
         gc = {start_s: 0.0}
         par = {}
@@ -91,7 +91,7 @@ class AStarSE2SimplePlanner:
             dx, dy = offs[k]
             nbrs = []
             ty, tx = iy + dy, ix + dx
-            if 0 <= ty < ny and 0 <= tx < nx and all(
+            if (dx or dy) and 0 <= ty < ny and 0 <= tx < nx and all(
                     valid[k][iy + int(round(dy * i / max(abs(dx), abs(dy)))), ix + int(round(dx * i / max(abs(dx), abs(dy))))]
                     for i in range(1, max(abs(dx), abs(dy)) + 1)):
                 nbrs.append(((ty, tx, k), math.hypot(dx, dy) * res))

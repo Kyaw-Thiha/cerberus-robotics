@@ -79,6 +79,7 @@ class _Context:
 
 class LatticeHullPlanner:
     name = "lattice_hull"
+    guarantees: frozenset[str] = frozenset({"footprint", "doors", "rotation_safe"})
 
     def __init__(self, footprint: Footprint, capabilities: Capabilities, params: dict):
         self.fp, self.caps, self.p = footprint, capabilities, dict(params)
@@ -226,7 +227,9 @@ class LatticeHullPlanner:
         names = ctx.zones.door_ids
         pts = []  # (iy, ix, k_depart, rotated_here, door)
         for i, (iy, ix, k) in enumerate(states):
-            pts.append([iy, ix, k, False, names[ctx.zones.zone_id[iy, ix]] if ctx.zones.zone_id[iy, ix] >= 0 else ""])
+            z = ctx.zones.zone_id[iy, ix]
+            on_door = z >= 0 and k in ctx.zones.allowed_bins[z]  # pass-by poses in the outer band are not door segments
+            pts.append([iy, ix, k, False, names[z] if on_door else ""])
             if i > 0 and states[i - 1][:2] == (iy, ix) and states[i - 1][2] != k:
                 pts[-1][3] = True
         # collapse: keep a pose where heading changes (rotation), where door membership changes, first and last

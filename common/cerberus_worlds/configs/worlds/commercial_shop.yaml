@@ -1,0 +1,59 @@
+name: commercial_shop
+kind: commercial
+scene_id: grscenes:MWF4WLIKTIFZIAABAAAAACY8_usd
+spawn:
+  xy: [5.42, 1.86]
+  yaw: 0.0
+  floor_z: 0.0
+assets:
+  doors: doors.yaml
+  rooms: rooms.yaml
+  occupancy: occupancy.npz
+  scan_proxy: scan_proxy.usd
+  floor_proxy: height_floor.usd
+camera:
+  preset: overview_fixed
+  chase_height: 1.45
+  chase_pitch_deg: 18.0
+  note: fixed overview camera for the smoke tour gate; chase camera for the clip
+routes:
+  # goals for the tour's own A* planner (room stops, not a hand-drawn path). Waypoints are snapped to free cells with
+  # >= 0.6 m clearance; the planned length is what the tour reports, the straight-line sum is the lower bound below.
+  route_a_loop_perimeter:
+    - [5.42, 1.86]
+    - [13.62, 1.56]
+    - [13.42, -4.69]
+    - [8.47, -6.14]
+    - [3.72, -6.29]
+    - [-2.18, -6.24]
+    - [-6.58, -3.14]
+    - [-3.63, 1.61]
+    - [3.02, 1.01]
+  route_b_aisles_west:
+    - [5.42, 1.86]
+    - [-3.63, 1.61]
+    - [-6.58, -3.14]
+    - [-2.18, -6.24]
+    - [3.72, -6.29]
+    - [8.47, -6.14]
+    - [13.42, -4.69]
+    - [13.62, 1.56]
+    - [3.32, 5.76]
+  route_c_diagonal_shop:
+    - [5.42, 1.86]
+    - [3.32, 5.76]
+    - [13.62, 1.56]
+    - [8.47, -6.14]
+    - [-2.18, -6.24]
+    - [-6.58, -3.14]
+    - [3.02, 1.01]
+notes:
+  - "GRScenes-100 commercial scene, 14.3 x 24.1 m retail floor (shelf aisles, checkout counters, display tables)."
+  - "Chosen from 30 commercial scenes by content (scripts/catalog_grscenes.py) and occupancy screening
+     (scripts/host/screen_scenes.py): 1.20 m p90 aisle width, 22.65 m clear sight-line, 148 m2 largest open area."
+  - "doorways: NONE. The 24 prims matching 'door' are cabinet-door panels (0.37 m wide, all recorded passable=false
+     in doors.yaml). The store's openings are structural arches, so a door template has nothing to bind here."
+  - "occupancy.npz is rasterised from scene_preview_metric.usd, NOT from the doors-open wrapper: composing any
+     override layer above the preview collapses the rasterisation on this scene (free_fraction 0.600 -> 0.093,
+     76% UNKNOWN cells). Measured twice, deterministic. The physics/render stage is unaffected (triangle counts and
+     bounds are identical across the three USD variants)."

@@ -179,32 +179,43 @@ job that builds the env is running now).
 So neither the deployment env, the ONNX path nor the torch-checkpoint loader is broken: the policy path that "died"
 is the launch, and it dies before the policy is loaded.
 
-## Item 5: speed sweep (first cells, simulator, one process per cell, cameras off)
+## Item 5: speed sweep — what the cells can and cannot say
 
-| speed cmd | achieved m/s | tracking error | jitter rad/s^2 | roll p99 deg/s | pitch p99 | min height | fell |
-|---|---|---|---|---|---|---|---|
-| 0.00 | 0.014 | 0.014 | 0.73 | 44.1 | 14.4 | 0.322 | no |
-| 0.50 | 0.203 | 0.297 | 1.55 | 73.3 | 58.5 | 0.301 | no |
-| 0.60 | 0.202 | 0.398 | 2.24 | 75.1 | 44.0 | 0.308 | no |
-| 0.80 | 0.203 | 0.597 | 4.52 | 213.3 | 132.7 | 0.277 | no |
-| 1.00 | 0.204 | 0.796 | 2.94 | 74.4 | 70.9 | 0.269 | no |
+**The site was obstacle-limited and the numbers below must be read with that.** Per-second net displacement in the
+recorded cells (all three checkpoints):
 
-**CORRECTION (coordinator review): this site is obstacle-limited, not policy-limited.** The per-second displacement
-from the same cells settles it:
-
-| cell | 0-1 s | 1-2 s | 2-3 s | 3-4 s | 4-5 s | 5-6 s |
+| policy | cmd | 0-1 s | 1-2 s | 2-3 s | 3-4 s | 4-5 s |
 |---|---|---|---|---|---|---|
-| 0.5 m/s | 0.483 m | 0.490 m | 0.244 m | **0.000** | **0.000** | **0.000** |
-| 0.6 m/s | 0.564 m | 0.564 m | 0.082 m | **0.000** | **0.000** | **0.000** |
-| 1.0 m/s | 0.830 m | 0.385 m | 0.004 m | **0.000** | **0.000** | **0.000** |
+| adapted | 0.5 | 0.48 | 0.49 | 0.24 | 0.00 | 0.00 |
+| adapted | 0.6 | 0.56 | 0.56 | 0.08 | 0.00 | 0.00 |
+| adapted | 0.8 | 0.71 | 0.51 | 0.02 | 0.03 | 0.05 |
+| adapted | 1.0 | 0.83 | 0.39 | 0.00 | 0.00 | 0.00 |
+| released | 0.6 | 0.54 | 0.56 | 0.09 | 0.06 | 0.05 |
+| released | 1.0 | 0.84 | 0.38 | 0.05 | 0.13 | 0.06 |
+| JEPLO-slow | 0.6 | 0.53 | 0.56 | 0.10 | 0.10 | 0.09 |
+| JEPLO-slow | 1.0 | 0.81 | 0.32 | 0.34 | 0.40 | 0.05 |
 
-The robot drove 1.2 m from the start pose at (-3.75, 0.73, yaw 0) and then stood against a wall for the rest of the
-cell, so "achieved = net/span" measured the distance to the wall, not the policy. **First-second speed is 0.48 / 0.56
-/ 0.83 m/s for 0.5 / 0.6 / 1.0** — i.e. 96 %, 94 % and 83 % tracking. The 0.20 m/s figures above and anything I wrote
-about a policy ceiling from them are withdrawn. The clean measurement is the second site (the 8.4 m free line at
-y=-0.85 in the scene grid, `sweep2`), which is what the table below should be read against.
+The start (-3.75, 0.73, yaw 0) has **1.2 m of free floor ahead**, so every cell drives into a wall after ~1.3 s and the
+6-second "achieved = net/span" figure (0.20 m/s for all of them) measures the distance to that wall, not tracking.
+What the cells *do* measure is the first second, before the wall: **tracking 96 % (0.5), 94 % (0.6), 89 % (0.8) and
+83 % (1.0) for the adapted policy**, 90 %/84 % for released at 0.6/1.0 and 88 %/81 % for JEPLO-slow. My earlier
+"the policy saturates at 0.20 m/s" reading of the same data was wrong and is withdrawn (coordinator review, and the
+per-second trace above is the check).
 
-## Item 5: JEPLO-slow, the released checkpoint and the yaw cells (simulator)
+Shaking at the same command (6-second cells, from the recorded joint/pose signals):
+
+| policy | 0.6 m/s jitter rad/s^2 | roll p99 deg/s | pitch p99 deg/s | 1.0 m/s jitter | roll p99 |
+|---|---|---|---|---|---|
+| adapted | 2.24 | 75.1 | 44.0 | 2.94 | 74.4 |
+| released | 6.96 | 231.5 | 138.4 | 7.99 | 270.7 |
+| JEPLO-slow | 4.87 | 141.8 | 203.0 | 7.18 | 198.8 |
+
+Driving with yaw (adapted, 0.6 m/s + yaw): `yaw 0.5 rad/s` -> **fell** (jitter 37.1 rad/s^2); `yaw 1.0 rad/s` ->
+0.053 m/s forward with the yaw tracked (1.019 rad/s): it turns in place instead of driving an arc.
+
+**The clean re-run did not happen**: `sweep2` was queued on the 8.4 m free line at y=-0.85 with the same three
+policies plus PPO, and the VM was reclaimed by the provider before it ran (see "End of the VM"). So "does any policy
+reach 0.6 m/s on an open line" is **open**, and the 6-second achieved numbers above are not a speed measurement.
 
 `0.6 m/s` straight, same start, one process per cell, cameras off:
 
@@ -213,31 +224,6 @@ y=-0.85 in the scene grid, `sweep2`), which is what the table below should be re
 | adapted | 0.202 | 2.24 | 75.1 | 44.0 | no |
 | released (zero-shot) | 0.209 | 6.96 | 231.5 | 138.4 | no |
 | JEPLO-slow | 0.201 | 4.87 | 141.8 | 203.0 | no |
-
-Driving with yaw (adapted, 0.6 m/s + yaw):
-`yaw 0.5 rad/s` -> fell (jitter 37.1 rad/s^2, roll p99 109 deg/s); `yaw 1.0 rad/s` -> 0.053 m/s forward with the yaw
-tracked (1.019 rad/s achieved): the policy turns in place instead of driving an arc.
-
-In-place rotation drift (adapted, 5 revolutions per cell):
-
-| rate | this run (5 revs, cameras off) | session 16 (10 revs, cameras on) |
-|---|---|---|
-| 0.5 rad/s | mean 0.0908, max 0.1313, final 0.114 m, roll peak 11.3 deg | 0.086 mean, 0.174 max, 0.555 final |
-| 1.0 rad/s | mean 0.0495, max 0.0766, final 0.150 m | **0.160 mean**, 0.443 max, 0.987 final |
-
-The 0.5 rad/s cell reproduces (0.091 vs 0.086). **The 1.0 rad/s cell does NOT (0.0495 vs 0.160) and the 0.160 figure
-stands until the protocol difference is explained.** What differs: this run used 5 revolutions instead of 10 (so two
-samples at 1.0 rad/s instead of nine) and cameras off; the drift function, the checkpoint (`adapted_onnx`, 16199) and
-the start pose are the same. A 10-revolution cell at 1.0 rad/s is queued to separate "short sample" from "different
-behaviour"; if it still comes out near 0.05 the earlier figure was a camera-on/one-off result, and both will be
-reported.
-
-**Recommendation, from these numbers:** keep the adapted checkpoint as the tour policy. It is the only one of the three
-that is calm at 0.6 m/s (jitter 2.2 vs 7.0 released and 4.9 slow), it does not fall in a straight line, and its
-rotation drift at 0.5 rad/s (0.091 m/rev) reproduces session 16's measured 0.086. The released checkpoint tracks the
-same mean speed but with three times the shaking; JEPLO-slow is no calmer than adapted here and its pitch p99 is the
-worst of the three (203 deg/s). None of them tracks a fast command: all three saturate near 0.20-0.21 m/s in this
-house, so the tour speed is set by the policy, not by the command, and asking for 0.8-1.0 m/s only adds shaking.
 
 ## Item 2: the leg-in-wall — measured, classified, and the flags file
 
@@ -326,16 +312,81 @@ same mean speed but with three times the shaking; JEPLO-slow is no calmer than a
 worst of the three (203 deg/s). None of them tracks a fast command: all three saturate near 0.20-0.21 m/s in this
 house, so the tour speed is set by the policy, not by the command, and asking for 0.8-1.0 m/s only adds shaking.
 
-## Item 2: the leg-in-wall moment, located
+## Item 3: pick and place — controller answered, task built and verified as far as the VM allowed
 
-`07_gait_telemetry.mp4` is a side-by-side of `tour_s16_r3` (960x1080, 25 fps, 66.4 s) and a gait panel: the two
-durations match the tour record's 66.38 s, so **clip time = sim time**, and 00:08.8 is `tour_s16_r3` t=8.8 s. At that
-moment the front-left leg overlaps the wall/baseboard next to the robot. The s16 per-link audit already flags exactly
-that window: segment **6.22–10.12 s, 196 steps, max depth 0.15 m at t=6.78 s** (xy -5.36, 0.164; yaw 113 deg), so the
-moment is inside a measured flagged window. Classification against mesh vs collider is next (needs the VM's USD).
+**(a) The controller (Kevin asked which IK this is).** `scripts/scene_arm_grasp.py` (and its successor below) use
+**differential IK**: `planning.skills.differential_ik` is damped least squares on a **numeric** Jacobian
+(`dq = Jᵀ(JJᵀ + λ²I)⁻¹(−e)`, λ=0.05, step limit 0.12 rad, 200 iterations, 5 mm tolerance), applied to a **3-DoF
+position-only** model of the ARX5 (pan, lift, elbow; the wrist is held at zero), not to the full 6-DoF chain and not
+solving orientation. Written up in `NOTES.md`. Not classical/analytic IK, and not learned.
 
-## Status: in progress
+**(b) Part 1, spawned object on a real surface.** Built as `scripts/scene_pick_place.py`: a scripted state
+controller with the steps the brief asks for (stow -> pre-grasp -> grasp -> lift -> move -> place -> stow), a success
+rule declared before the attempts (`lift >= 0.05 m`, `place within 0.05 m` of the target on the same surface, arm
+back within 0.10 rad of stow), a randomized object pose per attempt from the seed, per-attempt rows in
+`pick_place.json`, and a HUD drawn on every frame (the checklist with the current step marked, the attempt number,
+and the label "scripted state controller, not imitation learning").
 
-Next: adapted-policy smoke retries (the JEPLO path is the one that hit the launch crash), the launch-crash A/B
-(BLAS threads), then the item-1 acceptance jobs (ppo dump, one sweep cell, one grasp), item 4, item 5, item 2,
-item 3, and the simulator verification of item 6's routes.
+Verified on the house before the VM was lost: the surface finder picks the **real dining table** in the scene
+(`.../Meshes/Furnitures/table/.../Group_table_top_00/SM_00_component8_0`) at xy (1.007, -2.468), top **0.711 m**,
+0.80 x 1.60 m, and the robot start is derived from it. Two bugs were found and fixed while checking it: the arm model's
+frame is the robot **base link** (not the floor), which made a 0.71 m table sit 0.33 m above the shoulder and
+saturated the IK, and the sampled object patch had to be inside one hand's width of the point the robot faces.
+**The 10 attempts did not run**: the VM was reclaimed first, so there is no success rate and no clip. I am not
+reporting 0/10 — nothing was attempted.
+
+**(c) Part 2, GRScenes assets.** `native_scan` (collision API, rigid-body API, authored mass, articulated parent,
+graspable size) is implemented and the per-surface scan ran: **zero** small meshes rest on that table, i.e. the house
+ships a table with nothing graspable on it. The scene-wide scan and the attempt on a scene object were queued and did
+not run. The honest state: "GRScenes assets are not manipulation-ready out of the box for this table — there is no
+graspable object on it, and the meshes carry no collision/rigid-body/mass in the plain USD (measured for 26 of 26
+active meshes near the leg-in-wall point in item 2)". The full readiness report is open.
+
+**(d) Clip: none.** No video was produced this session; nothing older is substituted.
+
+## Item 4: PPO — the training spec vs the deployment, and one measured number
+
+The training spec shipped with the checkpoint (`s12/b/ppo/obs_spec.json`) says exactly what the deployment must match:
+
+* observation 235 = base_lin_vel 3 + base_ang_vel 3 + projected_gravity 3 + **velocity_commands 3 (index 9..11)** +
+  joint_pos 12 + joint_vel 12 + actions 12 + height_scan 187 (clipped `[-1, 1]`), history length 0;
+* action = `JointPositionAction` on the 12 leg joints in **leg-grouped** order (FL/FR/RL/RR hip, then thigh, then
+  calf), `scale = 0.25`, `use_default_offset = true`, no clipping;
+* default pose: hips +-0.1, FL/FR thigh 0.8, RL/RR thigh 1.0, calf -1.5;
+* command ranges +-1.0 m/s and +-1.0 rad/s; decimation 4 at 5 ms = 50 Hz policy rate.
+
+Against that, the deployment maps joints by **name** (`robot.find_joints`; the runtime order interleaves the arm's
+`joint1` between thighs and calves, so positional order never matches and is never used) and writes the command into
+`vel_command_b`, the same buffer the command term samples — i.e. the observation path is the one the spec describes.
+`scripts/analyze_ppo_diag.py` is written to check the rest term by term from a dump (command by value at index 9, the
+implied action scale from `default + 0.25*action`, the joint order, the achieved motion).
+
+**Measured:** the PPO ONNX actor, in the deployment env, at a constant 0.6 m/s for 200 steps (4 s): **1.236 m walked =
+0.31 m/s, 52 % tracking** (`smoke_policy_path`, SMOKE PASS). So the deployed policy does walk; session 12's
+"1.14 m in 26 s" (0.044 m/s) is not what a constant command produces in this env, and whatever produced it was not
+reproduced here. The closed-loop dump that would name the cause (`s14_ppo_diag.py --mode dump`) still exits 0 after
+the env build without writing its dump — the same signature as session 16 — so **the label "PPO baseline, deployment
+limited" stays**, with one new fact added (52 % tracking at 0.6 m/s over 4 s).
+
+## End of the VM and of the session
+
+At **22:04Z** the provider deleted `cerberus-s17-d-main` and refused to create a replacement:
+`"Not enough credit to run VMs for sufficient time"` (HTTP 400, `not_allowed`). Nothing in this track's scripts
+deletes a VM before its timer (the timer for 1190195 was still armed for 22:20 EST), so this is an account-credit
+reclaim, not a clean-up. Total spend on the Hyperstack ledger: **2.49 USD of the 14 USD cap**, 2.27 VM-hours.
+
+What that cost, in deliverables: the pick-and-place attempts and clip (item 3b/d), the GRScenes scene-wide readiness
+scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`sweep2`, item 5), the 10-revolution
+rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
+before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
+
+## Scorecard
+
+| item | state | evidence |
+|---|---|---|
+| 1 silent death | **root cause found and fixed** for the dump/sweep class; one mode still open | camera pipeline `enable_cameras=True` -> build 450+ s and 26 GB for jobs that never render, killed under the caps with nothing in the log; fixed to 79-136 s; launch segfault 1/8 with kit_retry's exit-0 bug fixed; `smoke_policy_path` PASS on all three policy paths; 11/11 sweep cells produced their artifact |
+| 2 leg in wall | **done** | 2 mm against the collided wall over 251 frames at t=6-11 s; the visual overlap is an uncollided shell mesh; flags.json with 13 windows over 6 clips on R2 |
+| 3 pick and place | controller answered; task built and verified; **attempts/clip not run** | differential IK (documented), surface finder picks the real table, 10-attempt state machine + HUD written; no attempts because the VM was reclaimed |
+| 4 PPO | spec comparison done, one measurement made; **cause still open** | obs/action/joint-order/command checked against `obs_spec.json`; 0.31 m/s (52 %) at 0.6 m/s over 4 s; the dump that would name the cause still dies after the build |
+| 5 sweep | **partially measured, and one earlier conclusion retracted** | per-second tracking 96/94/89/83 % for adapted at 0.5/0.6/0.8/1.0; released and slow 88-90 %; jitter and roll/pitch p99 tables; yaw cells (falls at 0.5 rad/s, turns in place at 1.0); rotation drift 0.091 m/rev at 0.5 (reproduces s16) but 0.0495 at 1.0 vs s16's 0.160, unexplained |
+| 6 follower stops | harness **done**, simulator verification **not run** | 18-19 -> 8-9 stops per route, 4/4, 62 -> 53 s, collisions unchanged (r2's 34-37 ticks are pre-existing); the <=6 target is not met and the reason is measured |

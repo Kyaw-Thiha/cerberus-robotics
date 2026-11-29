@@ -41,16 +41,18 @@ doors:
   path: null                     # doors.yaml path when door_provider: yaml
 
 local:
-  align_enter_deg: 30.0
-  align_exit_deg: 10.0
+  align_enter_deg: 30.0          # heading error above this -> ALIGN (v = 0, yaw only)
+  align_exit_deg: 10.0           # ALIGN ends below this (hysteresis)
   align_gain: 2.0
-  lookahead_m: 0.8
+  lookahead_m: 0.8               # pure-pursuit lookahead (0.6-1.0)
   heading_gain: 1.5
-  fast_clearance_m: 0.9          # clearance above which straight speed is used
-  goal_tolerance_m: 0.15
-  goal_yaw_tolerance_deg: 20.0
+  tight_clearance_m: 0.45        # clearance below this (or inside a door segment) -> tight_speed
+  fast_clearance_m: 0.9          # clearance above this -> top of straight_speed_range
+  waypoint_tolerance_m: 0.2      # non-stop waypoints count as passed inside this radius
+  stop_lead_m: 0.05              # hard zero is issued this far (plus lag * min speed) before a stop pose
+  stop_hold_s: 0.3
   shaper:
-    dwell_s: 0.3                 # time the raw command must stay in the gap before the shaper flips 0 <-> min
+    dwell_s: 0.3                 # time a raw command must sit on the other side of the gap before 0 <-> min flips
   stuck:
     window_s: 3.0
     min_progress_m: 0.05

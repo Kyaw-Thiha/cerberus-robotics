@@ -160,6 +160,8 @@ def run(ctx) -> dict[str, Any]:
             f"{len(zones)} areas" + (" (fragmented)" if fragmented else ""))
     return {
         "doors": {"provider": provider, "count": doors_doc["count"], "passable": doors_doc["passable_count"],
+                  "records": [{"id": d.get("id"), "width_m": d.get("width_m"), "passable": d.get("passable")}
+                              for d in records[:64]],
                   "door_prims": len(prim_records), "door_prims_passable": len(passable),
                   "prim_error": prim_error, "fallback": fallback},
         "rooms": {"count": len(zones), "fragmented": fragmented,

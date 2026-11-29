@@ -101,9 +101,14 @@ def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | P
         prim_path="/World/skyLight",
         spawn=sim_utils.DomeLightCfg(intensity=SCENE_LIGHT_INTENSITY, color=SCENE_LIGHT_COLOR),
     )
+    # VISIBLE, not `visible=False`: Isaac Lab's ray caster builds its target meshes from the prims it can see, and an
+    # invisible prim contributes NOTHING. Measured in session 17 on a compiled home: with the proxy spawned invisible,
+    # 0 of the JEPLO pattern's 1500 rays hit anything; flipping the live prim's visibility to `inherited` mid-run made
+    # 1443 of 1500 hit. The proxy is never rendered into a camera the policy uses (the chase/ego cameras see the real
+    # scene), so making it visible costs nothing and fixes the depth signal.
     scene_cfg.scan_proxy = AssetBaseCfg(
         prim_path=SCAN_PROXY_PRIM_PATH,
-        spawn=sim_utils.UsdFileCfg(usd_path=str(proxy), visible=False),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(proxy), visible=True),
     )
 
     # The HEIGHT SCANNER targets a FLOOR-ONLY mesh, not the scan proxy: the policy trained on flat ground where its
@@ -116,7 +121,7 @@ def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | P
             f"{scene.get('scene_id')}")
     scene_cfg.height_floor = AssetBaseCfg(
         prim_path=HEIGHT_FLOOR_PRIM_PATH,
-        spawn=sim_utils.UsdFileCfg(usd_path=str(floor_proxy), visible=False),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(floor_proxy), visible=True),  # see the scan_proxy note above
     )
     scanner = getattr(scene_cfg, "height_scanner", None)
     if scanner is None:

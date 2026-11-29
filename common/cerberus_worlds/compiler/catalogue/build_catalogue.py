@@ -27,12 +27,73 @@ from common.cerberus_worlds.compiler.types import MANIFEST, REPORT_JSON, Manifes
 
 CSV_COLUMNS = (
     "scene_id", "source", "category", "status", "reason", "assets_present", "tier",
-    "triangles", "mesh_prims", "empty_meshes", "band_faces", "depth_proxy_faces", "collision_boxes",
+    # what the scene IS
+    "usd_variant", "usd_variants_present", "interaction_layer", "articulated_parts", "pickable_objects",
+    "layout_type", "rooms", "rooms_fragmented", "door_width_min_m", "door_width_p50_m", "door_width_max_m",
+    "clutter_prims_in_band", "clutter_faces_in_band", "distinctness_note",
+    # how heavy it is
+    "triangles", "mesh_prims", "empty_meshes", "band_faces", "depth_proxy_faces", "floor_proxy_faces",
+    "collision_boxes", "peak_mib",
+    # what a robot can do in it
     "free_fraction", "largest_area_m2", "n_areas_ge_5m2", "aisle_p50_m", "aisle_p90_m", "open_span_m",
-    "sightline_max_m", "footprint_feasible_m2", "doors", "passable_doors", "door_provider", "rooms",
-    "rooms_fragmented", "materials", "materials_textured", "peak_mib", "validate_passes",
-    "tour_reachable", "tour_attempted", "commercial_kind_heuristic", "profile", "profile_hash",
+    "sightline_max_m", "footprint_feasible_m2", "doors", "passable_doors", "door_provider",
+    "materials", "materials_textured", "validate_passes", "tour_reachable", "tour_attempted",
+    "commercial_kind_heuristic", "profile", "profile_hash",
 )
+
+
+def _dataset_facts(folder: Path | None) -> dict[str, Any]:
+    """Facts the DATASET files carry, read without a simulator: which USD variants ship, and the interaction lists.
+
+    GRScenes ships three layers per scene: ``start_result_raw.usd`` (raw layout), ``start_result_navigation.usd`` (what
+    we drive in) and ``start_result_interaction.usd`` (door prims + articulated furniture). ``metadata.json`` and
+    ``interactive_obj_list.json`` (2 KB each) carry the articulated/pickable counts, which is the cheapest honest signal
+    of "this scene has things to manipulate".
+    """
+    out: dict[str, Any] = {"usd_variants_present": "", "interaction_layer": False,
+                           "articulated_parts": None, "pickable_objects": None}
+    if folder is None or not folder.is_dir():
+        return out
+    variants = [name for name in ("start_result_raw.usd", "start_result_navigation.usd",
+                                  "start_result_interaction.usd") if (folder / name).is_file()]
+    out["usd_variants_present"] = ";".join(v.split("_")[-1].replace(".usd", "") for v in variants)
+    out["interaction_layer"] = (folder / "start_result_interaction.usd").is_file()
+    try:
+        data = json.loads((folder / "interactive_obj_list.json").read_text(encoding="utf-8"))
+        out["articulated_parts"] = len(data.get("articulated") or [])
+        out["pickable_objects"] = len(data.get("pickable") or [])
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def _layout_type(row: dict[str, Any]) -> str:
+    """Heuristic: open plan / corridors / mixed, from the measured free space, not from a guess.
+
+    ``largest_area_m2 / free_area_m2`` is the share of the walkable floor in ONE open region: a hall is mostly one
+    region, a flat with corridors is a set of similar rooms. Aisle width separates them further (a corridor is narrow
+    along one axis, a hall is wide everywhere).
+    """
+    free = row.get("free_area_m2") or 0.0
+    largest = row.get("largest_area_m2") or 0.0
+    areas = row.get("n_areas_ge_5m2") or 0
+    if not free:
+        return ""
+    share = float(largest) / float(free)
+    if share >= 0.7 and int(areas) <= 2:
+        return "open plan"
+    if share <= 0.45 and int(areas) >= 3:
+        return "corridors/rooms"
+    return "mixed"
+
+
+def _distinctness_note(row: dict[str, Any], hits: dict[str, int]) -> str:
+    """A short, MEASURED note instead of a subjective "looks different": the dominant object words, the layout type and
+    the size band, which is what actually makes two scenes look unlike each other."""
+    words = sorted((hits or {}).items(), key=lambda kv: -kv[1])[:3]
+    label = ", ".join(f"{w} x{n}" for w, n in words if n) or "no dominant object words"
+    return (f"{label}; {_layout_type(row) or 'layout n/a'}; "
+            f"{row.get('triangles') or '?'} triangles; {row.get('rooms') or '?'} areas")
 
 #: Status used for a scene that exists on disk but was never compiled.
 NOT_COMPILED = "not compiled"
@@ -102,6 +163,24 @@ def classify_commercial(row: dict[str, Any], keyword_hits: dict[str, int]) -> di
             "labelled": "HEURISTIC (prim-name counts + measured layout), not a ground-truth label"}
 
 
+def _scene_folder(manifest: Manifest, scenes_root_dir: Path | None) -> Path | None:
+    """The dataset folder for a manifest's scene (None when the dataset is not on this host)."""
+    if scenes_root_dir is None:
+        return None
+    return manifest.scene.folder(scenes_root_dir)
+
+
+def _door_widths(manifest: Manifest) -> list[float]:
+    """Widths of the doors the ``doors_rooms`` stage recorded (passable ones only: a cabinet panel is not a doorway)."""
+    doors = (manifest.detail("doors_rooms", "doors") or {})
+    records = doors.get("records") or []
+    if not records:
+        # the detail carries counts; the per-door widths are in doors.yaml, which the manifest does not inline, so fall
+        # back to the aggregate the stage does record
+        return []
+    return [float(r["width_m"]) for r in records if r.get("passable") and r.get("width_m")]
+
+
 def _present_but_uncompiled(compiled_dir: Path, scenes_root_dir: Path | None) -> list[dict[str, Any]]:
     """Scenes on disk with no package: the catalogue must still list them, with the reason."""
     from common.cerberus_worlds.compiler.sources import get_source
@@ -144,6 +223,20 @@ def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -
             # the classifier needs the keyword counts, which live in the inspect stage
             hits = manifest.detail("inspect", "keyword_hits") or {}
             row["_keyword_hits"] = hits
+            scene_folder = _scene_folder(manifest, scenes_root_dir)
+            row.update(_dataset_facts(scene_folder))
+            row["usd_variant"] = "navigation" if row.get("interaction_layer") else (
+                "navigation" if "navigation" in str(row.get("usd_variants_present")) else "raw")
+            row["layout_type"] = _layout_type(row)
+            tag_faces = ((manifest.detail("band_geometry", "tags") or {}).get("clutter") or {})
+            row["clutter_prims_in_band"] = tag_faces.get("prims")
+            row["clutter_faces_in_band"] = tag_faces.get("faces_kept")
+            door_widths = _door_widths(manifest)
+            row["door_width_min_m"] = min(door_widths) if door_widths else None
+            row["door_width_p50_m"] = sorted(door_widths)[len(door_widths) // 2] if door_widths else None
+            row["door_width_max_m"] = max(door_widths) if door_widths else None
+            row["floor_proxy_faces"] = ((manifest.detail("proxies", "floor_proxy") or {}).get("faces_out"))
+            row["distinctness_note"] = _distinctness_note(row, hits)
             if row.get("category") == "commercial":
                 row["commercial_kind_heuristic"] = classify_commercial(row, hits)["kind"]
                 row["_classification"] = classify_commercial(row, hits)
@@ -253,24 +346,27 @@ def write_doc(rows: list[dict[str, Any]], path: Path) -> Path:
         "",
         "## Scenes",
         "",
-        "| scene | category | status | triangles | free | largest area (m2) | aisle p50/p90 (m) | doors | rooms | "
-        "proxy faces | peak MiB | tour | reason |",
-        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        "| scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | "
+        "aisle p50/p90 | doors (passable) | rooms | tour | status | reason |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for row in rows:
         tour = "-"
         if row.get("tour_attempted"):
             tour = f"{row.get('tour_reachable')}/{row.get('tour_attempted')}"
         lines.append(
-            "| `{sid}` | {cat} | {status} | {tri} | {free} | {area} | {p50}/{p90} | {doors} | {rooms} | {faces} | "
-            "{peak} | {tour} | {reason} |".format(
-                sid=row.get("scene_id"), cat=_fmt(row.get("category")), status=_fmt(row.get("status")),
-                tri=_fmt(row.get("triangles")), free=_fmt(row.get("free_fraction")),
+            "| `{sid}` | {cat} | {kind} | {variant} | {layout} | {tri} | {band} | {faces} | {free} | {area} | "
+            "{p50}/{p90} | {doors} | {rooms} | {tour} | {status} | {reason} |".format(
+                sid=row.get("scene_id"), cat=_fmt(row.get("category")),
+                kind=_fmt(row.get("commercial_kind_heuristic")), variant=_fmt(row.get("usd_variant")),
+                layout=_fmt(row.get("layout_type")),
+                tri=_fmt(row.get("triangles")), band=_fmt(row.get("band_faces")),
+                faces=_fmt(row.get("depth_proxy_faces")), free=_fmt(row.get("free_fraction")),
                 area=_fmt(row.get("largest_area_m2")), p50=_fmt(row.get("aisle_p50_m")),
                 p90=_fmt(row.get("aisle_p90_m")),
-                doors=f"{_fmt(row.get('passable_doors'))} passable/{_fmt(row.get('doors'))}",
-                rooms=_fmt(row.get("rooms")), faces=_fmt(row.get("depth_proxy_faces")),
-                peak=_fmt(row.get("peak_mib")), tour=tour, reason=(row.get("reason") or "-")[:90]))
+                doors=f"{_fmt(row.get('passable_doors'))}/{_fmt(row.get('doors'))}",
+                rooms=_fmt(row.get("rooms")), tour=tour, status=_fmt(row.get("status")),
+                reason=(row.get("reason") or "-")[:70]))
     commercials = [r for r in rows if r.get("category") == "commercial"]
     if commercials:
         lines += ["", "## Commercial classification (HEURISTIC)", "",

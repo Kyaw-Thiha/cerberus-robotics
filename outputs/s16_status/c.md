@@ -90,3 +90,13 @@ the same route and seed now reach **4/4 in 52.4 s, no fall, net 9.72 m**, versus
 32.4 s on the same route. Both fallbacks fired (goals 3 and 4), so the fix is what changed the result, not luck.
 The remaining gap is time: the s16 follower stops 10+ times per route against 4 for the baseline - a follower tuning
 gap (align threshold at every corner and door), recorded, not fixed this session.
+
+
+### What the harness/simulator disagreement actually was
+
+Before the fix the simulator aborted two legs in 26 s; after it, the same cell in the table reads: house **sim 52.4 s
+vs harness 56.4 s (8 %)**, and **17 stops on both sides**. So the strong disagreement I first attributed to a
+lag/gain parameter was the planner's start-cell feasibility, and with it fixed the harness predicts this route's
+time and stop count well. What stays different: (a) heading-rate jitter, sim 2.1 rad/s^2 vs harness 0.7 (the harness
+has no leg dynamics, so it is a lower bound); (b) r1-r3, where the harness still fails a leg in seconds because its
+snapped start/step set has no valid first step - the same class of failure, on the harness side.

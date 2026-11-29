@@ -79,3 +79,41 @@ def _pose(xy):
     from planning.interfaces.types import Pose2D
 
     return Pose2D(float(xy[0]), float(xy[1]), math.pi / 2)
+
+
+def test_plan_from_pose_retries_from_the_nearest_roomy_cell():
+    """Measured failure (real house): the robot stops in a doorway where every lattice first step collides.
+
+    The geometry case is covered by the run itself; this checks the retry logic - a first call that fails, then a
+    plan from the roomiest cell within the search radius, recorded in the notes.
+    """
+    import numpy as np
+
+    from planning.global_planner.core.footprints import clearance_map
+    from planning.interfaces.types import GridMap, PlanResult, Pose2D, Route, RoutePose
+    from planning.sim_tour import plan_from_pose
+
+    blocked = np.zeros((60, 60), dtype=bool)
+    blocked[0, :] = blocked[-1, :] = blocked[:, 0] = blocked[:, -1] = True   # walls all round
+    grid = GridMap(blocked, (0.0, 0.0), 0.05)
+    clr = clearance_map(grid.occupied, grid.resolution_m)
+
+    calls: list[Pose2D] = []
+
+    class _StubPlanner:
+        name = "stub"
+
+        def plan(self, _grid, start, goal, doors=()):
+            calls.append(start)
+            if len(calls) == 1:
+                return PlanResult(False, None, "search exhausted or expansion limit reached")
+            route = Route((RoutePose(Pose2D(start.x, start.y, start.yaw), False, True, ""),
+                           RoutePose(Pose2D(goal.x, goal.y, 0.0), False, True, "")), {})
+            return PlanResult(True, route, "ok")
+
+    notes: list[str] = []
+    result = plan_from_pose(_StubPlanner(), grid, clr, (0.30, 0.30, 0.0), (2.0, 2.0), [], notes, 2)
+    assert result.success and len(calls) == 2
+    assert notes and notes[0].startswith("goal 3:") and "no valid first step" in notes[0]
+    # the retry starts away from the wall, facing the goal - not at the pressed pose
+    assert calls[1].x > 0.30 and calls[1].y > 0.30

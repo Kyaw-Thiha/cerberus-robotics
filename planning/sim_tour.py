@@ -25,6 +25,48 @@ from planning.interfaces.types import Door, GridMap, Pose2D, Route
 from planning.tour import TourBackend, TourResult
 
 ZERO = {"vx": 0.0, "vy": 0.0, "wz": 0.0}
+#: retry radii for the start pose (m): the physics robot can stop closer to a wall than one lattice step
+START_RETRY_RADII_M = (0.3, 0.6, 1.0, 1.5)
+
+
+def plan_from_pose(planner, grid: GridMap, clearance: np.ndarray, pose: Sequence[float],
+                   goal: tuple[float, float], doors: Sequence[Door], notes: list[str], index: int):
+    """Plan from the real pose; if the lattice has no valid first step there, retry from the nearest roomy cell.
+
+    Measured (session 16, the real house): after a doorway the robot stands 0.05 m from the jamb, where every
+    lattice step collides and the search dies after one expansion ("search exhausted"). The planner is right - that
+    cell has no move - so the leg is planned from the nearest cell with room to move, facing the goal, and the note
+    says so. The follower then drives the robot from where it actually is.
+    """
+    goal_pose = Pose2D(goal[0], goal[1], float("nan"))
+    res = planner.plan(grid, Pose2D(float(pose[0]), float(pose[1]), float(pose[2])), goal_pose, doors)
+    if res.success:
+        return res
+    for radius_m in START_RETRY_RADII_M:
+        best = None
+        r_cells = math.ceil(radius_m / grid.resolution_m)
+        iy0, ix0 = grid.cell_of(float(pose[0]), float(pose[1]))
+        for dy in range(-r_cells, r_cells + 1):
+            for dx in range(-r_cells, r_cells + 1):
+                iy, ix = iy0 + dy, ix0 + dx
+                if not grid.inside(iy, ix) or grid.occupied[iy, ix]:
+                    continue
+                cx, cy = grid.centre_of(iy, ix)
+                if math.hypot(cx - pose[0], cy - pose[1]) > radius_m:
+                    continue
+                room = float(clearance[iy, ix])
+                if best is None or room > best[2]:
+                    best = (cx, cy, room)
+        if best is None:
+            continue
+        yaw = math.atan2(goal[1] - best[1], goal[0] - best[0])
+        retry = planner.plan(grid, Pose2D(best[0], best[1], yaw), goal_pose, doors)
+        if retry.success:
+            notes.append(f"goal {index + 1}: the robot stands at ({pose[0]:.2f},{pose[1]:.2f}) where the planner has "
+                         f"no valid first step ({res.reason}); planned from ({best[0]:.2f},{best[1]:.2f}) "
+                         f"{radius_m:.1f} m away, facing the goal")
+            return retry
+    return res
 
 
 @dataclass
@@ -99,7 +141,7 @@ def run_planned_tour(
 
     pose = trace[0]
     for index, goal in enumerate(goals):
-        res = planner.plan(grid, Pose2D(*pose), Pose2D(goal[0], goal[1], float("nan")), doors)
+        res = plan_from_pose(planner, grid, clearance, pose, (goal[0], goal[1]), doors, notes, index)
         plan_log["events"] += [f"plan: {n}" for n in res.snapped]
         if not res.success:
             notes.append(f"goal {index + 1} unreachable: {res.reason}")

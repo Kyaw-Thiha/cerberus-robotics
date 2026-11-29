@@ -16,28 +16,57 @@ import sys
 from pathlib import Path
 
 PANELS = ("lidar", "map", "footprint", "gait", "minimap", "slam", "cutaway")
+REPO = Path(__file__).resolve().parents[2]
 
 
-def clean_windows(route: dict) -> list[tuple[str, float, float]]:
-    """(place, start, end) for every flag-free stretch of at least 3 s."""
+def visible_timeline(data: Path, route: str) -> list[tuple[float, bool]] | None:
+    """Per-frame "whole robot inside the frame", from the recorded chase poses (None when the poses are missing)."""
+    path = data / route / f"{route}.poses.json"
+    if not path.is_file():
+        return None
+    import sys
+
+    sys.path.insert(0, str(REPO))
+    from common.cerberus_eval import robot_visibility as rv
+
+    summary = rv.timeline_from_poses(json.loads(path.read_text()), blocked=None, margin=0.05)
+    return [(float(f["t"]), bool(f["visible"])) for f in summary["timeline"]]
+
+
+def clean_windows(route: dict, timeline: list[tuple[float, bool]] | None) -> list[tuple[str, float, float]]:
+    """(place, start, end) for every stretch of at least 3 s that is flag-free AND fully framed."""
     flags = [(f["t_start"], f["t_end"]) for f in route.get("flagged", [])]
     out: list[tuple[str, float, float]] = []
     for place in route.get("places", []):
-        segs = [(place["t_start"], place["t_end"])]
-        for fa, fb in flags:
-            nxt = []
-            for sa, sb in segs:
-                if fb <= sa or fa >= sb:
-                    nxt.append((sa, sb))
-                    continue
-                if fa > sa:
-                    nxt.append((sa, fa))
-                if fb < sb:
-                    nxt.append((fb, sb))
-            segs = nxt
-        for sa, sb in segs:
-            if sb - sa >= 3.0:
-                out.append((place["place"], sa, sb))
+        times = [t for t, _ok in timeline if place["t_start"] <= t <= place["t_end"]] if timeline else []
+        runs: list[tuple[float, float]] = []
+        current: list[float] | None = None
+        for t, ok in (timeline or []):
+            if not (place["t_start"] <= t <= place["t_end"]):
+                continue
+            good = ok and not any(fa - 1e-9 <= t <= fb + 1e-9 for fa, fb in flags)
+            if good:
+                current = [t, t] if current is None else [current[0], t]
+            elif current is not None:
+                runs.append((current[0], current[1]))
+                current = None
+        if current is not None:
+            runs.append((current[0], current[1]))
+        if not timeline:  # no poses: fall back to flag-free only, and say so in the header
+            runs = [(place["t_start"], place["t_end"])]
+            for fa, fb in flags:
+                nxt = []
+                for sa, sb in runs:
+                    if fb <= sa or fa >= sb:
+                        nxt.append((sa, sb))
+                        continue
+                    if fa > sa:
+                        nxt.append((sa, fa))
+                    if fb < sb:
+                        nxt.append((fb, sb))
+                runs = nxt
+        del times
+        out.extend((place["place"], a, b) for a, b in runs if b - a >= 3.0)
     return out
 
 
@@ -60,8 +89,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--inventory", required=True, help="folder holding inventory.json")
     parser.add_argument("--out", required=True)
+    parser.add_argument("--data", default=None, help="route folders with the poses (default: next to the inventory)")
     args = parser.parse_args(argv)
     data = json.loads((Path(args.inventory) / "inventory.json").read_text())
+    routes_dir = Path(args.data) if args.data else Path(args.inventory)
     routes = [r for r in data["routes"] if "missing" not in r]
     # the session 16 SLAM run covers the loop recording only
     for route in routes:
@@ -71,14 +102,16 @@ def main(argv: list[str] | None = None) -> int:
 
     per_room: dict[str, list[tuple[float, str, float, float]]] = {p: [] for p in places}
     for route in routes:
-        for place, start, end in clean_windows(route):
+        for place, start, end in clean_windows(route, visible_timeline(routes_dir, route["route"])):
             if place in per_room:
                 per_room[place].append((end - start, route["route"], start, end))
     lines = ["# Coverage: room x panel (flag-free footage that already exists)", "",
-             "Windows come from the Session 16 penetration audit: every flagged frame is removed, so a cell lists the",
-             "flag-free stretches of that place (>= 3 s). `panels` names what can be drawn for that recording: all",
-             "six chase panels exist for every route except SLAM (loop recording only) and the cutaway camera",
-             "(dollhouse recording only).", "",
+             "Windows are flag-free (Session 16 penetration audit, every flagged frame removed) AND fully framed",
+             "(`robot_visibility`: the whole robot inside the frame in every frame), >= 3 s. `panels` names what can be",
+             "drawn for that recording: all six chase panels exist for every route except SLAM (loop recording only)",
+             "and the cutaway camera (dollhouse recording only). A chapter window may run a few seconds into the",
+             "approach or departure of its place so the doorway crossing is visible; the window actually used is in",
+             "the chapter table of FILMS.md.", "",
              "| room | clean windows (recording, s) | best s | panels drawable on the best window |",
              "|---|---|---|---|"]
     for place in places:

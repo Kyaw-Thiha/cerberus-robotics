@@ -96,11 +96,22 @@ meshes, which the rule ignores. Before changing the collider rule, note that the
 2 mm away, so the physics is intact; making the drawn shell collidable is the fix that would make the picture match the
 physics.
 
+**Follower stops — verified in the simulator, not just the harness (r1).** Session 16 on r1: 3/4 stops, 60 s cap, 16
+stops. With `route_stops.py`: **4/4, 54.0 s, 9 stops**, no fall, final distances 5-8 cm. The planner's own notes show
+the mechanism in the simulator ("1 shallow corner stop(s) turned into drive-throughs; kept none", "7 ... kept
+[('turn too large', 3)]"), so the harness prediction transferred. Why it is not <= 6 stops is in the next paragraph.
+
 **Follower stops.** Every commanded stop on the s16 routes was a route pose with `stop_here`: the lattice marks one at
 every heading-bin change, and a one-bin change is 22.5 deg. `planning/global_planner/core/route_stops.py` clears
 `stop_here` on shallow corners (25 deg tight, 60 deg roomy, never on door poses or goals) and never moves a pose:
 18-19 -> 8-9 stops per route, 62 -> 53 s, still 4/4, wall contact unchanged. Force-merging every corner collides
 (34-71 contact ticks), so the remaining 4-5 corner stops are real 45-67 deg turns in 0.42 m clearance.
+
+**GRScenes household assets are scenery, not manipulable objects.** `scripts/host/scene_asset_report.py` (pure pxr, no
+Kit) counted **187** graspable-sized meshes (2-16 cm at table height) in the house: **0 with a collision API, 0 with a
+rigid body, 0 with a mass, 0 with friction, 0 articulated**. Kitchen components included. So the Lightwheel/Arena
+kitchens are genuinely needed for Phase 2, and "add physics with a small script" is not a small script — it is 187
+objects each needing a collider, a mass, a friction pair and joints for the drawers/doors.
 
 **Speed cells.** Measure a speed cell by the first second, not by net displacement over the whole cell: at the s16
 start pose there is 1.2 m of free floor, so a 6-second cell stops after 1.3 s and the 6-second average reports the

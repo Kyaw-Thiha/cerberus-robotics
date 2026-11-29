@@ -252,6 +252,9 @@ tour)
         dollhouse) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_dollhouse "${ROUTE_DOLLHOUSE:-$ROUTE}" \
             "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" --camera-preset dollhouse ;;
         # item 3b: drive into a wall found in the grid; the record is audited per link by link_penetration_audit
+        # item 8: a route that RETURNS to the start room, so KISS-SLAM has a loop to close
+        loop) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_loop "${ROUTE_LOOP:-$OUT/route_loop.json}" \
+            "${LOOP_MAX_S:-120}" "${LOOP_MIN_NET:-3}" ;;
         push)
             dir="$OUT/push"; mkdir -p "$dir"
             $P scripts/s16_push_wall.py --scene "$SCENE" --start="$START" --models "$JEPLO_ADAPTED" \
@@ -294,8 +297,10 @@ compose)
     compose_one() {  # compose_one <panel> <tour-dir> <out>
         local panel="$1" dir="$2" out="$3"
         local work; work="$(mktemp -d)"
+        # PANEL_ARGS carries panel-specific flags (e.g. --footprint 0.604,0.324 --door-zones plan_s16.json)
+        # shellcheck disable=SC2086
         "$P2" scripts/render_data_panel.py --log "$dir/tour.npz" --panel "$panel" --width 960 --height 1080 \
-            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROOMS" --out "$work/$panel.mp4" || return 1
+            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROOMS" ${PANEL_ARGS:-} --out "$work/$panel.mp4" || return 1
         "$FFMPEG" -y -loglevel error -i "$dir/$(basename "$dir").mp4" \
             -vf "scale=960:1080:force_original_aspect_ratio=increase,crop=960:1080,fps=$VIDEO_FPS" \
             -c:v libx264 -crf 20 -pix_fmt yuv420p "$work/chase.mp4" || return 1
@@ -319,6 +324,16 @@ compose)
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-05_route_r2_chase_lidar}" ;;
         r3) CT="${COMPOSE_TOUR:-$OUT/tour_r3}"; MAP_NAME="${COMPOSE_MAP_NAME:-07_route_r3_chase_map}"
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
+        # session 16 chapters: one recording per route, one layout per chapter, never the same route twice
+        s16a) CT="${COMPOSE_TOUR:-$OUT/tour_s16}"; MAP_NAME=""
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-01_house_a_policy_lidar}" ;;
+        s16b) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r1}"; MAP_NAME=""
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-02_house_b_footprint}"
+            PANEL_KIND="footprint"; export PANEL_ARGS="--footprint 0.604,0.324 --door-zones $CT/plan_s16.json" ;;
+        s16c) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r2}"; MAP_NAME="${COMPOSE_MAP_NAME:-03_house_c_chase_map}"
+            LIDAR_NAME="" ;;
+        s16g) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r3}"; MAP_NAME="${COMPOSE_MAP_NAME:-07_gait_telemetry}"
+            PANEL_KIND="gait"; LIDAR_NAME="" ;;
         r5) CT="${COMPOSE_TOUR:-$OUT/tour_r5}"; MAP_NAME="${COMPOSE_MAP_NAME:-08_route_r5_chase_map}"
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
         proven) CT="${COMPOSE_TOUR:-$OUT/tour_proven}"
@@ -328,7 +343,8 @@ compose)
         *) CT="${COMPOSE_TOUR:-$OUT/tour_adapted}"; MAP_NAME="${COMPOSE_MAP_NAME:-02_adapted_chase_map}"
            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_adapted_chase_lidar}" ;;
     esac
-    compose_one map "$CT" "$OUT/$MAP_NAME.mp4" \
+    PANEL_KIND="${PANEL_KIND:-map}"
+    [[ -n "$MAP_NAME" ]] && compose_one "$PANEL_KIND" "$CT" "$OUT/$MAP_NAME.mp4" \
         "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth" \
         "Map (ground truth, planner occupancy)"
     if [[ -n "$LIDAR_NAME" ]]; then

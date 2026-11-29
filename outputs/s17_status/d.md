@@ -614,9 +614,15 @@ before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `ou
   **One mode stays open**: `s14_ppo_diag.py` (dump) and `scene_pick_place.py` still die *at* `AppLauncher` on this
   host, 22 s per attempt, 8/8 — after the BLAS fix and after moving the USD open to after the app. Next test: their
   launcher-argument namespace vs the tour's `add_launcher_args` parser.
-* **item 6**: the three tours started at 23:13:41Z on the VM (they use the launcher that does start). Read
-  `s17/d/tours/tour_rX/tour_rX.json` for `reached` / `stops` / `time_s` per route, and `tour.npz` for the record; that
-  is the simulator verification the harness number (18-19 -> 8-9 stops, 62 -> 53 s, 4/4) predicts.
+* **item 6**: the tours unit runs r1 with the right route and spends **11+ minutes in the env build**. The cost is
+  visible in its log: `/World/scan_proxy/Proxy with 11149782 vertices and 62063685 faces` — the tour builds a LiDAR ray
+  caster over a **62-million-face scan proxy** and that cook is where the minutes go (not the MDL materials, which was
+  the dump's problem). Same cost law Track B measured ("the ray cost is the size of the target mesh, not the number of
+  rays") and actionable: 62 M faces for a 60x25 ray pattern means a decimated 1-2 M-face proxy would cut minutes off
+  every ray-casting job. Memory during the cook: 36 GB of 56 used, 20 GB in cache — tight, not the killer. Not capped
+  until `JOB_TIMEOUT_S` (2700 s); `tour.npz` and `tour_rX.json` (`reached` / `stops` / `time_s`) upload to
+  `s17/d/tours` when it finishes — that is the simulator verification the harness number (18-19 -> 8-9 stops, 62 -> 53 s,
+  4/4) predicts.
 
 ## Still running unattended on the VM when this file was last written (23:00Z)
 

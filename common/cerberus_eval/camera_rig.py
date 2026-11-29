@@ -297,6 +297,10 @@ DEFAULT_CANDIDATES: tuple[ChaseCandidate, ...] = (
 # hidden by ``common.cerberus_eval.cutaway``; floors, walls and furniture stay in the shot. Strong smoothing comes
 # from the same CriticallyDamped2 the chase policy uses (filter_hz 0.6 here: slower, no hunting).
 DOLLHOUSE_CANDIDATES: tuple[ChaseCandidate, ...] = (
+    # near-nadir: with the ceiling hidden this sees the robot from almost straight above, so the 2-D line of sight
+    # between camera and robot is short (0.35 m) and a wall can rarely sit between them. Measured need: the ring
+    # without it left the robot hidden for 2.08 s on the house route in the first cutaway run.
+    ChaseCandidate("doll_nadir", 0.0, 0.35, 3.0, 0.0),
     ChaseCandidate("doll_behind", 0.0, 2.6, 2.55, 0.25),
     ChaseCandidate("doll_behind_left", 22.0, 2.5, 2.55, 0.25),
     ChaseCandidate("doll_behind_right", -22.0, 2.5, 2.55, 0.25),

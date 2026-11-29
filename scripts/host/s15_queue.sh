@@ -183,13 +183,23 @@ run_job() {
             ;;
         prep|colliders|penlink|clips_s16|probe|floor_ab|limiter|parity|pickplace|pickplace_n|routes|sweep|rot|push|ppo_diag|hero)
             local mode="${spec%%:*}"
+            # session 16: the container does NOT inherit the host's exports, so the knobs this run sets (route files,
+            # time caps, sweep/rotation grids) have to be forwarded or the job silently uses the defaults
+            local passthru=""
+            for name in $(compgen -e | grep -E '^(ROUTE_|TOUR_|LOOP_|SWEEP_|ROT_|LONG_|S16_|PENLINK_|SLAM_|PICK_|PPO_|VIDEO_|MAX_VX_|CAP_|HULL_|CROSS_|DEAD_)'); do
+                passthru+=" $name=$(printf '%q' "${!name}")"
+            done
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
-                "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"
+                "cd /workspace/cerberus && OUT=$cout $extra $passthru bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
         tour:*)
+            local passthru=""
+            for name in $(compgen -e | grep -E '^(ROUTE_|TOUR_|LOOP_|LONG_|S16_|VIDEO_|MAX_VX_|CAP_|HULL_|CROSS_)'); do
+                passthru+=" $name=$(printf '%q' "${!name}")"
+            done
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
-                "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh tour ${spec#tour:}" 2>&1 | tee -a "$log"
+                "cd /workspace/cerberus && OUT=$cout $extra $passthru bash scripts/host/s14_jobs.sh tour ${spec#tour:}" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
         *) say "unknown job $spec"; rc=2 ;;

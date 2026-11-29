@@ -253,6 +253,13 @@ So the camera shows the robot's leg inside a mesh physics does not know about, w
 2 mm away. The s16 grid audit's 0.15 m for the same window (6.22-10.12 s) is a footprint-rectangle-vs-0.05 m-raster
 artefact, not an intrusion.
 
+**Before / after.** Before any change, the same window measures **0.15 m against the occupancy grid** (the s16 audit)
+and **0.002 m against the collided wall triangles** — the correct pair of numbers, because the grid is a raster of the
+drawn geometry while the collider is the triangle mesh. I made no fix, because the evidence says physics is intact and
+the picture is drawn geometry with no collider; the fix (collide the drawn shell meshes, or stop drawing them where
+they are not walls) would need a re-author + re-audit, which the lost VM did not allow. So the "after" column is the
+same 0.002 m and the visible overlap is unchanged: **this is a residual visual defect, not a physics one.**
+
 **(d) flags.json (13 windows over 6 clips, `s17/d/flags.json` + local).** Caveat stated in the file: the inside test
 is a parity test against the drawn wall triangles, which the s16 run already showed can enter an open shell (its own
 docstring records a door-header false positive), and the end-of-route windows re-measured at full rate still flag

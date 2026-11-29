@@ -174,6 +174,42 @@ job that builds the env is running now).
 So neither the deployment env, the ONNX path nor the torch-checkpoint loader is broken: the policy path that "died"
 is the launch, and it dies before the policy is loaded.
 
+## Item 2: the leg-in-wall — measured, classified, and the flags file
+
+**(a) The moment.** `07_gait_telemetry.mp4` = `tour_s16_r3.mp4` (960x1080, 25 fps, 66.4 s) side by side with a gait
+panel; the tour record is 66.38 s at 50 Hz, so **clip time = sim time** and 00:08.8 is t=8.8 s of route r3.
+
+**(b) Per link, at full rate, against the physics collider.** `link_penetration_audit.py --t-window 6.0,11.0
+--stride 1` (251 frames) against `scene_walls_colliders.usd`, whose wall/jamb triangles are the ones
+`author_wall_colliders.py` gives exact mesh colliders:
+
+| link | max depth | frames inside | frames over the 2 cm gate |
+|---|---|---|---|
+| RL_thigh | 0.002 m | 12 | 0 |
+| RL_hip | 0.002 m | 31 | 0 |
+| RL_calf | 0.002 m | 5 | 0 |
+| RR_thigh | 0.000 m | 1 | 0 |
+
+**Worst depth 2 mm — PASS.** No leg is inside a collided wall at the moment Kevin saw.
+
+**(c) Classification: cause (1), the collider set misses visible geometry — not contact softness, not drift, not
+perspective.** The prim query at the worst grid point (-5.36, 0.164) shows the wall mesh
+(`Base/wall/..._face_mesh_fd_arch_3000076180_w_848134_r_0`, z 0-2.8 m) and its **molding/skirting**
+(`..._molding_mesh_856838_0`, z 0-0.05 m) both selected by the wall rule **and collided**, but a large drawn
+**shell** mesh (`Base/other/..._face_mesh_fd_shell_...`, z 0-2.588 m, xy gap 0.000 m) sitting at the same point with
+**no collider**, because `is_wall_structure_mesh` only matches paths containing `wall` or jamb/frame/casing/threshold.
+So the camera shows the robot's leg inside a mesh physics does not know about, while the wall it can actually hit is
+2 mm away. The s16 grid audit's 0.15 m for the same window (6.22-10.12 s) is a footprint-rectangle-vs-0.05 m-raster
+artefact, not an intrusion.
+
+**(d) flags.json (13 windows over 6 clips, `s17/d/flags.json` + local).** Caveat stated in the file: the inside test
+is a parity test against the drawn wall triangles, which the s16 run already showed can enter an open shell (its own
+docstring records a door-header false positive), and the end-of-route windows re-measured at full rate still flag
+`base` at 0.28 m where a 28 cm body intrusion is not physical. They are listed for Track F as windows to avoid, and
+the one window Kevin pointed at is NOT among them.
+The seventh s16 clip's route (the push-into-wall test) has no record on R2 (`s16/c/data/push` is empty), so six
+records were audited, not seven.
+
 ## Item 6: follower stops — measured on the harness (CPU, no VM)
 
 Reproduced the s16 stall class locally on the scene's own occupancy grid (`s16/c/results/harness/house_real_grid.npz`)

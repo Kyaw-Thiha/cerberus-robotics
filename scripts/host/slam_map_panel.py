@@ -113,10 +113,27 @@ def draw_frame(hits_so_far: np.ndarray, gt_xy: np.ndarray, est_xy: np.ndarray, i
     return np.asarray(image, dtype=np.uint8)
 
 
+def sync_indices(t: np.ndarray, fps: float) -> np.ndarray:
+    """Scan index for every video frame at ``fps`` over the recorded span: the latest scan at or before each frame.
+
+    The render clip and this panel must share a timeline; stepping by scan index (``every``) made the panel's duration
+    the scan count over the output fps, which is not the video's clock.
+    """
+    import numpy as np
+
+    t = np.asarray(t, dtype=np.float64)
+    if len(t) == 0 or fps <= 0:
+        return np.zeros(0, dtype=np.int64)
+    span = float(t[-1] - t[0])
+    count = max(1, round(span * fps) + 1)
+    frame_times = t[0] + np.arange(count) / float(fps)
+    return np.clip(np.searchsorted(t, frame_times, side="right") - 1, 0, len(t) - 1)
+
+
 def render_frames(hits: np.ndarray, gt_xy: np.ndarray, est_xy: np.ndarray, t: np.ndarray,
                   *, size: tuple[int, int] = (960, 1080), every: int = 1,
-                  ate_m: float | None = None) -> list[np.ndarray]:
-    """One frame per ``every``-th scan, with the map accumulated up to that scan."""
+                  ate_m: float | None = None, indices: np.ndarray | None = None) -> list[np.ndarray]:
+    """One frame per selected scan, with the map accumulated up to that scan."""
     hits = np.asarray(hits, dtype=np.float64)
     gt_xy = np.asarray(gt_xy, dtype=np.float64)[:, :2]
     est_xy = np.asarray(est_xy, dtype=np.float64)[:, :2]
@@ -124,7 +141,8 @@ def render_frames(hits: np.ndarray, gt_xy: np.ndarray, est_xy: np.ndarray, t: np
     projector = Projector(fit_bounds(hits, gt_xy, est_xy), size)
     font = ImageFont.load_default(size=22)
     frames = []
-    for index in range(0, len(hits), max(1, int(every))):
+    picked = indices if indices is not None else np.arange(0, len(hits), max(1, int(every)))
+    for index in picked:
         frames.append(draw_frame(hits[: index + 1], gt_xy[: index + 1], est_xy[: index + 1], index,
                                  projector=projector, size=size, ate_m=ate_m, t_s=float(t[index]),
                                  font=font))
@@ -139,6 +157,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--every", type=int, default=1)
     parser.add_argument("--fps", type=float, default=10.0)
     parser.add_argument("--ate", type=float, default=None, help="ATE RMSE to print (from the scorer json)")
+    parser.add_argument("--sync-fps", type=float, default=None,
+                        help="sample the panel at this frame rate over the stream's span (use the render's fps)")
     parser.add_argument("--out-video", default=None)
     parser.add_argument("--out-dir", default=None)
     args = parser.parse_args(argv)
@@ -149,18 +169,22 @@ def main(argv: list[str] | None = None) -> int:
     with np.load(args.trajectories, allow_pickle=False) as data:
         gt_xy = np.asarray(data["gt_pos"], dtype=np.float64)
         est_xy = np.asarray(data["est_pos"], dtype=np.float64)
-    frames = render_frames(hits, gt_xy, est_xy, t, size=(width, height), every=args.every, ate_m=args.ate)
+    indices = sync_indices(t, args.sync_fps) if args.sync_fps else None
+    frames = render_frames(hits, gt_xy, est_xy, t, size=(width, height), every=args.every, ate_m=args.ate,
+                           indices=indices)
     out_dir = Path(args.out_dir) if args.out_dir else Path(args.out_video or ".").with_suffix("")
     out_dir.mkdir(parents=True, exist_ok=True)
     for index, frame in enumerate(frames):
         Image.fromarray(frame).save(out_dir / f"panel_{index:05d}.png")
     if args.out_video:
-        import imageio
+        import subprocess
 
-        writer = imageio.get_writer(args.out_video, fps=args.fps, macro_block_size=None)
-        for frame in frames:
-            writer.append_data(frame)
-        writer.close()
+        fps = args.sync_fps or args.fps
+        # encode the PNG sequence we already wrote, with ffmpeg at the render's frame rate (no imageio dependency)
+        pattern = str(out_dir / "panel_%05d.png")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-framerate", f"{fps:.3f}", "-i", pattern,
+                        "-c:v", "libx264", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+                        str(args.out_video)], check=True)
         print(f"[panel] {len(frames)} frames -> {args.out_video} (left half from the re-render, this is the right)")
     else:
         print(f"[panel] {len(frames)} frames -> {out_dir}")

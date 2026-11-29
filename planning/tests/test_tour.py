@@ -8,6 +8,7 @@ from common.cerberus_eval.nav_loop import MockBackend
 from planning.global_planner.core.astar import astar, path_is_collision_free
 from planning.occupancy import BLOCKED, FREE, OccupancyConfig, OccupancyGrid, inflate
 from planning.tour import TourConfig, pick_tour_goals, run_tour, tour_npz_payload
+import itertools
 
 
 def make_grid(mask, *, res=0.1, radius_m=0.2):
@@ -120,7 +121,7 @@ def test_slew_limiter_removes_the_step_to_zero_at_a_stop():
     result = run_tour(backend, grid, [(6.0, 1.0)], config=config, limiter=limiter)
     assert result.success, (result.reached, result.notes)
     vx = [row["vx"] for row in result.rows]
-    steps = [abs(b - a) for a, b in zip(vx[:-1], vx[1:])]
+    steps = [abs(b - a) for a, b in itertools.pairwise(vx)]
     assert max(steps) <= 1.0 * config.dt + 1e-9, max(steps)
     assert max(vx) > 0.3, "the tour still has to walk"
     assert abs(vx[-1]) < 1e-3, "the stop ends at zero"
@@ -291,3 +292,25 @@ def test_a_robot_that_circles_the_stop_is_counted_as_arrived():
                                                                  max_total_time_s=60.0))
     assert result.reached == [True], (result.reached, result.final_distances_m, result.notes)
     assert result.final_distances_m[0] <= 0.3
+
+
+def test_snap_to_free_moves_a_start_out_of_the_inflated_band():
+    """Session 14: a start a few centimetres inside the inflated band must not abandon the leg."""
+    import numpy as np
+
+    from planning.occupancy import BLOCKED, FREE, OccupancyConfig, OccupancyGrid
+    from planning.tour import snap_to_free
+
+    grid = np.full((40, 40), FREE, dtype=np.int8)
+    grid[:, 0] = BLOCKED
+    occ = OccupancyGrid(grid=grid, origin_xy=(0.0, 0.0), resolution_m=0.1, floor_z=0.0,
+                        config=OccupancyConfig(resolution_m=0.1), scene_id="toy")
+    inflated = np.zeros_like(grid, dtype=bool)
+    inflated[:, 0] = True
+    inflated[:, 1] = True  # a 0.2 m band the planner refuses
+    occ.inflated = inflated
+    snapped = snap_to_free(occ, (0.05, 1.0), max_radius_m=0.4)
+    assert snapped != (0.05, 1.0)
+    assert occ.is_free(snapped[0], snapped[1], inflated=True)
+    # a healthy start is returned unchanged
+    assert snap_to_free(occ, (2.0, 1.0)) == (2.0, 1.0)

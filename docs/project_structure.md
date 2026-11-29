@@ -154,11 +154,15 @@ cerberus/
 │   ├── kinematic_sim.py               # closed-loop unicycle test: A* + pure pursuit (upper bound)
 │   ├── viz.py                         # grid / path PNGs
 │   ├── config/occupancy.yaml          # every occupancy parameter (band, radius, resolution)
-│   ├── global_planner/              # planned ROS2 pkg: A*/D*/RRT over the SLAM map
-│   │   └── core/astar.py              # implemented: 8-connected A* on the inflated grid
-│   ├── local_planner/               # planned ROS2 pkg: local planner candidates
+│   ├── interfaces/                  # S16: types, protocols, capabilities, registry (name -> backend), doors, map sources
+│   ├── global_planner/              # S16: backends chosen by name (lattice_hull, astar_se2_simple, astar_circle baseline)
+│   │   ├── core/astar.py              # S8-15 circle A* (OccupancyGrid-bound; kept)
+│   │   └── core/lattice_hull.py ...   # footprint-aware state lattice; node.py = thin ROS2 node
+│   ├── local_planner/               # S16: follower + command shaper + stuck recovery; node.py = thin ROS2 node
 │   │   └── core/pure_pursuit.py       # implemented: pose+path -> (vx, vy, wz) via CommandRateLimiter
-│   └── task_orchestrator/           # (planned, not yet created) planned ROS2 pkg: state machine, fault recovery/retry
+│   ├── task_orchestrator/           # S16: ordered-step state machine (core/state_machine.py); node.py = action client
+│   ├── eval/planner_comparison.py   # S16: harness comparison table (HARNESS, NOT SIMULATOR)
+│   └── tests/{contract,harness}/    # S16: contract suite every backend must pass; sim-free kinematic harness
 │
 ├── policy/
 │   ├── locomotion/                  # Phase 0 (+ Phase 1 velocity-command composition)
@@ -184,8 +188,8 @@ cerberus/
 │   │                                   # frozen (final) checkpoint
 │   └── manipulation_policy/         # (planned, not yet created) planned ROS2 pkg: inference node
 │
-├── safety_filter/                   # (planned, not yet created)
-│   ├── core/                        # CBF/shielding math, plain python, pytest-testable
+├── safety_filter/                   # S16: core/lidar_limiter.py exists; node and eval still planned
+│   ├── core/                        # CBF/shielding math, plain python, pytest-testable (lidar_limiter.py)
 │   │   └── eval/                      # safety filter ablation table (filter on vs off);
 │   │                                   # reuses policy/locomotion/adversarial_robustness/
 │   │                                   # infra, retargeted at policy+filter, see Phase 3 notes

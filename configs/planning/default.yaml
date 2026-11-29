@@ -1,0 +1,70 @@
+# Planning stack configuration. Backend per level, map source, parameters. Swap a backend by changing one name here.
+capabilities: jeplo            # configs/capabilities/<name>.yaml
+map_source: ground_truth       # ground_truth | slam   (ground_truth is a scene-derived map, NOT a SLAM map)
+door_provider: grid_gap        # yaml (doors.yaml per scene, Track B) | grid_gap (fallback detector)
+global_planner: lattice_hull   # lattice_hull | astar_circle | astar_se2_simple | nav2_smac (stub, no ROS2 Nav2 here)
+local_planner: follower
+task_planner: state_machine
+
+# Embodiment extent. The measured hull including the stowed arm (Session 15 measurement, per the S16 handoff).
+# No embodiment config carries this yet; this is its single home until one does.
+footprint:
+  length_m: 0.604
+  width_m: 0.324
+  source: measured
+
+global:
+  lattice_hull:
+    heading_bins: 16
+    step_lengths_m: [0.1, 0.25, 0.5]
+    rotation_penalty: 0.4        # cost per heading-bin change, in metres-equivalent
+    proximity_radius_m: 0.35     # clearance below this adds cost
+    proximity_weight: 1.0
+    rotation_safe_margin_m: 0.06 # rotate only where clearance >= circumscribed radius + margin
+    door_zone_half_length_m: 0.8
+    goal_heading_weight: 0.3
+    snap_radius_m: 0.6
+    retry_without_doors: true    # if no route exists with door templates, retry without them (logged); set false for trusted doors.yaml
+    max_expansions: 400000
+  astar_circle:
+    radius_m: 0.32               # baseline radii compared: 0.25 / 0.32 / 0.40
+    snap_radius_m: 0.6
+  astar_se2_simple:
+    heading_bins: 8
+    step_m: 0.25
+    clearance_margin_m: 0.05
+    snap_radius_m: 0.6
+    max_expansions: 400000
+
+doors:
+  gap_min_width_m: 0.45
+  gap_max_width_m: 1.2
+  path: null                     # doors.yaml path when door_provider: yaml
+
+local:
+  align_enter_deg: 30.0          # heading error above this -> ALIGN (v = 0, yaw only)
+  align_exit_deg: 10.0           # ALIGN ends below this (hysteresis)
+  align_gain: 2.0
+  lookahead_m: 0.8               # pure-pursuit lookahead (0.6-1.0)
+  heading_gain: 1.5
+  tight_clearance_m: 0.45        # clearance below this (or inside a door segment) -> tight_speed
+  fast_clearance_m: 0.9          # clearance above this -> top of straight_speed_range
+  waypoint_tolerance_m: 0.2      # non-stop waypoints count as passed inside this radius
+  stop_lead_m: 0.05              # hard zero is issued this far (plus lag * min speed) before a stop pose
+  stop_hold_s: 0.3
+  shaper:
+    dwell_s: 0.3                 # time a raw command must sit on the other side of the gap before 0 <-> min flips
+  stuck:
+    window_s: 3.0
+    min_progress_m: 0.05
+    backup_s: 1.0
+    rotate_s: 0.8
+    max_failures: 3
+
+task:
+  max_retries: 2
+  on_failure: skip               # skip | stop
+
+safety_filter:
+  lidar_limiter:
+    enabled: true

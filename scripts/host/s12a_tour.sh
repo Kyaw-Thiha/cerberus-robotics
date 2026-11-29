@@ -91,9 +91,9 @@ case "$MODE" in
 prep)
     set -e
     step() { echo "[prep $(date -u +%H:%M:%S)] $*"; }
-    step "materials preview (light scale 0.36)"
+    step "materials preview (light scale ${LIGHT_SCALE:-0.36})"
     $P scripts/scene_materials_to_preview.py --usd "$SCENE_DIR/start_result_interaction.usd" \
-        --light-scale 0.36 --json "$OUT/materials.json"
+        --light-scale "${LIGHT_SCALE:-0.36}" --json "$OUT/materials.json"
     step "doors open"
     $P scripts/host/open_doors.py --usd "$SCENE_DIR/scene_preview_metric.usd" --apply
     step "occupancy grid (planning radius 0.25 m)"

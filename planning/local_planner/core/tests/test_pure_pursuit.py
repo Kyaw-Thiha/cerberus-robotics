@@ -1,5 +1,6 @@
 """Tests for pure pursuit and the closed-loop kinematic test."""
 
+import math
 
 import numpy as np
 import pytest
@@ -173,3 +174,47 @@ def test_cross_track_term_steers_back_onto_the_path():
     centred = PurePursuit(PurePursuitConfig(max_vx=0.4, cross_track_gain=1.2)).command((1.0, 0.0, 0.0), path)
     centred_off = PurePursuit(PurePursuitConfig(max_vx=0.4)).command((1.0, 0.0, 0.0), path)
     assert abs(centred["wz"] - centred_off["wz"]) < 1e-9
+
+
+# ---- session 14: JEPLO step commands (the paper's command distribution) -----------------------------------------
+
+def _straight_path(length=4.0):
+    return [(0.0, 0.0), (float(length), 0.0)]
+
+
+def test_nonzero_command_never_falls_in_the_untrained_band():
+    """The policy was trained on 0.5-1.0 m/s steps; a 0.15 m/s creep is out of distribution (session 14)."""
+    cfg = PurePursuitConfig(max_vx=0.9, min_command_speed_m_s=0.5, slow_radius_m=3.0, min_speed_factor=0.2,
+                            lookahead_m=0.45, min_lookahead_m=0.30, max_lookahead_m=0.90, capture_radius_m=0.0)
+    controller = PurePursuit(cfg)
+    # far from the goal the controller would ask for a fraction of max_vx; with the rule it asks for >= 0.5
+    command = controller.command((2.5, 0.0, 0.0), _straight_path())
+    assert command["vx"] == 0.0 or command["vx"] >= 0.5 - 1e-9
+    assert command["vx"] >= 0.5 - 1e-9
+
+
+def test_capture_radius_commands_an_exact_zero():
+    cfg = PurePursuitConfig(max_vx=0.9, min_command_speed_m_s=0.5, capture_radius_m=0.35,
+                            lookahead_m=0.45, min_lookahead_m=0.30, max_lookahead_m=0.90)
+    controller = PurePursuit(cfg)
+    near_end = controller.command((3.8, 0.0, 0.0), _straight_path())
+    assert near_end["vx"] == 0.0 and near_end["wz"] == 0.0
+    far = controller.command((1.0, 0.0, 0.0), _straight_path())
+    assert far["vx"] >= 0.5 - 1e-9
+
+
+def test_sharp_corner_stops_and_rotates_in_place():
+    cfg = PurePursuitConfig(max_vx=0.9, max_wz=1.5, rotate_in_place_rad=0.7, lookahead_m=0.45,
+                            min_lookahead_m=0.30, max_lookahead_m=0.90)
+    controller = PurePursuit(cfg)
+    # facing 90 degrees off the path: stop, rotate
+    command = controller.command((0.0, 0.0, math.pi / 2.0), _straight_path())
+    assert command["vx"] == 0.0
+    assert abs(command["wz"]) > 0.0
+
+
+def test_defaults_keep_the_historical_behaviour():
+    cfg = PurePursuitConfig(max_vx=0.8, lookahead_m=0.45, min_lookahead_m=0.30, max_lookahead_m=0.90)
+    controller = PurePursuit(cfg)
+    command = controller.command((2.0, 0.0, 0.0), _straight_path())
+    assert 0.0 < command["vx"] <= 0.8  # continuous, unquantised, as before

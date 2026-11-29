@@ -1,0 +1,22 @@
+{
+  "folder": "/home/kevin/Documents/Projects/cerberus-robotics/outputs/videos/2026-11-27_s14",
+  "date": "27 November 2026",
+  "present": [
+    "02_adapted_chase_map",
+    "03_adapted_chase_lidar"
+  ],
+  "missing": [
+    "01_ppo_house_tour",
+    "04_ppo_vs_jeplo",
+    "05_route_wing",
+    "06_slam_map_building",
+    "07_limiter_ab",
+    "08_map_planning",
+    "09_released_vs_adapted",
+    "10_pick_and_place_in_house",
+    "11_pick_and_place_arm",
+    "12_speed_sweep"
+  ],
+  "films": {},
+  "notes": "/home/kevin/Documents/Projects/cerberus-robotics/outputs/videos/2026-11-27_s14/FILMS.md"
+}

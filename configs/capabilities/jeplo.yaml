@@ -1,0 +1,22 @@
+# Released JEPLO checkpoint (arXiv 2609.15770), zero-shot reference. Command envelope from the Session 16 handoff.
+name: jeplo
+min_nonzero_speed: 0.5          # JEPLO never saw planar speeds in (0, 0.5) m/s
+max_speed: {vx: 1.0, vy: 0.0, wz: 2.0}   # vy 0: planners do not command lateral motion
+straight_speed_range: [0.6, 0.9]
+tight_speed: 0.5
+yaw_rate_drive_max: 1.0         # continuous yaw while driving
+yaw_rate_inplace_max: 2.0       # v = 0 turns
+inplace_rotation_allowed: true
+backward_allowed: true
+backward_range: [-1.0, -0.5]
+command_rate_hz: 50.0
+response:
+  # First-order fit of commanded vs. achieved body velocity on S9-S14 JEPLO tour telemetry
+  # (outputs/scratch/tours/vm_jeplo_*/tour.npz, 0.1 s tau grid). Rough: base velocity is a finite difference of root pose.
+  lag_s: 0.1
+  gain_vx: 0.9
+  gain_wz: 0.85
+  source: measured
+  # No heading-drift measurement exists. Value is a placeholder used only by the harness noise model.
+  turn_drift_rad_per_rad: 0.03
+  turn_drift_source: assumed

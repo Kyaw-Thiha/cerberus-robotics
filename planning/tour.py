@@ -20,7 +20,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from common.cerberus_policies.command_limiter import CommandRateLimiter
-from common.cerberus_policies.safety_limiter import (
+from safety_filter.core.lidar_limiter import (
     SafetyLimiterConfig,
     heading_clearance,
     limit_command,
@@ -80,6 +80,11 @@ class TourConfig:
     backoff_s: float = 0.6
     backoff_speed_m_s: float = 0.18
     max_backoffs: int = 3
+    #: how a stop is commanded. "slew" (default, the historical behaviour) walks the command to zero at the limiter's
+    #: rate; "step" commands an exact zero immediately and holds it. Session 14: JEPLO was trained on step commands
+    #: and never on planar speeds below 0.5 m/s, so the slew's ramp through 0-0.5 m/s is out of distribution and is
+    #: what shook the robot after every move. JEPLO tours use "step".
+    stop_mode: str = "slew"
 
     def __post_init__(self) -> None:
         if not 0.0 <= float(self.stop_dwell_s) <= 1.0:
@@ -88,6 +93,8 @@ class TourConfig:
             raise ValueError("stuck_speed_fraction must be within (0, 1)")
         if float(self.stuck_detect_s) <= 0:
             raise ValueError("stuck_detect_s must be positive")
+        if self.stop_mode not in ("slew", "step"):
+            raise ValueError("stop_mode must be 'slew' or 'step'")
 
 
 @dataclass
@@ -202,6 +209,33 @@ class _Leg:
     t: float = 0.0
 
 
+def snap_to_free(grid, xy: tuple[float, float], *, max_radius_m: float = 0.4) -> tuple[float, float]:
+    """The nearest cell centre the planner accepts as a start, within ``max_radius_m`` of ``xy``.
+
+    Returns ``xy`` unchanged when it is already passable (so a healthy tour is bit-for-bit the old tour) or when no
+    passable cell is close enough.
+    """
+    x, y = float(xy[0]), float(xy[1])
+    if grid.is_free(x, y, inflated=True):
+        return (x, y)
+    res = float(grid.resolution_m)
+    steps = max(1, int(round(max_radius_m / res)))
+    best = None
+    best_d = float("inf")
+    cx, cy = grid.cell_of(x, y)
+    for iy in range(cy - steps, cy + steps + 1):
+        for ix in range(cx - steps, cx + steps + 1):
+            if not grid.inside(iy, ix):
+                continue
+            wx, wy = grid.centre_of(iy, ix)
+            if not grid.is_free(wx, wy, inflated=True):
+                continue
+            d = math.hypot(wx - x, wy - y)
+            if d < best_d:
+                best_d, best = d, (wx, wy)
+    return best if best is not None else (x, y)
+
+
 def run_tour(
     backend: TourBackend,
     grid: OccupancyGrid,
@@ -245,8 +279,25 @@ def run_tour(
 
     pose = backend.poses()[0]
     trace.append(pose)
+    anchor_start = snap_to_free(grid, (pose[0], pose[1]), max_radius_m=2.0)
     for index, goal in enumerate(goals):
-        plan = astar(grid, (pose[0], pose[1]), goal, cell_cost=cost_field, cost_weight=config.cost_weight)
+        # Session 14: after a back-off or a doorway squeeze the robot can end up a few centimetres inside the
+        # planner's inflated obstacle band, and every later leg then failed with "start_blocked" (measured: a
+        # 4-stop tour abandoned goals 3 and 4 at 13 s). The leg is planned from the nearest passable cell within
+        # 0.4 m of where the robot actually stands; the controller still drives the robot from its real pose.
+        leg_start = snap_to_free(grid, (pose[0], pose[1]), max_radius_m=1.0)
+        if leg_start != (float(pose[0]), float(pose[1])):
+            notes.append(f"goal {index + 1}: planned from ({leg_start[0]:.2f},{leg_start[1]:.2f}), the nearest "
+                         f"passable cell to the robot at ({pose[0]:.2f},{pose[1]:.2f})")
+        if not grid.is_free(leg_start[0], leg_start[1], inflated=True):
+            # This house's passages are 0.48-0.55 m: with a 0.25 m planning radius a whole corridor can be inside the
+            # inflated band, so no near cell is passable (measured: 79 % of a 2 m window, and goals 3-4 abandoned).
+            # The leg is then planned from the last stop, which the planner found passable when it planned the leg
+            # that ended there; the controller still drives from the robot's real pose.
+            leg_start = anchor_start
+            notes.append(f"goal {index + 1}: the robot is inside the inflated band with no passable cell within "
+                         f"1.0 m; planned from the last passable stop ({leg_start[0]:.2f},{leg_start[1]:.2f})")
+        plan = astar(grid, leg_start, goal, cell_cost=cost_field, cost_weight=config.cost_weight)
         if not plan.success:
             leg_paths.append([])
             reached.append(False)
@@ -405,6 +456,10 @@ def run_tour(
         final = float(math.hypot(goal[0] - pose[0], goal[1] - pose[1]))
         distances.append(final)
         reached.append(final <= config.goal_tolerance_m and not fallen and not abandoned)
+        if reached[-1]:
+            # the goal is a planned, passable cell: it is the next leg's anchor if the robot ends up in the
+            # inflated band with no passable cell nearby (see the leg_start logic)
+            anchor_start = (float(goal[0]), float(goal[1]))
         # A stop the viewer can see: a short, bounded pause. Rows are recorded like any other step (vx 0) so the
         # gate's standing-share measurement includes it honestly.
         if reached[-1] and not fallen and limiter is not None and config.stop_dwell_s > 0:
@@ -412,7 +467,9 @@ def run_tour(
             # steps are recorded like any other (vx falls, no discontinuity in the log)
             ramp_end = min(t_total + 1.5, config.max_total_time_s)
             while t_total < ramp_end - 1e-9:
-                ramp = limiter.apply(dict(ZERO_COMMAND), config.dt)
+                # "step": an exact zero, held -- the trained stop for JEPLO (no ramp through 0-0.5 m/s)
+                ramp = (dict(ZERO_COMMAND) if config.stop_mode == "step"
+                        else limiter.apply(dict(ZERO_COMMAND), config.dt))
                 backend.step([ramp])
                 pose = backend.poses()[0]
                 fell = bool(backend.falls()[0])

@@ -6,7 +6,7 @@ import math
 
 import pytest
 
-from common.cerberus_policies.safety_limiter import (
+from safety_filter.core.lidar_limiter import (
     SafetyLimiterConfig,
     heading_clearance,
     limit_command,

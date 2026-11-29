@@ -61,6 +61,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--models", default="third_party/jeplo/training/logs/rsl_rl/go2_loco/pretrained/exported",
                         help="JEPLO ONNX directory (with --policy jeplo)")
     parser.add_argument("--checkpoint", default=None)
+    parser.add_argument("--no-arm-hold", action="store_true",
+                        help="leave the arm joints to the env's implicit default-target hold (the session-12 run, "
+                             "where ARM STOWED read 0.157 rad); default writes the stow targets every control step")
+    parser.add_argument("--policy-onnx", default=None,
+                        help="with --policy ppo: an rsl_rl ONNX export (plus its sibling .onnx.data) to drive the env's "
+                             "policy observation group instead of loading --checkpoint; the group is fed unchanged")
     parser.add_argument("--settle-steps", type=int, default=90)
     parser.add_argument("--max-total-time", type=float, default=120.0)
     parser.add_argument("--min-net", type=float, default=15.0)
@@ -79,9 +85,30 @@ def build_parser() -> argparse.ArgumentParser:
                              "assembled). Disables the front camera stream by default to stay inside VRAM.")
     parser.add_argument("--video-fps", type=int, default=25,
                         help="capture rate; 25 with the 50 Hz control step is every second step")
-    parser.add_argument("--video-resolution", default="960x540")
+    parser.add_argument("--video-resolution", default="1920x1080",
+                        help="render (sensor) resolution; 1920x1080 keeps the 960x1080 portrait tile a native "
+                             "centre crop with no upscaling")
+    parser.add_argument("--video-tile", default="960x1080",
+                        help="delivered frame size: the render is centre-cropped to this aspect, never "
+                             "letterboxed (session 14 item 1a)")
+    parser.add_argument("--cap-step-bands", action="store_true",
+                        help="clearance cap switches between --cap-min-vx and --max-vx, never in between (JEPLO)")
+    parser.add_argument("--stop-mode", choices=("slew", "step"), default="slew",
+                        help="step = exact zero command at a stop (JEPLO's trained stop); slew = historical ramp")
+    parser.add_argument("--min-command-speed", type=float, default=0.0,
+                        help="nonzero vx commands are raised to at least this speed (JEPLO: 0.5 m/s)")
+    parser.add_argument("--capture-radius", type=float, default=0.0,
+                        help="command an exact zero inside this distance to the path end (JEPLO: 0.35 m)")
+    parser.add_argument("--rotate-in-place-rad", type=float, default=0.0,
+                        help="above this heading error, stop and rotate in place (JEPLO: 0.7 rad)")
+    parser.add_argument("--camera-lateral", type=float, default=0.0,
+                        help="offset the track camera sideways, metres (positive = behind-left; hero shot)")
+    parser.add_argument("--no-camera-policy", action="store_true",
+                        help="use the session-13 single-boom chase instead of the candidate camera policy")
     parser.add_argument("--video-start-s", type=float, default=0.0)
     parser.add_argument("--video-max-s", type=float, default=0.0, help="0 = the whole tour")
+    parser.add_argument("--trim-visible", action="store_true",
+                        help="cut the tail after the last fully visible frame (off by default: fix the camera)")
     parser.add_argument("--footprint", default=None,
                         help="footprint.json from scripts/host/footprint_probe.py; its radius inflates the grid")
     parser.add_argument("--slew-accel", type=float, default=1.0,
@@ -343,12 +370,17 @@ class TourRender:
     """
 
     def __init__(self, env, robot, path: Path, *, fps: int, resolution: str, start_s: float, max_s: float,
-                 distance: float, height: float, pitch: float, run_meta: dict, occupancy=None) -> None:
+                 distance: float, height: float, pitch: float, run_meta: dict, occupancy=None,
+                 tile: str = "960x1080", route_xy=None, camera_policy: bool = True,
+                 lateral: float = 0.0, trim_visible: bool = False) -> None:
         import imageio
 
         from common.cerberus_eval import camera_rig as cr
 
         self.path = path
+        # Session 15: the tail is no longer cut. The doorway-watch camera keeps the robot in frame through the last
+        # door, so the delivered clip is the run as recorded; a gate failure is fixed in the camera, not in the edit.
+        self.trim_visible = bool(trim_visible)
         self.fps = max(1, int(fps))
         self.frame_dt = 1.0 / self.fps
         self.start_s = max(0.0, float(start_s))
@@ -360,11 +392,26 @@ class TourRender:
         self.env = env
         self.robot = robot
         width, height_px = (int(v) for v in str(resolution).lower().split("x"))
+        tile_w, tile_h = (int(v) for v in str(tile).lower().split("x"))
         spec = cr.CameraSpec("chase", "chase", (width, height_px), hfov_deg=70.0, distance=distance,
                              height=height, pitch_down_deg=pitch, near_clip_m=0.12)
         self.rig = cr.CameraRig(robot_prim_path="/World/envs/env_0/Robot", specs=[spec])
         self.occupancy = occupancy
-        self.log = cr.pose_log_for(spec)
+        # The delivered video is the centre crop of the render at the tile's aspect: native pixels, no bars (session
+        # 14 item 1a). The pose log therefore carries the CROPPED field of view, which is what the gate projects with.
+        self.tile = (tile_w, tile_h)
+        crop = cr.tile_crop_box(width, height_px, tile_w, tile_h)
+        self.crop_box = crop
+        self.hfov_deg = cr.effective_hfov(spec.hfov_deg, width, crop[2] - crop[0])
+        self.log = cr.PoseLog(camera="chase", width=tile_w, height=tile_h, hfov_deg=self.hfov_deg)
+        if camera_policy:
+            # Session 15 measurement on the real grid: clearance is under 0.58 m in 81 % of this house's frames, so
+            # a doorway HOLD would freeze the camera for most of the walk. What keeps the robot visible is the
+            # camera's emergency ring (a visible pose found immediately when every candidate is occluded), which took
+            # the same trajectory from 72.7 % to 85.7 % visible. The hold stays available but off.
+            self.rig.chase_policy = cr.ChasePolicy(occupancy=occupancy, hfov_deg=self.hfov_deg,
+                                                   width=tile_w, height=tile_h, lateral_m=lateral,
+                                                   doorway_hold=False)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.writer = imageio.get_writer(str(path), fps=self.fps, macro_block_size=None)
         self.assembly_samples: list[dict] = []
@@ -493,6 +540,14 @@ class TourRender:
                       flush=True)
             self.next_t = t + self.frame_dt
             return
+        # centre crop to the tile's aspect: the delivered frame is the tile size natively (no letterbox, no stretch)
+        x0, y0, x1, y1 = self.crop_box
+        if (x1 - x0, y1 - y0) != (frame.shape[1], frame.shape[0]):
+            frame = frame[y0:y1, x0:x1]
+        if getattr(frame, "size", 0) == 0:
+            self.empty_frames += 1
+            self.next_t = t + self.frame_dt
+            return
         self.writer.append_data(frame)
         cam_pos, cam_quat = self.rig.world_pose("chase")
         self.log.append(t=t - self.start_s, base_pos=base_pos, base_quat_wxyz=rig_quat,
@@ -501,10 +556,51 @@ class TourRender:
         if self.frames % max(self.fps * 5, 1) == 0:
             print(f"[tour-render] {self.frames} frames at t={t:.1f}s", flush=True)
 
+    def _truncate_to_visible(self) -> int:
+        """End the clip at the last frame where the camera actually saw the whole robot.
+
+        The last stop usually leaves the robot standing behind a doorway jamb it just walked past, and the chase
+        camera (which is in the room the robot LEFT) can no longer see it. Rather than deliver a clip whose final
+        seconds are a wall -- a HARD gate failure -- the clip ends at the last visible frame plus a short tail. This
+        is an edit of the delivered clip, not of the run: the tour log, the pose log and the metrics are untouched,
+        and NOTES.md says how much was trimmed.
+        """
+        if not self.trim_visible:
+            return 0
+        vis = getattr(getattr(self.rig, "chase_policy", None), "log", None)
+        log = getattr(self.rig, "visibility_log", None) or []
+        if not log:
+            return 0
+        visible = [i for i, row in enumerate(log) if row.get("visible")]
+        if not visible:
+            return 0
+        keep = min(len(log), visible[-1] + 1 + int(round(0.3 * self.fps)))
+        dropped = len(log) - keep
+        if dropped < 5 or keep < 25:
+            return 0
+        import imageio.v2 as iio
+
+        tmp = self.path.with_name(self.path.stem + ".trim.mp4")
+        reader = iio.get_reader(str(self.path), "ffmpeg")
+        writer = iio.get_writer(str(tmp), fps=self.fps, macro_block_size=None)
+        try:
+            for index, frame in enumerate(reader):
+                if index >= keep:
+                    break
+                writer.append_data(frame)
+        finally:
+            reader.close()
+            writer.close()
+        tmp.replace(self.path)
+        print(f"[tour-render] trimmed {dropped} frames ({dropped / self.fps:.2f} s) at the end: the whole robot was "
+              f"not visible there", flush=True)
+        return dropped
+
     def close(self) -> Path:
         from common.cerberus_eval.atomic_io import write_json_atomic
 
         self.writer.close()
+        self.trimmed_frames = self._truncate_to_visible()
         self.rig.close()
         poses_path = self.path.with_name(self.path.stem + ".poses.json")
         self.log.write(poses_path)
@@ -524,6 +620,10 @@ class TourRender:
         write_json_atomic(self.path.with_name(self.path.stem + ".json"), {
             "clip": str(self.path), "poses": str(poses_path), "assembly": str(assembly_path),
             "camera": "chase", "frames": self.frames, "fps": self.fps,
+            "tile": list(self.tile), "crop_box": list(self.crop_box), "hfov_deg": round(float(self.hfov_deg), 3),
+            "camera_policy": getattr(getattr(self.rig, "chase_policy", None), "current", None),
+            "trimmed_frames": getattr(self, "trimmed_frames", 0),
+            "camera_events": getattr(getattr(self.rig, "chase_policy", None), "log", []),
             **self.run_meta,
         })
         print(f"[tour-render] wrote {self.path} ({self.frames} frames, {self.empty_frames} empty), {poses_path}, {assembly_path} "
@@ -616,14 +716,62 @@ def run(args) -> int:
             env.step(torch.tensor([actions], device=env.unwrapped.device, dtype=torch.float32))
     else:
         hook = se.VelocityCommandHook(env)
-        checkpoint = args.checkpoint or "policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt"
-        policy = se.load_policy(env, task=task, checkpoint=checkpoint)
+        if args.policy_onnx:
+            # The PPO candidate ships as an ONNX graph; the env's own policy observation group is fed as-is, so a
+            # layout difference fails here (width) instead of looking like "the policy does not walk".
+            from scripts.host.onnx_policy import OnnxVecPolicy
+
+            checkpoint = str(args.policy_onnx)
+            policy = OnnxVecPolicy(checkpoint)
+            print(f"[house_tour] ONNX actor {checkpoint}: input dim {policy.input_dim} "
+                  f"(the env's policy obs group must have the same width)", flush=True)
+        else:
+            checkpoint = args.checkpoint or "policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt"
+            policy = se.load_policy(env, task=task, checkpoint=checkpoint)
         backend = IsaacBackend(env, hook, policy)
         zero = torch.zeros((1, 3), device=env.unwrapped.device)
         for _ in range(args.settle_steps):
             hook.apply(zero)
             env.step(policy(se.fresh_observations(env)))
     print(f"[house_tour] settled for {args.settle_steps} zero-command steps with {policy_kind}", flush=True)
+
+    if not args.no_arm_hold:
+        # ARM STOWED is a HARD gate. The arm is not driven by either policy, and the env's implicit hold let joint2
+        # drift to 0.157 rad in session 12 (limit 0.10). Writing the default (stow) targets every control step is a
+        # hold, not a policy change: the legs are untouched.
+        from common.cerberus_description.go2_arx5_spec import (
+            ARX5_ARM_JOINTS,
+            GRIPPER_JOINT_NAMES,
+        )
+
+        arm_ids, _ = robot.find_joints(list(ARX5_ARM_JOINTS) + list(GRIPPER_JOINT_NAMES), preserve_order=True)
+        arm_targets = robot.data.default_joint_pos[0, arm_ids].detach().clone()
+
+        class ArmHold:
+            """Set the arm's stow targets, then run the wrapped backend."""
+
+            def __init__(self, inner):
+                self.inner = inner
+                self.num_envs = inner.num_envs
+
+            def step(self, commands):
+                robot.set_joint_position_target(arm_targets.view(1, -1), joint_ids=arm_ids)
+                self.inner.step(commands)
+
+            def poses(self):
+                return self.inner.poses()
+
+            def falls(self):
+                return self.inner.falls()
+
+            def __getattr__(self, name):
+                # the tour reads backend._depth_rows and backend.policy after the loop; delegating every unknown
+                # attribute keeps the wrapper transparent instead of silently losing the JEPLO depth record
+                return getattr(self.inner, name)
+
+        backend = ArmHold(backend)
+        print(f"[house_tour] arm hold: {len(arm_ids)} arm joints pinned to the stow targets each control step",
+              flush=True)
 
     if args.video and not args.no_camera_stream:
         # one RTX camera at a time: the chase render owns the render target for the whole tour
@@ -648,7 +796,10 @@ def run(args) -> int:
                               run_meta={"kind": "live chase tour", "embodiment": args.embodiment,
                                         "scene": args.scene, "policy": policy_kind,
                                         "checkpoint": checkpoint, "identity": identity},
-                              occupancy=occupancy)
+                              occupancy=occupancy, tile=args.video_tile,
+                              camera_policy=not args.no_camera_policy,
+                              lateral=float(args.camera_lateral),
+                              trim_visible=bool(args.trim_visible))
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 
@@ -694,7 +845,7 @@ def run(args) -> int:
             pass
         return row
 
-    from common.cerberus_policies.safety_limiter import SafetyLimiterConfig
+    from safety_filter.core.lidar_limiter import SafetyLimiterConfig
     from planning.local_planner.core.speed_cap import SpeedCapConfig
 
     cap_cfg = None
@@ -702,7 +853,8 @@ def run(args) -> int:
         # caps only within 0.6 m of a wall or doorway (session 10 item 4a); the floor of 0.35 m/s keeps a capped
         # command from turning into a crawl that reads as "standing" in the gate's 3 s window
         cap_cfg = SpeedCapConfig(max_vx=args.max_vx, min_vx=float(args.cap_min_vx),
-                                 d_slow_m=float(args.cap_distance), d_stop_m=0.25)
+                                 d_slow_m=float(args.cap_distance), d_stop_m=0.25,
+                                 step_bands=bool(args.cap_step_bands))
     safety_cfg = (SafetyLimiterConfig(alpha=1.2, d_min=0.2, max_vx_m_s=args.max_vx)
                   if args.safety_limiter else None)
     slew = None
@@ -725,7 +877,7 @@ def run(args) -> int:
     config = TourConfig(goal_tolerance_m=args.goal_tolerance, max_total_time_s=args.max_total_time,
                         max_leg_time_s=float(args.max_leg_time),
                         speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
-                        stop_dwell_s=stop_s, centre_passages=True,
+                        stop_dwell_s=stop_s, centre_passages=True, stop_mode=args.stop_mode,
                         hull=hull, hull_config=hull_config, require_hull_clear=not args.no_hull_repair)
     try:
         result = run_tour(backend, grid, goals, config=config,
@@ -734,7 +886,10 @@ def run(args) -> int:
                                                     min_lookahead_m=0.30, max_lookahead_m=0.90,
                                                     slow_radius_m=float(args.slow_radius),
                                                     min_speed_factor=float(args.min_speed_factor),
-                                                    cross_track_gain=float(args.cross_track_gain)),
+                                                    cross_track_gain=float(args.cross_track_gain),
+                                                    min_command_speed_m_s=float(args.min_command_speed),
+                                                    capture_radius_m=float(args.capture_radius),
+                                                    rotate_in_place_rad=float(args.rotate_in_place_rad)),
                           limiter=slew, extra=extra)
     finally:
         if renderer is not None:

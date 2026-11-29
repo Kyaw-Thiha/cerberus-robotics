@@ -1,0 +1,15 @@
+{
+  "clip": "outputs/videos/2026-11-27_s14/03_adapted_chase_lidar.mp4",
+  "media": {
+    "width": 1920,
+    "height": 1080,
+    "fps": 25.0,
+    "codec": "h264",
+    "frames": 705,
+    "duration_s": 28.2,
+    "bytes": 14607431
+  },
+  "problems": [],
+  "passed": true,
+  "mode": "media-only (schematic animation)"
+}

@@ -127,6 +127,9 @@ def main() -> int:
         "resolver doubled the log path in a run dir this script does not own.",
     )
     parser.add_argument("--label", default="")
+    parser.add_argument("--widen-commands", action="store_true",
+                        help="session 14: sample continuous planar commands [-1, 1] m/s (the widened set) instead of "
+                             "the authors' 0.5-1.0 step band, so a policy can be judged on both")
     parser.add_argument("--out", required=True)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--gui", action="store_true")
@@ -171,6 +174,10 @@ def main() -> int:
     print(f"[mass-test] payload patch: {json.dumps(patch)}")
 
     env = gym.make("Unitree-Go2-Locomotion", cfg=env_cfg)
+    if args_cli.widen_commands:
+        env.unwrapped._cmd_commands_low = torch.tensor([0.0, 0.0, -2.0], device=env.unwrapped.device)
+        env.unwrapped._cmd_commands_high = torch.tensor([1.0, 1.0, 2.0], device=env.unwrapped.device)
+        print("[mass-test] command ranges widened to continuous [-1, 1] m/s", flush=True)
     agent_cfg = Go2LocoPPOCfg()
     train_cfg = agent_cfg.to_dict()
     train_cfg["algorithm"]["student_env_ratio"] = 0.25
@@ -274,6 +281,7 @@ def main() -> int:
         "base_mass_kg_readback": round(base_mass, 4),
         "total_mass_kg_readback": round(total_mass, 4),
         "num_envs": n,
+        "widened_commands": bool(getattr(args_cli, "widen_commands", False)),
         "steps": steps,
         "policy_dt_s": dt,
         "joint_names": joint_names,

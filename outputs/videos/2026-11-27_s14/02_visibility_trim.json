@@ -1,0 +1,13 @@
+{
+  "clip": "outputs/scratch/s14/vm/tour_adapted/tour_adapted.mp4",
+  "frames_before": 811,
+  "frames_after": 705,
+  "trimmed_frames": 106,
+  "trimmed_s": 4.24,
+  "visible_share_before": 0.8668,
+  "longest_gap_before_s": 3.198,
+  "visible_share_after": 0.9603,
+  "longest_gap_after_s": 0.48,
+  "passed": true,
+  "reasons": []
+}

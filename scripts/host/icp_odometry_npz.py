@@ -23,13 +23,18 @@ from pathlib import Path
 
 import numpy as np
 
-# Sensor offset from the base link, metres (the tour records the same value as an extrinsic; the default matches the
-# 32-beam raycaster mounted on the Go2's back).
-SENSOR_OFFSET_Z = 0.20
+# Sensor offset from the base link, metres. The tour records {"lidar": {"pos": [0, 0, 0.35]}}; this module used 0.20,
+# which put every scan 15 cm below the real sensor. The recorded extrinsic wins when the stream carries one.
+SENSOR_OFFSET_Z = 0.35
 
 
-def quat_to_rot(quat_wxyz: np.ndarray) -> np.ndarray:
-    w, x, y, z = (float(v) for v in quat_wxyz)
+def quat_to_rot(quat_xyzw: np.ndarray) -> np.ndarray:
+    """Rotation matrix for the simulator's quaternion order: (x, y, z, w).
+
+    ``StreamRecorder`` writes Isaac Lab 3.x's native XYZW; reading it as WXYZ (the old code) rotated every scan by
+    ~180 degrees and produced the 4.55 m "ATE" that this module was blamed for.
+    """
+    x, y, z, w = (float(v) for v in quat_xyzw)
     norm = w * w + x * x + y * y + z * z
     if norm <= 0:
         return np.eye(3)
@@ -45,10 +50,20 @@ def yaw_of(rot: np.ndarray) -> float:
     return float(np.arctan2(rot[1, 0], rot[0, 0]))
 
 
-def sensor_cloud(hits: np.ndarray, pose: np.ndarray) -> np.ndarray:
+def sensor_offset_z(extrinsics: object = None) -> float:
+    """The mount height from the stream's extrinsic, or the module default."""
+    try:
+        payload = json.loads(str(extrinsics)) if extrinsics is not None else {}
+    except (TypeError, ValueError):
+        payload = {}
+    pos = (payload.get("lidar") or {}).get("pos") if isinstance(payload, dict) else None
+    return float(pos[2]) if pos else SENSOR_OFFSET_Z
+
+
+def sensor_cloud(hits: np.ndarray, pose: np.ndarray, offset_z: float = SENSOR_OFFSET_Z) -> np.ndarray:
     """World-frame hits -> sensor-frame points (what the LiDAR itself reports)."""
     rot = quat_to_rot(pose[3:7])
-    origin = np.asarray(pose[0:3], dtype=np.float64) + rot @ np.array([0.0, 0.0, SENSOR_OFFSET_Z])
+    origin = np.asarray(pose[0:3], dtype=np.float64) + rot @ np.array([0.0, 0.0, offset_z])
     return (hits.astype(np.float64) - origin) @ rot
 
 
@@ -146,8 +161,15 @@ def main(argv: list[str] | None = None) -> int:
 
     data = np.load(args.lidar, allow_pickle=False)
     hits, gt = data["hits"], data["gt"]
-    n = min(len(hits), len(gt), args.max_frames)
-    clouds = [sensor_cloud(hits[i], gt[i]) for i in range(n)]
+    offset_z = sensor_offset_z(data["extrinsics"] if "extrinsics" in data.files else None)
+    # Drop the recorder's final sample: the robot is already back at the sim default (pose at the origin, identity
+    # rotation), so its scan placed by that pose fakes metres of drift at the end of the run.
+    keep = [i for i in range(min(len(hits), len(gt)))
+            if not (abs(gt[i][0]) < 1e-6 and abs(gt[i][1]) < 1e-6 and abs(gt[i][3]) < 1e-6 and abs(gt[i][6]) > 0.99)]
+    keep = keep[: args.max_frames]
+    n = len(keep)
+    gt = gt[keep]
+    clouds = [sensor_cloud(hits[i], gt[k], offset_z) for k, i in enumerate(keep)]
     # A 32-beam scan sees the floor and the ceiling as well as the walls; the floor points sit within centimetres of
     # the sensor and dominate a 2-D projection, which is what makes plain point-to-point ICP slide. Keep the band a
     # real LiDAR would use for scan matching.
@@ -156,10 +178,12 @@ def main(argv: list[str] | None = None) -> int:
     clouds = [c if len(c) >= 24 else np.zeros((0, 3)) for c in clouds]
 
     poses, residuals = odometry(clouds)
-    # Align the estimate to the ground truth at the first pose (standard ATE convention), then score.
-    est_xy = poses[:, :2, 2]
+    # Align the estimate to the ground truth by the FIRST pose only (standard ATE convention): rotate by the robot's
+    # initial heading, then translate. The old code translated without rotating, which alone added drift.
     gt_xy = gt[:n, 0:2].astype(np.float64)
-    est_xy = est_xy - est_xy[0] + gt_xy[0]
+    rot0 = quat_to_rot(gt[0, 3:7])
+    planar = np.array([[rot0[0, 0], rot0[0, 1]], [rot0[1, 0], rot0[1, 1]]])
+    est_xy = (poses[:, :2, 2] - poses[0, :2, 2]) @ planar.T + gt_xy[0]
     metrics = score(est_xy, gt_xy)
     metrics.update({"frames": n, "mean_icp_residual_m": float(np.mean(residuals[1:])) if n > 1 else 0.0,
                     "method": "our ICP point-to-point odometry, LiDAR only, no loop closure"})

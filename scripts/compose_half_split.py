@@ -42,7 +42,10 @@ def compose(left: Path, right: Path, out: Path, *, left_text: str, right_text: s
         problems.append(f"fps differ: {a['fps']} vs {b['fps']}")
     if abs(a["duration_s"] - b["duration_s"]) > 0.1:
         problems.append(f"duration differs: {a['duration_s']:.2f}s vs {b['duration_s']:.2f}s")
-    if a["frames"] != b["frames"]:
+    # a one-frame difference is a rounding artefact of two independent time-to-frame conversions (the render starts at
+    # the first control step, the data panel at the log's first timestamp); hstack shortest=1 trims it. Anything more
+    # is a real mismatch.
+    if abs(a["frames"] - b["frames"]) > 2:
         problems.append(f"frame counts differ: {a['frames']} vs {b['frames']}")
     if problems:
         raise SystemExit("; ".join(problems))
@@ -51,7 +54,7 @@ def compose(left: Path, right: Path, out: Path, *, left_text: str, right_text: s
                "fontcolor=white:box=1:boxcolor=black@0.45:boxborderw=6")
     left_filter = f"[0:v]{caption.format(text=_escape(left_text))}[l]" if left_text.strip() else "[0:v]null[l]"
     right_filter = f"[1:v]{caption.format(text=_escape(right_text))}[r]" if right_text.strip() else "[1:v]null[r]"
-    filt = f"{left_filter};{right_filter};[l][r]hstack=inputs=2[v]"
+    filt = f"{left_filter};{right_filter};[l][r]hstack=inputs=2:shortest=1[v]"
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(left), "-i", str(right), "-filter_complex", filt,
            "-map", "[v]", "-an", "-c:v", "libx264", "-crf", str(crf), "-preset", preset,

@@ -51,45 +51,7 @@ use house routes and the extra worlds become extra clips later, as the handoff a
    `sim_metrics` + harness predictions.
 4. Items 2, 3, 4 measurements, then 6, 7, 8, clips and films.
 
-## Item 1: planner integration (tables; the fixed re-run is in round 2)
-
-Runs on the physics robot, all with `--planner lattice_hull --capabilities jeplo_adapted` unless marked baseline.
-
-- `tour_s16` (house route, 4 stops): reached 2/4 in 25.9 s, no fall. Legs 3 and 4 failed with
-  "search exhausted or expansion limit reached". Root cause found and reproduced on the laptop: after the second
-  stop the robot stands 0.05 m from a door jamb, where **no lattice first step is valid** (the search dies after one
-  expansion). It is not the expansion limit: from the same pose 0.3-0.6 m away the planner finds a 1337/12915
-  expansion route in 0.2-0.8 s. `planning/sim_tour.py` now plans from the roomiest cell within 0.3-1.5 m facing the
-  goal when the real pose has no valid step, and the note records it (`plan_from_pose`, unit-tested).
-- Harness prediction for the same route and planner: 3/4 goals, 56 s, on the **scene's own occupancy grid**
-  (`outputs/scratch/s16c/harness/*_real`). On its own synthetic house map the harness reaches 0/4: the very first
-  plan fails from the house spawn cell ("no valid first step") - the two maps differ (harness house: 65.8 % free,
-  scene grid: 35.4 % free with unknown treated as blocked; 7009 free cells at a 0.25 m planning radius).
-  Disagreement to note: the harness's map source is the biggest single difference; the harness is optimistic about
-  free space but pessimistic about the spawn cell.
-- `tour_baseline` (s15 chain: old A* + pure pursuit + slew) on the same route is in the queue.
-
-## Item 3: per-link penetration audit
-
-`common/cerberus_eval/link_penetration.py` + `scripts/host/link_penetration_audit.py`, run on the real
-`tour_s16` record against the wall/jamb triangles of the composed USD. FK convention verified: the kinematic feet
-land at z = 0.020 m on the floor (the URDF chain matches the simulator). Three false-positive modes were found and
-fixed against evidence, and each fix has a test:
-
-1. a foot 0.30 m from a corridor wall "inside" it (parity counted a wall in a neighbouring cell) -> the parity ray
-   uses only its own column;
-2. a foot under a door header "inside" it (parity through the header's open shell 2.5 m up) -> only meshes whose own
-   world bounds contain the point are tested;
-3. the floor band (thresholds, skirting bases) produced 7 frames of "foot inside a threshold" -> points below
-   0.06 m are excluded and the exclusion is reported (`--floor-band-m`).
-
-After those: 649 frames audited, 2 frames flag a hip at 0.26 m on a wall corner, where the grid says the robot was
-clear; the closest triangle point lies on an EDGE there, so the mesh test cannot see depth reliably. The report keeps
-that disagreement visible (the method string says "edge") instead of tuning it away. Consequence: the mesh audit is
-wired as a job (`penlink`) with the 2 cm threshold from the handoff, but it currently FAILS a tour on those two
-frames; the status file will carry that result rather than claim a pass. The door-crossing count needs
-`door_segment` poses from the plan, and the s16 plan log has **no** door-segment poses yet (0 per route), so the door
-routine check is reported as not-yet-measured rather than as zero overlaps.
+## Item 1: planner integration (round 1 table; the fixed re-run and the lifted-cap run are in round 2)
 
 ## Planner integration (item 1)
 
@@ -97,18 +59,26 @@ routine check is reported as not-yet-measured rather than as zero overlaps.
 |---|---|---|---|---|---|---|---|---|---|---|
 | house | 2/4 | no | 56.44 | 25.94 | 17 | 10 | 0.7077 | 1.9304 | -0.145 | time: simulator 25.94 s vs harness 56.44 s (x0.46); a lag/gain parameter in the capability config is the first suspect; stops: simulator 10 vs harness 17; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.145 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
 | r1 | 3/4 | no | 3.26 | 60.0 | 2 | 16 | 0.2829 | 2.1317 | -0.275 | time: simulator 60.0 s vs harness 3.26 s (x18.40); a lag/gain parameter in the capability config is the first suspect; stops: simulator 16 vs harness 2; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.275 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
-| r2 | missing | - | - | - | - | - | - | - | - | no run |
-| r3 | missing | - | - | - | - | - | - | - | - | no run |
+| r2 | 2/4 | no | 7.26 | 60.0 | 3 | 14 | 0.1548 | 2.1676 | -0.213 | time: simulator 60.0 s vs harness 7.26 s (x8.26); a lag/gain parameter in the capability config is the first suspect; stops: simulator 14 vs harness 3; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.213 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| r3 | 3/4 | no | 5.86 | 66.38 | 3 | 21 | 0.2194 | 2.2605 | -0.213 | time: simulator 66.38 s vs harness 5.86 s (x11.33); a lag/gain parameter in the capability config is the first suspect; stops: simulator 21 vs harness 3; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.213 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
 | house (s15 chain) | 4/4 | no | - | 32.42 | - | 4 | - | 1.9282 | -0.167 | baseline: circle planner + slewed follower |
 
-Harness vs simulator, same planner and capabilities, harness on the scene's own occupancy grid:
+Reading the table (simulator = physics robot, harness = kinematic model, same planner and capabilities,
+harness run on the scene's own occupancy grid):
 
-- The harness is optimistic on the house route (3/4 in 56 s) and pessimistic on r1 (1/4 in 3 s): it plans and drives
-  a kinematic robot, so a leg that fails its start-cell feasibility fails instantly, while the physics robot takes
-  60 s to do three legs. The single biggest difference is the start/goal feasibility handling (`snap_radius_m`,
-  "no valid first step"), which the simulator-side `plan_from_pose` now addresses.
-- Heading-rate jitter in the simulator is ~1.9-2.1 rad/s^2 against 0.3-0.7 in the harness: the kinematic model has no
-  leg dynamics and no roll/pitch, so its jitter number is a lower bound, not a prediction.
-- The s15-style baseline (circle planner + pure pursuit + slew) reached 4/4 in 32.4 s on the same route that the
-  s16 stack (before the start-pose fix) did 2/4 in 25.9 s: the old chain is not slower; it stops 4 times against
-  10-16 for the s16 follower, which ALIGNs at every corner. That is the honest comparison to carry into the films.
+- Completion: s16 stack 2/4, 3/4, 2/4, 3/4 on the house route and r1-r3; the s15-style baseline (circle planner +
+  pure pursuit + slew) 4/4 on the same house route in 32.4 s. The old chain is **better** on these routes.
+- Time: the s16 runs hit their 60 s cap; the baseline finished in 32.4 s. The cause is visible in the stop count:
+  10-21 commanded stops per route (the follower ALIGNs at every corner and before every door) against 4 for the
+  baseline. That is a tuning gap in the follower's align thresholds, not a physics failure - recorded as such, and
+  the 150 s run in round 2 separates "cannot finish" from "needs more time".
+- Plan failures: every run used the new start-pose fallback at least once (the robot stops where the lattice has no
+  valid first step). Two legs still failed as unreachable after the fallback; those are logged per goal.
+- Harness vs simulator: the harness disagrees strongly on **time** (x8-x18 on r1-r3, x0.46 on the house route) and
+  on **stops** (harness 2-3, simulator 14-21). The parameter that looks wrong is the harness's start/goal feasibility
+  handling (`snap_radius_m` plus a first step that must exist at the snapped cell): the harness either fails a leg in
+  seconds or drives a kinematic robot with no stopping behaviour, so its time and stop counts are not predictions.
+  Its clearance number is a centre-based lower bound and cannot see the -0.145 to -0.275 m the simulator reports
+  inside the footprint radius (narrow doorways).
+- Jitter: simulator 1.93-2.26 rad/s^2 against 0.15-0.71 in the harness - the harness has no leg dynamics, so its
+  jitter is a lower bound.

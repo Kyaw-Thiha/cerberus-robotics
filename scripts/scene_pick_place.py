@@ -278,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
 
 def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, height: int,
         native_rows: list[dict], native_summary: dict) -> int:
+    print("[pp] stage=run_enter", flush=True)
     import imageio
     import torch
     from isaaclab.sim import RigidBodyPropertiesCfg, RigidObjectCfg, sim_utils
@@ -291,6 +292,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     from common.cerberus_eval.atomic_io import write_json_atomic
     from planning.skills import ArmModel, differential_ik
     from policy.locomotion.eval import scene_env as se
+    print("[pp] stage=run_imports ok", flush=True)
 
     # discovery AFTER the app: see the note in main()
     if args.surface_xy:
@@ -303,6 +305,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         return 2
     print(f"[pp] stage=surface ok centre={surface.xy} top_z={surface.top_z:.3f} "
           f"half=({surface.half_x:.2f},{surface.half_y:.2f}) source={surface.source} prim={surface.prim}", flush=True)
+    print("[pp] stage=surface_scanned", flush=True)
     native_rows, native_summary = ([], {})
     if args.native:
         native_rows, native_summary = native_objects_on(usd, surface)

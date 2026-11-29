@@ -106,9 +106,11 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _run(args, out: Path) -> int:
+    print("[ppo-diag] stage=run_enter", flush=True)
     import torch
 
     from policy.locomotion.eval import scene_env as se
+    print("[ppo-diag] stage=run_imports ok", flush=True)
     from scripts.host.onnx_policy import OnnxVecPolicy
 
     embodiment = "go2" if args.mode == "dump-go2" else args.embodiment

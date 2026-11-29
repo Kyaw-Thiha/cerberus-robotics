@@ -91,7 +91,18 @@ empty and the container reports `OOMKilled false`; nothing else was running (the
 concurrency is not the cause either — though serialising the queue and gating on idle GPU memory is still right and is
 in `diag_job.sh`.
 
-**Next three prints:** one after each of `import imageio/torch`, `from policy.locomotion.eval import scene_env`, and
+**Second bracket, and the death is now pinned to a few lines:**
+
+| script | last line before the death | what runs next |
+|---|---|---|
+| `scene_pick_place.py` | `[pp] stage=run_enter` | **the import block inside `run()`** — `imageio`, `torch`, `isaaclab.sim`, `isaaclab.assets`, `common.cerberus_description`, `common.cerberus_eval.camera_rig`, `atomic_io`, `planning.skills`, `policy.locomotion.eval.scene_env` |
+| `s14_ppo_diag.py` | `[ppo-diag] stage=run_imports ok` | `torch.zeros/cuda`, `scene_env.build_loco_env(...)` — i.e. it dies **in the env build**, not at launch |
+
+The smoke entry imports `scene_env` inside `build_env` and works, so `scene_env` alone is not it; for
+`scene_pick_place.py` the suspects narrow to `imageio` (its ffmpeg plugin) and `camera_rig` (pxr/replicator) inside a
+running Kit. **Next print is one line between them**, which is a two-minute run.
+
+**Earlier three-print plan (now superseded by the table above):** one after each of `import imageio/torch`, `from policy.locomotion.eval import scene_env`, and
 `build_loco_env(...)` in `run()`. The common factor in both scripts is importing/registering the Isaac Lab tasks and
 building the env *inside a running Kit* — which the smoke entry also does, so the difference is narrower than the whole
 prologue and one more bracket will name it.

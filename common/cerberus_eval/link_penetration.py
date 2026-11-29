@@ -429,6 +429,23 @@ def _closest_on_triangle(p: np.ndarray, tri: np.ndarray) -> np.ndarray:
     return out
 
 
+def _interior_weights(p: np.ndarray, tri: np.ndarray) -> np.ndarray:
+    """Barycentric weights of the closest point on one triangle (0 on an edge, 1 at a vertex)."""
+    a, b, c = tri
+    v0, v1, v2 = b - a, c - a, p - a
+    d00 = float(np.dot(v0, v0))
+    d01 = float(np.dot(v0, v1))
+    d11 = float(np.dot(v1, v1))
+    d20 = float(np.dot(v2, v0))
+    d21 = float(np.dot(v2, v1))
+    den = d00 * d11 - d01 * d01
+    if abs(den) < 1e-18:
+        return np.asarray([0.0, 0.0, 1.0])
+    v = (d11 * d20 - d01 * d21) / den
+    w = (d00 * d21 - d01 * d20) / den
+    return np.asarray([1.0 - v - w, v, w])
+
+
 def _moller_trumbore(origin: np.ndarray, direction: np.ndarray, tri: np.ndarray) -> np.ndarray:
     """Hit fractions t (>0) of a ray against (T,3,3) triangles, or nan."""
     a = tri[..., 0, :]
@@ -464,6 +481,9 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
     normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
     norm = float(np.linalg.norm(normal))
     by_normal = bool(norm > 1e-12 and np.dot(p - close[k], normal / norm) < 0.0)
+    # A closest point on a triangle EDGE is the grazing case: the point is beside the face, not under it, and the
+    # normal sign then says nothing (measured: a hip 0.26 m from a wall "inside" it). Interior only.
+    interior = bool(np.all(_interior_weights(close[k], tri) > 1e-6))
     parity = False
     column = grid.column(p, up_m=up_m)
     if len(column):
@@ -472,9 +492,10 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
         hit = _moller_trumbore(p, direction, grid.tris[column])
         crossings = sum(1 for j in np.where(~np.isnan(hit))[0] if grid.in_prim_bounds(p, int(column[j])))
         parity = crossings % 2 == 1
-    if parity and by_normal:
+    if parity and by_normal and interior:
         return True, "parity+normal"
-    return False, ("parity_only" if parity else ("normal_only" if by_normal else "outside"))
+    return False, ("edge" if not interior else ("parity_only" if parity else
+                                                ("normal_only" if by_normal else "outside")))
 
 
 def penetration_of_points(points: np.ndarray, grid: TriangleGrid, *, near_m: float = 0.30,

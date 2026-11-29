@@ -72,6 +72,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-lidar", action="store_true", help="do not add the JEPLO ray caster to the env")
     parser.add_argument("--app-style", default="parser", choices=("parser", "namespace"),
                         help="'parser' = the tour's launch args; 'namespace' = the bare Namespace the sweep/dump use")
+    parser.add_argument("--imports", default="none", choices=("none", "grasp"),
+                        help="after the app starts, import the module list a failing job imports, one flushed line "
+                             "each: 'grasp' is scripts/scene_arm_grasp.py's list in its own order")
     parser.add_argument("--seed", type=int, default=0)
     return parser
 
@@ -143,6 +146,26 @@ def launch_app(args: argparse.Namespace, journal: Journal):
         app.update()
     journal.stage("app", "ok")
     return app
+
+
+#: the import list of scripts/scene_arm_grasp.py, in its own order (that script died here without a traceback)
+GRASP_IMPORTS = ("imageio", "torch", "isaaclab.assets", "isaaclab.sim", "common.cerberus_description.go2_arx5_spec",
+                 "common.cerberus_eval.camera_rig", "common.cerberus_eval.atomic_io", "planning.skills",
+                 "policy.locomotion.eval.scene_env")
+
+
+def probe_imports(args: argparse.Namespace, journal: Journal) -> None:
+    """Import the failing job's modules one at a time, so the log shows which one never returns."""
+    if args.imports == "none":
+        return
+    import importlib
+
+    journal.stage("imports", "start", list=args.imports)
+    for name in GRASP_IMPORTS:
+        journal.stage("imports", "start", module=name)
+        importlib.import_module(name)
+        journal.stage("imports", "ok", module=name)
+    journal.stage("imports", "done")
 
 
 def build_env(args: argparse.Namespace, journal: Journal):
@@ -245,6 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         if limit < STAGES.index("build"):
             journal.write("PASS_APP")
             return 0
+        probe_imports(args, journal)
         env, se = build_env(args, journal)
         if limit < STAGES.index("load"):
             journal.write("PASS_BUILD")

@@ -91,6 +91,49 @@ run look the same. What was missing was a stage line that proves which stage was
   log and Isaac exits 0 with an empty directory.
 - Documented in the new root `NOTES.md`.
 
+### Item 1, corrected evidence (coordinator review, 21:30Z): one crash mode found with n>1, root cause open
+
+**(a) The diff step (c) the brief asks for — the tour has a retry wrapper, the failing jobs do not.** In
+`scripts/host/s14_jobs.sh` the tour is launched as `bash scripts/host/kit_retry.sh -- $P scripts/house_tour.py ...`
+(line ~90) while `sweep` (~425), `ppo_diag` (~473) and `pickplace`/`pickplace_n` (~499, ~543) call `$P scripts/...`
+directly. So a launch crash costs the tour nothing and costs those jobs everything.
+
+**(b) The launch crash, measured (not n=1 any more).** `scripts/smoke_policy_path.py --stop-after app`, identical
+command, direct:
+`direct_1` exit 139 with the breakpad block (fork + `libscipy_openblas64_!blas_thread_shutdown_` at uptime 11 s),
+`direct_2..8` exit 0 — **1 crash in 8 direct launches**. `ppo_diag` and the speed-sweep cell each hit the same
+signature on their first direct run today (`Fatal ... Crash detected`, `terminating this process with exit code 139`
+at uptime 1.6-2.2 s), which is the same class as their session-16 deaths.
+
+**(c) `kit_retry.sh` already catches this signature** (`CRASH_PATTERNS` contains `libcarb.tasking`, `make_fcontext`
+and `A crash has occurred`, all three of which appear in the crash text), and it retries. **But it has a second bug
+that my first A/B exposed:** when the command does not build an environment (`--stop-after app`), the
+`Simulation App Startup Complete` marker never appears, so a *healthy* 16 s run that exits 0 is classified
+`LAUNCH_FAIL ... exit=0 sig=-` and relaunched up to 10 times, ending in exit 75. Real jobs (which build an env) do
+print the marker, which is why the tour survives. Anything that does not build an env must therefore not be wrapped
+in kit_retry, or the wrapper must treat `exit 0 + no marker` as "started, nothing to retry".
+
+**(d) Reconcile with "died at the first moving step / after the first saved cell" — I cannot confirm it, and the logs
+say something weaker.** The four session-16 pick-and-place logs (`s16/c/data/pickplace/attempt_*/run.log`, 93-94 lines
+each) contain **no** `[Fatal] ... Crash detected` block, so those four deaths were not this segfault. They also do not
+record a death time: Kit's last line is at uptime 25.8 s, and a *healthy* build on this VM prints nothing for 113 s
+(measured: `build start t=16 s` -> first step `t=129 s`). A `timeout 900` SIGTERM and a segfault both leave a log that
+ends there. **Honest position: the s16 grasp deaths are unexplained by this evidence; the sweep/dump signature is
+explained.** The new `scene_pick_place.py` replaces the old grasp script and is instrumented per stage, so the next
+death names its stage.
+
+**(e) Also found: `scene_arm_grasp.py` exits 0 without running its own body in this image.** Two runs today: rc=0,
+92-line log, no `[grasp]` line, no traceback, no crash block — and its full import list plus the same env build
+succeed inside `smoke_policy_path.py --imports grasp` (all 9 modules, `build ok` in 61 s) in the same container. So it
+is not its imports and not the build; something about that script's launch path exits cleanly. Recorded as a separate
+finding, not as the s16 cause.
+
+**(f) What is measured and what is not.** Measured: the deployment env, the ONNX actor and the torch `.pt` loader all
+build and step (SMOKE PASS x3, ~1.22-1.25 m in 200 steps at 0.6 m/s); the launch crash exists at ~1/8 direct; kit_retry
+retries it and has the marker bug above; the build takes 61-113 s silently. Not measured: whether *every* s16 death was
+this crash (the four grasp logs say no), and how often each failing script hits it over N runs (the retry arm with a
+job that builds the env is running now).
+
 ### Measured (VM `cerberus-s17-d-main`, after scene prep + wall colliders, rc=0 both)
 
 | attempt | path | result |

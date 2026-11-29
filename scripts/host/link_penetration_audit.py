@@ -50,7 +50,8 @@ def motion_label(prev, cur, dt: float) -> str:
 
 
 def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int, gate_m: float,
-          door_points: list[list[float]] | None = None, floor_band_m: float = 0.06) -> dict:
+          door_points: list[list[float]] | None = None, floor_band_m: float = 0.06,
+          t_window: tuple[float, float] | None = None) -> dict:
     pos = np.asarray(tour["root_pos"], dtype=np.float64)
     quat = np.asarray(tour["root_quat_xyzw"], dtype=np.float64)
     joints = np.asarray(tour["joint_pos"], dtype=np.float64)
@@ -60,6 +61,10 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
         raise SystemExit("tour has no joint_names: the audit maps joints by name and never by index")
     pose7 = np.hstack([pos, quat])  # (N, 7): the motion label and the worst-frame record need both
     frames = range(0, len(pos), max(1, stride))
+    if t_window is not None:
+        # a window is how a single moment seen in a clip (a leg at a wall corner) is re-measured on its own
+        frames = [i for i in frames if t_window[0] <= float(times[i]) <= t_window[1]]
+    per_frame: list[dict] = []
     per_link: dict[str, dict] = {}
     motion_counts: dict[str, int] = {}
     door = {"crossings": 0, "crossings_with_overlap": 0, "max_depth_in_door_m": 0.0}
@@ -74,6 +79,12 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
             math.hypot(pos[i, 0] - p[0], pos[i, 1] - p[1]) < 0.6 for p in door_points)
         if in_door:
             door["crossings"] += 1
+        deepest = max(frame.items(), key=lambda kv: kv[1]["depth_m"], default=(None, {"depth_m": 0.0}))
+        per_frame.append({"t": round(float(times[i]), 3), "link": deepest[0],
+                          "depth_m": round(float(deepest[1]["depth_m"]), 4),
+                          "point": deepest[1].get("point"), "motion": label,
+                          "goal_index": (int(tour["goal_index"][i]) if "goal_index" in tour else None),
+                          "xy": [round(float(pos[i, 0]), 3), round(float(pos[i, 1]), 3)]})
         for link, row in frame.items():
             if row["depth_m"] <= 0.0:
                 continue
@@ -102,9 +113,34 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
         g["depth_m"] = max(g["depth_m"], entry["depth_m"])
         g["links"].append(entry)
         g["contact_frames"] += entry["contact_frames"]
-    return {"frames_audited": len(list(frames)), "stride": stride, "gate_threshold_m": gate_m,
+    segments = _segments(per_frame, gate_m)
+    return {"frames_audited": len(per_frame), "stride": stride, "gate_threshold_m": gate_m,
             "max_depth_m": round(worst, 4), "pass": worst <= gate_m, "links": per_link, "groups": groups,
-            "motion_counts": motion_counts, "door": door}
+            "motion_counts": motion_counts, "door": door, "segments": segments,
+            "per_frame": per_frame if len(per_frame) <= 4000 else per_frame[::2]}
+
+
+def _segments(per_frame: list[dict], gate_m: float, gap_s: float = 0.5) -> list[dict]:
+    """Contiguous runs (frames closer than ``gap_s``) where some link is deeper than the gate.
+
+    This is what a film cutter or a planner needs: the windows to avoid, with the link, the depth and the sim time.
+    """
+    runs: list[list[dict]] = []
+    for row in per_frame:
+        if row["depth_m"] <= gate_m:
+            continue
+        if runs and row["t"] - runs[-1][-1]["t"] <= gap_s:
+            runs[-1].append(row)
+        else:
+            runs.append([row])
+    out = []
+    for run in runs:
+        worst = max(run, key=lambda r: r["depth_m"])
+        out.append({"t_start_s": run[0]["t"], "t_end_s": run[-1]["t"], "frames": len(run),
+                    "link": worst["link"], "max_depth_m": worst["depth_m"], "at_t_s": worst["t"],
+                    "at_xy": worst["xy"], "goal_index": worst["goal_index"], "motion": worst["motion"],
+                    "links": sorted({r["link"] for r in run if r["link"]})})
+    return out
 
 
 def markdown(report: dict) -> str:
@@ -117,6 +153,11 @@ def markdown(report: dict) -> str:
     for link, e in sorted(report["links"].items(), key=lambda kv: -kv[1]["depth_m"]):
         motions = ", ".join(f"{k} {v}" for k, v in sorted(e["motions"].items())) or "-"
         lines.append(f"| {link} | {e['group']} | {e['depth_m']:.3f} | {e['frames']} | {e['contact_frames']} | {motions} |")
+    if report.get("segments"):
+        lines += ["", "| window start s | end s | frames | link | depth m | motion |", "|---|---|---|---|---|---|"]
+        for seg in report["segments"]:
+            lines.append(f"| {seg['t_start_s']} | {seg['t_end_s']} | {seg['frames']} | {seg['link']} | "
+                         f"{seg['max_depth_m']} | {seg['motion']} |")
     if report.get("door"):
         d = report["door"]
         lines += ["", (f"door zone: frames {d['crossings']}, frames with overlap > gate "
@@ -138,6 +179,14 @@ def main(argv: list[str] | None = None) -> int:
                              "floor's own trim are walkable surfaces, and a foot 1 cm inside one is not a wall "
                              "intrusion. The band is reported so the exclusion is visible (config: gate threshold).")
     parser.add_argument("--plan", default=None, help="plan_s16.json: door_segment poses mark the door zones")
+    parser.add_argument("--mesh-rule", default="wall", choices=("wall", "visible"),
+                        help="'wall' = the collided wall/jamb triangles (the physics test); 'visible' = every mesh the "
+                             "renderer draws (what a viewer sees). Run both to tell a visual overlap from a real one.")
+    parser.add_argument("--t-window", default=None,
+                        help="T0,T1 sim seconds: only frames inside this window (re-measure one moment of a clip)")
+    parser.add_argument("--flags", default=None,
+                        help="write the flagged windows (clip, sim time range, link, depth) as JSON for the film/"
+                             "planner gate")
     parser.add_argument("--check-feet", action="store_true",
                         help="print the kinematic foot height at the first frame (the FK convention check)")
     args = parser.parse_args(argv)
@@ -150,7 +199,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{args.tour}: not a tour record with root_pos/joint_pos", file=sys.stderr)
         return 2
     model = lp.UrdfModel(args.urdf)
-    tris, wall_paths, tri_prim, prim_bounds = lp.scene_triangles(args.scene_usd)
+    tris, wall_paths, tri_prim, prim_bounds = lp.scene_triangles(args.scene_usd, rule=args.mesh_rule)
     if not len(tris):
         print(f"{args.scene_usd}: no wall triangles selected", file=sys.stderr)
         return 2
@@ -173,16 +222,25 @@ def main(argv: list[str] | None = None) -> int:
             for p in route:
                 if p.get("door_segment"):
                     door_points.append([p["x"], p["y"]])
+    t_window = None
+    if args.t_window:
+        t_window = tuple(float(v) for v in args.t_window.split(","))
     report = audit(tour, model, grid, stride=args.stride, gate_m=args.gate_threshold_m,
-                   door_points=door_points or None, floor_band_m=args.floor_band_m)
+                   door_points=door_points or None, floor_band_m=args.floor_band_m, t_window=t_window)
     report.update({"floor_band_m": args.floor_band_m, "tour": args.tour, "scene_usd": args.scene_usd,
                    "urdf": args.urdf,
-                   "wall_meshes": len(wall_paths), "triangles": len(tris),
+                   "mesh_rule": args.mesh_rule, "wall_meshes": len(wall_paths), "triangles": len(tris),
                    "audit_seconds": round(time.time() - t0, 2),
                    "method": ("URDF collision points, FK from the record, parity/normal inside tests against wall "
                               "triangles of the composed USD (jamb/frame meshes included)")})
     text = markdown(report)
     print(text)
+    if args.flags:
+        Path(args.flags).write_text(json.dumps({"label": "per-link mesh penetration, simulator record",
+                                                "tour": args.tour, "gate_threshold_m": args.gate_threshold_m,
+                                                "floor_band_m": args.floor_band_m,
+                                                "segments": report["segments"]}, indent=1, default=float) + "\n",
+                                    encoding="utf-8")
     if args.out:
         Path(args.out).write_text(json.dumps(report, indent=2, default=float) + "\n", encoding="utf-8")
         Path(args.out).with_suffix(".md").write_text(text, encoding="utf-8")

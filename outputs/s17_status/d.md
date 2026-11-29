@@ -510,6 +510,25 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Still running unattended on the VM when this file was last written (23:00Z)
+
+`systemd --user` unit **q3** on 62.169.159.211 runs `/tmp/s17d_queue3.sh`: the PPO closed-loop dump (3 attempts),
+then **item 3** (`scene_pick_place.py --attempts 10` and `--native`), then **item 6** (r1/r2/r3 tours with the
+merged-stop config). Every job uploads to R2 as it finishes:
+
+* `s17/d/pickplace/` — the ten attempts' `pick_place.json`, the HUD clip `attempt*_closeup.mp4` / `_chase.mp4`, pose logs
+* `s17/d/pickplace_native/` — the GRScenes native-asset report and its clip
+* `s17/d/tours/` — r1/r2/r3 records (`tour.npz` per route for the stop/time/SQL metrics)
+* `s17/d/ppo/` — the dump, if a launch finally lands
+
+Follow with `journalctl --user -u q3` on the VM. The VM's 4.2 h timer ends at **02:27Z**; the queue writes its
+artifacts to R2 after each job, so a short life still produces them.
+
+**The dump keeps dying.** With the exit-code and GPU hygiene fixes in place it now fails openly instead of exit-0: two
+of three attempts this evening were the pre-startup segfault, one was `CUDA-capable device(s) is/are busy or
+unavailable` inherited from a crashed predecessor container (now mitigated by the idle-GPU wait in `diag_job.sh`).
+So item 4's closed-loop evidence is still the open one.
+
 ## Scorecard
 
 | item | state | evidence |

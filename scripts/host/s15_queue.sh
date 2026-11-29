@@ -110,6 +110,7 @@ expect_for() {  # expect_for <job>  -> newline-separated paths
         push) printf '%s\n' "$OUT/push/push.json" "$OUT/push/push.npz" ;;
         pickplace_n) printf '%s\n' "$OUT/pickplace/success.json" ;;
         slam_both) printf '%s\n' "$OUT/slam/slam_both.json" ;;
+        clips_s16) printf '%s\n' "$OUT/08_dollhouse_cutaway.mp4" ;;
         penlink) printf '%s\n' "$OUT/tour_s16/link_penetration.json" "$OUT/tour_s16/link_penetration.md" ;;
         ppo_diag) printf '%s\n' "$OUT/ppo_diag/dump.json" ;;
         pickplace) printf '%s\n' "$OUT/10_pick_and_place_in_house.mp4" ;;
@@ -180,7 +181,7 @@ run_job() {
                 bash "$REPO/scripts/host/s14_jobs.sh" "${job_args[@]}" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
-        prep|colliders|penlink|probe|floor_ab|limiter|parity|pickplace|pickplace_n|routes|sweep|rot|push|ppo_diag|hero)
+        prep|colliders|penlink|clips_s16|probe|floor_ab|limiter|parity|pickplace|pickplace_n|routes|sweep|rot|push|ppo_diag|hero)
             local mode="${spec%%:*}"
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"

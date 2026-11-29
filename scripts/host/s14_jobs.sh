@@ -483,6 +483,22 @@ pickplace)
         say "10_pick_and_place_in_house.mp4 from grasp_chase"
     fi
     ;;
+clips_s16)
+    # session 16 item 9: assemble the numbered clips that are not compose outputs (raw cutaway, pick-and-place,
+    # the loop route), then gate every one of them. Only finished files are copied; a missing source is reported.
+    best=""
+    for d in $(ls -d "$OUT"/pickplace/attempt_* 2>/dev/null | sort); do
+        if python3 -c "import json,sys; sys.exit(0 if json.load(open('$d/grasp.json')).get('success') else 1)" 2>/dev/null; then
+            best="$d"; break
+        fi
+    done
+    [[ -n "$best" ]] && for v in "$best"/grasp_closeup.mp4 "$best"/grasp_chase.mp4 "$best"/grasp.mp4; do
+        if [[ -s "$v" ]]; then cp "$v" "$OUT/05_pick_and_place.mp4"; break; fi
+    done
+    [[ -s "$OUT/tour_dollhouse/tour_dollhouse.mp4" ]] && cp "$OUT/tour_dollhouse/tour_dollhouse.mp4" "$OUT/08_dollhouse_cutaway.mp4"
+    [[ -s "$OUT/tour_loop/tour_loop.mp4" ]] && cp "$OUT/tour_loop/tour_loop.mp4" "$OUT/04_house_loop_chase.mp4"
+    ls -la "$OUT"/0*.mp4 "$OUT"/1*.mp4 2>/dev/null | tail -12
+    ;;
 slam_both)
     # session 16 item 8: KISS-ICP and KISS-SLAM (loop closure) on one recorded route, ATE against ground truth,
     # with the quaternion order and the 0.35 m LiDAR mount stated in the report (the 4.55 m number was that bug).

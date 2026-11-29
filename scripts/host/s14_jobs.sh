@@ -410,6 +410,27 @@ gate)
 sweep)
     # Item 4: the command-speed sweep (physics only, no video). Step vs slew, 6 speeds, 3 seeds, adapted and released.
     # SWEEP_POLICIES lets the smoke test run one policy in a few seconds; the default is the full pair.
+    # session 16: a cell that moves the robot kills the process after the first save on this stack, so a run can be
+    # split into one process per speed (SWEEP_ONE_PER_PROCESS=1) - a crash then costs one cell, not the policy.
+    sweep_speeds="${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}"
+    if [[ "${SWEEP_ONE_PER_PROCESS:-0}" == "1" ]]; then
+        for speed in ${sweep_speeds//,/ }; do
+            for policy in ${SWEEP_POLICIES:-adapted released slow}; do
+                case "$policy" in
+                    released) models="$JEPLO" ;;
+                    slow) models="${JEPLO_SLOW:-$DATA/s14slow}" ;;
+                    *) models="$JEPLO_ADAPTED" ;;
+                esac
+                dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
+                $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
+                    --speeds "$speed" --seeds "${SWEEP_SEEDS:-0,1,2}" --modes "${SWEEP_MODES:-step,slew}" \
+                    --yaw-rates "${SWEEP_YAW_RATES:-0}" --seconds "${SWEEP_SECONDS:-20}" \
+                    --out-dir "$dir" || { say "sweep $policy $speed m/s failed"; FAILED=1; }
+            done
+        done
+        [[ "${FAILED:-0}" == "0" ]] || exit 1
+        exit 0
+    fi
     for policy in ${SWEEP_POLICIES:-adapted released slow}; do
         case "$policy" in
             released) models="$JEPLO" ;;

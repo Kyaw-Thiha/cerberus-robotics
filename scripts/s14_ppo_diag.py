@@ -85,8 +85,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # cameras OFF: this job renders nothing, and enable_cameras drags the RTX/MDL material system into the build
     # (measured session 17: 80 s build without it, 450+ s with it on this scene, 26 GB RSS instead of 7 GB)
+    print("[ppo-diag] stage=app_launcher start", flush=True)
     app = AppLauncher(_argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
                                           livestream=0, kit_args="")).app
+    print("[ppo-diag] stage=app_launcher ok", flush=True)
+    for _ in range(5):
+        app.update()
+    print("[ppo-diag] stage=app_update ok", flush=True)
     try:
         return _run(args, out)
     except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback

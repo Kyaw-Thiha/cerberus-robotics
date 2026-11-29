@@ -77,6 +77,25 @@ before Kit, not `enable_cameras`, not `headless`/`device`. What the bisect *did*
 single-threaded BLAS suppresses the *random* segfault, but it does **not** explain the failing scripts, so the A/B stays
 "2/6 vs 0/6, Fisher p≈0.45, n too small to call" and the fix is a mitigation, not a proven root cause.
 
+**Bracketed launches (the five-line experiment, run ALONE on an otherwise idle VM):**
+
+| script | last line before the death | AppLauncher | app.update() x5 | after that |
+|---|---|---|---|---|
+| `scene_pick_place.py --attempts 1` | `[pp] stage=app_update ok` x5 | **ok** | **ok** | dies in `run()`'s prologue |
+| `s14_ppo_diag.py --mode dump --steps 20` | `[ppo-diag] stage=app_update ok` | **ok** | **ok** | dies in `_run()`'s prologue |
+
+So **the launch is not the problem** — `AppLauncher` and all five `app.update()` calls succeed in both scripts — and the
+death sits in the first lines after it, which is why "22 s" looked like a startup crash: 15 s of Kit plus the prologue.
+**The OOM/cgroup hypothesis is refuted for this run**: `dmesg -T | grep -iE "killed process|out of memory|oom"` is
+empty and the container reports `OOMKilled false`; nothing else was running (the queue was stopped for the bisect), so
+concurrency is not the cause either — though serialising the queue and gating on idle GPU memory is still right and is
+in `diag_job.sh`.
+
+**Next three prints:** one after each of `import imageio/torch`, `from policy.locomotion.eval import scene_env`, and
+`build_loco_env(...)` in `run()`. The common factor in both scripts is importing/registering the Isaac Lab tasks and
+building the env *inside a running Kit* — which the smoke entry also does, so the difference is narrower than the whole
+prologue and one more bracket will name it.
+
 **Refuted next candidate:** `prepare_scene_env` (`MDL_SYSTEM_PATH`) — `CERBERUS_SKIP_MDL_PATH=1` on
 `scene_pick_place.py --attempts 1` still died with only `[pp] stage=scene` printed (rc=1).
 

@@ -257,9 +257,12 @@ def main(argv: list[str] | None = None) -> int:
     get_backend("plain_usd").prepare_scene_env(args.scene)
     from isaaclab.app import AppLauncher
 
+    print("[pp] stage=app_launcher start", flush=True)   # last line before, first after: the death names itself
     app = AppLauncher(args).app
+    print("[pp] stage=app_launcher ok", flush=True)
     for _ in range(5):
         app.update()
+        print("[pp] stage=app_update ok", flush=True)
     try:
         return run(args, out, usd, None, None, width, height, [], {})
     except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback

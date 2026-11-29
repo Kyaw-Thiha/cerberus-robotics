@@ -86,10 +86,13 @@ def compare(harness: dict[str, Any], sim: dict[str, Any], *, time_tolerance: flo
 
 
 def markdown_row(label: str, harness: dict[str, Any], sim: dict[str, Any], notes: list[str]) -> str:
-    return (f"| {label} | {sim.get('reached', 'n/a')} | {sim.get('fallen')} | {harness.get('duration_s')} | "
-            f"{sim.get('duration_s')} | {harness.get('stops')} | {sim.get('stops')} | "
-            f"{harness.get('heading_rate_jitter_rad_s2')} | {sim.get('heading_rate_jitter_rad_s2')} | "
-            f"{sim.get('min_clearance_m')} | {'; '.join(notes) or '-'} |")
+    def cell(value: Any) -> str:
+        return "-" if value is None or value == "" else str(value)
+
+    return (f"| {label} | {cell(sim.get('reached'))} | {cell(sim.get('fallen'))} | {cell(harness.get('duration_s'))} | "
+            f"{cell(sim.get('duration_s'))} | {cell(harness.get('stops'))} | {cell(sim.get('stops'))} | "
+            f"{cell(harness.get('heading_rate_jitter_rad_s2'))} | {cell(sim.get('heading_rate_jitter_rad_s2'))} | "
+            f"{cell(sim.get('min_clearance_m'))} | {'; '.join(notes) or '-'} |")
 
 
 def table(rows: list[tuple[str, dict, dict, list[str]]]) -> str:

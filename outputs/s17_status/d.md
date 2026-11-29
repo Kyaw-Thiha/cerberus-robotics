@@ -31,6 +31,11 @@ Branch `s17-d` in worktree `/home/kevin/Documents/Projects/cerberus-d`, branched
 - `NOTES.md` does not exist at the repo root (session 16 wrote `NOTES.md` inside its video folder and said so); this
   run creates a root `NOTES.md` as the brief asks, and links it from the status file.
 
+## Running cost
+
+VM `cerberus-s17-d-main` (n3-L40x1-bigroot, 1.0866 USD/h) up since 19:50Z; at the last read the Hyperstack ledger was
+**~2.4 USD of the 14 USD cap** (~2.2 VM-hours of 7.5), plus ~0.05 USD for the 60-second first VM. Updated at wrap-up.
+
 ## VM (real state, checked after the laptop suspend)
 
 - `cerberus-s17-d-main`, id **1190195**, n3-L40x1-bigroot (L40 48 GB, 28 cores, 56 GB RAM), floating IP
@@ -184,11 +189,20 @@ is the launch, and it dies before the policy is loaded.
 | 0.80 | 0.203 | 0.597 | 4.52 | 213.3 | 132.7 | 0.277 | no |
 | 1.00 | 0.204 | 0.796 | 2.94 | 74.4 | 70.9 | 0.269 | no |
 
-**The adapted policy saturates at ~0.20 m/s in the house whatever it is commanded** (0.5 -> 0.203, 0.6 -> 0.202,
-0.8 -> 0.203, 1.0 -> 0.204), and the shaking grows with the command (jitter 1.5 -> 4.5 rad/s^2, roll p99 213 deg/s at
-0.8). That is consistent with the s16 tour itself: 9.72 m net in 52.4 s = 0.19 m/s average. So the tour's speed is
-set by the policy, not by the command, and a "faster" command only adds shaking. Speeds are net displacement over the
-cell's time span, the sweep's own definition.
+**CORRECTION (coordinator review): this site is obstacle-limited, not policy-limited.** The per-second displacement
+from the same cells settles it:
+
+| cell | 0-1 s | 1-2 s | 2-3 s | 3-4 s | 4-5 s | 5-6 s |
+|---|---|---|---|---|---|---|
+| 0.5 m/s | 0.483 m | 0.490 m | 0.244 m | **0.000** | **0.000** | **0.000** |
+| 0.6 m/s | 0.564 m | 0.564 m | 0.082 m | **0.000** | **0.000** | **0.000** |
+| 1.0 m/s | 0.830 m | 0.385 m | 0.004 m | **0.000** | **0.000** | **0.000** |
+
+The robot drove 1.2 m from the start pose at (-3.75, 0.73, yaw 0) and then stood against a wall for the rest of the
+cell, so "achieved = net/span" measured the distance to the wall, not the policy. **First-second speed is 0.48 / 0.56
+/ 0.83 m/s for 0.5 / 0.6 / 1.0** — i.e. 96 %, 94 % and 83 % tracking. The 0.20 m/s figures above and anything I wrote
+about a policy ceiling from them are withdrawn. The clean measurement is the second site (the 8.4 m free line at
+y=-0.85 in the scene grid, `sweep2`), which is what the table below should be read against.
 
 ## Item 5: JEPLO-slow, the released checkpoint and the yaw cells (simulator)
 
@@ -206,10 +220,17 @@ tracked (1.019 rad/s achieved): the policy turns in place instead of driving an 
 
 In-place rotation drift (adapted, 5 revolutions per cell):
 
-| rate | mean m/rev | max m/rev | final m | roll peak |
-|---|---|---|---|---|
-| 0.5 rad/s | 0.0908 | 0.1313 | 0.114 | 11.3 deg |
-| 1.0 rad/s | 0.0495 | 0.0766 | 0.150 | (see json) |
+| rate | this run (5 revs, cameras off) | session 16 (10 revs, cameras on) |
+|---|---|---|
+| 0.5 rad/s | mean 0.0908, max 0.1313, final 0.114 m, roll peak 11.3 deg | 0.086 mean, 0.174 max, 0.555 final |
+| 1.0 rad/s | mean 0.0495, max 0.0766, final 0.150 m | **0.160 mean**, 0.443 max, 0.987 final |
+
+The 0.5 rad/s cell reproduces (0.091 vs 0.086). **The 1.0 rad/s cell does NOT (0.0495 vs 0.160) and the 0.160 figure
+stands until the protocol difference is explained.** What differs: this run used 5 revolutions instead of 10 (so two
+samples at 1.0 rad/s instead of nine) and cameras off; the drift function, the checkpoint (`adapted_onnx`, 16199) and
+the start pose are the same. A 10-revolution cell at 1.0 rad/s is queued to separate "short sample" from "different
+behaviour"; if it still comes out near 0.05 the earlier figure was a camera-on/one-off result, and both will be
+reported.
 
 **Recommendation, from these numbers:** keep the adapted checkpoint as the tour policy. It is the only one of the three
 that is calm at 0.6 m/s (jitter 2.2 vs 7.0 released and 4.9 slow), it does not fall in a straight line, and its
@@ -283,42 +304,20 @@ behaviour. **The <=6 target is not met (8–9 stops = 4 goal stops + 4–5 tight
 rather than bought with wall contact. r2's 34–37 collision ticks are pre-existing (identical with the merge off) and
 are a corner-cutting/path-centring issue, not a stop issue.
 
-## Item 5: speed sweep (first cells, simulator, one process per cell, cameras off)
+**CORRECTION (coordinator review): this site is obstacle-limited, not policy-limited.** The per-second displacement
+from the same cells settles it:
 
-| speed cmd | achieved m/s | tracking error | jitter rad/s^2 | roll p99 deg/s | pitch p99 | min height | fell |
-|---|---|---|---|---|---|---|---|
-| 0.00 | 0.014 | 0.014 | 0.73 | 44.1 | 14.4 | 0.322 | no |
-| 0.50 | 0.203 | 0.297 | 1.55 | 73.3 | 58.5 | 0.301 | no |
-| 0.60 | 0.202 | 0.398 | 2.24 | 75.1 | 44.0 | 0.308 | no |
-| 0.80 | 0.203 | 0.597 | 4.52 | 213.3 | 132.7 | 0.277 | no |
-| 1.00 | 0.204 | 0.796 | 2.94 | 74.4 | 70.9 | 0.269 | no |
+| cell | 0-1 s | 1-2 s | 2-3 s | 3-4 s | 4-5 s | 5-6 s |
+|---|---|---|---|---|---|---|
+| 0.5 m/s | 0.483 m | 0.490 m | 0.244 m | **0.000** | **0.000** | **0.000** |
+| 0.6 m/s | 0.564 m | 0.564 m | 0.082 m | **0.000** | **0.000** | **0.000** |
+| 1.0 m/s | 0.830 m | 0.385 m | 0.004 m | **0.000** | **0.000** | **0.000** |
 
-**The adapted policy saturates at ~0.20 m/s in the house whatever it is commanded** (0.5 -> 0.203, 0.6 -> 0.202,
-0.8 -> 0.203, 1.0 -> 0.204), and the shaking grows with the command (jitter 1.5 -> 4.5 rad/s^2, roll p99 213 deg/s at
-0.8). That is consistent with the s16 tour itself: 9.72 m net in 52.4 s = 0.19 m/s average. So the tour's speed is
-set by the policy, not by the command, and a "faster" command only adds shaking. Speeds are net displacement over the
-cell's time span, the sweep's own definition.
-
-## Item 5: JEPLO-slow, the released checkpoint and the yaw cells (simulator)
-
-`0.6 m/s` straight, same start, one process per cell, cameras off:
-
-| policy | achieved m/s | jitter rad/s^2 | roll p99 deg/s | pitch p99 deg/s | fell |
-|---|---|---|---|---|---|
-| adapted | 0.202 | 2.24 | 75.1 | 44.0 | no |
-| released (zero-shot) | 0.209 | 6.96 | 231.5 | 138.4 | no |
-| JEPLO-slow | 0.201 | 4.87 | 141.8 | 203.0 | no |
-
-Driving with yaw (adapted, 0.6 m/s + yaw):
-`yaw 0.5 rad/s` -> fell (jitter 37.1 rad/s^2, roll p99 109 deg/s); `yaw 1.0 rad/s` -> 0.053 m/s forward with the yaw
-tracked (1.019 rad/s achieved): the policy turns in place instead of driving an arc.
-
-In-place rotation drift (adapted, 5 revolutions per cell):
-
-| rate | mean m/rev | max m/rev | final m | roll peak |
-|---|---|---|---|---|
-| 0.5 rad/s | 0.0908 | 0.1313 | 0.114 | 11.3 deg |
-| 1.0 rad/s | 0.0495 | 0.0766 | 0.150 | (see json) |
+The robot drove 1.2 m from the start pose at (-3.75, 0.73, yaw 0) and then stood against a wall for the rest of the
+cell, so "achieved = net/span" measured the distance to the wall, not the policy. **First-second speed is 0.48 / 0.56
+/ 0.83 m/s for 0.5 / 0.6 / 1.0** — i.e. 96 %, 94 % and 83 % tracking. The 0.20 m/s figures above and anything I wrote
+about a policy ceiling from them are withdrawn. The clean measurement is the second site (the 8.4 m free line at
+y=-0.85 in the scene grid, `sweep2`), which is what the table below should be read against.
 
 **Recommendation, from these numbers:** keep the adapted checkpoint as the tour policy. It is the only one of the three
 that is calm at 0.6 m/s (jitter 2.2 vs 7.0 released and 4.9 slow), it does not fall in a straight line, and its

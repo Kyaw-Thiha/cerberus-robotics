@@ -483,6 +483,48 @@ pickplace)
         say "10_pick_and_place_in_house.mp4 from grasp_chase"
     fi
     ;;
+slam_both)
+    # session 16 item 8: KISS-ICP and KISS-SLAM (loop closure) on one recorded route, ATE against ground truth,
+    # with the quaternion order and the 0.35 m LiDAR mount stated in the report (the 4.55 m number was that bug).
+    VENV="${SLAM_VENV:-$HOME/.venvs/s14slam}"
+    ST="${SLAM_TOUR:-$OUT/tour_loop}"
+    [[ -f "$ST/streams/lidar.npz" ]] || ST="$OUT/tour_s16_r2"
+    mkdir -p "$OUT/slam"
+    "$VENV/bin/python" scripts/host/slam_validate.py --lidar "$ST/streams/lidar.npz" --method both \
+        --with-loop-closure --out "$OUT/slam/slam_both.json" || { say "slam_validate failed"; exit 1; }
+    ;;
+pickplace_n)
+    # session 16 item 7: ten scripted attempts, one process each (a crash costs one attempt), success counted
+    base="$OUT/pickplace"; mkdir -p "$base"
+    ok=0; n=0
+    for seed in 0 1 2 3 4 5 6 7 8 9; do
+        dir="$base/attempt_$seed"; mkdir -p "$dir"
+        timeout 900 $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds "${PICK_SECONDS:-14}" \
+            --resolution 1920x1080 --seed "$seed" --start="${START},0,0" --place-offset 0.0,0.30 \
+            > "$dir/run.log" 2>&1 || say "attempt $seed failed"
+        n=$((n + 1))
+        if python3 -c "import json,sys; sys.exit(0 if json.load(open('$dir/grasp.json')).get('success') else 1)" 2>/dev/null; then
+            ok=$((ok + 1))
+        fi
+    done
+    python3 - "$base" "$ok" "$n" <<'PYPICK'
+import json, sys, pathlib
+base, ok, n = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+attempts = []
+for d in sorted(base.glob("attempt_*")):
+    f = d / "grasp.json"
+    row = {"attempt": d.name}
+    if f.is_file():
+        data = json.loads(f.read_text())
+        row.update({k: data.get(k) for k in ("success", "magic_grasp", "lifted", "placed", "stowed")})
+    else:
+        row["success"] = None
+    attempts.append(row)
+(base / "success.json").write_text(json.dumps({"attempts": n, "successes": ok,
+                                               "success_rate": round(ok / max(n, 1), 3), "rows": attempts}, indent=2) + "\n")
+print(f"[pickplace] {ok}/{n} scripted grasps succeeded")
+PYPICK
+    ;;
 slam06)
     ensure_ffmpeg || { say "slam06 needs ffmpeg"; exit 1; }
     # 06: left = the final tour's render, right = the SLAM panel, both on the same clock (VIDEO_FPS)

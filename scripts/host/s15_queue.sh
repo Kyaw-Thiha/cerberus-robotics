@@ -108,6 +108,8 @@ expect_for() {  # expect_for <job>  -> newline-separated paths
         rot) printf '%s\n' "$OUT/rot/adapted/rotation_adapted.json" "$OUT/rot/released/rotation_released.json" \
                     "$OUT/rot/slow/rotation_slow.json" ;;
         push) printf '%s\n' "$OUT/push/push.json" "$OUT/push/push.npz" ;;
+        pickplace_n) printf '%s\n' "$OUT/pickplace/success.json" ;;
+        slam_both) printf '%s\n' "$OUT/slam/slam_both.json" ;;
         penlink) printf '%s\n' "$OUT/tour_s16/link_penetration.json" "$OUT/tour_s16/link_penetration.md" ;;
         ppo_diag) printf '%s\n' "$OUT/ppo_diag/dump.json" ;;
         pickplace) printf '%s\n' "$OUT/10_pick_and_place_in_house.mp4" ;;
@@ -161,7 +163,7 @@ run_job() {
         sweep) extra="SWEEP_SEEDS=0,1 SWEEP_SECONDS=6" ;;
     esac
     case "$spec" in
-        compose|compose:*|gate:*|rawgate:*|slam06|slam06:*)
+        compose|compose:*|gate:*|rawgate:*|slam06|slam06:*|slam_both)
             local py_flag=()
             [[ -x "$HOSTPY" ]] && py_flag=(PY="$HOSTPY" ISAAC_PY="$HOSTPY")
             local job_args=("$spec") kind_env=()
@@ -169,6 +171,7 @@ run_job() {
             [[ "$spec" == gate:* ]] && job_args=(gate "${spec#gate:}")
             [[ "$spec" == rawgate:* ]] && job_args=(rawgate "${spec#rawgate:}")
             [[ "$spec" == slam06* ]] && job_args=(slam06)
+            [[ "$spec" == slam_both ]] && job_args=(slam_both)
             # slam06 is CPU-only (the SLAM venv + ffmpeg live on the host): point it at the route's own recording
             [[ "$spec" == slam06:* ]] && kind_env=(SLAM_TOUR="$OUT/tour_${spec#slam06:}")
             timeout 2400 env REPO="$HOME/cerberus-robotics" DATA="$DATA" OUT="$OUT" FFMPEG=/usr/bin/ffmpeg \
@@ -177,7 +180,7 @@ run_job() {
                 bash "$REPO/scripts/host/s14_jobs.sh" "${job_args[@]}" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
-        prep|colliders|penlink|probe|floor_ab|limiter|parity|pickplace|routes|sweep|rot|push|ppo_diag|hero)
+        prep|colliders|penlink|probe|floor_ab|limiter|parity|pickplace|pickplace_n|routes|sweep|rot|push|ppo_diag|hero)
             local mode="${spec%%:*}"
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"

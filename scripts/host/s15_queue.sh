@@ -20,7 +20,7 @@ LOGS="$QUEUE/logs"
 VM_ID=""
 DEAD_HOURS="${DEAD_HOURS:-5.4}"
 DRY_RUN="${DRY_RUN:-0}"
-JOBS="${JOBS:-sweep ppo_diag pickplace routes tour:r1 tour:r2 tour:r3 compose gate:02_adapted_chase_map gate:03_adapted_chase_lidar}"
+JOBS="${JOBS:-smokepath sweep ppo_diag pickplace routes tour:r1 tour:r2 tour:r3 compose gate:02_adapted_chase_map gate:03_adapted_chase_lidar}"
 mkdir -p "$QUEUE" "$LOGS"
 STATUS="$QUEUE/status.jsonl"
 say() { echo "[s15-queue $(date -u +%FT%TZ)] $*"; }
@@ -96,6 +96,8 @@ trap 'kill $MIRROR_PID $DEADMAN_PID 2>/dev/null || true' EXIT
 expect_for() {  # expect_for <job>  -> newline-separated paths
     case "$1" in
         prep) printf '%s\n' "$OUT/materials.json" "$OUT/footprint.json" ;;
+        smokepath) printf '%s\n' "$OUT/smoke/adapted/smoke.json" "$OUT/smoke/ppo/smoke.json" \
+                    "$OUT/smoke/flat/smoke.json" ;;
         colliders) printf '%s\n' "$OUT/wall_colliders.json" "$OUT/collider_audit.json" ;;
         probe) printf '%s\n' "$OUT/probe/probe.mp4" "$OUT/probe/probe_still.json" ;;
         routes) printf '%s\n' "$OUT/route_r1.json" "$OUT/route_r2.json" "$OUT/route_r3.json" \

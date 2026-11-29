@@ -45,7 +45,7 @@ def base_prim_path(embodiment: str = "go2_arx5") -> str:
             else "/World/envs/env_0/Robot/base")
 
 
-def jeplo_lidar_sensors(embodiment: str = "go2_arx5") -> dict:
+def jeplo_lidar_sensors(embodiment: str = "go2_arx5", mesh_prim_path: str = "/World/scan_proxy") -> dict:
     """The RayCaster the JEPLO backend reads, registered as scene sensor ``jeplo_lidar``.
 
     ``JeploIsaacBackend`` looks the sensor up by name, so any script that builds an env for JEPLO outside
@@ -60,7 +60,7 @@ def jeplo_lidar_sensors(embodiment: str = "go2_arx5") -> dict:
         prim_path=base_prim_path(embodiment),
         offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
         ray_alignment="base", pattern_cfg=RaySphericalSlicePatternCfg(), max_distance=2.0,
-        mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)}
+        mesh_prim_paths=[mesh_prim_path], update_period=0.1, debug_vis=False)}
 
 
 def build_parser() -> argparse.ArgumentParser:

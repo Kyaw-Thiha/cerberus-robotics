@@ -256,6 +256,49 @@ def build_loco_env(
     return env, scene
 
 
+def build_flat_env(
+    *,
+    task: str = LOCO_TASK,
+    num_envs: int = 1,
+    episode_length_s: float = 600.0,
+    seed: int = 0,
+    extra_sensors: dict[str, Any] | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """The same Play task on its own generated flat terrain: the reference run with no GRScenes geometry.
+
+    Session 17 needed a control for two questions at once: does a policy track a commanded speed when the house is
+    not in the way (the scene's friction, height scan and contact geometry all change the answer), and does the
+    deployed pipeline agree with the training environment (item 4)? This builds the task exactly as
+    :func:`build_loco_env` does minus ``apply_loco_scene`` - the stock terrain generator, the stock height scanner and
+    the same deterministic command buffer - so the only difference from the house run is the world.
+
+    Call AFTER AppLauncher has started. Returns ``(wrapped_env, {"scene_id": "flat", "usd_path": None})``.
+    """
+    import importlib
+
+    import gymnasium as gym
+    import isaaclab_tasks  # noqa: F401  (registers the tasks)
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    importlib.import_module("policy.locomotion")
+    from common.cerberus_compat.cfg_registry import load_env_cfg
+
+    env_cfg = load_env_cfg(task)
+    if os.environ.get("CERBERUS_DISABLE_FABRIC") == "1" and hasattr(env_cfg, "sim"):
+        env_cfg.sim.use_fabric = False
+    env_cfg.scene.num_envs = int(num_envs)
+    env_cfg.episode_length_s = float(episode_length_s)
+    env_cfg.seed = int(seed)
+    apply_deterministic_commands(env_cfg)
+    for sensor_name, sensor_cfg in (extra_sensors or {}).items():
+        setattr(env_cfg.scene, sensor_name, sensor_cfg)
+    raw_env = gym.make(task, cfg=env_cfg)
+    env = RslRlVecEnvWrapper(raw_env, clip_actions=None)
+    env.reset()
+    print("[scene_env] build timings: flat terrain (no scene USD), stock height scanner", flush=True)
+    return env, {"scene_id": "flat", "usd_path": None, "variant": "flat"}
+
+
 def reset_envs_to(env: Any, poses: Sequence[Sequence[float]]) -> Any:
     """Teleport the envs named by ``poses``; returns the fresh observation.
 

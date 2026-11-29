@@ -389,7 +389,32 @@ reproduced here. The closed-loop dump that would name the cause (`s14_ppo_diag.p
 the env build without writing its dump — the same signature as session 16 — so **the label "PPO baseline, deployment
 limited" stays**, with one new fact added (52 % tracking at 0.6 m/s over 4 s).
 
-## End of the VM and of the session
+## VM retry log (the coordinator asked for the status of each attempt)
+
+The credit refusal is a temporary blocker, not the end of the session: a 15-minute retry loop keeps trying
+(`outputs/s17_status/vm_retry.log`, one line per attempt with the wrapper's exit status and any credit refusal).
+
+| when (UTC) | attempt | result |
+|---|---|---|
+| 22:15:43 | 1 | **VM UP at 62.169.159.211** (`cerberus-s17-d-main3`, same n3-L40x1-bigroot flavour) |
+
+Bring-up started at 22:17Z: repo + credentials pushed, driver 580 installed, reboot, then image (52.8 GB), GRScenes
+home (24 GB), scene prep, wall colliders, and the one-shot queue. A host-key collision on the reused IP was cleared
+(`ssh-keygen -R`), and `.env` is written as a real file (rsync copies the worktree's symlink otherwise, which is what
+broke the first attempt).
+
+## The one-shot queue (so a short VM life still produces results)
+
+`/tmp/s17d_queue.sh` on the VM, every job through `scripts/host/diag_job.sh` and uploading to R2 `s17/d/` after it
+finishes, in the coordinator's order: (0) the smoke job, house and PPO; (1) **0.6 m/s on flat terrain vs in the house**
+for adapted and PPO with `--record` (the speed-ceiling question, and item 4's training-vs-deployment pair);
+(2) item-1 acceptance — the PPO closed-loop dump and one sweep cell; (3) item 3 — ten pick-and-place attempts on the
+house's real table plus the native-asset scan; (4) item 6 — r1/r2/r3 in the simulator; (5) the clean sweep on the free
+line (0.5/0.8/1.0 adapted, 0.6 released, 0.6 slow) and the 10-revolution rotation cells at 1.0 rad/s.
+
+## Earlier end of VM (superseded by the retry above)
+
+At **22:04Z** the provider deleted `cerberus-s17-d-main`
 
 At **22:04Z** the provider deleted `cerberus-s17-d-main` and refused to create a replacement:
 `"Not enough credit to run VMs for sufficient time"` (HTTP 400, `not_allowed`). Nothing in this track's scripts

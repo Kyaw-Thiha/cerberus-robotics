@@ -70,6 +70,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--wz", type=float, default=0.0)
     parser.add_argument("--stop-after", default="episode", choices=STAGES, help="run stages up to and including this")
     parser.add_argument("--no-lidar", action="store_true", help="do not add the JEPLO ray caster to the env")
+    parser.add_argument("--env", default="scene", choices=("scene", "flat"),
+                        help="'scene' = the GRScenes house (deployment); 'flat' = the same Play task on its own "
+                             "generated flat terrain, i.e. the training environment with no house geometry. The pair "
+                             "separates policy tracking from the house getting in the way")
     parser.add_argument("--app-style", default="parser", choices=("parser", "namespace"),
                         help="'parser' = the tour's launch args; 'namespace' = the bare Namespace the sweep/dump use")
     parser.add_argument("--preimport", default="none", choices=("none", "numpy", "torch"),
@@ -184,12 +188,18 @@ def build_env(args: argparse.Namespace, journal: Journal):
     if not args.no_lidar and args.policy in ("adapted", "released", "slow"):
         from scripts.jeplo_nav import jeplo_lidar_sensors
 
-        extra = jeplo_lidar_sensors(args.embodiment)
-    journal.stage("build", "start", task=se.task_for_embodiment(args.embodiment), sensors=",".join(extra) or "-")
-    env, scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw, 0.0)],
-                                   task=se.task_for_embodiment(args.embodiment), seed=args.seed,
-                                   episode_length_s=180.0, with_cameras=False, extra_sensors=extra)
-    journal.stage("build", "ok", usd=str(scene.get("usd_path", ""))[-40:])
+        # on the generated flat terrain the only mesh to cast at is the terrain root
+        extra = jeplo_lidar_sensors(args.embodiment,
+                                    mesh_prim_path="/World/scan_proxy" if args.env == "scene" else "/World/ground")
+    task = se.task_for_embodiment(args.embodiment)
+    journal.stage("build", "start", task=task, env=args.env, sensors=",".join(extra) or "-")
+    if args.env == "flat":
+        env, scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=180.0, seed=args.seed,
+                                       extra_sensors=extra)
+    else:
+        env, scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw, 0.0)], task=task, seed=args.seed,
+                                       episode_length_s=180.0, with_cameras=False, extra_sensors=extra)
+    journal.stage("build", "ok", usd=str(scene.get("usd_path", ""))[-40:] or "flat")
     return env, se
 
 

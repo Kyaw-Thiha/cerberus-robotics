@@ -250,48 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     scene = get_backend("plain_usd").load_scene(args.scene)
     usd = str(scene["usd_path"])
     print(f"[pp] stage=scene usd={usd}", flush=True)
-    if args.surface_xy:
-        sx, sy, sz = (float(v) for v in args.surface_xy.split(","))
-        surface = Surface((sx, sy), sz, 0.22, 0.22, "given on the command line", "")
-    else:
-        surface = find_surface(usd)
-    if surface is None:
-        print("[pp] stage=surface FAILED: no furniture top in 0.55-0.95 m; pass --surface-xy", flush=True)
-        return 2
-    print(f"[pp] stage=surface ok centre={surface.xy} top_z={surface.top_z:.3f} "
-          f"half=({surface.half_x:.2f},{surface.half_y:.2f}) source={surface.source} prim={surface.prim}",
-          flush=True)
-
-    rows, native = [], {"candidates": 0}
-    if args.native:
-        rows, native = native_objects_on(usd, surface)
-        scan = native_scan(usd)
-        print(f"[pp] stage=native_on_surface summary={json.dumps(native)}", flush=True)
-        print("[pp] stage=native_scan summary=" + json.dumps({k: v for k, v in scan.items() if k != "examples"}),
-              flush=True)
-        for ex in scan["examples"]:
-            print(f"[pp]   scan {ex['prim'][-64:]} size={ex['size_m']} collision={ex['has_collision_api']} "
-                  f"rigid={ex['has_rigid_body']} mass={ex['mass_kg']}", flush=True)
-        native["scene_scan"] = {k: v for k, v in scan.items() if k != "examples"}
-        native["scene_scan_examples"] = scan["examples"]
-        if not rows and scan["examples"]:
-            # use the roomiest scene object as the target and stand in front of where it sits
-            best = max(scan["examples"], key=lambda r: r["size_m"][0] * r["size_m"][1])
-            surface = Surface((best["centre"][0], best["centre"][1]), best["bottom_z"], 0.22, 0.22,
-                              f"scene object {best['prim'].split('/')[-1]}", best["prim"])
-            rows = [best]
-            native["used_scene_object"] = best["prim"]
-            print(f"[pp] stage=native_target {best['prim']} at {surface.xy} top {surface.top_z}", flush=True)
-        for row in rows[:6]:
-            print(f"[pp]   native {row['prim'][-70:]} size={row['size_m']} collision={row['has_collision_api']} "
-                  f"rigid={row['has_rigid_body']} mass={row['mass_kg']}", flush=True)
-        if not rows:
-            print("[pp] stage=native FAILED: nothing small rests on the surface", flush=True)
-            return 2
-
-    start = args.start or ",".join(f"{v:.4f}" for v in robot_start_for(surface))
-    print(f"[pp] stage=start pose={start}", flush=True)
-
+    # NOTE: the USD is NOT opened here. Opening a stage with pxr before AppLauncher makes the Kit launch fail on this
+    # stack (measured session 17: eight pick-and-place launches died at AppLauncher with the USD already open, while
+    # the same job with the discovery moved after the app started the app fine). The surface finder and the native
+    # scan therefore run inside run(), after the app exists.
     get_backend("plain_usd").prepare_scene_env(args.scene)
     from isaaclab.app import AppLauncher
 
@@ -299,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
     for _ in range(5):
         app.update()
     try:
-        return run(args, out, usd, surface, start, width, height, rows, native)
+        return run(args, out, usd, None, None, width, height, [], {})
     except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
         import traceback
 
@@ -327,6 +289,34 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     from planning.skills import ArmModel, differential_ik
     from policy.locomotion.eval import scene_env as se
 
+    # discovery AFTER the app: see the note in main()
+    if args.surface_xy:
+        _sx, _sy, _sz = (float(v) for v in args.surface_xy.split(","))
+        surface = Surface((_sx, _sy), _sz, 0.22, 0.22, "given on the command line", "")
+    else:
+        surface = find_surface(usd)
+    if surface is None:
+        print("[pp] stage=surface FAILED: no furniture top in 0.45-0.80 m; pass --surface-xy", flush=True)
+        return 2
+    print(f"[pp] stage=surface ok centre={surface.xy} top_z={surface.top_z:.3f} "
+          f"half=({surface.half_x:.2f},{surface.half_y:.2f}) source={surface.source} prim={surface.prim}", flush=True)
+    native_rows, native_summary = ([], {})
+    if args.native:
+        native_rows, native_summary = native_objects_on(usd, surface)
+        scan = native_scan(usd)
+        print("[pp] stage=native_scan summary=" + json.dumps({k: v for k, v in scan.items() if k != "examples"}),
+              flush=True)
+        for ex in scan["examples"]:
+            print(f"[pp]   scan {ex['prim'][-64:]} size={ex['size_m']} collision={ex['has_collision_api']} "
+                  f"rigid={ex['has_rigid_body']} mass={ex['mass_kg']}", flush=True)
+        if not native_rows and scan["examples"]:
+            best = max(scan["examples"], key=lambda r: r["size_m"][0] * r["size_m"][1])
+            surface = Surface((best["centre"][0], best["centre"][1]), best["bottom_z"], 0.22, 0.22,
+                              f"scene object {best['prim'].split('/')[-1]}", best["prim"])
+            native_rows = [best]
+            native_summary["used_scene_object"] = best["prim"]
+    start = args.start or ",".join(f"{v:.4f}" for v in robot_start_for(surface))
+    print(f"[pp] stage=start pose={start}", flush=True)
     sx, sy, syaw, sz = (float(v) for v in start.split(","))
     print("[pp] stage=build start", flush=True)
     env, _scene = se.build_loco_env(args.scene, [(sx, sy, syaw, sz)], task=se.task_for_embodiment("go2_arx5"),

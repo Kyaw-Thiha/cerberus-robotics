@@ -352,7 +352,11 @@ def main(argv: list[str] | None = None) -> int:
         tb = traceback.format_exc()
         print(f"[smoke] FAILED: {type(exc).__name__}: {exc}\n{tb}", flush=True)
         journal.write("FAIL", error=f"{type(exc).__name__}: {exc}", traceback=tb)
-        return 1
+        # SimulationApp.close() in the finally below exits 0 and would turn a failed stage into a green job: leave
+        # with the failure code before it runs (the same trap scripts/tests/test_app_close_guard.py guards elsewhere)
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
     finally:
         if app is not None:
             try:

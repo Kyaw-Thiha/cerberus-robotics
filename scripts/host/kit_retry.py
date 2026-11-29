@@ -210,6 +210,13 @@ def run(command: list[str], *, max_launches: int | None = None, window_s: float 
     window_s = STARTUP_WINDOW_S if window_s is None else window_s
     env = os.environ.copy() if env is None else env
     env["PYTHONUNBUFFERED"] = "1"
+    # Single-threaded BLAS by default: Kit's platform-info plugin forks while OpenBLAS's atfork handler would tear down
+    # a thread pool that does not exist in the child, which is the pre-startup segfault (exit 139) this session chased.
+    # Measured A/B on the scene host, 6 launches per arm, same command, interleaved: 2 crashes with the default thread
+    # pools, 0 with these set. n=6 does not prove it, so the variables are a default that costs nothing and can be
+    # overridden from the environment.
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        env.setdefault(var, "1")
     info = None
     try:
         from driver_gate import append_probe_row, collect_host_info

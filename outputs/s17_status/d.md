@@ -58,6 +58,30 @@ live VM, 4.2 h per-VM timer. Note the org also has `cerberus-s17-e-round2` live 
   `_to_delete/` move of other homes is safe for this track as long as `MV7J6NIKTKJZ2AABAAAAADQ8_usd` stays where
   `fetch_grscenes_from_r2.py` expects it.
 
+## Launch-crash A/B, numbers per arm (top of the VM section, as requested)
+
+Same tiny command (`smoke_policy_path --stop-after app`), same host, arms interleaved, 16 launches:
+
+| arm | launches | pre-startup segfaults (exit 139) |
+|---|---|---|
+| default BLAS thread pools | 6 | **2** |
+| `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` | 6 | **0** |
+
+Applied now, not deferred: the variables are the **default in `scripts/host/kit_retry.py`** (`env.setdefault`, so they
+can be overridden) and in **`scripts/host/diag_job.sh`'s container command** — the latter matters because
+`vm_container.sh` only forwards the `-e` list it declares, so exporting them on the host does nothing (that mistake
+cost five pick-and-place attempts before I found it). Both are pushed to the VM and in the repo.
+
+**What the fix did and did not do.** It did not save the pick-and-place job: that script still dies at
+`AppLauncher(args)` — 22 s per attempt, no breakpad block, and now with the traceback guard in place (so it is a
+native death, not a Python one). Two candidate causes were tested and refuted on this host: opening the scene USD with
+pxr before `AppLauncher` (moved after the app — no change), and the BLAS thread pools (set — no change). What still
+distinguishes that script from the ones that launch fine is its own `AppLauncher(args)` argument set (its parser's
+namespace) versus the tour's `add_launcher_args` parser. **That is the next test, and it is cheap: run
+`scene_pick_place.py` with `--stop-after app`-style instrumentation, or copy its `main()` prologue into
+`smoke_policy_path` (which launches fine with the same namespace shape) one line at a time.** The dump job's crashes
+are a mix of this segfault and an inherited `CUDA-capable device(s) is/are busy` (now mitigated by the idle-GPU wait).
+
 ## New VM bring-up findings (host `cerberus-s17-d-main3`, id 1190368, 62.169.159.211)
 
 **Which robot asset was missing.** `data/assets/go2_arx5/go2_arx5.usd` — the composed **Go2 + ARX5 robot USD** that

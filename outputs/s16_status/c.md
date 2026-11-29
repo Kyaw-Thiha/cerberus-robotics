@@ -126,3 +126,41 @@ The per-link audit blames **legs only**: hips, calves and feet are the links tha
 (base_link, link1-link8, eef_link) never appear in any frame of the audited runs. The handoff's condition for item 5
 ("only if the audit shows the arm penetrates or hangs outside the leg footprint") is therefore not met, and the item
 is skipped with that reason rather than changing the embodiment on an unmeasured CoM hunch.
+
+## Item 4a: in-place rotation drift (measured)
+
+| policy | rate | mean drift m/rev | max drift m/rev | final drift m | peak roll deg | fell |
+|---|---|---|---|---|---|---|
+| adapted | 0.5 | 0.086 | 0.174 | 0.555 | 18.8 | no |
+| adapted | 1.0 | 0.160 | 0.443 | 0.987 | 11.2 | no |
+| adapted | 2.0 | (process died before this cell) | - | - | - | - |
+| released | 0.5 | 0.166 | 0.219 | 0.821 | 12.5 | **yes** |
+| released | 1.0 | - | - | 0.0 | 1.1 | **yes** (fell immediately) |
+| released | 2.0 | - | - | 0.0 | 2.8 | **yes** (fell immediately) |
+| slow | (cells did not run: the job ended after the policy loop crashed) | - | - | - | - | - |
+
+Decision rule applied: the adapted policy is at **0.160 m/rev at 1.0 rad/s, 7 % above the 0.15 m/rev threshold**
+(and 0.086 at 0.5 rad/s); the released checkpoint falls over in the same test at every rate. So the adapted policy
+stays the main tour policy, and item 4c's condition is met.
+
+## Item 4c: targeted fine-tune - ATTEMPTED, BLOCKED by the training environment (fallback, labelled)
+
+What was done:
+- A second VM (`cerberus-s16-c-train`, n3-L40x1-bigroot) was provisioned and received the repo, the authors' training
+  tree and the adapted checkpoint `model_16199.pt` (fetched from R2 `s12/b/jeplo/checkpoints/`), so the run would
+  resume from the best checkpoint as the handoff requires.
+- A drift penalty was wired without inventing a reward term: during a pure-yaw command the linear target is zero, so
+  the authors' own `track_lin_vel_xy_exp` term IS the x/y drift penalty. `scripts/host/jeplo_train_patched.py` gained
+  `--track-lin-weight` (2.0 -> 4.0 for this run), the same wrapper mechanism already used for the arm payload.
+
+What blocked it: the authors' package cannot be imported in this image. `go2_parkour.sensor.mid360_raycaster` defines
+`Mid360RayCaster(RayCaster)`, and Isaac Lab's `FactoryBase` refuses a factory class defined outside the `isaaclab`
+package tree: `ImportError: Factory class Mid360RayCaster must be defined within the 'isaaclab' package.` The image
+ships no installed copy (`find / -name mid360_raycaster.py` outside the repo returns nothing), so making it importable
+means installing their package INTO `/workspace/isaaclab` - a build-level change to the image, not something to do
+inside a 3 h time box on rented hardware. The VM was deleted after 8 minutes (~0.3 USD) rather than left idle.
+
+Fallback taken (as the handoff allows): the adapted policy is used for every tour clip, labelled as such, and the
+0.160 m/rev drift is written here and in the clip-adjacent notes. What the fine-tune would need: the authors' package
+installed into the Isaac Lab source tree (or a training image that already contains it), then the same command with
+`--track-lin-weight 4.0`.

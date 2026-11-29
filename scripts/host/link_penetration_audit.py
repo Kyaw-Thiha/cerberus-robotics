@@ -58,6 +58,7 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
     times = np.asarray(tour["t"], dtype=np.float64)
     if names is None:
         raise SystemExit("tour has no joint_names: the audit maps joints by name and never by index")
+    pose7 = np.hstack([pos, quat])  # (N, 7): the motion label and the worst-frame record need both
     frames = range(0, len(pos), max(1, stride))
     per_link: dict[str, dict] = {}
     motion_counts: dict[str, int] = {}
@@ -65,8 +66,8 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
     prev = None
     for i in frames:
         dt = float(times[i] - times[max(0, i - 1)]) if i > 0 else 0.02
-        label = motion_label(prev if prev is not None else pos[i], pos[i], dt if i > 0 else 0.02)
-        prev = pos[i]
+        label = motion_label(prev if prev is not None else pose7[i], pose7[i], dt if i > 0 else 0.02)
+        prev = pose7[i]
         values = lp.joint_value_map(names, joints[i])
         frame = lp.audit_frame(model, grid, pos[i], quat[i], values, margin_m=gate_m)
         in_door = bool(door_points) and any(
@@ -82,7 +83,7 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
             entry["frames"] += 1
             if row["depth_m"] > entry["depth_m"]:
                 entry["depth_m"] = float(row["depth_m"])
-                entry["worst"] = {"t": float(times[i]), "pose_xyzw": [float(v) for v in pos[i].tolist() + quat[i].tolist()],
+                entry["worst"] = {"t": float(times[i]), "pose_xyzw": [float(v) for v in pose7[i]],
                                   "motion": label, "method": row.get("method")}
             if row["contact"]:
                 entry["contact_frames"] += 1

@@ -102,7 +102,7 @@ def _point_at_arclength(path: list[tuple[float, float]], s: float) -> tuple[floa
 def _remaining_arc(path: list[tuple[float, float]], s0: float) -> float:
     """Metres of polyline left after arclength ``s0`` (what the capture radius is measured against)."""
     total = 0.0
-    for a, b in zip(path, path[1:], strict=False):
+    for a, b in itertools.pairwise(path):
         total += math.hypot(b[0] - a[0], b[1] - a[1])
     return max(0.0, total - float(s0))
 

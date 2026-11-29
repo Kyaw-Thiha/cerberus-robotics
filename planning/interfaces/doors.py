@@ -63,8 +63,8 @@ class GridGapDoorProvider:
 
     def _scan(self, grid: GridMap, occ: np.ndarray, transposed: bool) -> list[Door]:
         res = grid.resolution_m
-        min_c, max_c = int(round(self.min_w / res)), int(round(self.max_w / res))
-        extra_c = int(round(self.open_extra / res))
+        min_c, max_c = round(self.min_w / res), round(self.max_w / res)
+        extra_c = round(self.open_extra / res)
         ny, nx = occ.shape
         active: dict[tuple[int, int], list] = {}
         chains: list[list] = []
@@ -92,7 +92,7 @@ class GridGapDoorProvider:
             if not (self._opens(occ, y0 - 1, a, b, extra_c) and self._opens(occ, y1 + 1, a, b, extra_c)):
                 continue
             mid = (y0 + y1) // 2
-            wall_c = int(round(self.min_wall / res))
+            wall_c = round(self.min_wall / res)
             if not (self._flank(occ[mid], a - 1, -1) >= wall_c and self._flank(occ[mid], b + 1, +1) >= wall_c):
                 continue
             iy_c = 0.5 * (y0 + y1)

@@ -13,14 +13,28 @@ import pytest
 
 from planning.global_planner.core.footprints import clearance_map
 from planning.global_planner.nav2_smac_wrapper import BackendUnavailable
+from planning.interfaces.factory import build_global_planner
 from planning.interfaces.registry import GLOBAL_PLANNERS
 from planning.interfaces.types import GridMap, Pose2D
 from planning.local_planner.core.chain import FollowerChain
 from planning.tests.contract.conftest import (
-    CAPS, CFG, FP, IMPLEMENTED, MAP_NAMES, NAN, contract_map, make, pairs_for, route_samples,
+    CAPS,
+    CFG,
+    FP,
+    IMPLEMENTED,
+    MAP_NAMES,
+    NAN,
+    contract_map,
+    make,
+    pairs_for,
+    route_samples,
 )
-from planning.tests.harness.kinematic_sim import HarnessConfig, rect_collides, run_episode
-from planning.interfaces.factory import build_global_planner
+from planning.tests.harness.kinematic_sim import (
+    HarnessConfig,
+    rect_collides,
+    run_episode,
+)
+import itertools
 
 CASES = [(m, i) for m in MAP_NAMES for i in range(3)]
 
@@ -82,7 +96,7 @@ def test_door_segments_straight_along_normal(backend, plan_of, mapname, idx):
         d = by_id[p.door_segment]
         assert abs(math.sin(p.pose.yaw - d.axis_yaw)) < 1e-6, "door pose heading is not along the normal"
         assert not p.rotate_here
-    for a, b in zip(seg, seg[1:]):
+    for a, b in itertools.pairwise(seg):
         if a.door_segment == b.door_segment:
             d = by_id[a.door_segment]
             cross = -(b.pose.x - a.pose.x) * d.normal[1] + (b.pose.y - a.pose.y) * d.normal[0]

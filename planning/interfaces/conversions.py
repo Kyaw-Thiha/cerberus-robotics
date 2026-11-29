@@ -13,6 +13,7 @@ from collections.abc import Sequence
 import numpy as np
 
 from planning.interfaces.types import GridMap, Pose2D, Route, RoutePose, wrap_angle
+import itertools
 
 ROTATE, STOP, DOOR = 1, 2, 4
 OCC_THRESHOLD = 65
@@ -65,7 +66,7 @@ def route_from_points(pts: Sequence[tuple[float, float]], corner_deg: float = 20
     if len(pts) < 2:
         raise ValueError("a route needs at least two points")
     thr = math.radians(corner_deg)
-    heads = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in zip(pts, pts[1:]) if math.dist(a, b) > 1e-9]
+    heads = [math.atan2(b[1] - a[1], b[0] - a[0]) for a, b in itertools.pairwise(pts) if math.dist(a, b) > 1e-9]
     keep = [0]
     for i in range(1, len(pts) - 1):
         a, b, c = pts[keep[-1]], pts[i], pts[i + 1]

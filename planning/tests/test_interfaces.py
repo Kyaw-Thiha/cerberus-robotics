@@ -5,7 +5,12 @@ import dataclasses
 import pytest
 import yaml
 
-from planning.interfaces.capabilities import CAPABILITY_DIR, Capabilities, CapabilityError, load_capabilities
+from planning.interfaces.capabilities import (
+    CAPABILITY_DIR,
+    Capabilities,
+    CapabilityError,
+    load_capabilities,
+)
 from planning.interfaces.doors import GridGapDoorProvider, YamlDoorProvider
 from planning.interfaces.registry import GLOBAL_PLANNERS, Registry
 from planning.tests.harness.maps import corridor_house, get_map, two_rooms

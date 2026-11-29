@@ -6,6 +6,7 @@ import pytest
 from planning.interfaces.capabilities import load_capabilities
 from planning.interfaces.types import Cmd
 from planning.local_planner.core.command_shaper import CommandShaper
+import itertools
 
 NAMES = ["jeplo", "jeplo_adapted", "jeplo_slow", "ppo"]
 DT = 0.02
@@ -78,7 +79,7 @@ def test_no_chatter_for_a_raw_value_wobbling_around_the_gap_midpoint():
     rng = np.random.default_rng(3)
     raws = [Cmd(0.25 + rng.normal(0, 0.03), 0, 0) for _ in range(2000)]  # around the midpoint
     outs = [c.vx for c in run(sh, raws)]
-    flips = sum(1 for a, b in zip(outs, outs[1:]) if (a == 0.0) != (b == 0.0))
+    flips = sum(1 for a, b in itertools.pairwise(outs) if (a == 0.0) != (b == 0.0))
     assert flips <= 2000 * DT / 0.3  # at most one flip per dwell period
 
 

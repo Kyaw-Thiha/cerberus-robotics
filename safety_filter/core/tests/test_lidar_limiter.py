@@ -2,7 +2,11 @@ import math
 
 import numpy as np
 
-from safety_filter.core.lidar_limiter import LidarLimiter, SafetyLimiterConfig, scan_clearance
+from safety_filter.core.lidar_limiter import (
+    LidarLimiter,
+    SafetyLimiterConfig,
+    scan_clearance,
+)
 
 ANGLES = np.linspace(-math.pi, math.pi, 361)
 

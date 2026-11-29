@@ -8,6 +8,7 @@ env, so this node needs a ROS2 environment with Nav2 messages. Parameter ``steps
 from __future__ import annotations
 
 import math
+from pathlib import Path
 
 import rclpy
 import yaml
@@ -57,7 +58,8 @@ def main() -> None:
     rclpy.init()
     node = OrchestratorNode()
     path = node.get_parameter("steps_yaml").value
-    report = node.run(yaml.safe_load(open(path))["steps"]) if path else {"success": True, "steps": []}
+    steps = yaml.safe_load(Path(path).read_text())["steps"] if path else []
+    report = node.run(steps)
     node.get_logger().info(f"mission report: {report}")
 
 

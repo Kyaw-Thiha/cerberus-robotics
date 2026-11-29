@@ -24,8 +24,12 @@ import numpy as np
 from planning.global_planner.core.footprints import clearance_map, valid_maps
 from planning.interfaces.capabilities import load_capabilities
 from planning.interfaces.config import footprint_from_config, load_planning_config
-from planning.interfaces.factory import build_doors, build_global_planner, build_local_planner
-from planning.interfaces.types import Door, GridMap, Pose2D, Route
+from planning.interfaces.factory import (
+    build_doors,
+    build_global_planner,
+    build_local_planner,
+)
+from planning.interfaces.types import Door, GridMap, Pose2D
 from planning.tests.harness.kinematic_sim import HarnessConfig, run_episode
 from planning.tests.harness.maps import get_map
 from planning.tests.harness.s15_baseline import SlewedFollower
@@ -85,11 +89,19 @@ def crossings(xy: np.ndarray, doors: list[Door]) -> set[str]:
         a = (xy[:, 0] - d.center[0]) * nx + (xy[:, 1] - d.center[1]) * ny
         lat = (xy[:, 0] - d.center[0]) * tx + (xy[:, 1] - d.center[1]) * ty
         sign = np.sign(a[a != 0])
-        change = np.nonzero((a[:-1] * a[1:] < 0))[0]
+        change = np.nonzero(a[:-1] * a[1:] < 0)[0]
         if any(abs(lat[i]) <= 0.5 * d.width_m for i in change):
             hit.add(d.id)
         del sign
     return hit
+
+
+def replanner(planner, grid: GridMap, goal: Pose2D, doors: list[Door]):
+    """Replan callback for the harness: a fresh route from the current pose, or None if planning fails."""
+    def replan(pose: Pose2D):
+        res = planner.plan(grid, pose, goal, doors)
+        return res.route if res.success else None
+    return replan
 
 
 def run_combo(task: tuple) -> dict:
@@ -124,8 +136,7 @@ def run_combo(task: tuple) -> dict:
         ctrl = SlewedFollower(1.0 / caps.command_rate_hz) if chain_kind == "s15" else build_local_planner(cfg, caps)
         budget = 40.0 + 4.0 * r.route.length_m
         res = run_episode(grid, fp, caps, r.route, ctrl, HarnessConfig(max_time_s=budget, seed=seed * 1000 + k),
-                          replan=lambda pose, g=g: (lambda rr: rr.route if rr.success else None)(
-                              planner.plan(grid, pose, g, doors)),
+                          replan=replanner(planner, grid, g, doors),
                           clearance=clr, keep_trace=True)
         xy = np.stack([res.trace["x"], res.trace["y"]], 1)
         done = crossings(xy, truth_doors) if not res.collided or len(xy) > 2 else set()
@@ -155,12 +166,12 @@ def run_combo(task: tuple) -> dict:
 def to_markdown(rows: list[dict], cap_name: str, n: int) -> str:
     lines = [f"# Planner comparison ({LABEL})", "",
              f"Capabilities: `{cap_name}` (response source: see configs/capabilities). N = {n} seeded start-goal pairs per map.",
-             "Map source: ground_truth for house / house_b (real GRScenes house grid, two crops; doors from the grid-gap "
-             "fallback detector, which has false positives) and synthetic maps for corridor_house / open_room.",
-             "success = plan found AND the chain reaches the goal (within 0.35 m) without the real 0.604 x 0.324 m "
+             ("Map source: ground_truth for house / house_b (real GRScenes house grid, two crops; doors from the grid-gap "
+             "fallback detector, which has false positives) and synthetic maps for corridor_house / open_room."),
+             ("success = plan found AND the chain reaches the goal (within 0.35 m) without the real 0.604 x 0.324 m "
              "rectangle touching an occupied cell. Rotations = rotate-in-place corners in the plan. "
              "Stops, heading jitter and time are measured on the executed run. Door crossings count planned crossings "
-             "(attempted) and executed ones; doors on house maps come from the fallback detector.", ""]
+             "(attempted) and executed ones; doors on house maps come from the fallback detector."), ""]
     head = "| map | variant | success | collision | plan ok | length m | min clr m | rot | stops | doors ok/att | plan s | jitter rad/s² | time s | gap tick frac |"
     lines += [head, "|" + "---|" * 14]
     for r in rows:

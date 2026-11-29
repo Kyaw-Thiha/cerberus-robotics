@@ -24,7 +24,7 @@ def heading_of_bin(k: int, n_bins: int) -> float:
 
 
 def bin_of_heading(yaw: float, n_bins: int) -> int:
-    return int(round((yaw % (2.0 * math.pi)) / (2.0 * math.pi / n_bins))) % n_bins
+    return round((yaw % (2.0 * math.pi)) / (2.0 * math.pi / n_bins)) % n_bins
 
 
 def footprint_mask(footprint: Footprint, yaw: float, resolution_m: float, extra_m: float = 0.0) -> np.ndarray:
@@ -36,7 +36,7 @@ def footprint_mask(footprint: Footprint, yaw: float, resolution_m: float, extra_
     hl, hw = 0.5 * footprint.length_m + extra_m, 0.5 * footprint.width_m + extra_m
     c, s = math.cos(yaw), math.sin(yaw)
     e = 0.5 * resolution_m * (abs(c) + abs(s))
-    r = int(math.ceil(math.hypot(hl, hw) / resolution_m)) + 1
+    r = math.ceil(math.hypot(hl, hw) / resolution_m) + 1
     ax = np.arange(-r, r + 1) * resolution_m
     gx, gy = np.meshgrid(ax, ax)  # gx along x (columns), gy along y (rows)
     u = gx * c + gy * s

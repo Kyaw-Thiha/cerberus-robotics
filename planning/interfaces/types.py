@@ -98,8 +98,8 @@ class GridMap:
         return self.occupied.shape
 
     def cell_of(self, x: float, y: float) -> tuple[int, int]:
-        return (int(math.floor((y - self.origin_xy[1]) / self.resolution_m)),
-                int(math.floor((x - self.origin_xy[0]) / self.resolution_m)))
+        return (math.floor((y - self.origin_xy[1]) / self.resolution_m),
+                math.floor((x - self.origin_xy[0]) / self.resolution_m))
 
     def centre_of(self, iy: int, ix: int) -> tuple[float, float]:
         return (self.origin_xy[0] + (ix + 0.5) * self.resolution_m,

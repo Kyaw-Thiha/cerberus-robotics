@@ -16,7 +16,15 @@ import numpy as np
 
 from planning.global_planner.core.footprints import clearance_map
 from planning.interfaces.capabilities import Capabilities
-from planning.interfaces.types import Door, Footprint, GridMap, PlanResult, Pose2D, Route, RoutePose
+from planning.interfaces.types import (
+    Door,
+    Footprint,
+    GridMap,
+    PlanResult,
+    Pose2D,
+    Route,
+    RoutePose,
+)
 
 _SQ2 = math.sqrt(2.0)
 _NEI = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
@@ -27,7 +35,7 @@ def _line_free(free: np.ndarray, a: tuple[int, int], b: tuple[int, int]) -> bool
     n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))) * 2 + 1
     for i in range(n + 1):
         t = i / n
-        y, x = int(round(a[0] + (b[0] - a[0]) * t)), int(round(a[1] + (b[1] - a[1]) * t))
+        y, x = round(a[0] + (b[0] - a[0]) * t), round(a[1] + (b[1] - a[1]) * t)
         if not free[y, x]:
             return False
     return True

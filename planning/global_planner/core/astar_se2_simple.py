@@ -14,10 +14,22 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from planning.global_planner.core.footprints import bin_of_heading, heading_of_bin, valid_maps
+from planning.global_planner.core.footprints import (
+    bin_of_heading,
+    heading_of_bin,
+    valid_maps,
+)
 from planning.global_planner.core.primitives import lattice_offset
 from planning.interfaces.capabilities import Capabilities
-from planning.interfaces.types import Door, Footprint, GridMap, PlanResult, Pose2D, Route, RoutePose
+from planning.interfaces.types import (
+    Door,
+    Footprint,
+    GridMap,
+    PlanResult,
+    Pose2D,
+    Route,
+    RoutePose,
+)
 
 
 class AStarSE2SimplePlanner:
@@ -92,7 +104,7 @@ class AStarSE2SimplePlanner:
             nbrs = []
             ty, tx = iy + dy, ix + dx
             if (dx or dy) and 0 <= ty < ny and 0 <= tx < nx and all(
-                    valid[k][iy + int(round(dy * i / max(abs(dx), abs(dy)))), ix + int(round(dx * i / max(abs(dx), abs(dy))))]
+                    valid[k][iy + round(dy * i / max(abs(dx), abs(dy))), ix + round(dx * i / max(abs(dx), abs(dy)))]
                     for i in range(1, max(abs(dx), abs(dy)) + 1)):
                 nbrs.append(((ty, tx, k), math.hypot(dx, dy) * res))
             for db in (1, -1):

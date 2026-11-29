@@ -27,17 +27,21 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from planning.eval.planner_comparison import make_pairs  # noqa: E402
-from planning.global_planner.core.footprints import clearance_map  # noqa: E402
-from planning.interfaces.capabilities import load_capabilities  # noqa: E402
-from planning.interfaces.config import footprint_from_config, load_planning_config  # noqa: E402
-from planning.interfaces.factory import build_doors, build_global_planner, build_local_planner  # noqa: E402
-from planning.interfaces.map_sources import GroundTruthMapSource  # noqa: E402
-from planning.interfaces.registry import GLOBAL_PLANNERS  # noqa: E402
-from planning.interfaces.types import Pose2D  # noqa: E402
-from planning.task_orchestrator.core.state_machine import TaskStateMachine  # noqa: E402
-from planning.tests.harness.kinematic_sim import HarnessConfig, run_episode  # noqa: E402
-from planning.tests.harness.maps import get_map  # noqa: E402
+from planning.eval.planner_comparison import make_pairs, replanner
+from planning.global_planner.core.footprints import clearance_map
+from planning.interfaces.capabilities import load_capabilities
+from planning.interfaces.config import footprint_from_config, load_planning_config
+from planning.interfaces.factory import (
+    build_doors,
+    build_global_planner,
+    build_local_planner,
+)
+from planning.interfaces.map_sources import GroundTruthMapSource
+from planning.interfaces.registry import GLOBAL_PLANNERS
+from planning.interfaces.types import Pose2D
+from planning.task_orchestrator.core.state_machine import TaskStateMachine
+from planning.tests.harness.kinematic_sim import HarnessConfig, run_episode
+from planning.tests.harness.maps import get_map
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -103,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
         local = build_local_planner(cfg, caps)
         ep = run_episode(grid, fp, caps, _with_start(route, route_start), local,
                          HarnessConfig(max_time_s=40.0 + 4.0 * route.length_m, seed=hcfg.seed + len(log["legs"])),
-                         replan=lambda pose, g=goal: (lambda r: r.route if r.success else None)(planner.plan(grid, pose, g, doors)),
+                         replan=replanner(planner, grid, goal, doors),
                          clearance=clr, keep_trace=True)
         del first
         n = len(ep.trace["t"])

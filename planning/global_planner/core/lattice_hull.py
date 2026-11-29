@@ -25,7 +25,15 @@ from planning.global_planner.core.footprints import (
 )
 from planning.global_planner.core.primitives import build_primitives
 from planning.interfaces.capabilities import Capabilities
-from planning.interfaces.types import Door, Footprint, GridMap, PlanResult, Pose2D, Route, RoutePose
+from planning.interfaces.types import (
+    Door,
+    Footprint,
+    GridMap,
+    PlanResult,
+    Pose2D,
+    Route,
+    RoutePose,
+)
 
 _NEI8 = [(-1, -1), (-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0), (1, 1)]
 
@@ -100,7 +108,7 @@ class LatticeHullPlanner:
         iy, ix = cell
         if grid.inside(iy, ix) and ok[iy, ix]:
             return cell
-        r_max = int(math.ceil(float(self.p["snap_radius_m"]) / grid.resolution_m))
+        r_max = math.ceil(float(self.p["snap_radius_m"]) / grid.resolution_m)
         ys, xs = np.nonzero(ok)
         if len(ys) == 0:
             return None
@@ -213,8 +221,8 @@ class LatticeHullPlanner:
         n = max(abs(prim.dx), abs(prim.dy))
         valid_k, zid = ctx.valid[k], ctx.zones.zone_id
         for i in range(1, n + 1):  # swept check at every cell step along the primitive
-            yy = iy + int(round(prim.dy * i / n))
-            xx = ix + int(round(prim.dx * i / n))
+            yy = iy + round(prim.dy * i / n)
+            xx = ix + round(prim.dx * i / n)
             if not (0 <= yy < ny and 0 <= xx < nx) or not valid_k[yy, xx]:
                 return None
             if zid[yy, xx] >= 0 and not _zone_allows(ctx, yy, xx, k):

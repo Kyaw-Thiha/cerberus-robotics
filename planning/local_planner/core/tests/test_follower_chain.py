@@ -3,16 +3,19 @@
 import math
 
 import numpy as np
-import pytest
 
 from planning.interfaces.capabilities import load_capabilities
 from planning.interfaces.config import footprint_from_config, load_planning_config
 from planning.interfaces.protocols import LocalStatus
-from planning.interfaces.types import Cmd, GridMap, Pose2D, Route, RoutePose
+from planning.interfaces.types import GridMap, Pose2D, Route, RoutePose
 from planning.local_planner.core.chain import FollowerChain
 from planning.local_planner.core.follower import Follower
 from planning.local_planner.core.stuck_recovery import StuckParams, StuckRecovery
-from planning.tests.harness.kinematic_sim import HarnessConfig, rect_collides, run_episode
+from planning.tests.harness.kinematic_sim import (
+    HarnessConfig,
+    rect_collides,
+    run_episode,
+)
 from planning.tests.harness.maps import RES
 
 CFG = load_planning_config()

@@ -17,24 +17,24 @@ RES = 0.05
 
 
 def _blank(w_m: float, h_m: float) -> np.ndarray:
-    occ = np.zeros((int(round(h_m / RES)), int(round(w_m / RES))), dtype=bool)
+    occ = np.zeros((round(h_m / RES), round(w_m / RES)), dtype=bool)
     occ[:2, :] = occ[-2:, :] = True
     occ[:, :2] = occ[:, -2:] = True
     return occ
 
 
 def _wall_x(occ: np.ndarray, x_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = ()) -> None:
-    i0, i1 = int(round((x_m - thick_m / 2) / RES)), int(round((x_m + thick_m / 2) / RES))
+    i0, i1 = round((x_m - thick_m / 2) / RES), round((x_m + thick_m / 2) / RES)
     occ[:, i0:i1] = True
     for lo, hi in gaps:
-        occ[int(round(lo / RES)):int(round(hi / RES)), i0:i1] = False
+        occ[round(lo / RES):round(hi / RES), i0:i1] = False
 
 
 def _wall_y(occ: np.ndarray, y_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = ()) -> None:
-    j0, j1 = int(round((y_m - thick_m / 2) / RES)), int(round((y_m + thick_m / 2) / RES))
+    j0, j1 = round((y_m - thick_m / 2) / RES), round((y_m + thick_m / 2) / RES)
     occ[j0:j1, :] = True
     for lo, hi in gaps:
-        occ[j0:j1, int(round(lo / RES)):int(round(hi / RES))] = False
+        occ[j0:j1, round(lo / RES):round(hi / RES)] = False
 
 
 def two_rooms(door_w_m: float = 0.8) -> tuple[GridMap, list[Door]]:
@@ -50,8 +50,8 @@ def corridor_house(door_w_m: float = 0.55) -> tuple[GridMap, list[Door]]:
     _wall_y(occ, 2.2, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (2.0, 6.0, 10.0)))
     _wall_y(occ, 3.4, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (3.0, 9.0)))
     for x in (4.0, 8.0):
-        occ[:int(round(2.2 / RES)), int(round((x - 0.075) / RES)):int(round((x + 0.075) / RES))] = True
-    occ[int(round(3.4 / RES)):, int(round((6.0 - 0.075) / RES)):int(round((6.0 + 0.075) / RES))] = True
+        occ[:round(2.2 / RES), round((x - 0.075) / RES):round((x + 0.075) / RES)] = True
+    occ[round(3.4 / RES):, round((6.0 - 0.075) / RES):round((6.0 + 0.075) / RES)] = True
     doors = [Door(f"s{i}", (cx, 2.2), (0.0, 1.0), door_w_m) for i, cx in enumerate((2.0, 6.0, 10.0))]
     doors += [Door(f"n{i}", (cx, 3.4), (0.0, 1.0), door_w_m) for i, cx in enumerate((3.0, 9.0))]
     return GridMap(occ, (0.0, 0.0), RES, "synthetic"), doors

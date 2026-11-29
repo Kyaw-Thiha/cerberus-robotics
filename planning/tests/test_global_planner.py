@@ -6,7 +6,12 @@ import numpy as np
 import pytest
 
 from planning.global_planner.core.astar_circle import AStarCirclePlanner
-from planning.global_planner.core.footprints import clearance_map, footprint_mask, rotation_safe, valid_maps
+from planning.global_planner.core.footprints import (
+    clearance_map,
+    footprint_mask,
+    rotation_safe,
+    valid_maps,
+)
 from planning.global_planner.core.lattice_hull import LatticeHullPlanner
 from planning.global_planner.core.primitives import build_primitives
 from planning.interfaces.capabilities import load_capabilities

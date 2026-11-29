@@ -59,8 +59,8 @@ def rect_collides(grid: GridMap, fp: Footprint, pose: Pose2D, _cache: dict | Non
     c, s = math.cos(pose.yaw), math.sin(pose.yaw)
     ex, ey = hl * abs(c) + hw * abs(s), hl * abs(s) + hw * abs(c)
     x0, x1, y0, y1 = pose.x - ex, pose.x + ex, pose.y - ey, pose.y + ey
-    ix0, ix1 = int(math.floor((x0 - grid.origin_xy[0]) / res)), int(math.floor((x1 - grid.origin_xy[0]) / res))
-    iy0, iy1 = int(math.floor((y0 - grid.origin_xy[1]) / res)), int(math.floor((y1 - grid.origin_xy[1]) / res))
+    ix0, ix1 = math.floor((x0 - grid.origin_xy[0]) / res), math.floor((x1 - grid.origin_xy[0]) / res)
+    iy0, iy1 = math.floor((y0 - grid.origin_xy[1]) / res), math.floor((y1 - grid.origin_xy[1]) / res)
     ny, nx = grid.shape
     if ix0 < 0 or iy0 < 0 or ix1 >= nx or iy1 >= ny:
         return True

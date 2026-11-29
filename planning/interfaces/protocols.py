@@ -44,7 +44,7 @@ class LocalStatus(str, Enum):
 class LocalOutput:
     """One control tick: the command, the follower state, and whether a global replan is requested."""
 
-    __slots__ = ("cmd", "status", "replan_requested", "note")
+    __slots__ = ("cmd", "note", "replan_requested", "status")
 
     def __init__(self, cmd: Cmd, status: LocalStatus, replan_requested: bool = False, note: str = ""):
         self.cmd, self.status, self.replan_requested, self.note = cmd, status, replan_requested, note

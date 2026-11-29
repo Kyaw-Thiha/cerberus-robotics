@@ -8,6 +8,7 @@ from common.cerberus_eval.nav_loop import MockBackend
 from planning.global_planner.core.astar import astar, path_is_collision_free
 from planning.occupancy import BLOCKED, FREE, OccupancyConfig, OccupancyGrid, inflate
 from planning.tour import TourConfig, pick_tour_goals, run_tour, tour_npz_payload
+import itertools
 
 
 def make_grid(mask, *, res=0.1, radius_m=0.2):
@@ -120,7 +121,7 @@ def test_slew_limiter_removes_the_step_to_zero_at_a_stop():
     result = run_tour(backend, grid, [(6.0, 1.0)], config=config, limiter=limiter)
     assert result.success, (result.reached, result.notes)
     vx = [row["vx"] for row in result.rows]
-    steps = [abs(b - a) for a, b in zip(vx[:-1], vx[1:])]
+    steps = [abs(b - a) for a, b in itertools.pairwise(vx)]
     assert max(steps) <= 1.0 * config.dt + 1e-9, max(steps)
     assert max(vx) > 0.3, "the tour still has to walk"
     assert abs(vx[-1]) < 1e-3, "the stop ends at zero"

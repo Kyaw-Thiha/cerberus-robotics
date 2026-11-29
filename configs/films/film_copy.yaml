@@ -1,0 +1,107 @@
+# Session 17 track F2: every piece of on-screen text lives here. Nine tenths of Kevin's tweaks are a value in this
+# file plus a re-render (`s17b_films.py`). No em dash (U+2014) and no en dash (U+2013) anywhere: the build scans this
+# file for both and fails. Hyphens inside compound words (zero-shot, fine-tuned, in-place) are allowed.
+#
+# ALL OF THIS COPY IS CLAIMED COPY: every line is checked in FILMS.md (claims table) against a config, a paper, a
+# status file or a tour log before it is shown. Lines with a `# claim:` note carry the source of that check.
+
+title:
+  title: Cerberus
+  subtitle: Go2 + ARX5 in a simulated household
+  date: 29 November 2026
+
+stack:
+  subtitle: "Cerberus: Go2 + ARX5 in simulation"
+  blocks: [Perception, SLAM, Planning, Policy, Safety, Actuation]
+
+# left half, one small line at the top of the render (the panel keeps its own caption on the right)
+chapter_label: "{room} | GRScenes home"
+
+rooms:
+  living_room:
+    plan_name: Living Room
+    line1: LIVING ROOM
+    line2: What the policy sees
+  west_room:
+    plan_name: West Room
+    line1: WEST ROOM
+    line2: How the route is planned
+  kitchen:
+    plan_name: Kitchen
+    line1: KITCHEN
+    line2: The map it plans on (ground truth)
+  corridor:
+    plan_name: Corridor
+    line1: CORRIDOR
+    line2: SLAM in real time with KISS-ICP
+  dining_room:
+    plan_name: Dining Room
+    line1: DINING ROOM
+    line2: Planning for the real body footprint
+  east_hall:
+    plan_name: East Hall
+    line1: EAST HALL
+    line2: Commanded vs measured speed
+
+# right half, top line of every panel (drawn by render_data_panel.py, text from here)
+panel_captions:
+  lidar: "Policy input: depth image 25x60, 0-2 m | JEPLO fine-tuned"
+  minimap: "Minimap, travelled trail | map: ground truth"
+  map: "Map: ground truth, planned route | JEPLO fine-tuned"
+  footprint: "Planner footprint: plan, swept body | map: ground truth"
+  gait: "Commanded vs measured speed | JEPLO fine-tuned"
+  slam: "KISS-ICP on the recorded LiDAR | map: built online"
+
+beats:
+  jeplo:
+    title: JEPLO
+    subtitle: The locomotion policy
+    rows:
+      - keyword: "World model."
+        text: "Predicts terrain from LiDAR, no map."
+        icon: lidar
+      - keyword: "60×25."
+        text: "LiDAR depth image in, 12 leg joints out."
+        icon: grid
+      - keyword: "Fine-tuned."
+        text: "Heavier body, shifted centre of mass."
+        icon: weight
+  planning:
+    title: Planning
+    subtitle: Two levels
+    rows:
+      - keyword: "Task orchestrator."
+        text: "Sequences the stops."
+        icon: steps
+      - keyword: "Global planner."
+        text: "Plans position and heading."
+        icon: route
+      - keyword: "0.60 × 0.32 m."
+        text: "Real body footprint, turns only with room."
+        icon: footprint
+  execution:
+    title: Execution
+    subtitle: Local planner and safety
+    rows:
+      - keyword: "Local planner."
+        text: "Align, drive, stop along the route."
+        icon: chips
+      - keyword: "Command shaper."
+        text: "Shapes speed to the route ahead."
+        icon: speed
+      - keyword: "Safety limiter."
+        text: "Off in this run."
+        icon: shield
+
+comparison:
+  left_label: "Released checkpoint (zero-shot, trained without arm)"
+  right_label: "Fine-tuned by us (arm payload)"
+  caption: "Representative segments from our runs. In our in-place turn test, the released checkpoint fell at every rate tested."
+
+end_card:
+  title: Cerberus
+  line1: "Go2 + ARX5, legs controlled by JEPLO, arm stowed"
+  line2: "Simulation only. Recorded 29 November 2026."
+
+chips:
+  local_planner: [ALIGN, DRIVE, STOP]

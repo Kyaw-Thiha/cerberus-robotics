@@ -1,0 +1,125 @@
+# Session 17 track F2: every style parameter of the new film elements. Colours and fonts match the existing data
+# panels (`scripts/render_data_panel.py`: dark navy background, orange and blue lines, DejaVu Sans).
+# Change a number here and re-run `scripts/host/s17b_films.py`; nothing in the code holds a size or a colour.
+
+canvas:
+  width: 1920
+  height: 1080
+  fps: 25
+
+fonts:
+  regular: /usr/share/fonts/TTF/DejaVuSans.ttf
+  bold: /usr/share/fonts/TTF/DejaVuSans-Bold.ttf
+
+colours:
+  # panel theme (see render_data_panel.py: background (18,20,26), accent orange (240,200,70), blue (70,150,235))
+  panel_bg: [18, 20, 26]
+  card_bg: [16, 18, 24]
+  card_alpha: 214
+  accent: [255, 138, 46]        # orange, the panel accent
+  accent_soft: [255, 176, 102]
+  blue: [70, 150, 235]
+  text: [238, 240, 244]
+  text_dim: [186, 193, 204]
+  text_faint: [132, 139, 150]
+  rule: [255, 138, 46]
+  shadow: [0, 0, 0]
+
+room_card:
+  x: 40
+  y: 74                # below the panel caption line at y=26
+  width: 780
+  height: 200
+  radius: 10
+  pad: 22
+  line1_size: 44
+  line1_bold: true
+  line2_size: 27
+  thumb_size: 216      # floor-plan thumbnail, square
+  thumb_border: 2
+  fade_in_s: 0.35
+  hold_s: 1.45
+  fade_out_s: 0.35
+  rise_px: 10
+
+chapter_strip:
+  x: 0
+  y: 1024
+  width: 960
+  height: 56
+  blocks: 6
+  gap: 2
+  inactive_alpha: 0.35
+  active_alpha: 1.0
+  label_size: 17
+  bar_h: 5
+  fade_in_s: 0.35
+  hold_s: 2.15
+  fade_out_s: 0.4
+
+overview:
+  bg_alpha: 255
+  title_size: 74
+  subtitle_size: 34
+  block_size: 46
+  block_w: 470
+  block_h: 92
+  block_gap: 26
+  grid_cols: 3
+  grid_top: 372
+  light_on_s: 0.45
+  between_s: 0.42
+  fade_in_s: 0.35
+  hold_s: 1.0
+  fade_out_s: 0.4
+
+beat:
+  card_alpha: 255
+  x: 56
+  y: 96
+  title_size: 58
+  subtitle_size: 30
+  underline_w: 92
+  underline_h: 4
+  row_first_y: 300
+  row_pitch: 210
+  row_bar_w: 6
+  row_bar_h: 96
+  keyword_size: 46
+  phrase_size: 34
+  icon_box: 56
+  row_slide_px: 16
+  row_fade_s: 0.4
+  row_stagger_s: 1.2
+  first_row_s: 0.7
+  hold_until_s: 5.5
+  dissolve_s: 0.5
+  chips_size: 24
+  chips_w: 118
+  chips_h: 40
+
+comparison:
+  label_size: 30
+  label_y: 40
+  caption_size: 30
+  caption_y: 986
+  caption_margin: 48
+  divider_w: 3
+
+transitions:
+  dissolve_s: 0.5
+  easing: ease_in_out
+
+title_card:
+  gradient_w: 0.46      # fraction of the width covered by the soft gradient (same as v1)
+  title_size: 112
+  subtitle_size: 40
+  date_size: 32
+
+end_card:
+  title_size: 96
+  line_size: 34
+  gap: 26
+
+legibility:
+  downscale_widths: [1920, 960]

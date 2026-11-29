@@ -1,0 +1,139 @@
+# Session 17 track F2: which window of which recording is a chapter, which panel it carries, and which explainer
+# beat plays over it. Copy and style live in film_copy.yaml / film_style.yaml; this file is only footage choices.
+#
+# Every window here passed the door-clean and contact review in FILMS.md (frames every 0.25 s, every frame looked at,
+# suspected frames re-checked at full 960x1080). `tour_s16_r3` 22.92-31.70 is NOT here: it clips a door leaf.
+#
+#   panels: lidar | minimap | map | footprint | gait | slam
+#   beats:  jeplo | planning | execution   (once per film, in the first chapter of that panel family)
+
+chapters:
+  - stem: 01_living_room_lidar
+    room: living_room
+    route: tour_s16_r2
+    start: 22.90
+    duration: 8.00
+    panel: lidar
+    beat: jeplo
+    films: [short, extended]
+    door_clean: yes
+    note: "corridor walk in the living room, open floor both sides, no doorway inside the window"
+
+  - stem: 02_west_room_minimap
+    room: west_room
+    route: tour_s16_r2
+    start: 2.50
+    duration: 8.70
+    panel: minimap
+    beat: planning
+    films: [short]
+    door_clean: yes
+    note: "bedroom to the west-room doorway; crossing at 7.32 s is the widest in the house (0.45 m clearance)"
+
+  - stem: 03_kitchen_map
+    room: kitchen
+    route: tour_s16
+    start: 5.44
+    duration: 8.48
+    panel: map
+    films: [short]
+    door_clean: yes
+    note: "kitchen and the bathroom corner; camera passes one black cabinet at 11.4 s, robot clear of every edge"
+
+  - stem: 04_corridor_slam
+    room: corridor
+    route: tour_loop
+    start: 44.32
+    duration: 9.96
+    panel: slam
+    films: [short]
+    door_clean: yes
+    note: "corridor run, SLAM panel from the session 16 KISS-ICP clip; no doorway inside the window"
+
+  - stem: 05_dining_room_footprint
+    room: dining_room
+    route: tour_s16_r1
+    start: 42.00
+    duration: 5.90
+    panel: footprint
+    beat: execution
+    films: [short]
+    door_clean: yes
+    note: "dining-room hallway past the shoe cabinet; doorway at 48.0 s is outside the window"
+
+  - stem: 06_east_hall_gait
+    room: east_hall
+    route: tour_s16_r3
+    start: 56.82
+    duration: 4.28
+    panel: gait
+    films: [short, extended]
+    door_clean: yes
+    note: "east hall office; ends at 61.10 s, before the chase camera sits behind the desk slab"
+
+  - stem: 07_west_room_footprint
+    room: west_room
+    route: tour_s16_r2
+    start: 2.50
+    duration: 8.70
+    panel: footprint
+    beat: planning
+    films: [extended]
+    door_clean: yes
+    note: "same window as 02, footprint panel: the swept body against the doorway"
+
+  - stem: 08_kitchen_map_long
+    room: kitchen
+    route: tour_s16
+    start: 5.44
+    duration: 12.56
+    panel: map
+    films: [extended]
+    door_clean: yes
+    note: "kitchen through its doorway into the corridor, 12.6 s"
+
+  - stem: 09_corridor_slam_long
+    room: corridor
+    route: tour_loop
+    start: 42.00
+    duration: 16.00
+    panel: slam
+    films: [extended]
+    door_clean: yes
+    note: "the SLAM run closing its loop, dining room back to the kitchen"
+
+  - stem: 10_dining_room_minimap
+    room: dining_room
+    route: tour_s16_r2
+    start: 48.00
+    duration: 6.30   # 54.30: Track D flags tour_s16_r2 54.42, so the window stops 0.12 s short of it
+    panel: minimap
+    beat: execution
+    films: [extended]
+    door_clean: yes
+    note: "dining room with the shoe cabinet on the left; doorway at 54.4 s is the window end"
+
+# zero-shot vs fine-tuned comparison: released checkpoint on the left, our fine-tuned policy on the right.
+comparison:
+  left_route: s10_released
+  right_route: tour_s16_r2
+  short:
+    left: {start: 33.25, duration: 8.00}
+    right: {start: 11.40, duration: 8.00}
+  extended:
+    left: {start: 30.50, duration: 11.00}   # ends 41.50: the released clip's own audit flags 41.68
+    right: {start: 11.40, duration: 11.00}
+  left_note: "released checkpoint at the bedroom doorway: it wedges on the door frame and works through it"
+  right_note: "fine-tuned policy: in-place turn then walk, same room"
+  gates_note: "released side fails the no-contact intent by design; it passes identity, assembly, robot fully visible, exposure and black frames"
+
+films:
+  short:
+    order: [01_living_room_lidar, 02_west_room_minimap, 03_kitchen_map, 04_corridor_slam,
+            05_dining_room_footprint, 06_east_hall_gait]
+  extended:
+    order: [01_living_room_lidar, 07_west_room_footprint, 08_kitchen_map_long, 09_corridor_slam_long,
+            10_dining_room_minimap, 06_east_hall_gait]
+
+title:
+  hero: _clips/title_hero.mp4   # the v1 title card clip is copied next to the chapters at build time

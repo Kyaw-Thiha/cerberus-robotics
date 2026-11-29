@@ -247,29 +247,17 @@ def link_world_points(model: UrdfModel, poses: dict[str, tuple[np.ndarray, np.nd
 
 # ---------------------------------------------------------------- scene triangles ---------------------------------
 
-WALL_PATTERN = r"wall"
-SKIP_PATTERN = r"(panel|blade|handle|knob|glass)"
-
 def wall_mesh_paths(usd_path: str | Path) -> list[str]:
-    """The prims whose triangles the audit counts as walls: same rule as ``author_wall_colliders`` (jambs included)."""
+    """The prims whose triangles count as walls: the same rule the collider author uses (jambs included)."""
     from pxr import Usd
+
+    from common.cerberus_worlds.wall_structure import is_wall_structure_mesh
 
     stage = Usd.Stage.Open(str(usd_path))
     if not stage:
         raise SystemExit(f"cannot open {usd_path}")
-    import re
-
-    wall = re.compile(WALL_PATTERN, re.IGNORECASE)
-    skip = re.compile(SKIP_PATTERN, re.IGNORECASE)
-    structure = re.compile(r"(jamb|frame|casing)", re.IGNORECASE)
-    out = []
-    for prim in stage.Traverse():
-        path = str(prim.GetPath())
-        if str(prim.GetTypeName()) != "Mesh" or not prim.IsActive():
-            continue
-        if structure.search(path) or (wall.search(path) and not skip.search(path)):
-            out.append(path)
-    return out
+    return [str(prim.GetPath()) for prim in stage.Traverse()
+            if is_wall_structure_mesh(str(prim.GetPath()), str(prim.GetTypeName()), active=bool(prim.IsActive()))]
 
 
 def scene_triangles(usd_path: str | Path, max_triangles: int | None = None) -> tuple[np.ndarray, list[str]]:

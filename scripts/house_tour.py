@@ -146,6 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="cap on the commanded forward speed (m/s); also caps the controller's max_vx")
     parser.add_argument("--cost-weight", type=float, default=0.0,
                         help="A* clearance bias: cost multiplier 1 + w*exp(-clearance/0.5 m); 0 = off")
+    parser.add_argument("--camera-preset", choices=("chase", "dollhouse"), default="chase",
+                        help="dollhouse = the cutaway camera over the walls with the ceiling hidden (item 2); "
+                             "the ego layout uses scripts/scene_clip.py --camera ego")
     parser.add_argument("--chase-distance", type=float, default=1.6)
     parser.add_argument("--chase-height", type=float, default=0.9)
     parser.add_argument("--chase-pitch", type=float, default=12.0)
@@ -378,7 +381,7 @@ class TourRender:
     def __init__(self, env, robot, path: Path, *, fps: int, resolution: str, start_s: float, max_s: float,
                  distance: float, height: float, pitch: float, run_meta: dict, occupancy=None,
                  tile: str = "960x1080", route_xy=None, camera_policy: bool = True,
-                 lateral: float = 0.0, trim_visible: bool = False) -> None:
+                 lateral: float = 0.0, trim_visible: bool = False, candidates=None, filter_hz: float = 0.8) -> None:
         import imageio
 
         from common.cerberus_eval import camera_rig as cr
@@ -417,7 +420,9 @@ class TourRender:
             # the same trajectory from 72.7 % to 85.7 % visible. The hold stays available but off.
             self.rig.chase_policy = cr.ChasePolicy(occupancy=occupancy, hfov_deg=self.hfov_deg,
                                                    width=tile_w, height=tile_h, lateral_m=lateral,
-                                                   doorway_hold=False)
+                                                   doorway_hold=False,
+                                                   candidates=candidates or cr.DEFAULT_CANDIDATES,
+                                                   filter_hz=filter_hz)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.writer = imageio.get_writer(str(path), fps=self.fps, macro_block_size=None)
         self.assembly_samples: list[dict] = []
@@ -787,6 +792,11 @@ def run(args) -> int:
                               with_camera=not args.no_camera_stream)
     renderer = None
     occupancy = None
+    _CAMERA_CANDIDATES = {}
+    if args.camera_preset == "dollhouse":
+        from common.cerberus_eval import camera_rig as _cr
+
+        _CAMERA_CANDIDATES = {"dollhouse": _cr.DOLLHOUSE_CANDIDATES}
     if args.video:
         try:
             from planning.occupancy import load_npz
@@ -805,7 +815,17 @@ def run(args) -> int:
                               occupancy=occupancy, tile=args.video_tile,
                               camera_policy=not args.no_camera_policy,
                               lateral=float(args.camera_lateral),
-                              trim_visible=bool(args.trim_visible))
+                              trim_visible=bool(args.trim_visible),
+                              candidates=(_CAMERA_CANDIDATES.get(args.camera_preset)),
+                              filter_hz=(0.6 if args.camera_preset == "dollhouse" else 0.8))
+        if args.camera_preset == "dollhouse":
+            from common.cerberus_eval import camera_rig as _cr
+            from common.cerberus_eval import cutaway
+
+            hidden = cutaway.hide_ceiling()
+            print(f"[house_tour] dollhouse cutaway: ceiling hidden {hidden['hidden']} of "
+                  f"{hidden['candidates']} mesh prims; {len(_cr.DOLLHOUSE_CANDIDATES)} camera candidates",
+                  flush=True)
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 
@@ -973,6 +993,7 @@ def run(args) -> int:
         "hull_repair": None if hull_config is None else {**hull_config.__dict__,
                                                          "legs": result.hull_reports},
         "s16_stack": None if plan_log is None else {k: plan_log[k] for k in ("planner", "capabilities", "map_source")},
+        "camera_preset": args.camera_preset,
     }
     if plan_log is not None:
         (out / "plan_s16.json").write_text(json.dumps(plan_log, indent=1, default=float), encoding="utf-8")

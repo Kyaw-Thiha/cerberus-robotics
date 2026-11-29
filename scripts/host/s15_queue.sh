@@ -96,6 +96,7 @@ trap 'kill $MIRROR_PID $DEADMAN_PID 2>/dev/null || true' EXIT
 expect_for() {  # expect_for <job>  -> newline-separated paths
     case "$1" in
         prep) printf '%s\n' "$OUT/materials.json" "$OUT/footprint.json" ;;
+        colliders) printf '%s\n' "$OUT/wall_colliders.json" "$OUT/collider_audit.json" ;;
         probe) printf '%s\n' "$OUT/probe/probe.mp4" "$OUT/probe/probe_still.json" ;;
         routes) printf '%s\n' "$OUT/route_r1.json" "$OUT/route_r2.json" "$OUT/route_r3.json" \
                     "$OUT/route_r4.json" "$OUT/route_r5.json" ;;
@@ -174,7 +175,7 @@ run_job() {
                 bash "$REPO/scripts/host/s14_jobs.sh" "${job_args[@]}" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
-        prep|probe|floor_ab|limiter|parity|pickplace|routes|sweep|rot|ppo_diag|hero)
+        prep|colliders|probe|floor_ab|limiter|parity|pickplace|routes|sweep|rot|ppo_diag|hero)
             local mode="${spec%%:*}"
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
                 "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"

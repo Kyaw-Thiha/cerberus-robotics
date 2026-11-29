@@ -34,6 +34,11 @@ export CERBERUS_ON_POD=1 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 CERBERUS_SKIP_MDL_PA
 export CERBERUS_STARTUP_WINDOW_S="${CERBERUS_STARTUP_WINDOW_S:-1500}"
 export CERBERUS_MAX_LAUNCHES="${CERBERUS_MAX_LAUNCHES:-8}"
 export CERBERUS_SCENE_USD_OVERRIDE="${CERBERUS_SCENE_USD_OVERRIDE:-$SCENE_DIR/scene_doors_open.usd}"
+# session 16 item 3: walls AND door jambs carry exact triangle colliders from the real meshes (the `colliders` job
+# writes the wrapper). Off by default so the s15 baseline still describes the scene it was measured on.
+if [[ "${S16_COLLIDERS:-0}" == "1" ]]; then
+    export CERBERUS_SCENE_USD_OVERRIDE="$SCENE_DIR/scene_walls_colliders.usd"
+fi
 cd "$REPO" || exit 1
 mkdir -p "$OUT"
 say() { echo "[s14-job $(date -u +%H:%M:%S)] $*"; }
@@ -140,6 +145,17 @@ prep)
     # session 14 item 1d: the house's white walls pushed the delivered frames past the 200 mean ceiling at light
     # scale 0.36, so the materials preview is rendered at 0.30 (the exposure gate measures the render, not the probe)
     LIGHT_SCALE="${LIGHT_SCALE:-0.30}" OUT="$OUT" bash scripts/host/s12a_tour.sh prep
+    ;;
+colliders)
+    # session 16 item 3: author exact triangle colliders on every wall and door-jamb mesh, then verify by re-opening
+    # the composed wrapper (exit 1 if any selected mesh lacks the APIs) and inventory what the scene actually has.
+    say "authoring wall/jamb colliders on $SCENE_DIR/scene_doors_open.usd"
+    $P scripts/host/author_wall_colliders.py --usd "$SCENE_DIR/scene_doors_open.usd" --apply \
+        --json "$OUT/wall_colliders.json" || { say "collider authoring failed"; exit 1; }
+    $P scripts/host/author_wall_colliders.py --usd "$SCENE_DIR/scene_walls_colliders.usd" --check \
+        || { say "collider CHECK failed: a selected wall mesh has no collider"; exit 1; }
+    $P scripts/host/collider_audit.py --scene-usd "$SCENE_DIR/scene_walls_colliders.usd" \
+        --json "$OUT/collider_audit.json" || { say "collider inventory failed"; exit 1; }
     ;;
 probe)
     say "Kit launch probe (no env)"

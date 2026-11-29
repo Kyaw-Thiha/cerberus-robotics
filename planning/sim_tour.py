@@ -109,6 +109,8 @@ def run_planned_tour(
             continue
         route = res.route
         plan_log["routes"].append(_route_log(route))
+        print(f"[s16-tour] t={t_total:5.1f}s goal {index + 1}/{len(goals)} at ({goal[0]:.2f},{goal[1]:.2f}): "
+              f"route {len(route)} poses, {sum(1 for p in route.poses if p.door_segment)} door poses", flush=True)
         leg_paths.append(_route_xy(route))
         local = build_local_planner(cfg, caps)
         local.reset(route)
@@ -131,6 +133,10 @@ def run_planned_tour(
                     local.reset(again.route)
                     plan_log["routes"].append(_route_log(again.route))
                     notes.append(f"goal {index + 1}: replan #{replans} at ({pose[0]:.2f},{pose[1]:.2f})")
+            if int(t_total * 50) % 250 == 0:
+                print(f"[s16-tour] t={t_total:5.1f}s goal {index + 1} pose=({pose[0]:.2f},{pose[1]:.2f}) "
+                      f"d={math.hypot(goal[0] - pose[0], goal[1] - pose[1]):.2f} m status={out.status.value} "
+                      f"cmd=({out.cmd.vx:.2f},{out.cmd.wz:.2f})", flush=True)
             cmd = {"vx": float(out.cmd.vx), "vy": float(out.cmd.vy), "wz": float(out.cmd.wz)}
             backend.step([cmd])
             pose = backend.poses()[0]
@@ -146,6 +152,8 @@ def run_planned_tour(
         distances.append(final)
         ok = (final <= config.goal_tolerance_m) and not fallen
         reached.append(ok)
+        print(f"[s16-tour] goal {index + 1}: {'reached' if ok else 'MISSED'} at {final:.2f} m, "
+              f"{leg_t:.1f} s this leg, follower_done={done}", flush=True)
         plan_log["legs"].append({"goal": list(goal), "reached": ok, "follower_done": done, "time_s": leg_t,
                                  "stops": stops, "replans": replans, "final_distance_m": final})
         if fallen:

@@ -26,8 +26,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from s17b_overlay import (  # noqa: E402
-    COPY_FILE, STYLE_FILE, FloorPlan, Style, chapter_overlay, comparison_labels, copy_config, end_card,
-    stack_overview,
+    COPY_FILE, STYLE_FILE, FloorPlan, Style, beat_card, beat_layout, chapter_overlay, check_overlaps,
+    comparison_labels, copy_config, end_card, stack_overview,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -61,6 +61,13 @@ def trim(src: Path, start: float, duration: float, out: Path, vf: str) -> Path:
     sh(["ffmpeg", "-y", "-v", "error", "-ss", f"{start:.3f}", "-t", f"{duration:.3f}", "-i", src,
         "-vf", f"{vf},setsar=1,fps={FPS}", "-an", "-c:v", "libx264", "-crf", "16", "-preset", "veryfast",
         "-pix_fmt", "yuv420p", out])
+    return out
+
+
+def fit_frames(src: Path, frames: int, out: Path) -> Path:
+    """Trim (or pad by holding the last frame) to an exact frame count, so the two halves can be joined."""
+    sh(["ffmpeg", "-y", "-v", "error", "-i", src, "-frames:v", str(int(frames)), "-an", "-c:v", "libx264",
+        "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p", out])
     return out
 
 
@@ -110,9 +117,8 @@ def render_beat_video(style: Style, copy: dict, beat_key: str, duration: float, 
     total = int(round(duration * FPS))
     for index in range(total):
         t = index / float(FPS)
-        card = chapter_overlay(style, copy, None, {"beat": beat_key, "_beat_hold": 1e9, "_beat_dissolve": 0.0,
-                                                  "panel": "none", "room": ""}, None, t, (1920, HALF_H))
-        card.crop((HALF_W, 0, 2 * HALF_W, HALF_H)).save(frames_dir / f"{index:05d}.png")
+        # the beat card is the right half itself; it is NOT an overlay element (see the residue note in s17b_overlay)
+        beat_card(style, copy, beat_key, t, height=HALF_H).save(frames_dir / f"{index:05d}.png")
     _ = Image
     sh(["ffmpeg", "-y", "-v", "error", "-framerate", FPS, "-i", frames_dir / "%05d.png",
         "-c:v", "libx264", "-crf", "16", "-preset", "veryfast", "-pix_fmt", "yuv420p", out])
@@ -162,6 +168,9 @@ def build_chapter(chapter: dict, data: Path, style: Style, copy: dict, folder: P
         else:
             right = panel
 
+    wanted_frames = int(round(duration * FPS))
+    left = fit_frames(left, wanted_frames, work / f"{stem}_left_fit.mp4")
+    right = fit_frames(right, wanted_frames, work / f"{stem}_right_fit.mp4")
     base = work / f"{stem}_base.mp4"
     sh([sys.executable, REPO / "scripts" / "compose_half_split.py", "--left", left, "--right", right,
         "--out", base, "--left-text", "", "--right-text", ""])
@@ -292,6 +301,13 @@ def main(argv: list[str] | None = None) -> int:
     copy = copy_config(COPY_FILE)
     plan_yaml = yaml.safe_load(Path(args.plan).read_text(encoding="utf-8"))
     plan = FloorPlan(data / "place_grid.npz")
+
+    beats_used = {c["beat"] for c in plan_yaml["chapters"] if c.get("beat")}
+    for beat in sorted(beats_used):
+        problems = check_overlaps(beat_layout(style, copy, beat))
+        if problems:
+            raise SystemExit(f"beat {beat}: overlapping elements: {problems}")
+    print(f"[films] beat layout clean for {sorted(beats_used)}")
 
     wanted = {s.strip() for s in args.only.split(",") if s.strip()}
     rows: list[dict] = []

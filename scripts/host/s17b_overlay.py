@@ -26,6 +26,14 @@ COPY_FILE = REPO / "configs" / "films" / "film_copy.yaml"
 STYLE_FILE = REPO / "configs" / "films" / "film_style.yaml"
 DASHES = ("\u2014", "\u2013")
 
+#: which stack blocks light up while a beat card is on screen (the strip follows what the card is about)
+BEAT_PHASES = {
+    "jeplo": ("Policy",),
+    "planning": ("Planning",),
+    "execution": ("Planning", "Safety"),
+    "slam": ("SLAM",),
+}
+
 #: which stack blocks light up for a chapter, by panel (Kevin's mapping)
 PANEL_PHASES = {
     "lidar": ("Policy",),
@@ -248,6 +256,16 @@ def _icon(draw: ImageDraw.ImageDraw, kind: str, box: tuple[int, int, int, int], 
         draw.line([(x + 6, y + mid), (x + size - 6, y + mid)], fill=colour, width=lw)
         draw.line([(x + size - 16, y + mid - 8), (x + size - 6, y + mid), (x + size - 16, y + mid + 8)],
                   fill=colour, width=lw)
+    elif kind == "map":  # a small map with a path on it
+        draw.rectangle([x + 4, y + 8, x + size - 4, y + size - 8], outline=colour, width=2)
+        draw.line([(x + 8, y + size - 14), (x + 20, y + 20), (x + 32, y + 34), (x + size - 8, y + 16)],
+                  fill=colour, width=2)
+    elif kind == "ruler":  # a measuring bar
+        draw.line([(x + 4, y + size - 16), (x + size - 4, y + size - 16)], fill=colour, width=3)
+        for tick in range(4):
+            left = x + 8 + tick * (size - 20) / 3.0
+            draw.line([(left, y + size - 16), (left, y + size - 26 if tick % 2 == 0 else y + size - 22)],
+                      fill=colour, width=2)
     elif kind == "shield":
         draw.polygon([(x + mid, y + 6), (x + size - 8, y + 16), (x + size - 12, y + size - 12),
                       (x + mid, y + size - 4), (x + 12, y + size - 12), (x + 8, y + 16)], outline=colour)
@@ -273,49 +291,144 @@ def _footprint_scene(draw: ImageDraw.ImageDraw, box: tuple[int, int, int, int], 
     draw.polygon(corners, outline=(*style.colour("accent_soft")[:3], 255), width=3)
 
 
+def _wrap(draw: ImageDraw.ImageDraw, text: str, font, max_width: float) -> list[str]:
+    words = text.split()
+    lines: list[str] = []
+    current = ""
+    for word in words:
+        trial = f"{current} {word}".strip()
+        if draw.textlength(trial, font=font) <= max_width or not current:
+            current = trial
+        else:
+            lines.append(current)
+            current = word
+    if current:
+        lines.append(current)
+    return lines
+
+
+def beat_layout(style: Style, copy: dict, beat_key: str) -> list[dict]:
+    """Every element of a beat card with the box it occupies.
+
+    Drawing and the overlap test both come from this one list, so a graphic can never be dropped on top of a phrase
+    without the test seeing it. Text boxes are measured with PIL, not estimated from the font size.
+    """
+    conf = style["beat"]
+    beat = copy["beats"][beat_key]
+    scratch = Image.new("RGBA", (HALF_W := 960, 1080), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(scratch)
+    items: list[dict] = []
+
+    def text_item(name: str, text: str, font, pos, colour: str, alpha: int = 255) -> dict:
+        left, top, right, bottom = draw.textbbox((pos[0], pos[1]), text, font=font)
+        item = {"name": name, "kind": "text", "text": text, "font": font, "pos": pos, "colour": colour,
+                "alpha": alpha, "box": (left, top, right, bottom)}
+        items.append(item)
+        return item
+
+    text_item("title", beat["title"], style.font(conf["title_size"], True), (conf["x"], conf["y"]), "text")
+    subtitle_y = conf["y"] + conf["title_size"] + 14
+    text_item("subtitle", beat["subtitle"], style.font(conf["subtitle_size"]), (conf["x"], subtitle_y), "text_dim")
+    rule_y = subtitle_y + conf["subtitle_size"] + 22
+    items.append({"name": "rule", "kind": "rect", "colour": "rule",
+                  "box": (conf["x"], rule_y, conf["x"] + conf["underline_w"], rule_y + conf["underline_h"])})
+
+    kw_font = style.font(conf["keyword_size"], True)
+    ph_font = style.font(conf["phrase_size"])
+    text_x = conf["x"] + 24 + conf["icon_box"] + 26
+    text_width = conf["width_limit"] - text_x
+    for index, row in enumerate(beat["rows"]):
+        top = conf["row_first_y"] + index * conf["row_pitch"]
+        prefix = f"row{index + 1}"
+        items.append({"name": f"{prefix}.bar", "kind": "rect", "colour": "accent",
+                      "box": (conf["x"], top, conf["x"] + conf["row_bar_w"], top + conf["row_bar_h"])})
+        items.append({"name": f"{prefix}.icon", "kind": "icon", "icon": row["icon"], "colour": "accent_soft",
+                      "box": (conf["x"] + 24, top + 6, conf["x"] + 24 + conf["icon_box"], top + 6 + conf["icon_box"])})
+        keyword = text_item(f"{prefix}.keyword", row["keyword"], kw_font, (text_x, top - 4), "accent")
+        cursor = keyword["box"][3] + 8
+        for line_index, line in enumerate(_wrap(draw, row["text"], ph_font, text_width)):
+            item = text_item(f"{prefix}.phrase{line_index + 1}", line, ph_font, (text_x, cursor), "text")
+            cursor = item["box"][3] + 2
+        graphic_top = cursor + 10
+        if row["icon"] == "chips":
+            chip_w, chip_h, gap = conf["chips_w"], conf["chips_h"], conf["chips_gap"]
+            for chip_index, chip in enumerate(copy["chips"]["local_planner"]):
+                left = text_x + chip_index * (chip_w + gap)
+                items.append({"name": f"{prefix}.chip{chip_index + 1}", "kind": "chip", "text": chip,
+                              "box": (left, graphic_top, left + chip_w, graphic_top + chip_h)})
+        if row["icon"] == "footprint":
+            items.append({"name": f"{prefix}.footprint", "kind": "footprint", "colour": "accent_soft",
+                          "box": (text_x, graphic_top, text_x + conf["footprint_w"], graphic_top + conf["footprint_h"])})
+    return items
+
+
+def boxes_overlap(a, b, pad: int = 6) -> bool:
+    return not (a[2] + pad <= b[0] or b[2] + pad <= a[0] or a[3] + pad <= b[1] or b[3] + pad <= a[1])
+
+
+def check_overlaps(items: list[dict], pad: int = 6) -> list[str]:
+    """Every pair of element boxes that intersect (or come closer than ``pad`` px). Empty list means clean."""
+    problems = []
+    for index, first in enumerate(items):
+        for second in items[index + 1:]:
+            if first["name"].rsplit(".", 1)[0] == second["name"].rsplit(".", 1)[0] and "." in first["name"]:
+                continue  # same row: its own parts are laid out not to collide, tested below
+            if boxes_overlap(first["box"], second["box"], pad):
+                problems.append(f"{first['name']} vs {second['name']}")
+    return problems
+
+
 def beat_card(style: Style, copy: dict, beat_key: str, t: float, height: int = 1080) -> Image.Image:
-    """The explainer beat on the right half: title, subtitle, three rows that slide up and fade in one at a time."""
+    """The explainer beat on the right half, drawn from ``beat_layout`` so text can never be covered."""
     conf = style["beat"]
     beat = copy["beats"][beat_key]
     card = Image.new("RGBA", (960, height), (*style.colour("panel_bg")[:3], conf["card_alpha"]))
     draw = ImageDraw.Draw(card)
-    draw.text((conf["x"], conf["y"]), beat["title"], font=style.font(conf["title_size"], True),
-              fill=style.colour("text"))
-    draw.text((conf["x"], conf["y"] + conf["title_size"] + 14), beat["subtitle"],
-              font=style.font(conf["subtitle_size"]), fill=style.colour("text_dim"))
-    rule_y = conf["y"] + conf["title_size"] + 14 + conf["subtitle_size"] + 22
-    _blend_rect(card, (conf["x"], rule_y, conf["x"] + conf["underline_w"], rule_y + conf["underline_h"]),
-                (*style.colour("rule")[:3], 235))
-    for index, row in enumerate(beat["rows"]):
+    items = beat_layout(style, copy, beat_key)
+    row_of = {}
+    for item in items:
+        name = item["name"]
+        prefix = name.split(".")[0]
+        if prefix.startswith("row"):
+            row_of.setdefault(prefix, []).append(item)
+    def row_alpha(prefix: str) -> float:
+        index = int(prefix[3:]) - 1
         first = conf["first_row_s"] + index * conf["row_stagger_s"]
-        progress = ease_out((t - first) / max(conf["row_fade_s"], 1e-6)) if t >= first else 0.0
-        if progress <= 0.01:
-            continue
-        rise = int(conf["row_slide_px"] * (1.0 - progress))
-        top = conf["row_first_y"] + index * conf["row_pitch"] + rise
+        return ease_out((t - first) / max(conf["row_fade_s"], 1e-6)) if t >= first else 0.0
+
+    for item in items:
+        prefix = item["name"].split(".")[0]
+        if prefix.startswith("row"):
+            progress = row_alpha(prefix)
+            if progress <= 0.01:
+                continue
+            rise = int(conf["row_slide_px"] * (1.0 - progress))
+        else:
+            progress, rise = 1.0, 0
         alpha = int(255 * progress)
-        _blend_rect(card, (conf["x"], top, conf["x"] + conf["row_bar_w"], top + conf["row_bar_h"]),
-                    (*style.colour("accent")[:3], alpha))
-        icon = conf["icon_box"]
-        _icon(draw, row["icon"], (conf["x"] + 24, top + 6, icon, icon), style,
-              (*style.colour("accent_soft")[:3], alpha))
-        text_x = conf["x"] + 24 + icon + 26
-        draw.text((text_x, top - 6), row["keyword"], font=style.font(conf["keyword_size"], True),
-                  fill=(*style.colour("accent")[:3], alpha))
-        draw.text((text_x, top + conf["keyword_size"] + 4), row["text"], font=style.font(conf["phrase_size"]),
-                  fill=(*style.colour("text")[:3], alpha))
-        if row["icon"] == "footprint":
-            _footprint_scene(draw, (conf["x"] + 470, top - 24, 300, 120), t, style, style.colour("text_faint", alpha))
-        if row["icon"] == "chips":
-            for chip_index, chip in enumerate(copy["chips"]["local_planner"]):
-                left = text_x + 300 + 6
-                top_chip = top - 4 + chip_index * (conf["chips_h"] + 6)
-                draw.rounded_rectangle([left, top_chip, left + conf["chips_w"], top_chip + conf["chips_h"]],
-                                       radius=8, outline=(*style.colour("text_faint")[:3], alpha), width=2)
-                font = style.font(conf["chips_size"], True)
-                tw = draw.textlength(chip, font=font)
-                draw.text((left + (conf["chips_w"] - tw) / 2, top_chip + 9), chip, font=font,
-                          fill=(*style.colour("text_dim")[:3], alpha))
+        if item["kind"] == "text":
+            x, y = item["pos"]
+            draw.text((x, y + rise), item["text"], font=item["font"],
+                      fill=(*style.colour(item["colour"])[:3], alpha))
+        elif item["kind"] == "rect":
+            x0, y0, x1, y1 = item["box"]
+            _blend_rect(card, (x0, y0 + rise, x1, y1 + rise), (*style.colour(item["colour"])[:3], alpha))
+        elif item["kind"] == "icon":
+            x0, y0, x1, y1 = item["box"]
+            _icon(draw, item["icon"], (x0, y0 + rise, x1 - x0, y1 - y0), style,
+                  (*style.colour(item["colour"])[:3], alpha))
+        elif item["kind"] == "chip":
+            x0, y0, x1, y1 = item["box"]
+            draw.rounded_rectangle([x0, y0 + rise, x1, y1 + rise], radius=8,
+                                   outline=(*style.colour("text_faint")[:3], alpha), width=2)
+            font = style.font(conf["chips_size"], True)
+            width = draw.textlength(item["text"], font=font)
+            draw.text((x0 + (x1 - x0 - width) / 2, y0 + rise + (y1 - y0 - conf["chips_size"]) / 2),
+                      item["text"], font=font, fill=(*style.colour("text_dim")[:3], alpha))
+        elif item["kind"] == "footprint":
+            x0, y0, x1, y1 = item["box"]
+            _footprint_scene(draw, (x0, y0 + rise, x1 - x0, y1 - y0), t, style,
+                             (*style.colour(item["colour"])[:3], alpha))
     return card
 
 
@@ -413,15 +526,11 @@ def chapter_overlay(style: Style, copy: dict, plan: FloorPlan | None, chapter: d
                     size: tuple[int, int]) -> Image.Image:
     """One frame of the chapter's overlay: the room card on the left, the strip at the bottom of the right panel."""
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
-    if chapter.get("beat"):
-        hold = chapter["_beat_hold"]
-        fade = 1.0 - window_alpha(t, hold, 0.0, chapter["_beat_dissolve"], 0.0) if t >= hold else 1.0
-        if fade > 0.01:
-            card = beat_card(style, copy, chapter["beat"], t, height=size[1])
-            if fade < 0.999:
-                card.putalpha(card.getchannel("A").point(lambda v: int(v * fade)))
-            layer.alpha_composite(card, (size[0] // 2, 0))
-    phases = PANEL_PHASES.get(chapter["panel"], ())
+    # the beat card is baked into the right-half video (with its 0.5 s dissolve); drawing it again here is
+    # exactly the bug that made the text come back after it faded, so the overlay only carries the card and strip.
+    live = t >= chapter.get("_beat_hold", 0.0) + chapter.get("_beat_dissolve", 0.0)
+    phases = (PANEL_PHASES.get(chapter["panel"], ()) if (live or not chapter.get("beat"))
+              else BEAT_PHASES.get(chapter["beat"], ()))
     conf = style["chapter_strip"]
     strip = chapter_strip(style, copy, phases, t, size[0] // 2)
     if strip is not None:

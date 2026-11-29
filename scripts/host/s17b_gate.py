@@ -17,6 +17,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
+
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from s17b_overlay import scan_dashes  # noqa: E402
@@ -72,6 +75,51 @@ def black_frames(path: Path) -> dict:
     return {"black_segments": len(hits), "detail": hits[:5]}
 
 
+def frame_gray(path: Path, t: float, crop: str | None) -> np.ndarray:
+    out = path.parent / f"_resid_{path.stem}_{t:.2f}.png"
+    vf = f"{crop}," if crop else ""
+    sh(["ffmpeg", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", path, "-vf", f"{vf}format=gray",
+        "-frames:v", "1", out])
+    data = np.asarray(Image.open(out).convert("L"), dtype=float)
+    out.unlink(missing_ok=True)
+    return data
+
+
+def beat_residue(chapters: list[dict], folder: Path, out: Path) -> list[dict]:
+    """After the beat has dissolved, the right half of the chapter must equal the panel, not the beat card.
+
+    The panel video the chapter was assembled with is in ``_work/<stem>_right_fit.mp4``; the chapter's right half is
+    cropped back out at the same instants and compared with it. A beat that reappeared would show up as a large mean
+    absolute difference.
+    """
+    rows = []
+    for chapter in chapters:
+        if not chapter.get("beat"):
+            continue
+        stem = chapter["stem"]
+        hold = float(chapter.get("beat_hold_s") or 0.0)
+        duration = float(chapter["duration"])
+        panel = folder / "_work" / f"{stem}_right_fit.mp4"
+        chapter_file = folder / f"{stem}.mp4"
+        if not panel.is_file() or not chapter_file.is_file():
+            rows.append({"stem": stem, "fail": True, "max_diff": -1.0, "reason": "missing input"})
+            continue
+        diffs = []
+        for offset in (0.3, 1.0, 2.0):
+            t = hold + 0.5 + offset
+            if t >= duration - 0.1:
+                continue
+            got = frame_gray(chapter_file, t, "crop=960:1080:960:0")
+            want = frame_gray(panel, t, None)
+            if got.shape != want.shape:
+                diffs.append(255.0)
+                continue
+            diffs.append(float(np.abs(got - want).mean()))
+        worst = max(diffs) if diffs else 0.0
+        rows.append({"stem": stem, "samples": len(diffs), "max_diff": round(worst, 3), "fail": worst > 4.0})
+    return rows
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--folder", required=True)
@@ -108,6 +156,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[gate] {stem}: {report.get('tier')} visible {visible.get('visible_share')} "
               f"hidden {visible.get('longest_hidden_s')} s stills fail {rows[-1]['still_fail']}/{rows[-1]['stills']}")
     (out / "chapter_gates.json").write_text(json.dumps(rows, indent=2) + "\n")
+
+    residual = beat_residue(chapters, folder, out)
+    (out / "beat_residue.json").write_text(json.dumps(residual, indent=2) + "\n")
+    for row in residual:
+        print(f"[gate] beat residue {row['stem']}: max diff {row['max_diff']:.2f} "
+              f"({'FAIL' if row['fail'] else 'ok'})")
 
     films = {}
     for name in ("00_cerberus_showcase.mp4", "00_cerberus_showcase_extended.mp4"):

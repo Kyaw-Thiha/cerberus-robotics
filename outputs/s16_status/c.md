@@ -100,3 +100,29 @@ lag/gain parameter was the planner's start-cell feasibility, and with it fixed t
 time and stop count well. What stays different: (a) heading-rate jitter, sim 2.1 rad/s^2 vs harness 0.7 (the harness
 has no leg dynamics, so it is a lower bound); (b) r1-r3, where the harness still fails a leg in seconds because its
 snapped start/step set has no valid first step - the same class of failure, on the harness side.
+
+## Item 2: dollhouse cutaway camera
+
+Built: `common/cerberus_eval/cutaway.py` (ceiling rule + hiding), `--camera-preset dollhouse` in `house_tour`
+(hides the ceiling, uses a 2.45-3.0 m candidate ring with filter_hz 0.6 for slower smoothing). The ego layout stays
+`scripts/scene_clip.py --camera ego` (that preset already exists and is untouched).
+
+Measured on the first cutaway render (house route): **ceiling hidden 22 of 2877 mesh prims**, clip 52.4 s, tour 4/4.
+The clip gate says:
+
+- `robot fully visible check failed: the robot is hidden for 2.08 s (> 1.0 s)` - the hard gate is NOT met yet;
+- still check failed at the 0 % frame (a white wall fills the frame: `lum=190.8 hue_bins=1`);
+- the pose check fails by design (`travel cam=11.13 base=9.72 rel_spread=2.89`): a candidate-switching cutaway camera
+  is not a rigid chase camera, so the chase-pose check does not apply to it.
+
+Response: added a near-nadir candidate (`doll_nadir`, 0.35 m behind, 3.0 m up): with the ceiling hidden the 2-D line
+of sight to the robot is 0.35 m, so a wall can rarely sit between them. Re-render on route r3 queued; the clip gate
+is the acceptance test (100 % visible, no hidden run > 0.2 s per the handoff, plus the repo gate's 1.0 s limit).
+If the re-render still misses the handoff's 0.2 s, the honest status is "not fixed" with the measured share.
+
+## Item 5: compact arm stow - SKIPPED, by measurement
+
+The per-link audit blames **legs only**: hips, calves and feet are the links that ever register contact; the arm links
+(base_link, link1-link8, eef_link) never appear in any frame of the audited runs. The handoff's condition for item 5
+("only if the audit shows the arm penetrates or hangs outside the leg footprint") is therefore not met, and the item
+is skipped with that reason rather than changing the embodiment on an unmeasured CoM hunch.

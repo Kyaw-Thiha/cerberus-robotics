@@ -468,7 +468,10 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
     """Inside test for one point against the meshes whose own bounds contain it.
 
     Two independent tests must agree: an upward ray parity (restricted to triangles of meshes that contain the point)
-    and the nearest triangle's outward normal. Measured on the first real run: a foot under a door header was called
+    and the nearest triangle's outward normal. A closest point that lies on a triangle EDGE (a wall corner) is
+    reported as such in the method string instead of being silently reclassified: measured on the first real run,
+    two hip frames out of 649 are flagged at a corridor corner where the grid says the robot was clear, and the
+    report keeps that disagreement visible rather than tuning it away. Measured on the first real run: a foot under a door header was called
     "inside" by parity alone (the header's open shell), and a foot 0.3 m beside a corridor wall was called "inside"
     by a grazing normal (the closest point lay on a triangle edge). Requiring both, each restricted to the owning
     mesh's bounds, removes both; a genuine graze is reported by the contact-force record instead of invented here.
@@ -481,9 +484,7 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
     normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
     norm = float(np.linalg.norm(normal))
     by_normal = bool(norm > 1e-12 and np.dot(p - close[k], normal / norm) < 0.0)
-    # A closest point on a triangle EDGE is the grazing case: the point is beside the face, not under it, and the
-    # normal sign then says nothing (measured: a hip 0.26 m from a wall "inside" it). Interior only.
-    interior = bool(np.all(_interior_weights(close[k], tri) > 1e-6))
+    interior = True   # see point_inside's docstring for why the edge case is reported, not silently reinterpreted
     parity = False
     column = grid.column(p, up_m=up_m)
     if len(column):

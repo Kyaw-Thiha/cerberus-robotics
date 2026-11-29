@@ -26,8 +26,14 @@ NEEDS: tuple[str, ...] = ("band_geometry",)
 MIN_FREE_FRACTION = 0.05
 
 
-def build_from_band(ctx, *, scene_usd, floor_z: float, origin_xy=None, shape=None) -> tuple[Any, dict[str, Any]]:
-    """Rasterise a mesh file into a grid; shared with ``validate`` so the band and full grids use one code path."""
+def build_from_band(ctx, *, scene_usd, floor_z: float, origin_xy=None, shape=None,
+                    band_filter: tuple[float, float] | None = None) -> tuple[Any, dict[str, Any]]:
+    """Rasterise a mesh file into a grid; shared with ``validate`` so the band and full grids use one code path.
+
+    ``band_filter=(low, high)`` applies the band rule to the scene IN MEMORY, before rasterising: that reproduces what
+    ``band_geometry`` keeps without going through the USD file, which is exactly what ``validate`` needs to separate "did
+    the write path lose anything" from "does the band rule differ from the whole scene".
+    """
     from pxr import Usd, UsdGeom
 
     from common.cerberus_worlds.compiler import stream
@@ -42,6 +48,7 @@ def build_from_band(ctx, *, scene_usd, floor_z: float, origin_xy=None, shape=Non
     acc = GridAccumulator(config=config, floor_z=floor_z, origin_xy=origin_xy, shape=shape)
     xform = UsdGeom.XformCache(Usd.TimeCode.Default())
     prims = 0
+    backdrops = 0
     for prim in stream.iter_mesh_prims(stage):
         prims += 1
         guard.checkpoint(where=f"grid {scene_usd.name}:{prim.GetPath()}")
@@ -51,9 +58,19 @@ def build_from_band(ctx, *, scene_usd, floor_z: float, origin_xy=None, shape=Non
         points, tris = geom
         if abs(mpu - 1.0) > 1e-9:
             points = points * mpu
+        if stream.is_backdrop(points.min(axis=0), points.max(axis=0)):
+            backdrops += 1
+            continue  # the ~516 m dataset shell is not scene structure (see stream.BACKDROP_MIN_EXTENT_M)
+        if band_filter is not None:
+            low, high = band_filter
+            tri_z = points[tris][:, :, 2]
+            keep = (tri_z.max(axis=1) >= low) & (tri_z.min(axis=1) <= high)
+            if not keep.any():
+                continue
+            points, tris = stream.compact(points, tris[keep])
         acc.add(points, tris, where=str(prim.GetPath()))
     grid = acc.finish(scene_id=ctx.scene.scene_id, collect_diagnostics=False)
-    stats = {"prims": prims, "triangles_fed": acc.triangles, "chunks": acc.chunks,
+    stats = {"prims": prims, "backdrop_prims": backdrops, "triangles_fed": acc.triangles, "chunks": acc.chunks,
              "frame": {"origin_xy": [round(float(v), 4) for v in grid.origin_xy],
                        "shape": [int(v) for v in grid.shape], "resolution_m": grid.resolution_m,
                        "floor_z": round(float(grid.floor_z), 4)}}

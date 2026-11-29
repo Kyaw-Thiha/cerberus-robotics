@@ -125,7 +125,20 @@ class StageGuard:
 
     @property
     def peak_mib(self) -> float:
-        return max(self.sampled_peak_mib, peak_rss_mib())
+        """The stage's own peak: the largest VmRSS sampled DURING the stage.
+
+        Deliberately not the process high-water mark (``VmHWM``): that is monotonic for the process lifetime, so in a
+        process that compiles many scenes (``compile-all``) or runs many stages in a test session, every stage after the
+        heaviest one would inherit its peak and report a budget breach it never caused (measured: a synthetic scene's
+        ``fetch_check`` "used" 9.9 GiB because a previous test had). ``process_peak_mib`` keeps the high-water mark for
+        context.
+        """
+        return self.sampled_peak_mib
+
+    @property
+    def process_peak_mib(self) -> float:
+        """The process's high-water RSS (context only; not a per-stage measurement)."""
+        return peak_rss_mib()
 
     def set_where(self, where: str) -> None:
         """Record what the stage is doing, so a budget abort names the prim/file it was on."""

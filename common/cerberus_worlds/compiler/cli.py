@@ -44,18 +44,30 @@ def _scene_arg(text: str, category: str) -> SceneRef:
     return SceneRef.parse(text, category=category)
 
 
+CATEGORY_NAMES = ("home", "commercial")
+
+
 def _read_scenes_file(path: Path, default_category: str) -> list[SceneRef]:
-    """One scene per line: ``grscenes:<id>``, ``<id>``, optionally ``<id>,<category>``. ``#`` starts a comment."""
+    """One scene per line: ``grscenes:<id>``, ``<id>``, ``<id>,<category>`` or ``<category>,<id>``.
+
+    The last two are both accepted because two producers exist: a hand-written list is usually ``<id>,<category>``, and
+    ``scripts/host/grscenes_list_and_extract.py --list`` prints ``<category>,<id>`` (the order ``compile-all`` needs for
+    a two-column file). Guessing from the field that names a known category is unambiguous; ``#`` starts a comment.
+    """
     out: list[SceneRef] = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
-        category = default_category
+        ident, category = line, default_category
         if "," in line:
-            line, _, category = line.partition(",")
-            line, category = line.strip(), category.strip()
-        out.append(SceneRef.parse(line, category=category))
+            first, _, second = line.partition(",")
+            first, second = first.strip(), second.strip()
+            if first in CATEGORY_NAMES:
+                category, ident = first, second
+            else:
+                ident, category = first, second
+        out.append(SceneRef.parse(ident, category=category))
     return out
 
 

@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Smoke-test one compiled scene package inside the Isaac app (Tier 2, GPU). Run by the compiler's ``smoke`` stage.
+
+What it proves, and why each part is here:
+
+``loaded_ok``   the package's ``render_layer.usd`` spawns at metres through the world backend, and the robot stands at
+                the occupancy's own spawn candidate rather than an assumed (0,0,0);
+``standing_ok`` the root height stays inside a standing band for the whole run. Session 6's "Gate A passed while the
+                robot had sunk through the floor" is why this is a measurement and not a step count;
+``lidar_ok``    the policy's own 60x25 spherical-slice pattern, cast at the package's ``lidar_proxy.usd``, returns a
+                non-trivial depth image (neither all-misses nor all-max-range). The proxy is what makes this cheap;
+``cost``        peak RSS and peak CUDA memory of the run, so "drives with slim proxies" is a number.
+
+Everything it measures it also writes: ``smoke.json`` for the stage, a PNG still as visual evidence.
+
+Usage (inside the container / with the Isaac launcher):
+
+    isaaclab.sh -p scripts/host/compiler_smoke.py --package data/scenes_compiled/grscenes/<id>/<hash> --out smoke.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+STANDING_Z_MIN_M = 0.15   # a Go2 base at rest sits near 0.25-0.35 m; below this the robot is in the floor
+STANDING_Z_MAX_M = 0.65
+LIDAR_MIN_HIT_FRACTION = 0.20   # a proxy with nothing in it returns max range everywhere
+LIDAR_MAX_HIT_FRACTION = 1.00
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--package", required=True, help="compiled package directory (contains manifest.json)")
+    p.add_argument("--out", required=True, help="where to write smoke.json")
+    p.add_argument("--steps", type=int, default=200, help="physics steps to stand and settle")
+    p.add_argument("--embodiment", default="go2_arx5", choices=["go2", "go2_arx5"])
+    p.add_argument("--video-resolution", default="1280x720")
+    p.add_argument("--still", default=None, help="PNG path (default: <package>/stills/smoke.png)")
+    # AppLauncher-compatible extras
+    p.add_argument("--headless", action="store_true", default=True)
+    p.add_argument("--device", default="cuda:0")
+    p.add_argument("--enable_cameras", action="store_true", default=True)
+    return p.parse_args(argv)
+
+
+def peak_ram_mib() -> float:
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmHWM:"):
+                    return round(float(line.split()[1]) / 1024.0, 1)
+    except OSError:
+        pass
+    return 0.0
+
+
+def peak_vram_mib() -> float:
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return round(torch.cuda.max_memory_reserved() / (1024.0 * 1024.0), 1)
+    except Exception:  # noqa: BLE001 - a CPU-only run simply has no number
+        return 0.0
+    return 0.0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    from common.cerberus_worlds.compiler.types import LIGHTING, OCCUPANCY_META, CompiledScene
+
+    package = CompiledScene.open(args.package)
+    meta = package.read_yaml(OCCUPANCY_META)
+    if not meta:
+        raise SystemExit(f"{args.package} has no {OCCUPANCY_META}: run the occupancy stage first")
+    spawns = meta.get("spawn_candidates") or []
+    spawn = spawns[0] if spawns else {"x": 0.0, "y": 0.0}
+    # The render layer is the package's visual scene (materials fixed, metres); the backend honours the override.
+    if package.render_layer.is_file():
+        os.environ["CERBERUS_SCENE_USD_OVERRIDE"] = str(package.render_layer)
+        os.environ.setdefault("CERBERUS_SKIP_MDL_PATH", "1")
+    lighting = package.read_yaml(LIGHTING)
+    stops = float(lighting.get("exposure_stops", 0.0) or 0.0)
+
+    from isaaclab.app import AppLauncher
+
+    app_launcher = AppLauncher(args)
+    simulation_app = app_launcher.app
+    for _ in range(5):
+        simulation_app.update()
+    try:
+        rc = run(args, package, meta, spawn, stops)
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and would eat the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
+    simulation_app.close()
+    return rc
+
+
+def run(args, package, meta, spawn, stops) -> int:
+    import numpy as np
+    import torch
+
+    import jeplo_nav  # scripts/ is on sys.path under the Isaac launcher
+    from policy.locomotion.eval import scene_env as se
+
+    scene_id = package.scene_id
+    task = se.task_for_embodiment(args.embodiment)
+    x, y = float(spawn["x"]), float(spawn["y"])
+    started = time.time()
+    sensors = jeplo_nav.jeplo_lidar_sensors(args.embodiment)
+    env, scene = se.build_loco_env(scene_id, [(x, y, 0.0, 0.0)], task=task, num_envs=1,
+                                   episode_length_s=60.0, seed=0, with_cameras=False,
+                                   scan_proxy=str(package.lidar_proxy), extra_sensors=sensors)
+    built_s = round(time.time() - started, 1)
+
+    robot = env.unwrapped.scene["robot"]
+    # A stand policy is what this test needs (does the robot stand, does the depth camera see) and it needs no
+    # checkpoint -- the checkpoints are gitignored and not on every host, and a missing one must not turn a scene
+    # verdict into a "no checkpoint" error. A zero raw action IS the stand pose: the action term is
+    # default_joint_pos + scale * raw_action.
+    checkpoint = Path("policy/locomotion/checkpoints/go2_locomotion_ga_v1_candidate.pt")
+    if checkpoint.is_file():
+        policy = se.load_policy(env, task=task, checkpoint=str(checkpoint))
+        policy_label = f"frozen checkpoint {checkpoint.name}"
+    else:
+        actions_dim = int(env.unwrapped.action_manager.total_action_dim)
+
+        def policy(_obs):
+            return torch.zeros((1, actions_dim), device=env.unwrapped.device)
+
+        policy_label = "stand (zero raw action): no checkpoint on this host"
+    hook = se.VelocityCommandHook(env)
+    zero = torch.zeros((1, 3), device=env.unwrapped.device)
+    zs: list[float] = []
+    for _ in range(max(args.steps, 1)):
+        hook.apply(zero)
+        env.step(policy(se.fresh_observations(env)))
+        zs.append(float(robot.data.root_pos_w[0, 2].detach().cpu()))
+    sim = env.unwrapped.sim
+    for _ in range(3):
+        sim.render()
+
+    sensor = env.unwrapped.scene["jeplo_lidar"]
+    ranges = sensor.data.ray_hits_w  # (M, 1500, 3) world hit points
+    hits = ranges[0].detach().cpu().numpy()
+    d = np.linalg.norm(hits - hits.mean(axis=0, keepdims=True), axis=1)
+    finite = np.isfinite(d)
+    max_range = 2.0
+    hit_mask = finite & (d < max_range * 0.995)
+    depth = {"rays": int(d.size), "finite": int(finite.sum()), "hit_fraction": round(float(hit_mask.mean()), 4),
+             "range_min_m": round(float(np.nanmin(d)), 3) if finite.any() else None,
+             "range_median_m": round(float(np.nanmedian(d)), 3) if finite.any() else None}
+
+    still = Path(args.still) if args.still else (package.stills / "smoke.png")
+    still.parent.mkdir(parents=True, exist_ok=True)
+    rendered = False
+    try:
+        from common.cerberus_eval import camera_rig as cr
+
+        sim.render()
+        rig = cr.CameraRig(robot_prim_path=jeplo_nav.base_prim_path(args.embodiment),
+                           specs=[cr.CameraSpec("smoke", "chase", (1280, 720), hfov_deg=70.0, distance=1.6,
+                                                 height=0.9, pitch_down_deg=12.0)])
+        rig.update(base_pos=robot.data.root_pos_w[0].detach().cpu().numpy(), base_quat_wxyz=(1.0, 0.0, 0.0, 0.0))
+        sim.render()
+        frame = rig.capture("smoke")
+        import imageio
+
+        imageio.imwrite(still, frame)
+        rendered = True
+    except Exception as exc:  # noqa: BLE001 - the still is evidence, not the test
+        print(f"[smoke] still failed: {type(exc).__name__}: {exc}", flush=True)
+
+    z_min, z_max = (min(zs), max(zs))
+    standing_ok = bool(STANDING_Z_MIN_M <= z_min and z_max <= STANDING_Z_MAX_M)
+    lidar_ok = bool(LIDAR_MIN_HIT_FRACTION <= depth["hit_fraction"] <= LIDAR_MAX_HIT_FRACTION)
+    report = {
+        "label": "measured in Isaac Sim through the compiled package",
+        "policy": policy_label,
+        "package": str(args.package),
+        "scene": scene_id,
+        "embodiment": args.embodiment,
+        "loaded_ok": True,
+        "spawn_xy": [x, y],
+        "standing_ok": standing_ok,
+        "root_z_min_m": round(z_min, 4),
+        "root_z_max_m": round(z_max, 4),
+        "standing_band_m": [STANDING_Z_MIN_M, STANDING_Z_MAX_M],
+        "lidar_ok": lidar_ok,
+        "lidar": depth,
+        "lidar_proxy": str(package.lidar_proxy),
+        "render_layer": str(package.render_layer),
+        "exposure_stops": stops,
+        "steps": int(args.steps),
+        "env_build_s": built_s,
+        "wall_clock_s": round(time.time() - started, 1),
+        "peak_ram_mib": peak_ram_mib(),
+        "peak_vram_mib": peak_vram_mib(),
+        "still": str(still) if rendered else None,
+        "note": ("physics uses the scene's own geometry as the backend does today; the LiDAR ray caster targets the "
+                 "compiled lidar_proxy.usd. Replacing the scene's colliders with collision_proxy.usd is a loader change "
+                 "and is measured separately."),
+        "tour_candidates_present": package.tour_candidates.is_file(),
+    }
+    Path(args.out).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps({k: report[k] for k in ("loaded_ok", "standing_ok", "lidar_ok", "root_z_min_m", "root_z_max_m",
+                                             "peak_ram_mib", "peak_vram_mib")}), flush=True)
+    return 0 if (standing_ok and lidar_ok) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

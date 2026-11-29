@@ -106,6 +106,7 @@ def run(ctx) -> dict[str, Any]:
     boxes: list[tuple[float, float, float, float, float, float]] = []
     ceilings_dropped = 0
     prims_seen = 0
+    backdrops = 0
 
     for prim in stream.iter_mesh_prims(stage):
         prims_seen += 1
@@ -115,6 +116,9 @@ def run(ctx) -> dict[str, Any]:
             continue
         points, tris = geom
         points = points * mpu
+        if stream.is_backdrop(points.min(axis=0), points.max(axis=0)):
+            backdrops += 1
+            continue  # see stream.BACKDROP_MIN_EXTENT_M: the dataset's shell is not an obstacle
         tri = points[tris]
         zmin = tri[:, :, 2].min(axis=1)
         zmax = tri[:, :, 2].max(axis=1)
@@ -235,5 +239,6 @@ def run(ctx) -> dict[str, Any]:
             "file": collision_out.name,
         },
         "prims_streamed": prims_seen,
+        "skipped_backdrop_prims": backdrops,
         "floor_z": floor_z,
     }

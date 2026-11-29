@@ -48,7 +48,8 @@ def _box(points: list, faces: list, lo: tuple[float, float, float], hi: tuple[fl
 
 def write_room_scene(folder: Path, *, units_per_metre: float = 100.0, empty_mesh: bool = True,
                      ceiling: bool = True, high_shelf: bool = True,
-                     partition_door_m: float = 1.2, name_prefix: str = "") -> dict[str, Any]:
+                     partition_door_m: float = 1.2, name_prefix: str = "",
+                     backdrop: bool = True) -> dict[str, Any]:
     """Write ``<folder>/start_result_navigation.usd`` and the files a GRScenes scene folder has.
 
     Returns a dict of what was written (geometry counts, the doorway rectangle), so a test can assert against it.
@@ -58,9 +59,11 @@ def write_room_scene(folder: Path, *, units_per_metre: float = 100.0, empty_mesh
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     # the shared trees the source adapter requires to be non-empty
+    # the shared trees sit beside the category folder: <root>/<source>/<category>/{models,Materials}
+    category_root = folder.parent.parent
     for shared in ("Materials", "models"):
-        (folder.parent.parent.parent / shared).mkdir(parents=True, exist_ok=True)
-        (folder.parent.parent.parent / shared / "README.txt").write_text("synthetic fixture\n", encoding="utf-8")
+        (category_root / shared).mkdir(parents=True, exist_ok=True)
+        (category_root / shared / "README.txt").write_text("synthetic fixture\n", encoding="utf-8")
 
     out = folder / "start_result_navigation.usd"
     stage = Usd.Stage.CreateNew(str(out))
@@ -132,6 +135,12 @@ def write_room_scene(folder: Path, *, units_per_metre: float = 100.0, empty_mesh
         pts, faces = [], []
         _box(pts, faces, (4.5, 0.3, 1.50), (5.5, 0.8, 2.00))
         mesh("Shelf_wall_unit", pts, faces)
+
+    if backdrop:
+        # GRScenes ships a ~516 m shell around every scene; its bottom face at z = -5 m must not win the floor vote
+        pts, faces = [], []
+        _box(pts, faces, (-258.0, -258.0, -5.0), (258.0, 258.0, 5.0))
+        mesh("Backdrop_shell", pts, faces)
 
     if empty_mesh:
         empty = UsdGeom.Mesh.Define(stage, f"/World/{name_prefix}Door_empty_panel")

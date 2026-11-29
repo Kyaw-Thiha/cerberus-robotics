@@ -66,6 +66,7 @@ def run(ctx) -> dict[str, Any]:
     per_tag: dict[str, dict[str, float]] = {}
     skipped_high = 0
     skipped_low = 0
+    backdrops = 0
 
     def flush() -> None:
         """Keep the accumulator bounded: decimate everything kept so far down to the budget."""
@@ -95,6 +96,10 @@ def run(ctx) -> dict[str, Any]:
             stats.meshes_empty += 1
             continue
         bmin, bmax = box[0] * mpu, box[1] * mpu
+        if stream.is_backdrop(bmin, bmax):
+            backdrops += 1
+            stats.add_tag("backdrop")
+            continue  # the 516 m dataset shell is not scene structure (see stream.BACKDROP_MIN_EXTENT_M)
         if bmin[2] > high:
             skipped_high += 1
             stats.add_tag("high_up")
@@ -159,6 +164,7 @@ def run(ctx) -> dict[str, Any]:
         "max_band_faces": max_faces,
         "decimation": dec.to_dict(),
         "skipped_high_up_prims": skipped_high,
+        "skipped_backdrop_prims": backdrops,
         "skipped_below_floor_prims": skipped_low,
         "band_mesh": out.name,
         "band_bounds": bb,

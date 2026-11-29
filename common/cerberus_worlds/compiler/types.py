@@ -226,6 +226,7 @@ class StageResult:
     key: str = ""
     detail: dict[str, Any] = field(default_factory=dict)
     error: str = ""
+    process_peak_mib: float = 0.0  # process high-water RSS at the end of the stage (context, not the stage's own)
 
     @property
     def ok(self) -> bool:
@@ -233,7 +234,8 @@ class StageResult:
 
     def to_dict(self) -> dict[str, Any]:
         out = {"status": self.status, "seconds": round(float(self.seconds), 2),
-               "peak_mib": round(float(self.peak_mib), 1), "key": self.key, "detail": self.detail}
+               "peak_mib": round(float(self.peak_mib), 1),
+               "process_peak_mib": round(float(self.process_peak_mib), 1), "key": self.key, "detail": self.detail}
         if self.error:
             out["error"] = self.error
         return out
@@ -242,6 +244,7 @@ class StageResult:
     def from_dict(cls, name: str, data: dict[str, Any]) -> StageResult:
         return cls(name=name, status=str(data.get("status", STATUS_OK)), seconds=float(data.get("seconds", 0.0)),
                    peak_mib=float(data.get("peak_mib", 0.0)), key=str(data.get("key", "")),
+                   process_peak_mib=float(data.get("process_peak_mib", 0.0)),
                    detail=dict(data.get("detail") or {}), error=str(data.get("error", "")))
 
 

@@ -1,0 +1,182 @@
+# Scene compiler
+
+A raw scene dataset gives geometry and materials. A robot needs more: the planner's occupancy grid, physics colliders that
+are not the render mesh, a depth-camera proxy and a height-scan proxy the frozen policy can afford, a door and room
+description, an exposure calibration, and a measured verdict on whether the scene is drivable at all.
+
+Until session 17 every one of those was prepared by hand, one scene at a time, rediscovering the same problems. Session 16
+measured the cost: the retail floor `MWF4WLIKTIFZIAABAAAAACY8_usd` has 51.7 M triangles and produces a 155 M-face depth
+proxy; Isaac Lab's ray caster was OOM-killed building it on a 56 GB host, and the repo's own lite-scene builder rejected
+its output on a whole-scene occupancy IoU of 0.886 < 0.98. The ray caster only casts 1,500 rays (60x25) — the cost is the
+**size of the target mesh**, not the number of rays.
+
+The scene compiler turns that derivation into a literal, cached, validated pipeline. "Which scenes are ready" is then a
+table (`docs/scene_catalogue.md`), not an investigation.
+
+## Layout
+
+```
+common/cerberus_worlds/compiler/
+  __init__.py            COMPILER_VERSION (part of every cache key)
+  types.py               SceneRef, Profile, StageResult, Manifest, CompiledScene
+  cache.py               content-hash keys, .done markers
+  budget.py              face budgets, per-stage peak-RAM and wall-clock budgets
+  stream.py              per-prim geometry, deterministic decimation, heuristic prim tags
+  pipeline.py            stage order, the per-scene context, the runner
+  sources/               grscenes.py (implemented), lightwheel_arena.py (documented stub)
+  stages/                one file per stage
+  catalogue/             manifests -> catalogue.csv + docs/scene_catalogue.md
+  tests/                 synthetic scenes generated in the test (no dataset needed); synth.py is the fixture
+configs/scene_profiles/go2_arx5_jeplo.yaml    the consumer profile
+data/scenes_compiled/<source>/<scene_id>/<profile_hash>/   gitignored, mirrored to R2
+```
+
+## Stages
+
+| stage | kind | what it does | product |
+|---|---|---|---|
+| `fetch_check` | CPU | assets present: tree file/byte counts, USD closure (`ComputeAllDependencies`), unresolved asset paths by extension, `metersPerUnit`, up axis, MDL root | manifest detail |
+| `inspect` | CPU | one streaming pass: mesh prims, triangles, vertices, **empty meshes**, bounds in metres, up-facing area histogram (the floor vote), classifier keyword counts, largest prims | manifest detail |
+| `materials` | CPU | runs the repo's MDL → `UsdPreviewSurface` rewrite (the dataset's MDL root crashes Kit on our image) and reports materials, textured materials and missing texture files | `render_layer.usd` |
+| `band_geometry` | CPU | keeps the geometry inside the robot's height band, prim by prim, tagging each prim (wall/floor/furniture/storage/clutter/high_up/…) and decimating to the band face budget | `band_mesh.usd` |
+| `proxies` | CPU | one pass, three slim stand-ins: the depth/LiDAR proxy (ceilings dropped, budgeted), the floor proxy (height scan, reach `scan_high_m` = 0.45 m), the collision proxy (one static box per blocking prim, budgeted) | `lidar_proxy.usd`, `floor_proxy.usd`, `collision_proxy.usd` |
+| `occupancy` | CPU | rasterises the band mesh into the planner's grid (`planning.occupancy`'s rules) and measures it | `occupancy.npz`, `occupancy.meta.yaml` |
+| `doors_rooms` | CPU | `doors.yaml` from door prims, else the planner's occupancy-gap fallback; `rooms.yaml` from the neck split | `doors.yaml`, `rooms.yaml` |
+| `lighting` | GPU | renders a still, measures it against the render gate's exposure band, corrects the tonemapper exposure in stops and re-measures | `lighting.yaml`, `stills/` |
+| `validate` | CPU | budgets, grid sanity, **band-vs-full blocked-cell recall**, aisles, footprint-feasible area, doors, materials | manifest detail |
+| `smoke` | GPU | loads the package in Isaac, stands the robot, casts the policy's own 60x25 pattern at the compiled depth proxy, renders a still, records peak RAM and VRAM | `work/smoke/smoke.json` |
+| `tour_candidates` | CPU | runs the Session-16 planning stack on the compiled grid between areas and records which routes are reachable | `tour_candidates.yaml` |
+| `report` | CPU | `report.json` + `report.md`: every stage's status/time/peak memory and every check | `report.json`, `report.md` |
+
+Stage order, the tier split and the required set live in code, not in prose: `pipeline.STAGE_ORDER`,
+`profile.tier2_stages`, `types.REQUIRED_TIER1`.
+
+## Streaming, never merging
+
+`common/cerberus_worlds/scene_geometry.gather_world_triangles` builds **one array of every triangle in the scene**. That
+is fine for a small scene and fatal for a store: 51.7 M triangles is ~1.2 GB of points and indices before anything is
+done with them, and every later copy doubles it.
+
+Every compiler stage therefore streams prim by prim (`compiler/stream.py`), and the two places that need a whole scene
+accumulate instead:
+
+* `planning.occupancy.GridAccumulator` — feed triangle chunks, get the grid. It shares its cell rules with
+  `build_grid` (`_finalise`), so a streamed grid and a one-shot grid of the same geometry agree cell for cell.
+* `budget.StageGuard.checkpoint()` — called inside the streaming loop, samples `/proc/self/status` at most every 0.2 s
+  and raises `BudgetExceeded` with the prim path it was on. A stage that would need more memory than the profile allows
+  aborts **with a number**, and the manifest records `budget-exceeded`.
+
+Detours are cheap: a prim whose world box misses the height band is skipped **without reading its points**
+(`band_geometry`), and a prim entirely above the depth camera's reach is skipped the same way (`proxies`). On a house that
+is most of the ceiling, roof and upper cabinets.
+
+## The consumer profile
+
+Everything robot- and policy-specific is in `configs/scene_profiles/go2_arx5_jeplo.yaml`, because a different robot or
+policy means a different file, never an edit to a stage:
+
+* **footprint** — *read* from `configs/planning/default.yaml` at compile time (project_structure.md: embodiment identity
+  is a config, never a hardcoded assumption). The profile names the file and the planning margin; it does not copy the
+  numbers.
+* **height bands** — `body_high_m` = 0.80 m (what the body can touch) and `scan_high_m` = 0.45 m (how far the height scan
+  must reach). The 0.45 m number is a session-16 measurement: a 0.25 m floor-proxy ceiling read 0.0 over a 0.30 m box,
+  i.e. the policy was blind to the tallest obstacle.
+* **depth camera** — the JEPLO/Mid-360 60x25 pattern over −4.5..45.5° and ±60°, 2.0 m range (`plugins/jeplo/pattern.py`).
+* **occupancy** — `planning/occupancy.py`'s house values (0.05 m, band 0.12-0.45 m, 0.25 m inflation), unchanged,
+  because the compiled house must reproduce the existing grid.
+* **doors/rooms** — the planner's gap range, the neck width, the minimum leg length.
+* **exposure** — the render gate's own band (`scripts/host/clip_qa.py`: mean luminance in [60, 240], spread ≥ 25) and the
+  s14/s16 light scale (0.30).
+* **budgets** — see below.
+
+The profile is half of every cache key: change it and every stage of every scene rebuilds, which is the honest
+consequence of "different robot, different package".
+
+## Budgets and where the numbers come from
+
+| budget | value | why |
+|---|---|---|
+| `max_depth_proxy_faces` | 2,000,000 | 1/78 of the 155 M faces that OOM-killed the ray caster at 56 GB; the ray pattern is 1,500 rays |
+| `max_floor_proxy_faces` | 3,000,000 | the height scan only needs horizontal surfaces near the floor; 3 M covers a large open floor at 5 cm |
+| `max_collision_faces` | 200,000 | boxes (12 faces each): 16,600 boxes. Session 16's merged 50 M-triangle collision mesh failed PhysX's BV4 tree build ("Too many child nodes") |
+| `max_band_faces` | 8,000,000 | the grid is 5 cm; 8 M faces over a 30 x 20 m house is ~200k cells, already far more than the rasteriser can distinguish |
+| `max_peak_ram_gb` | 8.0 | the host had 56 GB and the ray caster died there; a CPU-only stage should never need 8 GB, and if it does that is the finding |
+| `max_stage_seconds` | 1,800 | a stage is bounded; a stuck stage is a failed stage |
+
+Overflow is handled by **deterministic smallest-triangle decimation** (`stream.decimate_by_area`): a triangle smaller
+than a 5 cm cell cannot change a cell's occupancy, while a wall quad can. Ties break by triangle index, so two compiles of
+the same scene produce byte-identical packages — otherwise the cache key would be a lie.
+
+## Caching
+
+```
+key = sha256(COMPILER_VERSION, profile_hash, source_hash, stage, upstream stage keys)
+```
+
+* `source_hash` is a **content** hash of the scene folder's own files (a few MB) plus nothing else. The 25 GB shared
+  `models/`+`Materials/` trees are not hashed on every run; `--force <stage>` and `--rebuild` exist for that. The
+  pipeline's own products (`cache.DERIVED_SCENE_FILES`) are excluded, because the materials stage writes its preview
+  beside the scene and a compile must not invalidate itself (measured; it did).
+* `profile_hash` is the profile's content.
+* upstream keys chain the stages, so changing the band geometry invalidates everything that reads it without anyone
+  remembering the dependency graph.
+* a stage's result is stored **with** its marker (`stages/<stage>.done`), so a cached run still reports the times, the
+  peak memory and the numbers, and a `cached` status is not a stage without evidence.
+
+## Adding a source adapter (three steps)
+
+1. **Write the file.** `common/cerberus_worlds/compiler/sources/<dataset>.py`, subclass `SourceAdapter`, set `name`, and
+   answer its four questions: `resolve` (where the scene is: folder, USD layer, material root, what is missing),
+   `required_trees` (which shared directories must be non-empty for the references to resolve), `preprocess` (dataset
+   preprocessing; return `{}` when there is none) and `discover` (which scene ids the dataset root knows).
+2. **Register it.** One branch in `sources.get_source`.
+3. **Prove it.** Add a synthetic fixture shaped like that dataset (units, empty prims, whatever the dataset does
+   awkwardly) to `compiler/tests/`, and assert that `run_scene` reaches `complete` on it. No stage changes.
+
+`lightwheel_arena.py` is the worked counter-example: those scenes load through `arena_backend` (Isaac Lab Arena), need no
+compiled package, and the adapter raises with that reason instead of half-working.
+
+**The Sim 4.2 question** (open in `worlds.md`): GRScenes' own `preprocess.py` is pinned to Isaac Sim 4.2 and we do not run
+it. Everything it does that this pipeline needs — metre scale (`metersPerUnit` is not authored; the stages multiply by
+it), the MDL material root, and the USD closure — is done by `fetch_check`/`materials` against the same USD files, and
+every scene that loads does so on Sim 6.2 in the merged stack. So the adapter question is answered by not needing the
+dataset's tools: `GrScenesSource.preprocess` reports "nothing to run" and says why. The remaining risk is the dataset's
+own tooling becoming necessary for something we have not tried (interaction/Mimic), which would be a new adapter stage,
+not a change to these.
+
+## What validate gates on (and why not IoU)
+
+Session 16 rejected a perfectly usable scene with one number: whole-scene occupancy IoU 0.886 < 0.98. That number cannot
+tell "the filter removed a wall" (dangerous) from "the filter also removed a ceiling the planner never used" (harmless).
+So `validate` asks two separate questions on the band grid's own frame, where the band grid and a **streamed** full-scene
+grid are comparable cell for cell:
+
+* **blocked-cell recall** (the gate, ≥ 0.99): of the cells the full scene blocks, how many does the band-based grid still
+  block? A lost wall is many cells wide and fails. Reported both exactly and with a one-cell tolerance, because a surface
+  lying exactly on a 5 cm cell boundary rasterises to one side or the other depending on the last bit of its coordinate
+  (`(2.3 + 0.05) / 0.05` is 46.99999999999999 through one path and 47.00000000000001 through another) — that is phase,
+  not a lost surface.
+* **free-fraction gain** (the gate, ≤ 0.02): how much free space the band adds. Precision is reported, not gated: extra
+  blocked cells are conservative.
+
+Everything else is *measured and reported*, not gated: aisles p50/p90, footprint-feasible area, door counts, textured
+materials, whether the room split is fragmented. The catalogue tabulates them, so a scene can be "compiled, narrow aisles"
+instead of "failed".
+
+## Limits, and what is not done
+
+* **Physics still uses the scene's own geometry.** The package ships a collision proxy, and `plain_usd` loads the
+  package's render layer as the scene; replacing the render layer's colliders with `collision_proxy.usd` is a loader
+  change (spawn with collision disabled + add the proxy) that this session did not land. The depth-camera proxy — the
+  expensive half, and the half that OOM-killed the ray caster — *is* used, because the smoke driver ray-casts at
+  `lidar_proxy.usd`.
+* **`smoke` stands the robot with a zero action** when no checkpoint is on the host (the checkpoints are gitignored). It
+  measures standing, the depth camera and cost; it does not drive the policy. Driving is `scripts/run_tour.py`'s job and
+  item 5's tours.
+* **Tier 1 measures no exposure.** `lighting` needs Kit; a tier-1 package says `skipped: tier 1` and the catalogue shows
+  the exposure column empty rather than assumed.
+* **Hierarchy and multi-floor scenes** are out of scope: the grid's single-floor assumption is documented in
+  `planning/occupancy.py`, and the ceiling filter drops an upper floor slab by the same rule that drops a ceiling.
+* **The heuristic tags** (wall/furniture/clutter/…) and the commercial classification (retail/restaurant/office) are
+  heuristics over prim names and measured layout. They are labelled as such in the catalogue and their vote shares are
+  printed, so a wrong call is visible.

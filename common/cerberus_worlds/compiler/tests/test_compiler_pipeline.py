@@ -76,6 +76,9 @@ def test_inspect_counts_the_empty_mesh_and_finds_the_floor(compiled):
     assert manifest.detail("inspect", "triangles") > 50
     assert manifest.detail("inspect", "meters_per_unit") == pytest.approx(0.01)
     assert manifest.detail("inspect", "floor_z") == 0.0  # the ceiling (2.5 m) must not win the floor vote
+    # ... and neither must the dataset's 516 m backdrop shell, whose bottom face is 5 m below the floor
+    assert manifest.detail("inspect", "backdrop_prims") == 1
+    assert manifest.detail("inspect", "bounds")["size_m"][0] < 50.0
 
 
 def test_band_geometry_drops_high_up_geometry_without_reading_it(compiled):

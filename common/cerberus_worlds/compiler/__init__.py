@@ -19,7 +19,7 @@ Nothing here imports ``pxr``, ``numpy`` or Isaac Lab at module level: the CLI mu
 
 from __future__ import annotations
 
-COMPILER_VERSION = "1.0.0"
+COMPILER_VERSION = "1.0.1"
 """Bumped whenever a stage's output could change for the same inputs; part of every cache key."""
 
 PACKAGE_SCHEMA_VERSION = 1

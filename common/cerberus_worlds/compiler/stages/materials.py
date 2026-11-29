@@ -53,8 +53,14 @@ def _run_preview(ctx, usd: Path, light_scale: float) -> dict[str, Any]:
 
 
 def _count_materials(layer: Path) -> dict[str, Any]:
-    """What the generated layer actually contains: materials, textured ones, missing texture files."""
-    from pxr import Usd, UsdShade
+    """What the generated layer actually contains: materials, textured ones, unresolvable texture files.
+
+    Walks the material prim's subtree for ``UsdShade.Shader`` prims and reads their inputs, rather than asking a material
+    for its surface output: the surface-output API differs between USD builds (``GetShaderNodeOutput`` does not exist in
+    usd-core 26.x -- measured on the house, where it turned a good layer into a failed stage), while the shader inputs are
+    stable. A texture is any input whose value is a path ending in an image extension.
+    """
+    from pxr import Sdf, Usd, UsdShade
 
     stage = Usd.Stage.Open(str(layer), Usd.Stage.LoadNone)
     if stage is None:
@@ -67,16 +73,22 @@ def _count_materials(layer: Path) -> dict[str, Any]:
             continue
         materials += 1
         has_texture = False
-        for node in UsdShade.Material(prim).GetShaderNodeOutput("Surface").GetConnectedSources()[0]:
-            shader = UsdShade.Shader(node)
-            for inp in shader.GetInputs():
-                path = inp.Get()
-                if isinstance(path, str) and path.lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "exr"):
-                    image_inputs.add(path)
+        for node in Usd.PrimRange(prim):
+            if not node.IsA(UsdShade.Shader):
+                continue
+            for attribute in node.GetAttributes():
+                if not attribute.GetName().startswith("inputs:"):
+                    continue
+                value = attribute.Get()
+                if isinstance(value, Sdf.AssetPath):
+                    value = value.path
+                if isinstance(value, str) and value.lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "exr"):
+                    image_inputs.add(value)
                     has_texture = True
         textured += int(has_texture)
     base = Path(str(layer)).parent
-    missing = [p for p in sorted(image_inputs) if not (base / p).is_file() and not Path(p).is_absolute()]
+    missing = [p for p in sorted(image_inputs)
+               if not (base / p).is_file() and not Path(p).is_absolute()]
     return {
         "opened": True,
         "materials": materials,

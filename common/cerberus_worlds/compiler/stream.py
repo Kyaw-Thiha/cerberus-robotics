@@ -243,6 +243,18 @@ def decimate_by_area(points: Any, tris: Any, max_faces: int, *, min_area_m2: flo
 # ---------------------------------------------------------------------------------------------------------
 # prim classification (band_geometry's tags)
 # ---------------------------------------------------------------------------------------------------------
+#: A prim whose horizontal extent is bigger than this is the dataset's BACKDROP, not scene structure. GRScenes ships a
+#: ~516 m shell around every scene (measured on the house: bounds +/-258.175 m, and its bottom face at z = -252 m won
+#: the floor vote before this rule existed). Real rooms are tens of metres at most. The render layer keeps it -- the
+#: renderer needs it -- but the band mesh, the proxies, the grid extent and the floor vote must not.
+BACKDROP_MIN_EXTENT_M = 100.0
+
+
+def is_backdrop(points_min, points_max, limit_m: float = BACKDROP_MIN_EXTENT_M) -> bool:
+    """True when a prim's horizontal extent makes it a scene-scale shell rather than an object."""
+    return bool(max(points_max[0] - points_min[0], points_max[1] - points_min[1]) > limit_m)
+
+
 #: Name keywords -> tag. GRScenes prim names are derived from the asset library ("Wall_...", "Cabinet_..."), so the
 #: keywords are a strong signal where they fire; geometry decides when they do not. This is a HEURISTIC and the report
 #: says so (see ``docs/scene_compiler.md``).

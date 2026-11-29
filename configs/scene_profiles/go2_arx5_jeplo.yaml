@@ -102,9 +102,12 @@ budgets:
   max_depth_proxy_faces: 2000000
   max_floor_proxy_faces: 3000000
   max_collision_faces: 200000
-  # The band mesh is the input to the grid; 8 M faces at 5 cm cells over a 30 x 20 m house is ~200k cells, so this
-  # is already far more than the rasteriser can distinguish. Overflow is decimated by smallest-triangle drop.
-  max_band_faces: 8000000
+  # The band mesh is the input to the grid. Measured on the reference house MV7J6NIKTKJZ2AABAAAAADQ8: 20.75 M triangles
+  # total, 13.04 M of them inside the 0-0.80 m band. The budget is set above that so a normal house keeps EVERY in-band
+  # triangle and reproduces the grid it already had (free fraction 0.4153); 8 M was measured to lose 5 M faces and 5.7
+  # free-fraction points, and validate caught it (blocked recall 0.82). A scene over 16 M decimates by smallest triangle
+  # and says so in its report.
+  max_band_faces: 16000000
   # Peak RSS any single stage may reach (GB). The host had 56 GB and the ray caster died there; a CPU-only Tier 1
   # stage should never need more than this, and if it does, that is the finding.
   max_peak_ram_gb: 8.0

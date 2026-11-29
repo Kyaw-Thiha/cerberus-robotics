@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from common.cerberus_worlds.compiler import stream
+
 NAME = "inspect"
 KIND = "cpu"
 NEEDS: tuple[str, ...] = ("fetch_check",)
@@ -26,6 +28,9 @@ FLOOR_SNAP_M = 0.05
 FLOOR_BIN_M = 0.02
 #: An up-facing surface counts as "big enough to be a floor" at this share of the biggest one (see the comment in run()).
 FLOOR_AREA_SHARE = 0.5
+#: Backdrop shells are excluded from the bounds, the floor vote and the area accounting (see
+#: ``stream.BACKDROP_MIN_EXTENT_M``).
+BACKDROP_MIN_EXTENT_M = stream.BACKDROP_MIN_EXTENT_M
 TOP_PRIMS = 12
 #: Keywords counted over every prim path. The catalogue's commercial classification (retail/restaurant/office) rests on
 #: these counts, so they are measured here once, in the same pass, rather than re-walking a scene later.
@@ -41,8 +46,6 @@ def run(ctx) -> dict[str, Any]:
     import numpy as np
     from pxr import Usd, UsdGeom
 
-    from common.cerberus_worlds.compiler import stream
-
     source = ctx.source
     if source.usd_path is None:
         raise RuntimeError("no scene USD to inspect (fetch_check reported the details)")
@@ -57,6 +60,8 @@ def run(ctx) -> dict[str, Any]:
 
     xform = UsdGeom.XformCache(Usd.TimeCode.Default())
     meshes = triangles = vertices = empty = 0
+    backdrop_prims = 0
+    backdrop_names: list[str] = []
     lo = np.array([np.inf, np.inf, np.inf])
     hi = np.array([-np.inf, -np.inf, -np.inf])
     top: list[tuple[int, str]] = []
@@ -84,6 +89,12 @@ def run(ctx) -> dict[str, Any]:
         m = stream.world_matrix(prim, xform)
         pts = np.asarray(points, dtype=np.float64) @ m[:3, :3] + m[3, :3]
         pts *= mpu  # metres
+        extent_xy = float(max(np.ptp(pts[:, 0]), np.ptp(pts[:, 1])))
+        if stream.is_backdrop(pts.min(axis=0), pts.max(axis=0), BACKDROP_MIN_EXTENT_M):
+            backdrop_prims += 1
+            if len(backdrop_names) < 5:
+                backdrop_names.append(f"{prim.GetPath()} ({extent_xy:.0f} m)")
+            continue
         lo = np.minimum(lo, pts.min(axis=0))
         hi = np.maximum(hi, pts.max(axis=0))
         if len(top) < TOP_PRIMS or tris > top[0][0]:
@@ -119,6 +130,8 @@ def run(ctx) -> dict[str, Any]:
 
     if triangles == 0:
         raise RuntimeError("no triangles with geometry: the scene would rasterise to an empty grid (empty fetch?)")
+    if not np.isfinite(lo).all():
+        raise RuntimeError("every mesh prim was classified as a backdrop; BACKDROP_MIN_EXTENT_M is wrong for this scene")
 
     # Floor level: among the up-facing surfaces that carry at least FLOOR_AREA_SHARE of the largest one, take the
     # LOWEST. "Largest area" alone is wrong the moment a scene has a ceiling: a ceiling covers at least the floor's
@@ -144,6 +157,9 @@ def run(ctx) -> dict[str, Any]:
         "triangles": triangles,
         "vertices": vertices,
         "empty_meshes": empty,
+        "backdrop_prims": backdrop_prims,
+        "backdrop_sample": backdrop_names,
+        "backdrop_min_extent_m": BACKDROP_MIN_EXTENT_M,
         "meters_per_unit": mpu,
         "up_axis": up_axis,
         "bounds": bounds,

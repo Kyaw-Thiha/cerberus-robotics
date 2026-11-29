@@ -271,8 +271,11 @@ def run_scene(
         result: StageResult
         try:
             detail = module.run(ctx) or {}
-            result = StageResult(name=name, status=str(detail.pop("status", "ok")), seconds=guard.elapsed_s,
-                                 peak_mib=guard.peak_mib, key=key, detail=detail)
+            status = str(detail.pop("status", "ok"))
+            reported_error = str(detail.pop("error", "") or "")
+            result = StageResult(name=name, status=status, seconds=guard.elapsed_s,
+                                 peak_mib=guard.peak_mib, process_peak_mib=guard.process_peak_mib, key=key,
+                                 detail=detail, error=reported_error)
         except BudgetExceeded as exc:
             result = StageResult(name=name, status=STATUS_BUDGET, seconds=guard.elapsed_s, peak_mib=guard.peak_mib,
                                  key=key, error=str(exc), detail=guard.where and {"where": guard.where} or {})

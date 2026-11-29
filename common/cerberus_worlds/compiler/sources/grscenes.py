@@ -66,8 +66,8 @@ class GrScenesSource(SourceAdapter):
 
     def required_trees(self, scene: SceneRef, *, root: Path | None = None) -> dict[str, Path]:
         """The shared trees the scene's references resolve into (``models``, ``Materials``), beside the scene folder."""
-        folder = scene.folder(root)
-        base = folder.parent.parent.parent  # <root>/<source>/<category>
+        folder = scene.folder(root)  # <root>/<source>/<category>/scenes/<id>_usd
+        base = folder.parent.parent  # <root>/<source>/<category> -- where the shared trees live
         return {"models": base / "models", "materials": base / "Materials"}
 
     def preprocess(self, scene: SceneRef, *, root: Path | None = None, force: bool = False) -> dict[str, Any]:

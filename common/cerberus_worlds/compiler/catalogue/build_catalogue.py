@@ -143,8 +143,22 @@ def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -
                 row["_classification"] = classify_commercial(row, hits)
             rows.append(row)
     rows.extend(_present_but_uncompiled(cdir, scenes_root_dir))
-    rows.sort(key=lambda r: (str(r.get("category") or ""), str(r.get("scene_id") or "")))
+    # A scene can have packages from several profiles/versions; the catalogue has ONE row per scene (the newest
+    # manifest wins, which is the same rule the backend uses to pick a package), so a rebuild never doubles a row.
+    best: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (str(row.get("source") or ""), str(row.get("scene_id") or ""))
+        previous = best.get(key)
+        if previous is None or _row_rank(row) > _row_rank(previous):
+            best[key] = row
+    rows = sorted(best.values(), key=lambda r: (str(r.get("category") or ""), str(r.get("scene_id") or "")))
     return rows
+
+
+def _row_rank(row: dict[str, Any]) -> tuple[int, int]:
+    """Ordering for "which package's row wins": newer tier first, then a completed run over a partial one."""
+    status_rank = {"complete": 3, "partial": 2, "failed": 1}.get(str(row.get("status")), 0)
+    return (int(row.get("tier") or 1), status_rank)
 
 
 def write_csv(rows: list[dict[str, Any]], path: Path) -> Path:

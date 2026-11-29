@@ -1,0 +1,63 @@
+# Cerberus — working notes
+
+Session notes that are not a status report: what was measured, what the cause was, and what the fix is. Newest
+session first. The per-session status files (`outputs/s<NN>_status/<track>.md`) hold the running log and the tables;
+this file holds the conclusions a later session needs before touching the code.
+
+## Session 17 (Track D): the silent policy death
+
+### What "the policy path dies silently at the first step" actually was
+
+Session 16 lost three jobs (the PPO closed-loop dump, the speed sweep, the scripted grasp) to a failure that left no
+traceback, while the tour on the same host, image and scene ran. Two different failures were hiding under that one
+symptom, and neither is in the policy code.
+
+**Failure 1 — a segfault inside Kit's startup, before any of our code runs.** The process dies with exit code 139 and
+a breakpad block in the log. The backtrace of the crashing thread is
+
+```
+__sigaction / pthread_join / libscipy_openblas64_!blas_thread_shutdown_ / __register_atfork / __libc_fork
+/ libomni.platforminfo.plugin.so ...
+```
+
+i.e. Kit's platform-info plugin **forks** to collect host information, and the child runs OpenBLAS's `atfork` handler,
+which tries to shut down a thread pool that does not exist in the child. This is the classic "fork after BLAS threads
+were created" crash. It is a race: the same command line succeeds on the next attempt (measured: 2 of 3 identical
+launches survived on `n3-L40x1-bigroot`).
+
+Why it looked like "the policy path": the log stops before the script's first print, so nothing distinguishes it from
+a policy crash. That is why every job now prints a flushed stage line (below).
+
+**Failure 2 — the job was still loading the scene when the outer cap killed it.** The house build (169 MB scan proxy,
+PhysX mesh cooking, height scanner) takes minutes on this host, and a killed child prints nothing either. Exit code
+137 (SIGKILL) with a log that ends on a Kit warning is the signature.
+
+### The fix
+
+1. `scripts/smoke_policy_path.py` is now the **first job on every VM**: launch Kit, build the deployment env, load one
+   policy, step 50 times, then step it while it moves, printing one flushed line per stage with wall clock, RSS and GPU
+   memory, with `faulthandler` on and a stack dump registered for SIGTERM/SIGINT. It writes `smoke.json` (verdict +
+   per-stage records) so a queue judges it by artifact. `--stop-after`, `--no-lidar` and `--app-style` bisect one
+   component at a time between the tour path and a failing job.
+2. Long jobs must run under a launcher that **retries a launch crash** (`scripts/host/kit_retry.sh`) and print a
+   flushed progress line at least every 30 s, so a stall and a crash are distinguishable from the log alone.
+3. Never judge a job by exit code alone: Isaac exits 0 with an empty output directory, and a killed child exits 137
+   with a log that looks like a normal stop. The verdict comes from the artifact.
+
+### Layout of a job that leaves nothing behind
+
+A record of the check: the three session-16 pick-and-place attempts' logs (`s16/c/data/pickplace/attempt_*/run.log`)
+end at 93 lines, on Kit's `[INFO] Using Python:` line after the platform-info table — the same place a *healthy* run
+prints nothing for the next two to four minutes. Nothing was wrong with the log; there was simply nothing in it that a
+healthy slow run does not also print.
+
+## Session 17: the pick-and-place controller (Kevin asked which kind of IK it is)
+
+`scripts/scene_arm_grasp.py` uses **differential IK**, not classical/analytic IK:
+`planning.skills.differential_ik` is a damped-least-squares iterative solver on a **numeric** Jacobian (finite
+differences, damping 0.05, step limit 0.12 rad, 200 iterations, 5 mm tolerance) — the Levenberg-Marquardt form
+`dq = Jᵀ (J Jᵀ + λ²I)⁻¹ (−e)`.
+
+It is differential IK applied to a **3-DoF position-only model** of the arm (`ArmModel`: pan, lift, elbow; the ARX5
+wrist joints are held at zero), not to the full 6-DoF chain, and it does not solve orientation. So the honest label is
+"scripted differential IK on a 3-DoF abstraction", and the arm's motion is scripted, not learned.

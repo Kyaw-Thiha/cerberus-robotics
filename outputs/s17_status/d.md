@@ -46,6 +46,62 @@ Branch `s17-d` in worktree `/home/kevin/Documents/Projects/cerberus-d`, branched
 - Image `kevinkyawthiha/cerberus-remote-v6:v6-ga` pulled, driver 580.196.11 installed, GRScenes home on disk
   (25 GB); the setup run was resumed detached at 20:33Z (`s14_vm_local_setup.sh`).
 
+## Item 1: the silent death — two failure modes, both found on the VM
+
+### Failure 1: a segfault inside Kit's own startup (exit 139), before our code runs
+
+Evidence (first smoke run, full log on the VM at `s17/diag/`):
+
+```
+[Fatal] [carb.crashreporter-breakpad.plugin] [crash] Crash detected in pid 29 thread 63
+000: libcarb.crashreporter-breakpad.plugin.so!...SignalHandler
+001: libc.so.6!__sigaction+0x50
+002: libc.so.6!pthread_join+0x6d
+003: libscipy_openblas64_-fdde5778.so!blas_thread_shutdown_+0xdf
+004: libc.so.6!__register_atfork+0x3df
+005: libc.so.6!__libc_fork+0x41
+006: libomni.platforminfo.plugin.so!...
+...
+[Warning] terminating this process with exit code 139
+```
+
+Kit's platform-info plugin **forks** to collect host info; the child runs OpenBLAS's `atfork` handler, which shuts
+down a BLAS thread pool that does not exist in the child. Classic "fork after BLAS threads started". `dmesg` shows no
+OOM kill and no kernel record, host RAM free at the time (53 GB), GPU 435 MB: not memory, not the policy.
+
+It is a **race**: the identical command line succeeded on the next attempt (see the table below). `UptimeSeconds`
+11 in the crash metadata. It kills the job before the script's first print, which is exactly why session 16 saw a
+silent death with no traceback.
+
+### Failure 2: a log that looks dead while the process is alive
+
+The s16 pick-and-place logs end at 93 lines on Kit's `[INFO] Using Python:` line. A **healthy** run prints nothing
+for the next 100-115 s (measured here: `build start t=16 s` -> first step `t=129 s`), because the house build cooks
+the 169 MB scan-proxy mesh and the articulation. Nothing was wrong with those logs; a slow healthy run and a killed
+run look the same. What was missing was a stage line that proves which stage was running.
+
+### The fix
+
+- `scripts/smoke_policy_path.py`: one flushed line per stage with wall clock, RSS and GPU memory, `faulthandler` on,
+  a stack dump registered for SIGTERM/SIGINT, `smoke.json` verdict, and `--stop-after/--no-lidar/--app-style` to
+  bisect. It is the first job on every future VM.
+- Long jobs run under a launcher that retries a **launch** crash (`scripts/host/kit_retry.sh`, up to 8 launches) and
+  print a progress line at least every 30 s.
+- A job's verdict comes from its artifact, never from an exit code: a killed child exits 137 with a normal-looking
+  log and Isaac exits 0 with an empty directory.
+- Documented in the new root `NOTES.md`.
+
+### Measured (VM `cerberus-s17-d-main`, after scene prep + wall colliders, rc=0 both)
+
+| attempt | path | result |
+|---|---|---|
+| smoke 1 (adapted) | JEPLO `JeploIsaacBackend` | exit 139, launch segfault (failure 1) |
+| smoke 2 (ppo) | ONNX actor `OnnxVecPolicy` | **SMOKE PASS**: 50 zero-command steps + 200 steps at 0.6 m/s, 1.236 m, 133 s total |
+| smoke 3 (torch) | `.pt` through `scene_env.load_policy` (the grasp's loader) | **SMOKE PASS**: same stages, 1.248 m, 84 s total |
+
+So neither the deployment env, the ONNX path nor the torch-checkpoint loader is broken: the policy path that "died"
+is the launch, and it dies before the policy is loaded.
+
 ## Item 6: follower stops — measured on the harness (CPU, no VM)
 
 Reproduced the s16 stall class locally on the scene's own occupancy grid (`s16/c/results/harness/house_real_grid.npz`)
@@ -85,5 +141,6 @@ moment is inside a measured flagged window. Classification against mesh vs colli
 
 ## Status: in progress
 
-Next: item 1 reproduction on the VM (first job: `scripts/smoke_policy_path.py`, written and lint-clean), then item 2's
-per-link measurement, item 4/5/3 in that order, and the simulator verification of item 6's routes.
+Next: adapted-policy smoke retries (the JEPLO path is the one that hit the launch crash), the launch-crash A/B
+(BLAS threads), then the item-1 acceptance jobs (ppo dump, one sweep cell, one grasp), item 4, item 5, item 2,
+item 3, and the simulator verification of item 6's routes.

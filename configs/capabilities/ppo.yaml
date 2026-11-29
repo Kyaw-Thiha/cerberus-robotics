@@ -1,0 +1,20 @@
+# PPO export (R2 s12/b/). Lower speeds are allowed by the training range as far as known; values below are assumptions
+# except the response fit, which is the same rough telemetry fit as for JEPLO (vm_ppo_* tours).
+name: ppo
+min_nonzero_speed: 0.1
+max_speed: {vx: 0.8, vy: 0.0, wz: 1.5}
+straight_speed_range: [0.3, 0.7]
+tight_speed: 0.3
+yaw_rate_drive_max: 0.8
+yaw_rate_inplace_max: 1.5
+inplace_rotation_allowed: true
+backward_allowed: false
+backward_range: [0.0, 0.0]
+command_rate_hz: 50.0
+response:
+  lag_s: 0.15
+  gain_vx: 0.82
+  gain_wz: 0.7
+  source: measured
+  turn_drift_rad_per_rad: 0.05
+  turn_drift_source: assumed

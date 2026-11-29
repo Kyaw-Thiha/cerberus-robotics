@@ -48,6 +48,12 @@ CAMERA_WIDTH, CAMERA_HEIGHT = 320, 240
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--planner", default=None,
+                        help="s16 planning stack: a registered global backend (lattice_hull, astar_se2_simple, "
+                             "astar_circle); the planner from configs/planning when only --capabilities is given")
+    parser.add_argument("--capabilities", default=None,
+                        help="s16 planning stack: a capability config name (jeplo_adapted, jeplo, jeplo_slow, ppo); "
+                             "the planner from configs/planning when only --planner is given")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--start", required=True, help="x,y,yaw of the admitted spawn")
     parser.add_argument("--route", default=None,
@@ -879,18 +885,41 @@ def run(args) -> int:
                         speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
                         stop_dwell_s=stop_s, centre_passages=True, stop_mode=args.stop_mode,
                         hull=hull, hull_config=hull_config, require_hull_clear=not args.no_hull_repair)
+    plan_log = None
     try:
-        result = run_tour(backend, grid, goals, config=config,
-                          pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
-                                                    max_vx=args.max_vx, lookahead_m=0.45,
-                                                    min_lookahead_m=0.30, max_lookahead_m=0.90,
-                                                    slow_radius_m=float(args.slow_radius),
-                                                    min_speed_factor=float(args.min_speed_factor),
-                                                    cross_track_gain=float(args.cross_track_gain),
-                                                    min_command_speed_m_s=float(args.min_command_speed),
-                                                    capture_radius_m=float(args.capture_radius),
-                                                    rotate_in_place_rad=float(args.rotate_in_place_rad)),
-                          limiter=slew, extra=extra)
+        if args.planner or args.capabilities:
+            # Item 1: the s16 stack on the physics robot. Global backend + local follower + capability shaper,
+            # planned from the robot's real pose each leg; nothing here is the harness's kinematic model.
+            from planning.interfaces.capabilities import load_capabilities
+            from planning.interfaces.config import load_planning_config
+            from planning.interfaces.factory import build_doors
+            from planning.interfaces.types import GridMap
+            from planning.sim_tour import PlannedTourConfig, run_planned_tour
+
+            pcfg = load_planning_config()
+            caps = load_capabilities(args.capabilities or pcfg["capabilities"])
+            gmap = GridMap.from_occupancy(grid, label="ground_truth")
+            doors = build_doors(pcfg, gmap, None)
+            print(f"[house_tour] s16 stack: planner {args.planner or pcfg['global_planner']}, "
+                  f"capabilities {caps.name}, {len(doors)} door openings", flush=True)
+            result, plan_log = run_planned_tour(
+                backend, gmap, doors, goals, pcfg, caps, planner_name=args.planner,
+                config=PlannedTourConfig(goal_tolerance_m=args.goal_tolerance,
+                                         max_leg_time_s=float(args.max_leg_time),
+                                         max_total_time_s=args.max_total_time,
+                                         stop_dwell_s=stop_s), extra=extra)
+        else:
+            result = run_tour(backend, grid, goals, config=config,
+                              pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
+                                                        max_vx=args.max_vx, lookahead_m=0.45,
+                                                        min_lookahead_m=0.30, max_lookahead_m=0.90,
+                                                        slow_radius_m=float(args.slow_radius),
+                                                        min_speed_factor=float(args.min_speed_factor),
+                                                        cross_track_gain=float(args.cross_track_gain),
+                                                        min_command_speed_m_s=float(args.min_command_speed),
+                                                        capture_radius_m=float(args.capture_radius),
+                                                        rotate_in_place_rad=float(args.rotate_in_place_rad)),
+                              limiter=slew, extra=extra)
     finally:
         if renderer is not None:
             try:
@@ -943,7 +972,10 @@ def run(args) -> int:
         "slew": None if slew is None else {"max_rate": slew.max_rate, "max_abs": slew.max_abs},
         "hull_repair": None if hull_config is None else {**hull_config.__dict__,
                                                          "legs": result.hull_reports},
+        "s16_stack": None if plan_log is None else {k: plan_log[k] for k in ("planner", "capabilities", "map_source")},
     }
+    if plan_log is not None:
+        (out / "plan_s16.json").write_text(json.dumps(plan_log, indent=1, default=float), encoding="utf-8")
     (out / "tour.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))
     ok = (not result.fallen and result.net_displacement_m >= args.min_net

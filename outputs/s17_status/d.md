@@ -606,6 +606,25 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Item 4: the training-spec vs deployment diff table
+
+| what | training (`obs_spec.json`, shipped with the checkpoint) | deployment (`policy/locomotion/eval/scene_env.py` + `VelocityCommandHook`) | agree? |
+|---|---|---|---|
+| observation | 235 = base_lin_vel 3, base_ang_vel 3, projected_gravity 3, **velocity_commands 3 (idx 9)**, joint_pos 12, joint_vel 12, actions 12, height_scan 187 (clipped ±1) | same Play task, same term order; the command is written into `vel_command_b`, the buffer the term samples | **yes** (measured: the dump's first observation carries the commanded triple at index 9) |
+| action | `JointPositionAction`, 12 leg joints, **scale 0.25**, `use_default_offset=True`, no clip | same cfg, joint ids resolved **by name** via `robot.find_joints` | **yes** |
+| joint order | leg-grouped: FL/FR/RL/RR hip, then thigh, then calf | runtime order interleaves the arm's `joint1` between thighs and calves; mapped by name, never by index | **yes by name**, order deliberately differs |
+| default pose | hips ±0.1, FL/FR thigh 0.8, RL/RR thigh 1.0, calf −1.5 | env default (same Play cfg) | **yes** |
+| command range | ±1.0 m/s, ±1.0 rad/s, resample 10 s | hook writes every step, no resample (`NEVER_S`) | **yes**, deployment is stricter |
+| control rate | sim 5 ms, decimation 4 → 50 Hz | same | **yes** |
+| embodiment | 12-joint Go2 | fused Go2+ARX5, arm held stowed by PD | **differs by design** (payload was in training: total mass 15.5-18.1 kg) |
+
+So the *contract* agrees term for term; what the deployment ads is the arm's mass and joint, which training already
+randomised (the spec records `body_mass_kg` ranges), and what it removes is no term at all. The measured gap is
+therefore in behaviour, not in wiring — which is why the closed-loop dump (killed by my own 400 s cap, now re-running
+with 1800 s) is the experiment that can still name it, and why the "1.14 m in 26 s" figure needs its own setup
+reproduced: a 26 s constant-command run at 0.6 m/s in the deployment path is queued (`ppo26`), and its distance is the
+number to compare against both 1.14 m (s12) and my 0.31 m/s over 4 s.
+
 ## Item 3c answered with numbers: GRScenes household assets are scenery, not manipulable objects
 
 `scripts/host/scene_asset_report.py` (new, pure pxr — no Kit, no GPU) inventories every mesh in the house whose

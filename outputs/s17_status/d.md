@@ -524,6 +524,14 @@ merged-stop config). Every job uploads to R2 as it finishes:
 Follow with `journalctl --user -u q3` on the VM. The VM's 4.2 h timer ends at **02:27Z**; the queue writes its
 artifacts to R2 after each job, so a short life still produces them.
 
+**The pick-and-place job is dying at every launch on this host (5/5 attempts, 22 s each, `[pp] stage=start` printed
+and then the pre-startup segfault).** That is the host's launch instability, not the controller: the surface finder
+runs and picks the real table first (`surface ok centre=(1.007,-2.468) top_z=0.711 half=(0.40,0.80) source=scene
+furniture`), and the start pose is derived from it. The queue keeps retrying (8 attempts per job); the mitigation I
+tried — `OPENBLAS_NUM_THREADS=1` exported on the host — does not reach the container, because `vm_container.sh` only
+forwards the `-e` list it declares; the A/B worked because the variables were inside the command string. That is the
+one-line fix for the next run: put them in `diag_job.sh`'s container command, not in the caller's environment.
+
 **The dump keeps dying.** With the exit-code and GPU hygiene fixes in place it now fails openly instead of exit-0: two
 of three attempts this evening were the pre-startup segfault, one was `CUDA-capable device(s) is/are busy or
 unavailable` inherited from a crashed predecessor container (now mitigated by the idle-GPU wait in `diag_job.sh`).

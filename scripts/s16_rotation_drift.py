@@ -172,6 +172,13 @@ def main(argv: list[str] | None = None) -> int:
         (out / f"rotation_{args.policy}.json").write_text(json.dumps(summary, indent=2) + "\n")
         env.close()
         return 0
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

@@ -7,6 +7,7 @@ Used to tell a missing floor collider (z falls) from a working scene without wai
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -50,6 +51,13 @@ def main(argv: list[str] | None = None) -> int:
                 zs.append(round(z, 3))
         print(f"[settle] z at steps 0,10,...: {zs}; final {float(robot.data.root_pos_w[0][2]):.3f}", flush=True)
         return 0
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

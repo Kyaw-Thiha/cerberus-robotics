@@ -21,6 +21,13 @@ wall-clock caps (`timeout 900` for pick and place, `run_isaac`'s cap plus its 90
 a job in that state is killed **with nothing in the log after "Using Python"** — the "silent death with no traceback"
 that cost session 16 three jobs. Fixed by launching with `enable_cameras=False` in those scripts.
 
+**Why the deaths left no trace at all — `SimulationApp.close()` exits 0 and eats the traceback.** The repo already
+says so in `scripts/jeplo_nav.py` ("SimulationApp.close() exits 0 and eats the traceback") and works around it with
+`except Exception: traceback.print_exc(); flush; os._exit(3)`. The scripts that died silently were exactly the ones
+without that guard, so an exception after the app started turned into "rc=0, no traceback, log ends, no artifact".
+Every script that closes the app in a `finally` now carries the guard, and `scripts/tests/test_app_close_guard.py`
+enforces it: a new Kit entry point cannot be written without it.
+
 **Failure 1 — a segfault inside Kit's startup, before any of our code runs.** The process dies with exit code 139 and
 a breakpad block in the log. The backtrace of the crashing thread is
 

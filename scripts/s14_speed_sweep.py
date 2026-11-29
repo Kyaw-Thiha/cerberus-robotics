@@ -106,7 +106,7 @@ def _record(env, backend, *, speed: float, seconds: float, settle_steps: int, mo
     for _ in range(settle_steps):
         backend.step([zero])
 
-    steps = int(round(seconds / 0.02))
+    steps = round(seconds / 0.02)
     rows = {k: [] for k in ("t", "joint_vel", "root_quat_xyzw", "cmd", "root_pos", "root_lin_vel_b")}
     current = 0.0
     fallen = False
@@ -226,6 +226,13 @@ def main(argv: list[str] | None = None) -> int:
             env.close()
         (out / "sweep.json").write_text(json.dumps(summary, indent=2) + "\n")
         return 0
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

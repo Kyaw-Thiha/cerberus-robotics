@@ -162,7 +162,21 @@ succeed inside `smoke_policy_path.py --imports grasp` (all 9 modules, `build ok`
 is not its imports and not the build; something about that script's launch path exits cleanly. Recorded as a separate
 finding, not as the s16 cause.
 
-**(f) What is measured and what is not.** Measured: the deployment env, the ONNX actor and the torch `.pt` loader all
+**(f) The second half of the root cause, found statically after the VM was lost: `SimulationApp.close()` exits 0 and
+eats the traceback.** The repo already knew this — `scripts/jeplo_nav.py` line 249 says so in a comment, and
+`house_tour.py` carries the workaround (`except Exception: traceback.print_exc(); flush; os._exit(3)`). Which scripts
+have that guard is exactly the split between the runs that explained themselves and the runs that did not: guarded
+= `jeplo_nav`, `jeplo_nav_eval`, `house_tour`, `explore_tour`, `scene_clip`, `scene_stills`; unguarded = the dump, the
+sweep, the rotation cell, the grasp. So **any exception after the app starts** in an unguarded script produces
+"rc=0, no traceback, log ends where it was, no artifact" — the session-16 signature, and the reason the s16 grasp logs
+have no crash block either. Fixed: the guard is now in every script that closes the app in a `finally`
+(`s14_ppo_diag`, `s14_speed_sweep`, `s16_rotation_drift`, `s16_push_wall`, `scene_arm_grasp`, `scene_pick_place`,
+`open_floor_mass_test`, `host/settle_check`, `host/s13_obs_parity`), and `scripts/tests/test_app_close_guard.py`
+fails the suite if a new script forgets it.
+This does not by itself say *which* exception the dump hits — that still needs a VM run — but it turns the next death
+from "silent, exit 0" into a printed traceback, which is the difference the whole item was about.
+
+**(g) What is measured and what is not.** Measured: the deployment env, the ONNX actor and the torch `.pt` loader all
 build and step (SMOKE PASS x3, ~1.22-1.25 m in 200 steps at 0.6 m/s); the launch crash exists at ~1/8 direct; kit_retry
 retries it and has the marker bug above; the build takes 61-113 s silently. Not measured: whether *every* s16 death was
 this crash (the four grasp logs say no), and how often each failing script hits it over N runs (the retry arm with a

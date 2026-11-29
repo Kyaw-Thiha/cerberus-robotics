@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -88,6 +89,13 @@ def main(argv: list[str] | None = None) -> int:
                                           livestream=0, kit_args="")).app
     try:
         return _run(args, out)
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 
@@ -169,7 +177,7 @@ def _run(args, out: Path) -> int:
         "mode": args.mode,
         "embodiment": embodiment,
         "command": command,
-        "obs_width": int(len(first["fresh"])),
+        "obs_width": len(first["fresh"]),
         "command_window_fresh": search,
         "command_window_cached": search_cached,
         "fresh_vs_cached_max_abs_first": float(np.abs(np.asarray(first["fresh"]) - np.asarray(first["cached"])).max())

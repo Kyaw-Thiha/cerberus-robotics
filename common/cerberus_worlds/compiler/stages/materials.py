@@ -1,0 +1,162 @@
+"""Stage ``materials``: turn the dataset's MDL materials into a layer the RTX renderer can texture.
+
+The GRScenes scenes bind every material to an MDL shader that resolves only when ``MDL_SYSTEM_PATH`` points at the
+dataset's ~800-file ``Materials`` folder, and pointing Kit at that folder crashes it at startup on our image (measured
+2026-11-22). The working route, already in the repo, is ``scripts/scene_materials_to_preview.py``: build an equivalent
+``UsdPreviewSurface`` material per MDL material, point the textures at the same files, and re-bind the visual geometry
+in a NEW layer. This stage runs that script (it is pxr-only, no Kit, no GPU) and then does the thing the script does not:
+it records what "real textures" means, measurably.
+
+The check that matters (fail-fast with a measured reason, per the design rules): how many materials carry a diffuse
+texture, and how many texture files are MISSING. A scene whose materials all resolve to a flat colour renders as a
+placeholder and cannot be used for anything visual, so that number is a gate in ``validate``.
+
+Products: ``render_layer.usd`` (a thin wrapper the package owns, referencing the generated metre-scale preview layer
+beside the scene) and the script's JSON report in the manifest.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+NAME = "materials"
+KIND = "cpu"
+NEEDS: tuple[str, ...] = ("fetch_check",)
+#: Light scale the preview is built at. The render gate's exposure band is calibrated at this value (s14/s16, 0.30);
+#: ``lighting`` may retune it on the GPU, but the layer is built once.
+DEFAULT_LIGHT_SCALE = 0.30
+
+
+def _run_preview(ctx, usd: Path, light_scale: float) -> dict[str, Any]:
+    """Run the repo's materials preview on one scene layer; returns its JSON report."""
+    script = Path(__file__).resolve().parents[4] / "scripts" / "scene_materials_to_preview.py"
+    work = ctx.stage_work_dir("materials")
+    report = work / f"{usd.stem}_materials.json"
+    cmd = [sys.executable, str(script), "--usd", str(usd), "--out-dir", str(usd.parent),
+           "--json", str(report), "--light-scale", f"{light_scale:.3f}"]
+    ctx.guard.set_where(f"preview {usd.name}")
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False,
+                          env={**os.environ, "CERBERUS_ON_POD": os.environ.get("CERBERUS_ON_POD", "0")})
+    if report.is_file():
+        data = json.loads(report.read_text(encoding="utf-8"))
+        data["exit_code"] = proc.returncode
+        if proc.returncode != 0:
+            data["stderr_tail"] = proc.stderr[-1200:]
+        return data
+    raise RuntimeError(f"materials preview produced no report for {usd.name} (exit {proc.returncode}): "
+                       f"{proc.stderr[-800:]}")
+
+
+def _count_materials(layer: Path) -> dict[str, Any]:
+    """What the generated layer actually contains: materials, textured ones, missing texture files."""
+    from pxr import Usd, UsdShade
+
+    stage = Usd.Stage.Open(str(layer), Usd.Stage.LoadNone)
+    if stage is None:
+        return {"opened": False}
+    materials = 0
+    textured = 0
+    image_inputs: set[str] = set()
+    for prim in stage.Traverse():
+        if not prim.IsA(UsdShade.Material):
+            continue
+        materials += 1
+        has_texture = False
+        for node in UsdShade.Material(prim).GetShaderNodeOutput("Surface").GetConnectedSources()[0]:
+            shader = UsdShade.Shader(node)
+            for inp in shader.GetInputs():
+                path = inp.Get()
+                if isinstance(path, str) and path.lower().rsplit(".", 1)[-1] in ("jpg", "jpeg", "png", "exr"):
+                    image_inputs.add(path)
+                    has_texture = True
+        textured += int(has_texture)
+    base = Path(str(layer)).parent
+    missing = [p for p in sorted(image_inputs) if not (base / p).is_file() and not Path(p).is_absolute()]
+    return {
+        "opened": True,
+        "materials": materials,
+        "materials_with_texture": textured,
+        "texture_paths": len(image_inputs),
+        "texture_paths_missing": len(missing),
+        "missing_sample": missing[:10],
+    }
+
+
+def run(ctx) -> dict[str, Any]:
+    import os as _os
+
+    from pxr import Usd, UsdGeom
+
+    source = ctx.source
+    if source.usd_path is None:
+        raise RuntimeError("no scene USD (fetch_check reported the details)")
+    # Door prims and articulated furniture live in the interaction layer; the visual layer to convert is that one when
+    # it exists (it contains the navigation geometry too), else the navigation layer.
+    usd = source.interaction_usd or source.usd_path
+    light_scale = float(ctx.profile.section("exposure").get("light_scale", DEFAULT_LIGHT_SCALE))
+
+    report = _run_preview(ctx, usd, light_scale)
+    preview = usd.parent / "scene_preview_metric.usd"
+    if not preview.is_file():
+        raise RuntimeError(f"preview layer {preview.name} was not written (see the materials report)")
+    counts = _count_materials(preview)
+
+    # The package owns a thin wrapper so ``render_layer.usd`` is a package file. The wrapper references the generated
+    # metre-scale preview beside the scene by RELATIVE path where possible, so the package keeps working when the data
+    # root moves with it (the raw scene is never edited).
+    out = ctx.path("render_layer.usd")
+    tmp = out.with_name("render_layer.partial.usd")
+    stage = Usd.Stage.CreateNew(str(tmp))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/Scene")
+    stage.SetDefaultPrim(root.GetPrim())
+    try:
+        ref = _os.path.relpath(preview, out.parent)
+    except ValueError:  # different drives on some platforms
+        ref = str(preview)
+    stage.DefinePrim("/Scene/Preview").GetReferences().AddReference(ref)
+    stage.GetRootLayer().customLayerData = {
+        "compiler": "scene_compiler/materials",
+        "source_preview": ref,
+        "source_usd": str(usd),
+        "light_scale": light_scale,
+    }
+    stage.GetRootLayer().Save()
+    del stage
+    tmp.replace(out)
+
+    # The scene's metres-per-unit is the raw layer's, so a reader of the wrapper must be told (the preview is metric).
+    mpu = None
+    raw = Usd.Stage.Open(str(usd))
+    if raw is not None:
+        mpu = float(UsdGeom.GetStageMetersPerUnit(raw))
+
+    ctx.log(f"materials: {counts.get('materials', 0)} materials, {counts.get('materials_with_texture', 0)} textured, "
+            f"{counts.get('texture_paths_missing', 0)} missing texture files")
+    return {
+        "preview_layer": str(preview),
+        "preview_metric_meters_per_unit": 1.0,
+        "source_layer": str(usd),
+        "source_meters_per_unit": mpu,
+        "render_layer": out.name,
+        "light_scale": light_scale,
+        "counts": counts,
+        # the preview script's own accounting (scripts/scene_materials_to_preview.py::build_layer)
+        "preview_report": {
+            "materials": report.get("materials"),
+            "materials_with_diffuse_texture": report.get("materials_with_diffuse_texture"),
+            "bindings": report.get("bindings"),
+            "rebound": report.get("rebound"),
+            "unbound": report.get("unbound"),
+            "missing_texture_count": report.get("missing_texture_count"),
+            "missing_textures": report.get("missing_textures"),
+            "mdl_materials_deactivated": report.get("mdl_materials_deactivated"),
+        },
+        "preview_exit_code": report.get("exit_code"),
+    }

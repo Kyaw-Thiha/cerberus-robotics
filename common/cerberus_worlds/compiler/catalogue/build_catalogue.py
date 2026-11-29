@@ -1,0 +1,311 @@
+"""Catalogue: turn compiled packages into ``catalogue.csv`` and ``docs/scene_catalogue.md``.
+
+"Which scenes are ready" should be a table, not an investigation. This module reads every compiled package's manifest
+(and its ``report.json`` when it has one) and writes:
+
+* ``catalogue.csv`` -- one row per scene, every measured column, machine-readable;
+* ``docs/scene_catalogue.md`` -- the human form: a summary, the full table, the commercial classification, and the
+  proposed scene-level held-out split.
+
+Two rules it keeps:
+
+* **a scene's status is never invented.** A scene present on disk but never compiled appears as ``not compiled``; a
+  scene that failed appears with the failing stage's measured reason in the same row.
+* **the commercial classification is labelled heuristic.** ``worlds.md`` records that the retail/restaurant/office
+  classification is still manual; this catalogue makes it a stated heuristic over measured prim-name counts and layout
+  numbers, and says so in the column name and in the text.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+from typing import Any
+
+from common.cerberus_worlds.compiler.types import MANIFEST, REPORT_JSON, Manifest, compiled_root, repo_root, scenes_root
+
+CSV_COLUMNS = (
+    "scene_id", "source", "category", "status", "reason", "assets_present", "tier",
+    "triangles", "mesh_prims", "empty_meshes", "band_faces", "depth_proxy_faces", "collision_boxes",
+    "free_fraction", "largest_area_m2", "n_areas_ge_5m2", "aisle_p50_m", "aisle_p90_m", "open_span_m",
+    "sightline_max_m", "footprint_feasible_m2", "doors", "passable_doors", "door_provider", "rooms",
+    "rooms_fragmented", "materials", "materials_textured", "peak_mib", "validate_passes",
+    "tour_reachable", "tour_attempted", "commercial_kind_heuristic", "profile", "profile_hash",
+)
+
+#: Status used for a scene that exists on disk but was never compiled.
+NOT_COMPILED = "not compiled"
+
+
+def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
+    """One catalogue row from a manifest (falls back to the stage details when there is no report.json)."""
+    report = manifest.stages.get("report") or {}
+    row = (report.get("detail") or {}).get("catalogue")
+    if isinstance(row, dict) and row:
+        return dict(row)
+    # no report stage (a run that died early): build what we can from the stages that did run
+    occ = manifest.detail("occupancy", "metrics") or {}
+    prox = manifest.detail("proxies") or {}
+    return {
+        "scene_id": manifest.scene.scene_id,
+        "source": manifest.scene.source,
+        "category": manifest.scene.category,
+        "profile": manifest.profile_name,
+        "profile_hash": manifest.profile_hash,
+        "tier": manifest.tier,
+        "status": manifest.status,
+        "reason": manifest.blocking_failure(),
+        "assets_present": manifest.detail("fetch_check", "assets_present"),
+        "triangles": manifest.detail("inspect", "triangles"),
+        "mesh_prims": manifest.detail("inspect", "mesh_prims"),
+        "free_fraction": occ.get("free_fraction"),
+        "largest_area_m2": occ.get("largest_area_m2"),
+        "aisle_p50_m": occ.get("aisle_p50_m"),
+        "aisle_p90_m": occ.get("aisle_p90_m"),
+        "depth_proxy_faces": (prox.get("depth_proxy") or {}).get("faces_out"),
+        "report": str(root / REPORT_JSON),
+    }
+
+
+def classify_commercial(row: dict[str, Any], keyword_hits: dict[str, int]) -> dict[str, Any]:
+    """HEURISTIC retail / restaurant / office / other from prim-name counts plus measured layout.
+
+    ``worlds.md`` says the classification of the 30 commercial scenes was still manual. This is the replacement, and it
+    is deliberately simple enough to check by hand:
+
+    * retail -- shelf/display/checkout/rack words dominate (a shop is rows of merchandise);
+    * restaurant -- table+chair words dominate and chairs outnumber tables (seating rows);
+    * office -- desk+monitor+whiteboard/locker words dominate (workstations, no merchandise);
+    * other -- none of the above, e.g. a clinic, a gym, a warehouse.
+
+    It returns the vote counts too, so a reader can see how close the call was instead of trusting one word.
+    """
+    hits = keyword_hits or {}
+    retail = sum(hits.get(w, 0) for w in ("shelf", "display", "checkout", "register", "counter", "rack", "freezer",
+                                         "aisle"))
+    seating = sum(hits.get(w, 0) for w in ("table", "chair", "stool", "booth"))
+    chairs = hits.get("chair", 0) + hits.get("stool", 0) + hits.get("booth", 0)
+    tables = hits.get("table", 0)
+    office = sum(hits.get(w, 0) for w in ("desk", "monitor", "whiteboard", "locker"))
+    scores = {"retail": retail, "restaurant": seating, "office": office}
+    kind = max(scores, key=lambda k: scores[k]) if max(scores.values()) > 0 else "other"
+    # a seating-heavy scene with no chairs per table is a hall of tables, not a restaurant
+    if kind == "restaurant" and (tables == 0 or chairs < tables / 2):
+        kind = "other"
+    total = max(sum(scores.values()), 1)
+    return {"kind": kind, "scores": scores, "share": round(scores.get(kind, 0) / total, 3),
+            "chairs": chairs, "tables": tables,
+            "layout": {"aisle_p90_m": row.get("aisle_p90_m"), "largest_area_m2": row.get("largest_area_m2"),
+                       "sightline_max_m": row.get("sightline_max_m"), "rooms": row.get("rooms")},
+            "labelled": "HEURISTIC (prim-name counts + measured layout), not a ground-truth label"}
+
+
+def _present_but_uncompiled(compiled_dir: Path, scenes_root_dir: Path | None) -> list[dict[str, Any]]:
+    """Scenes on disk with no package: the catalogue must still list them, with the reason."""
+    from common.cerberus_worlds.compiler.sources import get_source
+
+    out: list[dict[str, Any]] = []
+    try:
+        adapter = get_source("grscenes")
+        scenes = adapter.discover(root=scenes_root_dir)
+    except Exception:  # noqa: BLE001 - a catalogue without the dataset is still useful
+        return out
+    for scene in scenes:
+        pkg_root = compiled_dir / scene.source / scene.scene_id
+        if pkg_root.is_dir() and any((p / MANIFEST).is_file() for p in pkg_root.iterdir()):
+            continue
+        out.append({"scene_id": scene.scene_id, "source": scene.source, "category": scene.category,
+                    "status": NOT_COMPILED, "reason": "present on disk, no compiled package",
+                    "assets_present": True})
+    return out
+
+
+def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -> list[dict[str, Any]]:
+    """Every catalogue row: compiled packages first, then scenes on disk that were never compiled."""
+    cdir = Path(compiled) if compiled is not None else compiled_root()
+    rows: list[dict[str, Any]] = []
+    if cdir.is_dir():
+        for manifest_path in sorted(cdir.glob("*/*/*/manifest.json")):
+            try:
+                manifest = Manifest.from_dict(json.loads(manifest_path.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as exc:
+                rows.append({"scene_id": manifest_path.parent.name, "source": "?",
+                             "status": "unreadable", "reason": f"manifest: {exc}"})
+                continue
+            row = _row_from_manifest(manifest, manifest_path.parent)
+            row.setdefault("manifest_path", str(manifest_path))
+            # the classifier needs the keyword counts, which live in the inspect stage
+            hits = manifest.detail("inspect", "keyword_hits") or {}
+            row["_keyword_hits"] = hits
+            if row.get("category") == "commercial":
+                row["commercial_kind_heuristic"] = classify_commercial(row, hits)["kind"]
+                row["_classification"] = classify_commercial(row, hits)
+            rows.append(row)
+    rows.extend(_present_but_uncompiled(cdir, scenes_root_dir))
+    rows.sort(key=lambda r: (str(r.get("category") or ""), str(r.get("scene_id") or "")))
+    return rows
+
+
+def write_csv(rows: list[dict[str, Any]], path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=list(CSV_COLUMNS), extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({k: ("" if row.get(k) is None else row.get(k)) for k in CSV_COLUMNS})
+    return path
+
+
+def _fmt(value: Any) -> str:
+    if value is None or value == "":
+        return "-"
+    if isinstance(value, float):
+        return f"{value:.3f}".rstrip("0").rstrip(".") if abs(value) < 100 else f"{value:.0f}"
+    return str(value)
+
+
+def propose_split(rows: list[dict[str, Any]], *, homes: int = 10, commercial: int = 5) -> dict[str, Any]:
+    """A PROPOSED scene-level held-out split (not locked), stratified by measured size.
+
+    ``worlds.md`` records two traps this avoids: the old "smallest first" selection under-sampled manipulable scenes
+    (pickable objects correlate with size not at all), and the ids are not layout families, so holding out by prefix
+    would hold out nothing. So: sort each category by triangle count, take evenly spaced scenes across the whole range
+    (which covers small and heavy scenes), and list them with their measured size so a reviewer can move one.
+    """
+    by_category: dict[str, list[dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("status") in (NOT_COMPILED, "failed") or not row.get("triangles"):
+            continue
+        by_category.setdefault(str(row.get("category") or "unknown"), []).append(row)
+    proposal: dict[str, Any] = {"locked": False, "note": "PROPOSAL ONLY: not locked, not used as a gate anywhere"}
+    for category, quota in (("home", homes), ("commercial", commercial)):
+        pool = sorted(by_category.get(category, []), key=lambda r: float(r.get("triangles") or 0))
+        if not pool:
+            continue
+        if len(pool) <= quota:
+            picks = pool
+        else:
+            step = (len(pool) - 1) / (quota - 1)
+            picks = [pool[round(i * step)] for i in range(quota)]
+        proposal[category] = [{"scene_id": r["scene_id"], "triangles": r.get("triangles"),
+                               "free_fraction": r.get("free_fraction"),
+                               "largest_area_m2": r.get("largest_area_m2"),
+                               "kind": r.get("commercial_kind_heuristic")} for r in picks]
+    return proposal
+
+
+def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    def count(pred) -> int:
+        return sum(1 for r in rows if pred(r))
+
+    return {
+        "total": len(rows),
+        "complete": count(lambda r: r.get("status") == "complete"),
+        "partial": count(lambda r: r.get("status") == "partial"),
+        "failed": count(lambda r: r.get("status") in ("failed", "budget-exceeded")),
+        "not_compiled": count(lambda r: r.get("status") == NOT_COMPILED),
+        "assets_missing": count(lambda r: r.get("assets_present") is False),
+        "homes": count(lambda r: r.get("category") == "home"),
+        "commercial": count(lambda r: r.get("category") == "commercial"),
+        "validated": count(lambda r: r.get("validate_passes") is True),
+    }
+
+
+def write_doc(rows: list[dict[str, Any]], path: Path) -> Path:
+    summary = _summary(rows)
+    split = propose_split(rows)
+    lines = [
+        "# Scene catalogue",
+        "",
+        "Generated by `python -m common.cerberus_worlds.compiler.cli catalogue` from the compiled packages' manifests.",
+        "Do not edit by hand: re-run the command. Every number below was measured by the compiler on the scene it names;",
+        "`-` means the stage that measures it did not run (see the scene's `report.md` for why).",
+        "",
+        "## Summary",
+        "",
+        "| metric | value |",
+        "|---|---|",
+    ]
+    for key, value in summary.items():
+        lines.append(f"| {key} | {value} |")
+    lines += [
+        "",
+        "## Scenes",
+        "",
+        "| scene | category | status | triangles | free | largest area (m2) | aisle p50/p90 (m) | doors | rooms | "
+        "proxy faces | peak MiB | tour | reason |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    for row in rows:
+        tour = "-"
+        if row.get("tour_attempted"):
+            tour = f"{row.get('tour_reachable')}/{row.get('tour_attempted')}"
+        lines.append(
+            "| `{sid}` | {cat} | {status} | {tri} | {free} | {area} | {p50}/{p90} | {doors} | {rooms} | {faces} | "
+            "{peak} | {tour} | {reason} |".format(
+                sid=row.get("scene_id"), cat=_fmt(row.get("category")), status=_fmt(row.get("status")),
+                tri=_fmt(row.get("triangles")), free=_fmt(row.get("free_fraction")),
+                area=_fmt(row.get("largest_area_m2")), p50=_fmt(row.get("aisle_p50_m")),
+                p90=_fmt(row.get("aisle_p90_m")),
+                doors=f"{_fmt(row.get('passable_doors'))} passable/{_fmt(row.get('doors'))}",
+                rooms=_fmt(row.get("rooms")), faces=_fmt(row.get("depth_proxy_faces")),
+                peak=_fmt(row.get("peak_mib")), tour=tour, reason=(row.get("reason") or "-")[:90]))
+    commercials = [r for r in rows if r.get("category") == "commercial"]
+    if commercials:
+        lines += ["", "## Commercial classification (HEURISTIC)", "",
+                  ("`worlds.md` records that the retail / restaurant / office split of the 30 commercial scenes was "
+                   "still manual. This table replaces it with a stated heuristic over measured prim-name counts (see "
+                   "`catalogue/build_catalogue.py::classify_commercial`): the signals are merchandise words (retail), "
+                   "seating words (restaurant) and workstation words (office). The vote shares are shown so a wrong "
+                   "call is visible rather than hidden."),
+                  "",
+                  "| scene | kind (heuristic) | retail | seating | office | share | aisle p90 (m) | largest area (m2) |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for row in commercials:
+            cls = row.get("_classification") or {}
+            scores = cls.get("scores") or {}
+            lines.append(f"| `{row.get('scene_id')}` | {cls.get('kind', '-')} | {scores.get('retail', '-')} | "
+                         f"{scores.get('seating', scores.get('restaurant', '-'))} | {scores.get('office', '-')} | "
+                         f"{cls.get('share', '-')} | {_fmt(row.get('aisle_p90_m'))} | "
+                         f"{_fmt(row.get('largest_area_m2'))} |")
+    lines += ["", "## Proposed held-out split (PROPOSAL ONLY, not locked)", "",
+              "Scene-level, stratified by measured triangle count across each category's whole range (small to heavy),",
+              "because `worlds.md` found that (a) smallest-first selection under-samples manipulable scenes and (b) the",
+              "id prefixes are not layout families, so no prefix needs holding out wholesale.", ""]
+    for category in ("home", "commercial"):
+        picks = split.get(category) or []
+        if not picks:
+            continue
+        lines += [f"**{category}** ({len(picks)} scenes)", "",
+                  "| scene | triangles | free | largest area (m2) | kind |", "|---|---|---|---|---|"]
+        for pick in picks:
+            lines.append(f"| `{pick['scene_id']}` | {_fmt(pick.get('triangles'))} | {_fmt(pick.get('free_fraction'))} | "
+                         f"{_fmt(pick.get('largest_area_m2'))} | {_fmt(pick.get('kind'))} |")
+        lines.append("")
+    lines += ["## How to regenerate", "",
+              "```bash",
+              "# on the host that holds the scene data",
+              "python -m common.cerberus_worlds.compiler.cli compile-all --tier 1",
+              "python -m common.cerberus_worlds.compiler.cli catalogue",
+              "```", ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
+
+
+def build(*, compiled: Path | None = None, scenes_root_dir: Path | None = None,
+          csv_path: Path | None = None, doc_path: Path | None = None) -> dict[str, Any]:
+    """Build both artefacts; returns what was written and the summary."""
+    cdir = Path(compiled) if compiled is not None else compiled_root()
+    root = Path(scenes_root_dir) if scenes_root_dir is not None else None
+    rows = collect(cdir, root)
+    csv_out = Path(csv_path) if csv_path is not None else cdir / "catalogue.csv"
+    doc_out = Path(doc_path) if doc_path is not None else repo_root() / "docs" / "scene_catalogue.md"
+    write_csv(rows, csv_out)
+    write_doc(rows, doc_out)
+    summary = _summary(rows)
+    (cdir / "catalogue_summary.json").write_text(json.dumps(
+        {"summary": summary, "split_proposal": propose_split(rows), "scenes_root": str(root or scenes_root())},
+        indent=2) + "\n", encoding="utf-8")
+    return {"rows": len(rows), "csv": str(csv_out), "doc": str(doc_out), "summary": summary}

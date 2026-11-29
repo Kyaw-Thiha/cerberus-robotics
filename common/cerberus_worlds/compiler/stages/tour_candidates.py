@@ -101,6 +101,20 @@ def run(ctx) -> dict[str, Any]:
     out = ctx.path("tour")
     out.mkdir(parents=True, exist_ok=True)
     waypoints = ";".join(f"{g[0]:.3f},{g[1]:.3f}" for g in goals)
+    def _run(goal_args: list[str], label: str) -> dict[str, Any]:
+        """One tour through the real entry point; returns its parsed report ({} when it wrote none)."""
+        target = out / label
+        cmd = [sys.executable, str(Path(__file__).resolve().parents[4] / "scripts" / "run_tour.py"),
+               "--scene", str(npz), "--out", str(target), *goal_args]
+        ctx.guard.set_where(f"run_tour {label}")
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        (target / "tour.log").write_text(proc.stdout[-20000:] + "\n--- stderr ---\n" + proc.stderr[-20000:],
+                                         encoding="utf-8")
+        report_path = target / "report.json"
+        data = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else {}
+        data["_exit"] = proc.returncode
+        return data
+
     cmd = [sys.executable, str(Path(__file__).resolve().parents[4] / "scripts" / "run_tour.py"),
            "--scene", str(npz), "--out", str(out), "--start", f"{start[0]:.3f},{start[1]:.3f},0.0",
            "--waypoints", waypoints]
@@ -110,6 +124,13 @@ def run(ctx) -> dict[str, Any]:
     report = {}
     if (out / "report.json").is_file():
         report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    # A SECOND strategy, because area centroids are a weak goal source: a zone's centroid can snap into a shelf run or
+    # across an impassable gap, and then "0 of N legs reachable" says nothing about the scene. `run_tour --goals N` asks
+    # the harness for SEEDED REACHABLE PAIRS instead (planning/sampling), which is the question "can this scene be
+    # routed at all". Both are reported; the answer to "is it routable" is the seeded one.
+    seeded = _run(["--goals", str(max(1, len(goals))), "--seed", "0"], "seeded_pairs")
+    seeded_steps = seeded.get("steps") or []
+    seeded_reached = sum(1 for step in seeded_steps if step.get("status") == "succeeded")
     steps = report.get("steps") or []
     routes = []
     for index, goal in enumerate(goals):
@@ -135,13 +156,20 @@ def run(ctx) -> dict[str, Any]:
         "reachable": reached,
         "all_reachable": bool(routes) and reached == len(routes),
         "routes": routes,
+        "goal_source": "area centroids (rooms.yaml zones), snapped to the nearest free cell",
+        "seeded_pairs": {"attempted": len(seeded_steps), "reachable": seeded_reached,
+                         "planner": seeded.get("planner"), "note": "seeded reachable pairs: the answer to 'is this scene "
+                                                                   "routable at all', independent of where the zone "
+                                                                   "centroids happen to fall"},
         "artifacts": {"plan.json": (out / "plan.json").is_file(),
                       "commands.npz": (out / "commands.npz").is_file(),
                       "report.json": bool(report)},
         "exit_code": proc.returncode,
     }
     ctx.path("tour_candidates.yaml").write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-    ctx.log(f"tour_candidates: {reached}/{len(routes)} area-to-area legs reachable (harness, not simulator)")
+    ctx.log(f"tour_candidates: centroids {reached}/{len(routes)}, seeded pairs {seeded_reached}/{len(seeded_steps)} "
+            f"reachable (harness, not simulator)")
     return {"routes": routes, "reachable": reached, "attempted": len(routes),
+            "seeded_reachable": seeded_reached, "seeded_attempted": len(seeded_steps),
             "all_reachable": doc["all_reachable"], "planner": doc["planner"],
             "capabilities": doc["capabilities"], "exit_code": proc.returncode}

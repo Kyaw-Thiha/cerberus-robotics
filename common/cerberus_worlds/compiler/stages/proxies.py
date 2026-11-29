@@ -192,7 +192,7 @@ def run(ctx) -> dict[str, Any]:
     ddec = stream.decimate_by_area(dpoints, dtris, max_depth)
     depth_out = ctx.path("lidar_proxy.usd")
     write_triangle_mesh_usd(ddec.points, ddec.tris, depth_out, meters_per_unit=1.0,
-                            root_prim=DEPTH_ROOT_PRIM, mesh_prim=DEPTH_MESH_PRIM)
+                            root_prim=DEPTH_ROOT_PRIM, mesh_prim=DEPTH_MESH_PRIM, purpose="guide")
 
     floor_meta: dict[str, Any]
     floor_out = ctx.path("floor_proxy.usd")
@@ -200,7 +200,7 @@ def run(ctx) -> dict[str, Any]:
         fpoints, ftris = stream.compact(np.concatenate(floor_pts), np.concatenate(floor_tris))
         fdec = stream.decimate_by_area(fpoints, ftris, max_floor)
         write_triangle_mesh_usd(fdec.points, fdec.tris, floor_out, meters_per_unit=1.0,
-                                root_prim=FLOOR_ROOT_PRIM, mesh_prim=FLOOR_MESH_PRIM)
+                                root_prim=FLOOR_ROOT_PRIM, mesh_prim=FLOOR_MESH_PRIM, purpose="guide")
         floor_meta = {**fdec.to_dict(), "written": True, "max_faces": max_floor,
                       "within_budget": fdec.faces_out <= max_floor}
     else:

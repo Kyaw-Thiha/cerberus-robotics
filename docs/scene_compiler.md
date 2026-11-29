@@ -163,6 +163,24 @@ Everything else is *measured and reported*, not gated: aisles p50/p90, footprint
 materials, whether the room split is fragmented. The catalogue tabulates them, so a scene can be "compiled, narrow aisles"
 instead of "failed".
 
+## Spawn/render traps found on the VM (each cost a debugging round)
+
+* **Asset placement.** GRScenes resolves per-instance materials as `<dataset>/<category>/Materials/<hash>.mdl`, so a
+  scene's `Materials/` must sit under its own category (`commercial/Materials`, `home/Materials`); a symlink from one to
+  the other leaves the other category's textures unresolved with a 5,000-entry wall that looks like a missing release.
+  `fetch_scene_assets.py` now rebuilds `Materials/` at the dataset root from whatever `Materials/<hash>.*` it finds in the
+  tree (the release nests them under `*/Materials`), so the closure resolves without a manual copy.
+* **Lit materials are `guide` purpose.** GRScenes authors every prop with `purpose = guide` (RTX "proxy" semantics; the
+  viewport hides them unless it shows guides). The facade is `default`, which is why the shell renders and the contents
+  do not. `materials --to-lit` copies `guide` onto the facades; the default stays `preview` (works everywhere).
+* **Proxy visibility.** The compiled proxies are written with `purpose = guide` and spawned `visible=True`: the ray caster
+  traverses them (1,442-1,443 hits measured) and the render purpose does not draw them. The session-16 spawn
+  (`visible=False`) gives the caster 0 hits *on the compiled wrapper scene*; on the raw scene session 16 did get depth
+  data, so this is an init-order interaction with the wrapper, not a property of the proxy file (both files are
+  structurally identical apart from `purpose`). See `outputs/s17_status/e.md`.
+* **Negative spawn coordinates.** `scene_stills.py --spawn -6.38,-0.76,0.0` is parsed as an option by argparse: the
+  renderer never starts and the stage logs what looks like a renderer failure. Pass `--spawn=<coords>`.
+
 ## Limits, and what is not done
 
 * **Physics still uses the scene's own geometry.** The package ships a collision proxy, and `plain_usd` loads the

@@ -86,9 +86,12 @@ def run(ctx) -> dict[str, Any]:
     for attempt in range(MAX_ATTEMPTS):
         out_dir = stills if attempt == 0 else ctx.stage_work_dir("lighting") / f"attempt{attempt}"
         out_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [launcher, "-p", str(script), "--scene", ctx.scene.label, "--spawn", spawn_arg,
-               "--views", str(VIEWS), "--resolution", "1280x720", "--out-dir", str(out_dir), "--mdl",
-               "--exposure-stops", f"{stops:.2f}"]
+        # "--spawn=<arg>", not "--spawn <arg>": a spawn with a negative coordinate ("-6.38,-0.76,0.0") is parsed as an
+        # option by argparse and the renderer never starts (measured: every scene whose spawn x < 0 failed this way, and
+        # the failure looked like a renderer problem in the stage's log).
+        cmd = [launcher, "-p", str(script), "--scene", ctx.scene.label, f"--spawn={spawn_arg}",
+               "--views", str(VIEWS), "--resolution", "1280x720", f"--out-dir={out_dir}", "--mdl",
+               f"--exposure-stops={stops:.2f}"]
         ctx.guard.set_where(f"render attempt {attempt} at {stops:+.2f} stops")
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False,
                               env={**os.environ, "CERBERUS_ON_POD": "1"})

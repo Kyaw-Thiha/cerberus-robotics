@@ -45,11 +45,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--embodiment", default="go2_arx5", choices=["go2", "go2_arx5"])
     p.add_argument("--video-resolution", default="1280x720")
     p.add_argument("--still", default=None, help="PNG path (default: <package>/stills/smoke.png)")
+    p.add_argument("--probe-steps", default=None,
+                   help="comma-separated step counts at which to READ the hit count without changing anything: separates "
+                        "'the ray caster needed time to warm up' from 'the prim was hidden'. e.g. 120,125,130,150")
+    p.add_argument("--invisible-first", action="store_true",
+                   help="A/B the s16 code path: hide the proxy, measure, then make it visible again and measure. Answers "
+                        "whether the session-16 tour, which used the same visible=False spawn, could have got any hits")
+    p.add_argument("--no-render", action="store_true",
+                   help="skip the still: the depth ray cast and the standing check need no RTX, and on a cold shader "
+                        "cache the renderer can fail with vkAllocateMemory while the ray cast would have answered")
+    p.add_argument("--scan-proxy", default=None,
+                   help="override the depth proxy to ray-cast (A/B: the package's lidar_proxy.usd vs a proxy built by "
+                        "scripts/build_scan_proxy.py, which is what the session-16 house tour drove)")
     # AppLauncher-compatible extras
     p.add_argument("--headless", action="store_true", default=True)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--enable_cameras", action="store_true", default=True)
     return p.parse_args(argv)
+
+
+def sensor_probe(env) -> int:
+    """Finite hits of the JEPLO sensor right now (no changes to the stage)."""
+    import numpy as np
+
+    hits = env.unwrapped.scene["jeplo_lidar"].data.ray_hits_w[0].detach().cpu().numpy()
+    return int(np.isfinite(hits).all(axis=1).sum())
 
 
 def peak_ram_mib() -> float:
@@ -129,9 +149,10 @@ def run(args, package, meta, spawn, stops) -> int:
     x, y = float(spawn["x"]), float(spawn["y"])
     started = time.time()
     sensors = jeplo_nav.jeplo_lidar_sensors(args.embodiment)
+    scan_proxy = Path(args.scan_proxy) if args.scan_proxy else package.lidar_proxy
     env, scene = se.build_loco_env(scene_id, [(x, y, 0.0, 0.0)], task=task, num_envs=1,
                                    episode_length_s=60.0, seed=0, with_cameras=False,
-                                   scan_proxy=str(package.lidar_proxy), extra_sensors=sensors)
+                                   scan_proxy=str(scan_proxy), extra_sensors=sensors)
     built_s = round(time.time() - started, 1)
 
     robot = env.unwrapped.scene["robot"]
@@ -153,10 +174,16 @@ def run(args, package, meta, spawn, stops) -> int:
     hook = se.VelocityCommandHook(env)
     zero = torch.zeros((1, 3), device=env.unwrapped.device)
     zs: list[float] = []
-    for _ in range(max(args.steps, 1)):
+    probes: dict[str, int] = {}
+    probe_at = sorted(int(v) for v in (args.probe_steps or "").split(",") if v.strip())
+    for step in range(max(args.steps, 1)):
         hook.apply(zero)
         env.step(policy(se.fresh_observations(env)))
         zs.append(float(robot.data.root_pos_w[0, 2].detach().cpu()))
+        if step + 1 in probe_at:
+            hits_now = sensor_probe(env)
+            probes[str(step + 1)] = hits_now
+            print(f"[smoke] probe step {step + 1}: {hits_now} ray(s) finite", flush=True)
     sim = env.unwrapped.sim
     for _ in range(3):
         sim.render()
@@ -181,8 +208,65 @@ def run(args, package, meta, spawn, stops) -> int:
     except Exception as exc:  # noqa: BLE001 - diagnostics must never fail the test
         proxy_facts["error"] = f"{type(exc).__name__}: {exc}"
     proxy_facts["sensor_update_period_s"] = float(getattr(sensor.cfg, "update_period", -1.0) or -1.0)
-    proxy_facts["base_pos_w"] = [round(float(v), 3) for v in robot.data.root_pos_w[0].detach().cpu().tolist()]
+    if args.invisible_first:
+        # Reproduce the pre-fix spawn (visible=False) on the live stage, measure, then restore. One run, both answers.
+        try:
+            import omni.usd
+            from pxr import UsdGeom
 
+            stage = omni.usd.get_context().get_stage()
+            prim = stage.GetPrimAtPath("/World/scan_proxy")
+            vis = UsdGeom.Imageable(prim).GetVisibilityAttr()
+            vis.Set(UsdGeom.Tokens.invisible)
+            for _ in range(5):
+                hook.apply(zero)
+                env.step(policy(se.fresh_observations(env)))
+            hidden_hits = int(np.isfinite(sensor.data.ray_hits_w[0].detach().cpu().numpy()).all(axis=1).sum())
+            vis.Set(UsdGeom.Tokens.inherited)
+            for _ in range(5):
+                hook.apply(zero)
+                env.step(policy(se.fresh_observations(env)))
+            visible_hits = int(np.isfinite(sensor.data.ray_hits_w[0].detach().cpu().numpy()).all(axis=1).sum())
+            proxy_facts["invisible_first"] = {"hits_when_invisible": hidden_hits, "hits_when_visible": visible_hits}
+        except Exception as exc:  # noqa: BLE001
+            proxy_facts["invisible_first"] = {"error": f"{type(exc).__name__}: {exc}"}
+    proxy_facts["base_pos_w"] = [round(float(v), 3) for v in robot.data.root_pos_w[0].detach().cpu().tolist()]
+    # Hypothesis (c) sensor frame/mount, hypothesis (d) the invisible asset being skipped by the caster's collection.
+    for attr in ("pos_w", "quat_w", "ray_starts_w", "ray_directions_w"):
+        try:
+            value = getattr(sensor.data, attr)
+            tensor = value[0] if hasattr(value, "shape") and len(value.shape) > 1 else value
+            proxy_facts[attr] = [round(float(v), 3) for v in tensor.detach().cpu().flatten()[:6].tolist()]
+        except Exception:  # noqa: BLE001 - an attribute this Lab build does not have is not a failure
+            proxy_facts[attr] = None
+    # (d) re-enable visibility on the compiled proxy and re-cast: if the hit count jumps from 0, the caster skips
+    # invisible prims and the fix is the spawn (not the geometry).
+    try:
+        import omni.usd
+        from pxr import UsdGeom
+
+        stage = omni.usd.get_context().get_stage()
+        prim = stage.GetPrimAtPath("/World/scan_proxy")
+        vis = UsdGeom.Imageable(prim).GetVisibilityAttr()
+        before = vis.Get()
+        vis.Set(UsdGeom.Tokens.inherited)
+        for _ in range(5):
+            hook.apply(zero)
+            env.step(policy(se.fresh_observations(env)))
+        sim.render()
+        after_hits = sensor.data.ray_hits_w[0].detach().cpu().numpy()
+        finite_after = int(np.isfinite(after_hits).all(axis=1).sum())
+        proxy_facts["visibility"] = {"before": str(before), "made": "inherited", "finite_hits_after": finite_after}
+        vis.Set(before)  # leave the stage as the producer made it
+    except Exception as exc:  # noqa: BLE001
+        proxy_facts["visibility"] = {"error": f"{type(exc).__name__}: {exc}"}
+
+    # READ AFTER A FEW EXTRA STEPS: the first read after the main loop can precede the ray caster's first fully
+    # populated buffer (measured: 0 finite hits at step 120 in one run and 1442 at the same step in another probe that
+    # read a second time). Five more steps costs nothing and makes the number mean what it says.
+    for _ in range(5):
+        hook.apply(zero)
+        env.step(policy(se.fresh_observations(env)))
     ranges = sensor.data.ray_hits_w  # (M, 1500, 3) world hit points
     hits = ranges[0].detach().cpu().numpy()
     d = np.linalg.norm(hits - hits.mean(axis=0, keepdims=True), axis=1)
@@ -197,6 +281,8 @@ def run(args, package, meta, spawn, stops) -> int:
     still.parent.mkdir(parents=True, exist_ok=True)
     rendered = False
     try:
+        if args.no_render:
+            raise RuntimeError("--no-render: still skipped by request")
         from common.cerberus_eval import camera_rig as cr
 
         sim.render()
@@ -231,7 +317,8 @@ def run(args, package, meta, spawn, stops) -> int:
         "lidar_ok": lidar_ok,
         "lidar": depth,
         "lidar_diagnostics": proxy_facts,
-        "lidar_proxy": str(package.lidar_proxy),
+        "probe_steps": probes,
+        "lidar_proxy": str(scan_proxy),
         "render_layer": str(package.render_layer),
         "exposure_stops": stops,
         "steps": int(args.steps),

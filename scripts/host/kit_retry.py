@@ -181,7 +181,13 @@ def launch_once(command: list[str], *, env: dict, attempt_log: Path, window_s: f
                 rc = proc.wait()  # started: no watchdog from here on
                 return Attempt(True, rc, clock() - started_at, last_line(text), signature)
             if rc is not None:
-                return Attempt(False, rc, elapsed, last_line(text), crash_signature(text))
+                # rc == 0 is a job that finished its work, whether or not this stack ever printed the startup
+                # marker: measured on the session-17 image, neither the schema smoke job nor a full scene build
+                # prints "Simulation App Startup Complete", so treating exit 0 as a launch failure relaunched a
+                # healthy job up to the cap and then reported 75 (session 17, item 1). A non-zero exit is still a
+                # launch failure worth retrying.
+                started = rc == 0
+                return Attempt(started, rc, elapsed, last_line(text), crash_signature(text))
             window = classify_window(elapsed_s=elapsed, silent_s=clock() - last_growth, cpu_pct=cpu_pct,
                                      gpu_idle=gpu_idle, max_wait_s=window_s,
                                      liveness_s=min(LIVENESS_S, window_s))

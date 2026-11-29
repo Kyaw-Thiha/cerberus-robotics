@@ -606,6 +606,28 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Item 3c answered with numbers: GRScenes household assets are scenery, not manipulable objects
+
+`scripts/host/scene_asset_report.py` (new, pure pxr — no Kit, no GPU) inventories every mesh in the house whose
+footprint is graspable (2-16 cm) and sits at table/counter height:
+
+| measure | value |
+|---|---|
+| graspable-sized meshes | **187** |
+| with a collision API | **0** |
+| with a rigid-body API | **0** |
+| with an authored mass | **0** |
+| with authored friction | **0** |
+| with a bound physics material | **0** |
+| articulated (joint parent) | **0** |
+| by area | other 168, dining 10, bedroom 2, bathroom 4, kitchen 3 |
+
+**Verdict: not manipulation-ready.** Every object a robot could plausibly grasp in this house — kitchen components
+included — is drawn geometry only: no collider, no rigid body, no mass, no friction, no joints. So the Lightwheel/Arena
+kitchens **are** needed for Phase 2, and adding physics to these meshes would not be "a small script": it is 187
+objects that would each need a collider, a mass, a friction pair and, for drawers/doors, a joint. That is the answer to
+the question the brief asked, and it is delivered without the blocked controller.
+
 ## Item 6: the simulator verification came in — r1 is 4/4 in 54 s with 9 stops
 
 The r1 tour finished on the VM at 23:45Z and the record was audited with the same metric the session-16 table used:

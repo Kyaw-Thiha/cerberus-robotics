@@ -280,7 +280,9 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         native_rows: list[dict], native_summary: dict) -> int:
     print("[pp] stage=run_enter", flush=True)
     import imageio
+    print("[pp] stage=import_imageio ok", flush=True)
     import torch
+    print("[pp] stage=import_torch ok", flush=True)
     from isaaclab.sim import RigidBodyPropertiesCfg, RigidObjectCfg, sim_utils
 
     from common.cerberus_description.go2_arx5_spec import (
@@ -288,7 +290,9 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         GO2_ARX5_BASE_PRIM_REL_PATH,
         GRIPPER_JOINT_NAMES,
     )
+    print("[pp] stage=import_isaac_ok", flush=True)
     from common.cerberus_eval import camera_rig as cr
+    print("[pp] stage=import_camera_rig ok", flush=True)
     from common.cerberus_eval.atomic_io import write_json_atomic
     from planning.skills import ArmModel, differential_ik
     from policy.locomotion.eval import scene_env as se

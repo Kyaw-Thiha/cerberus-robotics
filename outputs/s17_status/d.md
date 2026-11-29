@@ -425,6 +425,18 @@ home (24 GB), scene prep, wall colliders, and the one-shot queue. A host-key col
 (`ssh-keygen -R`), and `.env` is written as a real file (rsync copies the worktree's symlink otherwise, which is what
 broke the first attempt).
 
+## On the new VM: what has run so far (23:00Z note, updated as results land)
+
+- Bring-up: repo + `.env` (as a real file — rsync copies the worktree's symlink otherwise), driver 580, image
+  52.8 GB, GRScenes home 26 GB, artifacts, all "0 missing".
+- **Mistake found and fixed:** my rsync excluded `data/`, so `data/assets/go2_arx5/go2_arx5.usd` was missing and every
+  env build failed with `FileNotFoundError: Unable to resolve the file .../go2_arx5.usd` while exiting 0 (the new
+  traceback guard made this visible instead of silent). `s14_push.sh` includes that directory; my faster rsync did
+  not. Asset pushed, queue restarted.
+- Launch-crash rate on this host is high right after boot: 4 consecutive pre-startup segfaults at 22:30Z (flat_adapted,
+  flat_ppo), then flat_ppo succeeded on attempt 3 and the house cells on attempt 1-2. The queue retries each job three
+  times, which is the reason those cells exist at all.
+
 ## The one-shot queue (so a short VM life still produces results)
 
 `/tmp/s17d_queue.sh` on the VM, every job through `scripts/host/diag_job.sh` and uploading to R2 `s17/d/` after it

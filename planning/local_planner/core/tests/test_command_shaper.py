@@ -1,12 +1,13 @@
 """Command shaper: property tests (seeded random streams) and explicit cases for every capability config."""
 
+import itertools
+
 import numpy as np
 import pytest
 
 from planning.interfaces.capabilities import load_capabilities
 from planning.interfaces.types import Cmd
 from planning.local_planner.core.command_shaper import CommandShaper
-import itertools
 
 NAMES = ["jeplo", "jeplo_adapted", "jeplo_slow", "ppo"]
 DT = 0.02

@@ -7,13 +7,13 @@ Route flags travel in the standard ``nav_msgs/Path`` as bits in ``pose.position.
 
 from __future__ import annotations
 
+import itertools
 import math
 from collections.abc import Sequence
 
 import numpy as np
 
 from planning.interfaces.types import GridMap, Pose2D, Route, RoutePose, wrap_angle
-import itertools
 
 ROTATE, STOP, DOOR = 1, 2, 4
 OCC_THRESHOLD = 65

@@ -6,6 +6,7 @@ disc is free). Baselines declare fewer guarantees and are reported, not excused:
 determinism, replan, honest failure) apply to all of them.
 """
 
+import itertools
 import math
 
 import numpy as np
@@ -34,7 +35,6 @@ from planning.tests.harness.kinematic_sim import (
     rect_collides,
     run_episode,
 )
-import itertools
 
 CASES = [(m, i) for m in MAP_NAMES for i in range(3)]
 

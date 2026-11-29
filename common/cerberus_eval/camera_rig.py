@@ -302,6 +302,9 @@ DOLLHOUSE_CANDIDATES: tuple[ChaseCandidate, ...] = (
     # holds floor, wall and furniture (a straight-down shot was a white, monochrome frame and failed the still
     # heuristics). Measured need: the ring without it left the robot hidden for 2.08 s on the house route.
     ChaseCandidate("doll_high", 0.0, 1.0, 2.9, 0.05),
+    # the two closest/highest options: measured gap 0.56 s on r3 without them
+    ChaseCandidate("doll_close_high", 0.0, 0.55, 3.0, 0.02),
+    ChaseCandidate("doll_higher", 0.0, 1.6, 3.05, 0.10),
     ChaseCandidate("doll_behind", 0.0, 2.6, 2.55, 0.25),
     ChaseCandidate("doll_behind_left", 22.0, 2.5, 2.55, 0.25),
     ChaseCandidate("doll_behind_right", -22.0, 2.5, 2.55, 0.25),

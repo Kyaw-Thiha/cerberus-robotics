@@ -542,6 +542,7 @@ pickplace_n)
         dir="$base/attempt_$seed"; mkdir -p "$dir"
         timeout 900 $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds "${PICK_SECONDS:-14}" \
             --resolution 1920x1080 --seed "$seed" --start="${START},0,0" --place-offset 0.0,0.30 \
+            --checkpoint "${PPO_CKPT:-policy/locomotion/checkpoints/go2_arx5_locomotion_ga_v1_candidate.pt}" \
             > "$dir/run.log" 2>&1 || say "attempt $seed failed"
         n=$((n + 1))
         if python3 -c "import json,sys; sys.exit(0 if json.load(open('$dir/grasp.json')).get('success') else 1)" 2>/dev/null; then

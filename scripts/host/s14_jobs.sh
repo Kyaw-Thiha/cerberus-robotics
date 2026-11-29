@@ -231,6 +231,15 @@ tour)
         s16_r2) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         s16_r3) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-75}" "${TOUR_MIN_NET:-5}" ;;
         baseline) tour jeplo "$JEPLO_ADAPTED" tour_baseline "$ROUTE" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" ;;
+        # item 2: the dollhouse cutaway on the same route as the chase camera (ceiling hidden, high ring)
+        dollhouse) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_dollhouse "${ROUTE_DOLLHOUSE:-$ROUTE}" \
+            "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" --camera-preset dollhouse ;;
+        # item 3b: drive into a wall found in the grid; the record is audited per link by link_penetration_audit
+        push)
+            dir="$OUT/push"; mkdir -p "$dir"
+            $P scripts/s16_push_wall.py --scene "$SCENE" --start="$START" --models "$JEPLO_ADAPTED" \
+                --out-dir "$dir" || { say "push-into-wall test failed (ejection or tunnelling)"; exit 1; }
+            ;;
         baseline_r1) tour jeplo "$JEPLO_ADAPTED" tour_baseline_r1 "${ROUTE_R1:-$OUT/route_r1.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         # session 15 rule 3: the JEPLO-slow export on one route, same seed as the adapted run it is compared with
         slow)

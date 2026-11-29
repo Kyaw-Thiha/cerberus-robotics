@@ -9,7 +9,7 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 OUT="${OUT:-$HOME/cerberus-data/s16out}"
-JOBS="${JOBS:-prep colliders smoke s16 baseline rot sweep}"
+JOBS="${JOBS:-prep colliders tour:smoke tour:s16 tour:baseline tour:s16_r1 tour:s16_r2 tour:s16_r3 rot sweep push}"
 export OUT S15_PREFIX="${S15_PREFIX:-s16/c}" DEAD_HOURS="${DEAD_HOURS:-6.2}"
 # walls and door jambs get exact mesh colliders for every job of this run (item 3)
 export S16_COLLIDERS="${S16_COLLIDERS:-1}"

@@ -163,6 +163,12 @@ penlink)
     done
     [[ "$FAILED" == "0" ]] || exit 1
     ;;
+push)
+    # item 3b: drive into a wall found in the grid; the record is audited per link by link_penetration_audit
+    dir="$OUT/push"; mkdir -p "$dir"
+    $P scripts/s16_push_wall.py --scene "$SCENE" --start="$START" --models "$JEPLO_ADAPTED" \\
+        --out-dir "$dir" || { say "push-into-wall test failed (ejection or tunnelling)"; exit 1; }
+    ;;
 colliders)
     # session 16 item 3: author exact triangle colliders on every wall and door-jamb mesh, then verify by re-opening
     # the composed wrapper (exit 1 if any selected mesh lacks the APIs) and inventory what the scene actually has.
@@ -258,11 +264,6 @@ tour)
         # item 8: a route that RETURNS to the start room, so KISS-SLAM has a loop to close
         loop) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_loop "${ROUTE_LOOP:-$OUT/route_loop.json}" \
             "${LOOP_MAX_S:-120}" "${LOOP_MIN_NET:-3}" ;;
-        push)
-            dir="$OUT/push"; mkdir -p "$dir"
-            $P scripts/s16_push_wall.py --scene "$SCENE" --start="$START" --models "$JEPLO_ADAPTED" \
-                --out-dir "$dir" || { say "push-into-wall test failed (ejection or tunnelling)"; exit 1; }
-            ;;
         baseline_r1) tour jeplo "$JEPLO_ADAPTED" tour_baseline_r1 "${ROUTE_R1:-$OUT/route_r1.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         # session 15 rule 3: the JEPLO-slow export on one route, same seed as the adapted run it is compared with
         slow)

@@ -654,6 +654,7 @@ The r1 tour finished on the VM at 23:45Z and the record was audited with the sam
 | route | session 16 (before) | this run (merged-stop config) |
 |---|---|---|
 | r1 | 3/4, 60.0 s (hit the cap), 16 stops | **4/4, 54.0 s, 9 stops**, no fall, final distances 0.049 / 0.060 / 0.078 / 0.054 m |
+| r2 | 2/4, 60.0 s (hit the cap), 14 stops | **4/4, 59.6 s, 12 stops**, no fall, final distances 0.09 / 0.03 / 0.05 / 0.06 m |
 
 Path 20.3 m, net 11.2 m, yaw travel 3.95 rad. The planner's own notes show the mechanism working in the simulator, not
 just on the harness: *"goal 1: 1 shallow corner stop(s) turned into drive-throughs; kept none"*, *"goal 3: 7 shallow
@@ -662,7 +663,10 @@ corner stop(s) turned into drive-throughs (<= 25 deg); kept [('turn too large', 
 **9**. So the harness prediction (18-19 -> 8-9 stops, 62 -> 53 s, 4/4) held in the simulator, and the "<= 6 stops"
 target remains unmet for the measured reason (4 goal stops + real 45-67 deg corners).
 
-r2 and r3 are next in the same unit, uploading to `s17/d/tours` as they finish.
+r3 is next in the same unit. Both routes that used to stall now complete 4/4 — the stall was the stop count eating the
+cap, and the merged-stop config is what removed it. The <= 6 target is still not met (9 and 12 stops): the 4 goal stops
+are mandated by the route, and the rest are the real 45-67 deg corners in 0.42 m clearance where drive-through
+collides.
 
 ## Where the handoff stands (23:15Z)
 

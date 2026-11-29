@@ -50,7 +50,7 @@ def motion_label(prev, cur, dt: float) -> str:
 
 
 def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int, gate_m: float,
-          door_points: list[list[float]] | None = None) -> dict:
+          door_points: list[list[float]] | None = None, floor_band_m: float = 0.06) -> dict:
     pos = np.asarray(tour["root_pos"], dtype=np.float64)
     quat = np.asarray(tour["root_quat_xyzw"], dtype=np.float64)
     joints = np.asarray(tour["joint_pos"], dtype=np.float64)
@@ -69,7 +69,7 @@ def audit(tour: dict, model: lp.UrdfModel, grid: lp.TriangleGrid, *, stride: int
         label = motion_label(prev if prev is not None else pose7[i], pose7[i], dt if i > 0 else 0.02)
         prev = pose7[i]
         values = lp.joint_value_map(names, joints[i])
-        frame = lp.audit_frame(model, grid, pos[i], quat[i], values, margin_m=gate_m)
+        frame = lp.audit_frame(model, grid, pos[i], quat[i], values, margin_m=gate_m, floor_band_m=floor_band_m)
         in_door = bool(door_points) and any(
             math.hypot(pos[i, 0] - p[0], pos[i, 1] - p[1]) < 0.6 for p in door_points)
         if in_door:
@@ -133,6 +133,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None)
     parser.add_argument("--stride", type=int, default=2, help="audit every Nth control frame (2 = 25 Hz at 50 Hz)")
     parser.add_argument("--gate-threshold-m", type=float, default=0.02)
+    parser.add_argument("--floor-band-m", type=float, default=0.06,
+                        help="points below this world height are not tested: door thresholds, skirting bases and the "
+                             "floor's own trim are walkable surfaces, and a foot 1 cm inside one is not a wall "
+                             "intrusion. The band is reported so the exclusion is visible (config: gate threshold).")
     parser.add_argument("--plan", default=None, help="plan_s16.json: door_segment poses mark the door zones")
     parser.add_argument("--check-feet", action="store_true",
                         help="print the kinematic foot height at the first frame (the FK convention check)")
@@ -170,8 +174,9 @@ def main(argv: list[str] | None = None) -> int:
                 if p.get("door_segment"):
                     door_points.append([p["x"], p["y"]])
     report = audit(tour, model, grid, stride=args.stride, gate_m=args.gate_threshold_m,
-                   door_points=door_points or None)
-    report.update({"tour": args.tour, "scene_usd": args.scene_usd, "urdf": args.urdf,
+                   door_points=door_points or None, floor_band_m=args.floor_band_m)
+    report.update({"floor_band_m": args.floor_band_m, "tour": args.tour, "scene_usd": args.scene_usd,
+                   "urdf": args.urdf,
                    "wall_meshes": len(wall_paths), "triangles": len(tris),
                    "audit_seconds": round(time.time() - t0, 2),
                    "method": ("URDF collision points, FK from the record, parity/normal inside tests against wall "

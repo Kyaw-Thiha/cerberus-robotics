@@ -478,7 +478,7 @@ def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: floa
 
 
 def penetration_of_points(points: np.ndarray, grid: TriangleGrid, *, near_m: float = 0.30,
-                          up_m: float = 3.0) -> tuple[np.ndarray, np.ndarray, list[str]]:
+                          up_m: float = 3.0, min_z_m: float = -math.inf) -> tuple[np.ndarray, np.ndarray, list[str]]:
     """Per point: inside the wall geometry, depth inside it (m; 0 outside), and how it was decided."""
     inside = np.zeros(len(points), dtype=bool)
     depth = np.zeros(len(points), dtype=float)
@@ -486,6 +486,9 @@ def penetration_of_points(points: np.ndarray, grid: TriangleGrid, *, near_m: flo
     if not len(points) or not len(grid.tris):
         return inside, depth, methods
     for k, p in enumerate(points):
+        if p[2] < min_z_m:
+            methods[k] = "below_floor_band"
+            continue
         cand = grid.near(p[None, :], radius=1)
         if not len(cand):
             continue
@@ -505,13 +508,13 @@ def penetration_of_points(points: np.ndarray, grid: TriangleGrid, *, near_m: flo
 
 
 def audit_frame(model: UrdfModel, grid: TriangleGrid, root_pos, root_quat_xyzw, joint_values: dict[str, float],
-                *, margin_m: float = 0.02) -> dict[str, dict]:
+                *, margin_m: float = 0.02, floor_band_m: float = -math.inf) -> dict[str, dict]:
     """Per link: deepest penetration of its collision points through the wall geometry this frame."""
     poses = forward_kinematics(model, root_pos, root_quat_xyzw, joint_values)
     world = link_world_points(model, poses)
     out: dict[str, dict] = {}
     for link, pts in world.items():
-        inside, depth, methods = penetration_of_points(pts, grid)
+        inside, depth, methods = penetration_of_points(pts, grid, min_z_m=floor_band_m)
         if not inside.any():
             out[link] = {"depth_m": 0.0, "point": None, "contact": False, "method": methods[0]}
             continue

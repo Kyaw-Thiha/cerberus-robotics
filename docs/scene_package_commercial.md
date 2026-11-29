@@ -141,3 +141,16 @@ caches and retry before the VM's hard stop.
 2. The doors-open override cannot be used for rasterisation on this scene (see above). A scene-level fix (why an
    override layer changes the rasteriser's result while the geometry is identical) is worth an investigation.
 3. Cabinet doors are the only "door" prims; a doorway extractor for this dataset needs the occupancy-gap fallback.
+
+## Obstacle course — both arms
+
+| element | adapted (10 attempts) | released, zero-shot (3 attempts) |
+|---|---|---|
+| `box_high` | 0/10 | 0/3 |
+| `box_low` | 9/10 | 0/3 |
+| `box_mid` | 9/10 | 0/3 |
+| `gap` | 0/10 | 0/3 |
+| `ramp` | 0/10 | 0/3 |
+| `slalom` | 9/10 | 1/3 |
+
+The adapted checkpoint clears the 0.10/0.20 m boxes and the slalom (9/10) and fails every attempt on the 0.30 m box, the 0.15 m-riser ramp and the 0.70 m gap (mostly by falling). The released checkpoint, zero-shot, reaches the far side only once in eighteen attempts — it does not walk this scene. The released arm ran with **3 attempts per element** (not 10): its full run died in the documented `libcarb.tasking` startup SIGSEGV and the session's VM had minutes left, so the shorter run is what exists and is labelled as such.

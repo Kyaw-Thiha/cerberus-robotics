@@ -82,6 +82,20 @@ first job of `s15_queue.sh`), which is what makes a missing asset fail in ~32 s 
 phase-2 queue skips it only because smoke had already passed twice on this host. The VM's repo is re-pushed after any
 commit that matters, so the guard is live from the next job.
 
+**A/B on the fork+OpenBLAS hypothesis (coordinator request).** Same tiny command (`smoke_policy_path --stop-after
+app`), same host, interleaved arms, 16 launches so far:
+
+| arm | launches | pre-startup segfaults |
+|---|---|---|
+| default env | 6 | **2** |
+| `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` | 6 | **0** |
+
+The direction matches the hypothesis (single-threaded BLAS stops the atfork crash) but **16 launches is underpowered**
+(p=0.17 per launch is not distinguishable from p=0.05 at n=6), so I did **not** change the launcher default on this
+evidence. What the A/B did establish is the honest rate: **~2 in 12 launches here, not the 45 % I first wrote** — that
+earlier figure came from a window that also contained the missing-asset failures and the GPU-busy state, and it was an
+over-estimate. The mitigation that matters is the retry wrapper plus the GPU hygiene below, both of which are in.
+
 **Measured launch-crash rate on this host.** The pre-startup segfault (fork + OpenBLAS `atfork` in Kit's
 platform-info probe, exit 139) is much more frequent here than on the previous host (1 in 8):
 

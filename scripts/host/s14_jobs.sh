@@ -522,7 +522,7 @@ clips_s16)
     done
     [[ -s "$OUT/tour_dollhouse/tour_dollhouse.mp4" ]] && cp "$OUT/tour_dollhouse/tour_dollhouse.mp4" "$OUT/08_dollhouse_cutaway.mp4"
     [[ -s "$OUT/tour_loop/tour_loop.mp4" ]] && cp "$OUT/tour_loop/tour_loop.mp4" "$OUT/04_house_loop_chase.mp4"
-    ls -la "$OUT"/0*.mp4 "$OUT"/1*.mp4 2>/dev/null | tail -12
+    ls -la "$OUT"/0*.mp4 2>/dev/null | tail -12 || true
     ;;
 slam_both)
     # session 16 item 8: KISS-ICP and KISS-SLAM (loop closure) on one recorded route, ATE against ground truth,
@@ -542,7 +542,7 @@ pickplace_n)
         dir="$base/attempt_$seed"; mkdir -p "$dir"
         timeout 900 $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds "${PICK_SECONDS:-14}" \
             --resolution 1920x1080 --seed "$seed" --start="${START},0,0" --place-offset 0.0,0.30 \
-            --checkpoint "${PPO_CKPT:-policy/locomotion/checkpoints/go2_arx5_locomotion_ga_v1_candidate.pt}" \
+            --checkpoint "${PICK_CKPT:-$DATA/s12b/ppo/go2_ppo_payload_v1_candidate.pt}" \
             > "$dir/run.log" 2>&1 || say "attempt $seed failed"
         n=$((n + 1))
         if python3 -c "import json,sys; sys.exit(0 if json.load(open('$dir/grasp.json')).get('success') else 1)" 2>/dev/null; then

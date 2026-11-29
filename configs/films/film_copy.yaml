@@ -5,6 +5,9 @@
 # ALL OF THIS COPY IS CLAIMED COPY: every line is checked in FILMS.md (claims table) against a config, a paper, a
 # status file or a tour log before it is shown. Lines with a `# claim:` note carry the source of that check.
 
+description:
+  line: "Safety limiter disabled in these recordings."
+
 title:
   title: Cerberus
   subtitle: Go2 + ARX5 in a simulated household
@@ -103,7 +106,7 @@ beats:
         text: "Slows ahead of each stop, then a hard zero."
         icon: speed
       - keyword: "Safety limiter."
-        text: "Off in this run."
+        text: "Built to slow or stop commands near obstacles."
         icon: shield
 
 comparison:

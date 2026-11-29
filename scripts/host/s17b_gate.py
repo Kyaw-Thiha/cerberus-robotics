@@ -22,7 +22,7 @@ from PIL import Image
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from s17b_overlay import scan_dashes  # noqa: E402
+from s17b_overlay import scan_copy, scan_dashes  # noqa: E402
 
 FPS = 25
 SLAM_CLIP = "06_slam_map_building.mp4"
@@ -132,7 +132,9 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
 
     dashes = scan_dashes()
+    forbidden = [p for p in scan_copy() if "forbidden" in p]
     print(f"[gate] copy dashes: {'FAIL ' + str(dashes) if dashes else 'none'}")
+    print(f"[gate] copy forbidden phrases: {'FAIL ' + str(forbidden) if forbidden else 'none'}")
 
     chapters = json.loads((folder / "chapters.json").read_text())
     rows = []
@@ -190,7 +192,8 @@ def main(argv: list[str] | None = None) -> int:
                        "sheet": str(sheet)}
         print(f"[gate] {name}: {dur:.2f} s {video.get('width')}x{video.get('height')} {video.get('r_frame_rate')} "
               f"audio {len(audio)} black {films[name]['black']['black_segments']}")
-    (out / "film_gates.json").write_text(json.dumps({"dashes": dashes, "films": films, "chapters": rows}, indent=2))
+    (out / "film_gates.json").write_text(json.dumps({"dashes": dashes, "forbidden": forbidden, "films": films,
+                                                     "chapters": rows}, indent=2))
     return 0
 
 

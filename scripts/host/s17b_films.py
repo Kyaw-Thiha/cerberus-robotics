@@ -27,7 +27,7 @@ import yaml
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from s17b_overlay import (  # noqa: E402
     COPY_FILE, STYLE_FILE, FloorPlan, Style, beat_card, beat_layout, chapter_overlay, check_overlaps,
-    comparison_labels, copy_config, end_card, stack_overview,
+    comparison_labels, copy_config, end_card, scan_copy, stack_overview,
 )
 
 REPO = Path(__file__).resolve().parents[2]
@@ -301,6 +301,11 @@ def main(argv: list[str] | None = None) -> int:
     copy = copy_config(COPY_FILE)
     plan_yaml = yaml.safe_load(Path(args.plan).read_text(encoding="utf-8"))
     plan = FloorPlan(data / "place_grid.npz")
+
+    copy_problems = scan_copy(COPY_FILE)
+    if copy_problems:
+        raise SystemExit("copy check failed: " + "; ".join(copy_problems))
+    print("[films] copy check clean (no dashes, no forbidden phrases)")
 
     beats_used = {c["beat"] for c in plan_yaml["chapters"] if c.get("beat")}
     for beat in sorted(beats_used):

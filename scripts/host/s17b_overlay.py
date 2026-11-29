@@ -25,6 +25,9 @@ REPO = Path(__file__).resolve().parents[2]
 COPY_FILE = REPO / "configs" / "films" / "film_copy.yaml"
 STYLE_FILE = REPO / "configs" / "films" / "film_style.yaml"
 DASHES = ("\u2014", "\u2013")
+#: phrases that must never appear in on-screen text. "Off in this run" was dropped from the Execution beat because it
+#: reads as a claim about the run rather than about the component; the fact stays in FILMS.md and in the description.
+FORBIDDEN = ("off in this run",)
 
 #: which stack blocks light up while a beat card is on screen (the strip follows what the card is about)
 BEAT_PHASES = {
@@ -79,6 +82,22 @@ def scan_dashes(path: Path = COPY_FILE) -> list[str]:
         if any(dash in line for dash in DASHES):
             bad.append(f"{path.name}:{number}: {line.strip()}")
     return bad
+
+
+def scan_forbidden(path: Path = COPY_FILE) -> list[str]:
+    """Every line that contains a phrase on the forbidden list (the build fails if any)."""
+    bad = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+        low = line.lower()
+        for phrase in FORBIDDEN:
+            if phrase in low:
+                bad.append(f"{path.name}:{number}: forbidden {phrase!r}: {line.strip()}")
+    return bad
+
+
+def scan_copy(path: Path = COPY_FILE) -> list[str]:
+    """Dashes plus forbidden phrases: everything the on-screen text must never contain."""
+    return scan_dashes(path) + scan_forbidden(path)
 
 
 def ease_out(t: float) -> float:

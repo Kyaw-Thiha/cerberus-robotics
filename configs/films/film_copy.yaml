@@ -79,6 +79,19 @@ beats:
       - keyword: "0.60 × 0.32 m."
         text: "Real body footprint, turns only with room."
         icon: footprint
+  slam:
+    title: SLAM
+    subtitle: Mapping and localization
+    rows:
+      - keyword: "KISS-ICP."
+        text: "Real-time LiDAR odometry, no prior map."
+        icon: lidar
+      - keyword: "Live map."
+        text: "Built as the robot walks around."
+        icon: map
+      - keyword: "0.24 m."
+        text: "Trajectory error over a 19.5 m loop."
+        icon: ruler
   execution:
     title: Execution
     subtitle: Local planner and safety
@@ -87,7 +100,7 @@ beats:
         text: "Align, drive, stop along the route."
         icon: chips
       - keyword: "Command shaper."
-        text: "Shapes speed to the route ahead."
+        text: "Slows ahead of each stop, then a hard zero."
         icon: speed
       - keyword: "Safety limiter."
         text: "Off in this run."

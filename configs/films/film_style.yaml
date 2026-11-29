@@ -81,12 +81,13 @@ beat:
   subtitle_size: 30
   underline_w: 92
   underline_h: 4
-  row_first_y: 300
-  row_pitch: 210
+  width_limit: 960        # text and graphics stay inside this width
+  row_first_y: 290
+  row_pitch: 240
   row_bar_w: 6
   row_bar_h: 96
   keyword_size: 46
-  phrase_size: 34
+  phrase_size: 32
   icon_box: 56
   row_slide_px: 16
   row_fade_s: 0.4
@@ -97,7 +98,9 @@ beat:
   chips_size: 24
   chips_w: 118
   chips_h: 40
-
+  chips_gap: 12
+  footprint_w: 340
+  footprint_h: 88
 comparison:
   label_size: 30
   label_y: 40

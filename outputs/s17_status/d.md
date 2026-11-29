@@ -33,8 +33,30 @@ Branch `s17-d` in worktree `/home/kevin/Documents/Projects/cerberus-d`, branched
 
 ## Running cost
 
-VM `cerberus-s17-d-main` (n3-L40x1-bigroot, 1.0866 USD/h) up since 19:50Z; at the last read the Hyperstack ledger was
-**~2.4 USD of the 14 USD cap** (~2.2 VM-hours of 7.5), plus ~0.05 USD for the 60-second first VM. Updated at wrap-up.
+| VM | up | cost |
+|---|---|---|
+| `cerberus-s17-d-main` (id 1190165, 60 s, wrong SSH key) | 19:47-19:50Z | ~0.05 USD |
+| `cerberus-s17-d-main` (id 1190195, n3-L40x1-bigroot, 1.0866 USD/h) | 19:50-22:04Z | ~2.44 USD |
+| `cerberus-s17-d-main3` (id **1190368**, same flavour, 4.2 h timer) | up 22:15Z | running |
+| **total so far** | 2.3 VM-hours | **~2.5 USD of the 14 USD cap** |
+
+The provider reclaimed id 1190195 at 22:04Z on credit; Kevin topped the account up and the retry loop got 1190368 on
+its first attempt (22:15:43Z). The ledger for this run is `~/cerberus-results/hyperstack_s17d`; only 1.087 USD/h, one
+live VM, 4.2 h per-VM timer. Note the org also has `cerberus-s17-e-round2` live (Track E) — untouched by this track.
+
+## R2 prefixes and scene ids these jobs still pull (please protect)
+
+* **scene id** `MV7J6NIKTKJZ2AABAAAAADQ8_usd` only — the household scene, fetched by
+  `scripts/fetch_grscenes_from_r2.py` from the GRScenes home tree under `worlds/grscenes/home`. Every job in this
+  track uses that one scene; nothing else is downloaded.
+* **R2 `s12/b/jeplo/adapted_onnx`** — the adapted JEPLO exports (every policy run).
+* **R2 `s12/b/ppo`** — the PPO ONNX actor, the `.pt` checkpoint and `obs_spec.json` (item 4, the torch path).
+* **R2 `s14/b/jeplo_slow`** — the JEPLO-slow checkpoints (item 5 comparison).
+* **R2 `s16/c/data/push`** — the one session-16 record that never made it to the bucket (the push-into-wall route);
+  the flags audit is missing it. Nothing depends on it, it is only a completeness gap.
+* Anything under `s17/d/` is mine (uploads). I do not read `worlds/` beyond the single scene above, so an
+  `_to_delete/` move of other homes is safe for this track as long as `MV7J6NIKTKJZ2AABAAAAADQ8_usd` stays where
+  `fetch_grscenes_from_r2.py` expects it.
 
 ## VM (real state, checked after the laptop suspend)
 

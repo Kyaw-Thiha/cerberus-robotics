@@ -105,3 +105,18 @@ enough for 50Hz joint control.
   committing).
 - How the VLA/VLM layer's output interfaces with the task orchestrator's
   fault-recovery/retry logic (not addressed by any source found so far).
+
+## The scripted pick and place: which controller (session 16)
+
+`scripts/scene_arm_grasp.py` is the only pick-and-place entry point that runs on this stack, and it is a **state
+controller, not imitation learning**:
+
+- the **legs** hold a zero command (the locomotion policy stands still) while the arm works;
+- the **arm** follows joint targets from `planning.skills.differential_ik` (damped-least-squares differential IK on
+  the ARX5 arm model, computed in the arm's own frame), through stow -> pre-grasp -> descend -> close -> lift ->
+  place -> back to stow;
+- if the physics gripper does not hold the object, the object is attached kinematically after the close and every
+  output says `magic_grasp: true`. There is no learned policy anywhere in the loop.
+
+The handoff asked for this to be documented in `NOTES.md`; this repo has no `NOTES.md`, so the finding lives here,
+next to the manipulator design it belongs to.

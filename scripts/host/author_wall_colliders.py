@@ -5,8 +5,9 @@ Session 6 measured that the navigation variant let 4 of 6 physical wall approach
 collision prims it ships do not cover the wall meshes the renderer draws. This script makes the drawn wall the
 collided wall:
 
-* select every prim that is a ``UsdGeom.Mesh`` and whose path or name contains ``wall`` (case-insensitive) and is
-  active (the doors-open layer deactivates door panels; those must not be re-collided);
+* select every prim that is a ``UsdGeom.Mesh``, is active, and is wall or door/window STRUCTURE (``wall``, ``jamb``,
+  ``frame``, ``casing``) - the doors-open layer deactivates door panels, so those must not be re-collided, and jambs
+  must be, because the grid-derived cuboids missed thin jambs (session 16 item 3);
 * write ``wall_colliders.usda``: for each, ``over`` with ``PhysicsCollisionAPI`` + ``PhysicsMeshCollisionAPI`` and
   ``physics:approximation = "none"`` (exact triangle mesh, no convex hull approximation);
 * write ``scene_walls_colliders.usd``: a wrapper that sublayers that override ABOVE the input stage, ready for
@@ -26,7 +27,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -34,18 +34,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-WALL_PATTERN = re.compile(r"wall", re.IGNORECASE)
-#: prim paths whose subtrees are never walls even when a parent path says so
-SKIP_PATTERN = re.compile(r"(door|window|curtain|blind|handle)", re.IGNORECASE)
+from common.cerberus_worlds.wall_structure import is_wall_structure_mesh
 
 
 def is_wall_mesh(path: str, type_name: str, *, active: bool = True) -> bool:
-    """The selection rule, pure so it is unit-tested without a stage."""
-    if not active or type_name != "Mesh":
-        return False
-    if not WALL_PATTERN.search(path):
-        return False
-    return not SKIP_PATTERN.search(path)
+    """The selection rule (shared with the penetration audit so the collided wall and the measured wall agree):
+    walls and door/window jambs, frames and casings; door panels and glass are excluded."""
+    return is_wall_structure_mesh(path, type_name, active=active)
 
 
 def select_wall_meshes(stage) -> list:

@@ -34,6 +34,11 @@ export CERBERUS_ON_POD=1 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 CERBERUS_SKIP_MDL_PA
 export CERBERUS_STARTUP_WINDOW_S="${CERBERUS_STARTUP_WINDOW_S:-1500}"
 export CERBERUS_MAX_LAUNCHES="${CERBERUS_MAX_LAUNCHES:-8}"
 export CERBERUS_SCENE_USD_OVERRIDE="${CERBERUS_SCENE_USD_OVERRIDE:-$SCENE_DIR/scene_doors_open.usd}"
+# session 16 item 3: walls AND door jambs carry exact triangle colliders from the real meshes (the `colliders` job
+# writes the wrapper). Off by default so the s15 baseline still describes the scene it was measured on.
+if [[ "${S16_COLLIDERS:-0}" == "1" ]]; then
+    export CERBERUS_SCENE_USD_OVERRIDE="$SCENE_DIR/scene_walls_colliders.usd"
+fi
 cd "$REPO" || exit 1
 mkdir -p "$OUT"
 say() { echo "[s14-job $(date -u +%H:%M:%S)] $*"; }
@@ -66,8 +71,14 @@ tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
     # whose nonzero planar speeds are 0.5-1.0 m/s, so a nonzero planar command is never below 0.5 m/s, a stop is an
     # exact zero, the clearance cap is a two-level switch (0.5 / 0.9 m/s) and there is no slew through 0-0.5 m/s.
     # Sharp corners are taken by stopping and rotating in place (their trained rotation mode).
-    local cmd=()
-    if [[ "$policy" == "jeplo" ]]; then
+    local cmd=() s16=()
+    if [[ "${S16_STACK:-0}" == "1" ]]; then
+        # session 16 planner stack on the physics robot: the global backend + local follower + capability shaper
+        # replace the circle-planner/pure-pursuit/slew chain, so its speed flags do not apply
+        cmd=()
+        s16=(--planner "${S16_PLANNER:-lattice_hull}" --capabilities "${S16_CAPS:-jeplo_adapted}")
+        say "s16 stack: ${s16[*]}"
+    elif [[ "$policy" == "jeplo" ]]; then
         cmd=(--max-vx "${MAX_VX_ARG:-0.9}" --stop-s 0.6 --slew-accel 50 --slew-yaw 3.0 \
              --cap-min-vx 0.5 --cap-distance 0.70 --cap-step-bands \
              --stop-mode step --min-command-speed 0.5 --capture-radius "${CAPTURE_RADIUS_ARG:-0.35}" \
@@ -83,7 +94,7 @@ tour() {  # tour <policy> <models> <name> <route> <max_s> <min_net> <extra...>
         --hull-margin "${HULL_MARGIN_ARG:-0.04}" \
         --cross-track-gain "${CROSS_TRACK_GAIN_ARG:-2.0}" \
         --chase-height "${CHASE_HEIGHT_ARG:-1.45}" --chase-pitch "${CHASE_PITCH_ARG:-18.0}" \
-        --max-total-time "$max_s" --min-net "$min_net" "${cmd[@]}" "${video[@]}" "$@"
+        --max-total-time "$max_s" --min-net "$min_net" "${cmd[@]}" "${s16[@]}" "${video[@]}" "$@"
     local rc=$?
     audit "$dir"
     return $rc
@@ -134,6 +145,40 @@ prep)
     # session 14 item 1d: the house's white walls pushed the delivered frames past the 200 mean ceiling at light
     # scale 0.36, so the materials preview is rendered at 0.30 (the exposure gate measures the render, not the probe)
     LIGHT_SCALE="${LIGHT_SCALE:-0.30}" OUT="$OUT" bash scripts/host/s12a_tour.sh prep
+    ;;
+penlink)
+    # session 16 item 3: per-link penetration against the real wall/jamb triangles, for every tour this run recorded.
+    # Pure numpy+pxr, so it runs in this python without Kit. The gate threshold is the audit's flag (config default
+    # PENLINK_GATE_M). A tour over the gate FAILS the job: this audit IS the penetration gate now.
+    FAILED=0
+    for dir in ${PENLINK_TOURS:-$OUT/tour_s16 $OUT/tour_baseline $OUT/tour_s16_r1 $OUT/tour_s16_r2 $OUT/tour_s16_r3 $OUT/tour_dollhouse $OUT/push}; do
+        [[ -f "$dir/tour.npz" ]] || { [[ -f "$dir/push.npz" ]] && tour_file="$dir/push.npz" || continue; }
+        tour_file="${tour_file:-$dir/tour.npz}"
+        $P scripts/host/link_penetration_audit.py --tour "$tour_file" \
+            --urdf data/assets/go2_arx5/urdf/go2_arx5.urdf \
+            --scene-usd "$SCENE_DIR/scene_walls_colliders.usd" \
+            --plan "$dir/plan_s16.json" --gate-threshold-m "${PENLINK_GATE_M:-0.02}" \
+            --out "$dir/link_penetration.json" || { say "penetration gate failed for $dir"; FAILED=1; }
+        unset tour_file
+    done
+    [[ "$FAILED" == "0" ]] || exit 1
+    ;;
+push)
+    # item 3b: drive into a wall found in the grid; the record is audited per link by link_penetration_audit
+    dir="$OUT/push"; mkdir -p "$dir"
+    $P scripts/s16_push_wall.py --scene "$SCENE" --start="$START" --models "$JEPLO_ADAPTED" \\
+        --out-dir "$dir" || { say "push-into-wall test failed (ejection or tunnelling)"; exit 1; }
+    ;;
+colliders)
+    # session 16 item 3: author exact triangle colliders on every wall and door-jamb mesh, then verify by re-opening
+    # the composed wrapper (exit 1 if any selected mesh lacks the APIs) and inventory what the scene actually has.
+    say "authoring wall/jamb colliders on $SCENE_DIR/scene_doors_open.usd"
+    $P scripts/host/author_wall_colliders.py --usd "$SCENE_DIR/scene_doors_open.usd" --apply \
+        --json "$OUT/wall_colliders.json" || { say "collider authoring failed"; exit 1; }
+    $P scripts/host/author_wall_colliders.py --usd "$SCENE_DIR/scene_walls_colliders.usd" --check \
+        || { say "collider CHECK failed: a selected wall mesh has no collider"; exit 1; }
+    $P scripts/host/collider_audit.py --scene-usd "$SCENE_DIR/scene_walls_colliders.usd" \
+        --json "$OUT/collider_audit.json" || { say "collider inventory failed"; exit 1; }
     ;;
 probe)
     say "Kit launch probe (no env)"
@@ -202,6 +247,24 @@ tour)
         r2) tour jeplo "$JEPLO_ADAPTED" tour_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-5}" ;;
         r3) tour jeplo "$JEPLO_ADAPTED" tour_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-6}" ;;
         r5) tour jeplo "$JEPLO_ADAPTED" tour_r5 "${ROUTE_R5:-$OUT/route_r5.json}" "${TOUR_MAX_S:-45}" "${TOUR_MIN_NET:-4}" ;;
+        # session 16 item 1: the s16 stack (lattice_hull + jeplo_adapted) on the s15 house route and its stalls, and
+        # the old chain (circle planner + slewed follower) on the same route as the s15-style baseline
+        s16) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16 "$ROUTE" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" ;;
+        # item 1: the same route with the time cap lifted, so "did not finish" means the route, not the clock
+        s16_long) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_long "$ROUTE" "${LONG_MAX_S:-150}" \
+            "${LONG_MIN_NET:-8}" ;;
+        s16_r1) S16_STACK=1 ROUTE="$OUT/route_r1.json" tour jeplo "$JEPLO_ADAPTED" tour_s16_r1 "$OUT/route_r1.json" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
+        s16_r2) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r2 "${ROUTE_R2:-$OUT/route_r2.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
+        s16_r3) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_s16_r3 "${ROUTE_R3:-$OUT/route_r3.json}" "${TOUR_MAX_S:-75}" "${TOUR_MIN_NET:-5}" ;;
+        baseline) tour jeplo "$JEPLO_ADAPTED" tour_baseline "$ROUTE" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" ;;
+        # item 2: the dollhouse cutaway on the same route as the chase camera (ceiling hidden, high ring)
+        dollhouse) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_dollhouse "${ROUTE_DOLLHOUSE:-$ROUTE}" \
+            "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-5}" --camera-preset dollhouse ;;
+        # item 3b: drive into a wall found in the grid; the record is audited per link by link_penetration_audit
+        # item 8: a route that RETURNS to the start room, so KISS-SLAM has a loop to close
+        loop) S16_STACK=1 tour jeplo "$JEPLO_ADAPTED" tour_loop "${ROUTE_LOOP:-$OUT/route_loop.json}" \
+            "${LOOP_MAX_S:-120}" "${LOOP_MIN_NET:-3}" ;;
+        baseline_r1) tour jeplo "$JEPLO_ADAPTED" tour_baseline_r1 "${ROUTE_R1:-$OUT/route_r1.json}" "${TOUR_MAX_S:-60}" "${TOUR_MIN_NET:-4}" ;;
         # session 15 rule 3: the JEPLO-slow export on one route, same seed as the adapted run it is compared with
         slow)
             slow_models="${JEPLO_SLOW:-$DATA/s14slow}"
@@ -238,8 +301,10 @@ compose)
     compose_one() {  # compose_one <panel> <tour-dir> <out>
         local panel="$1" dir="$2" out="$3"
         local work; work="$(mktemp -d)"
+        # PANEL_ARGS carries panel-specific flags (e.g. --footprint 0.604,0.324 --door-zones plan_s16.json)
+        # shellcheck disable=SC2086
         "$P2" scripts/render_data_panel.py --log "$dir/tour.npz" --panel "$panel" --width 960 --height 1080 \
-            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROOMS" --out "$work/$panel.mp4" || return 1
+            --fps "$VIDEO_FPS" --caption "$4" --rooms "$ROOMS" ${PANEL_ARGS:-} --out "$work/$panel.mp4" || return 1
         "$FFMPEG" -y -loglevel error -i "$dir/$(basename "$dir").mp4" \
             -vf "scale=960:1080:force_original_aspect_ratio=increase,crop=960:1080,fps=$VIDEO_FPS" \
             -c:v libx264 -crf 20 -pix_fmt yuv420p "$work/chase.mp4" || return 1
@@ -263,6 +328,16 @@ compose)
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-05_route_r2_chase_lidar}" ;;
         r3) CT="${COMPOSE_TOUR:-$OUT/tour_r3}"; MAP_NAME="${COMPOSE_MAP_NAME:-07_route_r3_chase_map}"
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
+        # session 16 chapters: one recording per route, one layout per chapter, never the same route twice
+        s16a) CT="${COMPOSE_TOUR:-$OUT/tour_s16}"; MAP_NAME=""
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-01_house_a_policy_lidar}" ;;
+        s16b) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r1}"; MAP_NAME=""
+            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-02_house_b_footprint}"
+            LIDAR_PANEL="footprint"; export PANEL_ARGS="--footprint 0.604,0.324 --door-zones $CT/plan_s16.json" ;;
+        s16c) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r2}"; MAP_NAME="${COMPOSE_MAP_NAME:-03_house_c_chase_map}"
+            LIDAR_NAME="" ;;
+        s16g) CT="${COMPOSE_TOUR:-$OUT/tour_s16_r3}"; MAP_NAME="${COMPOSE_MAP_NAME:-07_gait_telemetry}"
+            PANEL_KIND="gait"; LIDAR_NAME="" ;;
         r5) CT="${COMPOSE_TOUR:-$OUT/tour_r5}"; MAP_NAME="${COMPOSE_MAP_NAME:-08_route_r5_chase_map}"
             LIDAR_NAME="${COMPOSE_LIDAR_NAME:-}" ;;
         proven) CT="${COMPOSE_TOUR:-$OUT/tour_proven}"
@@ -272,11 +347,12 @@ compose)
         *) CT="${COMPOSE_TOUR:-$OUT/tour_adapted}"; MAP_NAME="${COMPOSE_MAP_NAME:-02_adapted_chase_map}"
            LIDAR_NAME="${COMPOSE_LIDAR_NAME:-03_adapted_chase_lidar}" ;;
     esac
-    compose_one map "$CT" "$OUT/$MAP_NAME.mp4" \
+    PANEL_KIND="${PANEL_KIND:-map}"
+    [[ -n "$MAP_NAME" ]] && compose_one "$PANEL_KIND" "$CT" "$OUT/$MAP_NAME.mp4" \
         "JEPLO fine-tuned in our simulation with the arm mass randomised | map: ground truth" \
         "Map (ground truth, planner occupancy)"
     if [[ -n "$LIDAR_NAME" ]]; then
-        compose_one lidar "$CT" "$OUT/$LIDAR_NAME.mp4" \
+        compose_one "${LIDAR_PANEL:-lidar}" "$CT" "$OUT/$LIDAR_NAME.mp4" \
             "JEPLO fine-tuned in our simulation with the arm mass randomised | LiDAR: simulated 32-beam" \
             "LiDAR (simulated, sensor frame, ground-truth pose)"
     fi
@@ -334,6 +410,27 @@ gate)
 sweep)
     # Item 4: the command-speed sweep (physics only, no video). Step vs slew, 6 speeds, 3 seeds, adapted and released.
     # SWEEP_POLICIES lets the smoke test run one policy in a few seconds; the default is the full pair.
+    # session 16: a cell that moves the robot kills the process after the first save on this stack, so a run can be
+    # split into one process per speed (SWEEP_ONE_PER_PROCESS=1) - a crash then costs one cell, not the policy.
+    sweep_speeds="${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}"
+    if [[ "${SWEEP_ONE_PER_PROCESS:-0}" == "1" ]]; then
+        for speed in ${sweep_speeds//,/ }; do
+            for policy in ${SWEEP_POLICIES:-adapted released slow}; do
+                case "$policy" in
+                    released) models="$JEPLO" ;;
+                    slow) models="${JEPLO_SLOW:-$DATA/s14slow}" ;;
+                    *) models="$JEPLO_ADAPTED" ;;
+                esac
+                dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
+                $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
+                    --speeds "$speed" --seeds "${SWEEP_SEEDS:-0,1,2}" --modes "${SWEEP_MODES:-step,slew}" \
+                    --yaw-rates "${SWEEP_YAW_RATES:-0}" --seconds "${SWEEP_SECONDS:-20}" \
+                    --out-dir "$dir" || { say "sweep $policy $speed m/s failed"; FAILED=1; }
+            done
+        done
+        [[ "${FAILED:-0}" == "0" ]] || exit 1
+        exit 0
+    fi
     for policy in ${SWEEP_POLICIES:-adapted released slow}; do
         case "$policy" in
             released) models="$JEPLO" ;;
@@ -343,7 +440,27 @@ sweep)
         dir="$OUT/sweep_${policy}"; mkdir -p "$dir"
         $P scripts/s14_speed_sweep.py --scene "$SCENE" --start="$START,0" --policy "$policy" --models "$models" \
             --speeds "${SWEEP_SPEEDS:-0.2,0.35,0.5,0.7,0.9,1.0}" --seeds "${SWEEP_SEEDS:-0,1,2}" \
-            --modes step,slew --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || { say "sweep $policy failed"; FAILED=1; }
+            --modes "${SWEEP_MODES:-step,slew}" --yaw-rates "${SWEEP_YAW_RATES:-0}" \
+            --seconds "${SWEEP_SECONDS:-20}" --out-dir "$dir" || { say "sweep $policy failed"; FAILED=1; }
+    done
+    [[ "${FAILED:-0}" == "0" ]] || exit 1
+    ;;
+rot)
+    # session 16 item 4a: in-place rotation drift, ONE cell per process with the faulthandler on (the last sweep
+    # lost a cell to a silent process death, so a crash now costs one cell and leaves a cause on disk)
+    mkdir -p "$OUT/rot"
+    for policy in ${ROT_POLICIES:-adapted released slow}; do
+        case "$policy" in
+            released) models="$JEPLO" ;;
+            slow) models="${JEPLO_SLOW:-$DATA/s14slow}" ;;
+            *) models="$JEPLO_ADAPTED" ;;
+        esac
+        for rate in ${ROT_RATES:-0.5,1.0,2.0}; do
+            env PYTHONFAULTHANDLER=1 timeout 1200 $P scripts/s16_rotation_drift.py --scene "$SCENE" \
+                --start="${START},0" --policy "$policy" --models "$models" --rates "$rate" --revs "${ROT_REVS:-10}" \
+                --seed "$SEED" --out-dir "$OUT/rot/$policy" \
+                || { say "rotation drift $policy at $rate failed"; FAILED=1; }
+        done
     done
     [[ "${FAILED:-0}" == "0" ]] || exit 1
     ;;
@@ -390,6 +507,65 @@ pickplace)
         cp "$dir/grasp_chase.mp4" "$OUT/10_pick_and_place_in_house.mp4"
         say "10_pick_and_place_in_house.mp4 from grasp_chase"
     fi
+    ;;
+clips_s16)
+    # session 16 item 9: assemble the numbered clips that are not compose outputs (raw cutaway, pick-and-place,
+    # the loop route), then gate every one of them. Only finished files are copied; a missing source is reported.
+    best=""
+    for d in $(ls -d "$OUT"/pickplace/attempt_* 2>/dev/null | sort); do
+        if python3 -c "import json,sys; sys.exit(0 if json.load(open('$d/grasp.json')).get('success') else 1)" 2>/dev/null; then
+            best="$d"; break
+        fi
+    done
+    [[ -n "$best" ]] && for v in "$best"/grasp_closeup.mp4 "$best"/grasp_chase.mp4 "$best"/grasp.mp4; do
+        if [[ -s "$v" ]]; then cp "$v" "$OUT/05_pick_and_place.mp4"; break; fi
+    done
+    [[ -s "$OUT/tour_dollhouse/tour_dollhouse.mp4" ]] && cp "$OUT/tour_dollhouse/tour_dollhouse.mp4" "$OUT/08_dollhouse_cutaway.mp4"
+    [[ -s "$OUT/tour_loop/tour_loop.mp4" ]] && cp "$OUT/tour_loop/tour_loop.mp4" "$OUT/04_house_loop_chase.mp4"
+    ls -la "$OUT"/0*.mp4 2>/dev/null | tail -12 || true
+    ;;
+slam_both)
+    # session 16 item 8: KISS-ICP and KISS-SLAM (loop closure) on one recorded route, ATE against ground truth,
+    # with the quaternion order and the 0.35 m LiDAR mount stated in the report (the 4.55 m number was that bug).
+    VENV="${SLAM_VENV:-$HOME/.venvs/s14slam}"
+    ST="${SLAM_TOUR:-$OUT/tour_loop}"
+    [[ -f "$ST/streams/lidar.npz" ]] || ST="$OUT/tour_s16_r2"
+    mkdir -p "$OUT/slam"
+    "$VENV/bin/python" scripts/host/slam_validate.py --lidar "$ST/streams/lidar.npz" --method both \
+        --out "$OUT/slam/slam_both.json" || { say "slam_validate failed"; exit 1; }
+    ;;
+pickplace_n)
+    # session 16 item 7: ten scripted attempts, one process each (a crash costs one attempt), success counted
+    base="$OUT/pickplace"; mkdir -p "$base"
+    ok=0; n=0
+    for seed in 0 1 2 3 4 5 6 7 8 9; do
+        dir="$base/attempt_$seed"; mkdir -p "$dir"
+        timeout 900 $P scripts/scene_arm_grasp.py --scene "$SCENE" --out-dir "$dir" --seconds "${PICK_SECONDS:-14}" \
+            --resolution 1920x1080 --seed "$seed" --start="${START},0,0" --place-offset 0.0,0.30 \
+            --checkpoint "${PICK_CKPT:-$DATA/s12b/ppo/go2_ppo_payload_v1_candidate.pt}" \
+            > "$dir/run.log" 2>&1 || say "attempt $seed failed"
+        n=$((n + 1))
+        if python3 -c "import json,sys; sys.exit(0 if json.load(open('$dir/grasp.json')).get('success') else 1)" 2>/dev/null; then
+            ok=$((ok + 1))
+        fi
+    done
+    python3 - "$base" "$ok" "$n" <<'PYPICK'
+import json, sys, pathlib
+base, ok, n = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+attempts = []
+for d in sorted(base.glob("attempt_*")):
+    f = d / "grasp.json"
+    row = {"attempt": d.name}
+    if f.is_file():
+        data = json.loads(f.read_text())
+        row.update({k: data.get(k) for k in ("success", "magic_grasp", "lifted", "placed", "stowed")})
+    else:
+        row["success"] = None
+    attempts.append(row)
+(base / "success.json").write_text(json.dumps({"attempts": n, "successes": ok,
+                                               "success_rate": round(ok / max(n, 1), 3), "rows": attempts}, indent=2) + "\n")
+print(f"[pickplace] {ok}/{n} scripted grasps succeeded")
+PYPICK
     ;;
 slam06)
     ensure_ffmpeg || { say "slam06 needs ffmpeg"; exit 1; }

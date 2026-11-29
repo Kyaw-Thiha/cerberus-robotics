@@ -96,6 +96,7 @@ trap 'kill $MIRROR_PID $DEADMAN_PID 2>/dev/null || true' EXIT
 expect_for() {  # expect_for <job>  -> newline-separated paths
     case "$1" in
         prep) printf '%s\n' "$OUT/materials.json" "$OUT/footprint.json" ;;
+        colliders) printf '%s\n' "$OUT/wall_colliders.json" "$OUT/collider_audit.json" ;;
         probe) printf '%s\n' "$OUT/probe/probe.mp4" "$OUT/probe/probe_still.json" ;;
         routes) printf '%s\n' "$OUT/route_r1.json" "$OUT/route_r2.json" "$OUT/route_r3.json" \
                     "$OUT/route_r4.json" "$OUT/route_r5.json" ;;
@@ -104,6 +105,13 @@ expect_for() {  # expect_for <job>  -> newline-separated paths
             printf '%s\n' "$OUT/tour_$k/tour_$k.mp4" "$OUT/tour_$k/tour.npz" "$OUT/tour_$k/tour_$k.json" ;;
         sweep) printf '%s\n' "$OUT/sweep_adapted/sweep.json" "$OUT/sweep_released/sweep.json" \
                     "$OUT/sweep_slow/sweep.json" ;;
+        rot) printf '%s\n' "$OUT/rot/adapted/rotation_adapted.json" "$OUT/rot/released/rotation_released.json" \
+                    "$OUT/rot/slow/rotation_slow.json" ;;
+        push) printf '%s\n' "$OUT/push/push.json" "$OUT/push/push.npz" ;;
+        pickplace_n) printf '%s\n' "$OUT/pickplace/success.json" ;;
+        slam_both) printf '%s\n' "$OUT/slam/slam_both.json" ;;
+        clips_s16) printf '%s\n' "$OUT/08_dollhouse_cutaway.mp4" ;;
+        penlink) printf '%s\n' "$OUT/tour_s16/link_penetration.json" "$OUT/tour_s16/link_penetration.md" ;;
         ppo_diag) printf '%s\n' "$OUT/ppo_diag/dump.json" ;;
         pickplace) printf '%s\n' "$OUT/10_pick_and_place_in_house.mp4" ;;
         compose:r1) printf '%s\n' "$OUT/02_route_r1_chase_map.mp4" "$OUT/03_route_r1_chase_lidar.mp4" ;;
@@ -156,7 +164,7 @@ run_job() {
         sweep) extra="SWEEP_SEEDS=0,1 SWEEP_SECONDS=6" ;;
     esac
     case "$spec" in
-        compose|compose:*|gate:*|rawgate:*|slam06|slam06:*)
+        compose|compose:*|gate:*|rawgate:*|slam06|slam06:*|slam_both)
             local py_flag=()
             [[ -x "$HOSTPY" ]] && py_flag=(PY="$HOSTPY" ISAAC_PY="$HOSTPY")
             local job_args=("$spec") kind_env=()
@@ -164,6 +172,7 @@ run_job() {
             [[ "$spec" == gate:* ]] && job_args=(gate "${spec#gate:}")
             [[ "$spec" == rawgate:* ]] && job_args=(rawgate "${spec#rawgate:}")
             [[ "$spec" == slam06* ]] && job_args=(slam06)
+            [[ "$spec" == slam_both ]] && job_args=(slam_both)
             # slam06 is CPU-only (the SLAM venv + ffmpeg live on the host): point it at the route's own recording
             [[ "$spec" == slam06:* ]] && kind_env=(SLAM_TOUR="$OUT/tour_${spec#slam06:}")
             timeout 2400 env REPO="$HOME/cerberus-robotics" DATA="$DATA" OUT="$OUT" FFMPEG=/usr/bin/ffmpeg \
@@ -172,15 +181,25 @@ run_job() {
                 bash "$REPO/scripts/host/s14_jobs.sh" "${job_args[@]}" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
-        prep|probe|floor_ab|limiter|parity|pickplace|routes|sweep|ppo_diag|hero)
+        prep|colliders|penlink|clips_s16|probe|floor_ab|limiter|parity|pickplace|pickplace_n|routes|sweep|rot|push|ppo_diag|hero)
             local mode="${spec%%:*}"
+            # session 16: the container does NOT inherit the host's exports, so the knobs this run sets (route files,
+            # time caps, sweep/rotation grids) have to be forwarded or the job silently uses the defaults
+            local passthru=""
+            for name in $(compgen -e | grep -E '^(ROUTE_|TOUR_|LOOP_|SWEEP_|ROT_|LONG_|S16_|PENLINK_|SLAM_|PICK_|PPO_|VIDEO_|MAX_VX_|CAP_|HULL_|CROSS_|DEAD_)'); do
+                passthru+=" $name=$(printf '%q' "${!name}")"
+            done
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
-                "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"
+                "cd /workspace/cerberus && OUT=$cout $extra $passthru bash scripts/host/s14_jobs.sh $mode" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
         tour:*)
+            local passthru=""
+            for name in $(compgen -e | grep -E '^(ROUTE_|TOUR_|LOOP_|LONG_|S16_|VIDEO_|MAX_VX_|CAP_|HULL_|CROSS_)'); do
+                passthru+=" $name=$(printf '%q' "${!name}")"
+            done
             timeout 7200 bash "$REPO/scripts/host/vm_container.sh" \
-                "cd /workspace/cerberus && OUT=$cout $extra bash scripts/host/s14_jobs.sh tour ${spec#tour:}" 2>&1 | tee -a "$log"
+                "cd /workspace/cerberus && OUT=$cout $extra $passthru bash scripts/host/s14_jobs.sh tour ${spec#tour:}" 2>&1 | tee -a "$log"
             rc=${PIPESTATUS[0]}
             ;;
         *) say "unknown job $spec"; rc=2 ;;

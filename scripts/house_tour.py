@@ -48,6 +48,12 @@ CAMERA_WIDTH, CAMERA_HEIGHT = 320, 240
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--planner", default=None,
+                        help="s16 planning stack: a registered global backend (lattice_hull, astar_se2_simple, "
+                             "astar_circle); the planner from configs/planning when only --capabilities is given")
+    parser.add_argument("--capabilities", default=None,
+                        help="s16 planning stack: a capability config name (jeplo_adapted, jeplo, jeplo_slow, ppo); "
+                             "the planner from configs/planning when only --planner is given")
     parser.add_argument("--scene", required=True)
     parser.add_argument("--start", required=True, help="x,y,yaw of the admitted spawn")
     parser.add_argument("--route", default=None,
@@ -140,6 +146,9 @@ def build_parser() -> argparse.ArgumentParser:
                         help="cap on the commanded forward speed (m/s); also caps the controller's max_vx")
     parser.add_argument("--cost-weight", type=float, default=0.0,
                         help="A* clearance bias: cost multiplier 1 + w*exp(-clearance/0.5 m); 0 = off")
+    parser.add_argument("--camera-preset", choices=("chase", "dollhouse"), default="chase",
+                        help="dollhouse = the cutaway camera over the walls with the ceiling hidden (item 2); "
+                             "the ego layout uses scripts/scene_clip.py --camera ego")
     parser.add_argument("--chase-distance", type=float, default=1.6)
     parser.add_argument("--chase-height", type=float, default=0.9)
     parser.add_argument("--chase-pitch", type=float, default=12.0)
@@ -372,7 +381,7 @@ class TourRender:
     def __init__(self, env, robot, path: Path, *, fps: int, resolution: str, start_s: float, max_s: float,
                  distance: float, height: float, pitch: float, run_meta: dict, occupancy=None,
                  tile: str = "960x1080", route_xy=None, camera_policy: bool = True,
-                 lateral: float = 0.0, trim_visible: bool = False) -> None:
+                 lateral: float = 0.0, trim_visible: bool = False, candidates=None, filter_hz: float = 0.8) -> None:
         import imageio
 
         from common.cerberus_eval import camera_rig as cr
@@ -411,7 +420,9 @@ class TourRender:
             # the same trajectory from 72.7 % to 85.7 % visible. The hold stays available but off.
             self.rig.chase_policy = cr.ChasePolicy(occupancy=occupancy, hfov_deg=self.hfov_deg,
                                                    width=tile_w, height=tile_h, lateral_m=lateral,
-                                                   doorway_hold=False)
+                                                   doorway_hold=False,
+                                                   candidates=candidates or cr.DEFAULT_CANDIDATES,
+                                                   filter_hz=filter_hz)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.writer = imageio.get_writer(str(path), fps=self.fps, macro_block_size=None)
         self.assembly_samples: list[dict] = []
@@ -781,6 +792,11 @@ def run(args) -> int:
                               with_camera=not args.no_camera_stream)
     renderer = None
     occupancy = None
+    _CAMERA_CANDIDATES = {}
+    if args.camera_preset == "dollhouse":
+        from common.cerberus_eval import camera_rig as _cr
+
+        _CAMERA_CANDIDATES = {"dollhouse": _cr.DOLLHOUSE_CANDIDATES}
     if args.video:
         try:
             from planning.occupancy import load_npz
@@ -799,7 +815,17 @@ def run(args) -> int:
                               occupancy=occupancy, tile=args.video_tile,
                               camera_policy=not args.no_camera_policy,
                               lateral=float(args.camera_lateral),
-                              trim_visible=bool(args.trim_visible))
+                              trim_visible=bool(args.trim_visible),
+                              candidates=(_CAMERA_CANDIDATES.get(args.camera_preset)),
+                              filter_hz=(0.6 if args.camera_preset == "dollhouse" else 0.8))
+        if args.camera_preset == "dollhouse":
+            from common.cerberus_eval import camera_rig as _cr
+            from common.cerberus_eval import cutaway
+
+            hidden = cutaway.hide_ceiling()
+            print(f"[house_tour] dollhouse cutaway: ceiling hidden {hidden['hidden']} of "
+                  f"{hidden['candidates']} mesh prims; {len(_cr.DOLLHOUSE_CANDIDATES)} camera candidates",
+                  flush=True)
     sim_time = {"t": 0.0}
     stop_rows: list[dict] = []
 
@@ -879,18 +905,41 @@ def run(args) -> int:
                         speed_cap=cap_cfg, safety=safety_cfg, cost_weight=args.cost_weight,
                         stop_dwell_s=stop_s, centre_passages=True, stop_mode=args.stop_mode,
                         hull=hull, hull_config=hull_config, require_hull_clear=not args.no_hull_repair)
+    plan_log = None
     try:
-        result = run_tour(backend, grid, goals, config=config,
-                          pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
-                                                    max_vx=args.max_vx, lookahead_m=0.45,
-                                                    min_lookahead_m=0.30, max_lookahead_m=0.90,
-                                                    slow_radius_m=float(args.slow_radius),
-                                                    min_speed_factor=float(args.min_speed_factor),
-                                                    cross_track_gain=float(args.cross_track_gain),
-                                                    min_command_speed_m_s=float(args.min_command_speed),
-                                                    capture_radius_m=float(args.capture_radius),
-                                                    rotate_in_place_rad=float(args.rotate_in_place_rad)),
-                          limiter=slew, extra=extra)
+        if args.planner or args.capabilities:
+            # Item 1: the s16 stack on the physics robot. Global backend + local follower + capability shaper,
+            # planned from the robot's real pose each leg; nothing here is the harness's kinematic model.
+            from planning.interfaces.capabilities import load_capabilities
+            from planning.interfaces.config import load_planning_config
+            from planning.interfaces.factory import build_doors
+            from planning.interfaces.types import GridMap
+            from planning.sim_tour import PlannedTourConfig, run_planned_tour
+
+            pcfg = load_planning_config()
+            caps = load_capabilities(args.capabilities or pcfg["capabilities"])
+            gmap = GridMap.from_occupancy(grid, label="ground_truth")
+            doors = build_doors(pcfg, gmap, None)
+            print(f"[house_tour] s16 stack: planner {args.planner or pcfg['global_planner']}, "
+                  f"capabilities {caps.name}, {len(doors)} door openings", flush=True)
+            result, plan_log = run_planned_tour(
+                backend, gmap, doors, goals, pcfg, caps, planner_name=args.planner,
+                config=PlannedTourConfig(goal_tolerance_m=args.goal_tolerance,
+                                         max_leg_time_s=float(args.max_leg_time),
+                                         max_total_time_s=args.max_total_time,
+                                         stop_dwell_s=stop_s), extra=extra)
+        else:
+            result = run_tour(backend, grid, goals, config=config,
+                              pursuit=PurePursuitConfig(dt=config.dt, goal_tolerance_m=config.goal_tolerance_m,
+                                                        max_vx=args.max_vx, lookahead_m=0.45,
+                                                        min_lookahead_m=0.30, max_lookahead_m=0.90,
+                                                        slow_radius_m=float(args.slow_radius),
+                                                        min_speed_factor=float(args.min_speed_factor),
+                                                        cross_track_gain=float(args.cross_track_gain),
+                                                        min_command_speed_m_s=float(args.min_command_speed),
+                                                        capture_radius_m=float(args.capture_radius),
+                                                        rotate_in_place_rad=float(args.rotate_in_place_rad)),
+                              limiter=slew, extra=extra)
     finally:
         if renderer is not None:
             try:
@@ -943,7 +992,11 @@ def run(args) -> int:
         "slew": None if slew is None else {"max_rate": slew.max_rate, "max_abs": slew.max_abs},
         "hull_repair": None if hull_config is None else {**hull_config.__dict__,
                                                          "legs": result.hull_reports},
+        "s16_stack": None if plan_log is None else {k: plan_log[k] for k in ("planner", "capabilities", "map_source")},
+        "camera_preset": args.camera_preset,
     }
+    if plan_log is not None:
+        (out / "plan_s16.json").write_text(json.dumps(plan_log, indent=1, default=float), encoding="utf-8")
     (out / "tour.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(summary, indent=2))
     ok = (not result.fallen and result.net_displacement_m >= args.min_net

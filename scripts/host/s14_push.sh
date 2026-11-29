@@ -4,7 +4,7 @@
 #   scripts/host/s14_push.sh [--ip IP] [--key PATH]
 #
 # rsync (not git clone) so the branch under test reaches the VM without a push; .env goes last, mode 600, never
-# printed. Excludes the laptop-only trees (.git, .pixi, outputs, data) and third_party except the released JEPLO
+# printed. -L follows the local asset links (data/, third_party/) so the VM gets files, not dangling symlinks. Excludes the laptop-only trees (.git, .pixi, outputs, data) and third_party except the released JEPLO
 # export the tour needs; everything else (the adapted ONNX) comes from R2 on the VM.
 set -uo pipefail
 REPO="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -24,7 +24,7 @@ cd "$REPO" || exit 1
 
 echo "[s14-push] repo -> ubuntu@$IP:cerberus-robotics (no .git, .pixi, outputs, data, third_party except JEPLO export)"
 ssh -i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new ubuntu@"$IP" 'mkdir -p ~/cerberus-robotics ~/cerberus-data/s14'
-rsync -az --checksum --delete "${SSH_OPTS[@]}" \
+rsync -azL --checksum --delete "${SSH_OPTS[@]}" \
     --include 'third_party/jeplo/' --include 'third_party/jeplo/training/' \
     --include 'third_party/jeplo/training/logs/' --include 'third_party/jeplo/training/logs/rsl_rl/' \
     --include 'third_party/jeplo/training/logs/rsl_rl/go2_loco/' \

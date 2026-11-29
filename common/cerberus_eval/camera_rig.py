@@ -292,6 +292,38 @@ DEFAULT_CANDIDATES: tuple[ChaseCandidate, ...] = (
 )
 
 
+# Session 16 item 2: the dollhouse cutaway. The camera rides above the walls (hotspots at 2.4-2.9 m over the floor,
+# measured against this house's 2.4-2.7 m walls) so a wall between camera and robot is rare, and the ceiling is
+# hidden by ``common.cerberus_eval.cutaway``; floors, walls and furniture stay in the shot. Strong smoothing comes
+# from the same CriticallyDamped2 the chase policy uses (filter_hz 0.6 here: slower, no hunting).
+DOLLHOUSE_CANDIDATES: tuple[ChaseCandidate, ...] = (
+    # high and close: with the ceiling hidden this sees the robot from about 60-70 degrees above, so the 2-D line of
+    # sight between camera and robot is short (about 1 m) and a wall rarely sits between them, while the frame still
+    # holds floor, wall and furniture (a straight-down shot was a white, monochrome frame and failed the still
+    # heuristics). Measured need: the ring without it left the robot hidden for 2.08 s on the house route.
+    ChaseCandidate("doll_high", 0.0, 1.0, 2.9, 0.05),
+    # the two closest/highest options: measured gap 0.56 s on r3 without them
+    ChaseCandidate("doll_close_high", 0.0, 0.55, 3.0, 0.02),
+    ChaseCandidate("doll_higher", 0.0, 1.6, 3.05, 0.10),
+    ChaseCandidate("doll_behind", 0.0, 2.6, 2.55, 0.25),
+    ChaseCandidate("doll_behind_left", 22.0, 2.5, 2.55, 0.25),
+    ChaseCandidate("doll_behind_right", -22.0, 2.5, 2.55, 0.25),
+    ChaseCandidate("doll_above", 0.0, 1.7, 2.85, 0.10),
+    ChaseCandidate("doll_wide", 0.0, 3.0, 2.45, 0.30),
+    ChaseCandidate("doll_side_left", 60.0, 2.2, 2.50, 0.25),
+    ChaseCandidate("doll_side_right", -60.0, 2.2, 2.50, 0.25),
+)
+
+PRESETS: dict[str, tuple[ChaseCandidate, ...]] = {"chase": DEFAULT_CANDIDATES, "dollhouse": DOLLHOUSE_CANDIDATES}
+
+
+def preset_candidates(name: str) -> tuple[ChaseCandidate, ...]:
+    """Candidate ring by preset name; an unknown name is an error, never a silent default."""
+    if name not in PRESETS:
+        raise KeyError(f"unknown camera preset {name!r}; choose from {sorted(PRESETS)}")
+    return PRESETS[name]
+
+
 def candidate_eyes(base_pos: np.ndarray, base_yaw: float,
                    candidates: tuple[ChaseCandidate, ...] = DEFAULT_CANDIDATES
                    ) -> list[tuple[ChaseCandidate, np.ndarray]]:

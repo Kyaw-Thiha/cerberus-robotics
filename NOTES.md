@@ -60,6 +60,27 @@ end at 93 lines, on Kit's `[INFO] Using Python:` line after the platform-info ta
 prints nothing for the next two to four minutes. Nothing was wrong with the log; there was simply nothing in it that a
 healthy slow run does not also print.
 
+## Session 17: the leg in the wall (item 2) and the sweep/stop numbers (items 5, 6)
+
+**Leg in the wall.** At 00:08.8 of the gait clip (t=8.8 s of route r3, clip time = sim time) the per-link audit at
+full rate over 251 frames measures **2 mm** into the collided wall triangles — no leg is inside a physics wall. The
+overlap the camera shows is with a **drawn mesh that has no collider**: `is_wall_structure_mesh` only matches paths
+containing `wall` or jamb/frame/casing/threshold, and the house draws its wall surfaces as `.../Base/other/..._shell_`
+meshes, which the rule ignores. Before changing the collider rule, note that the collided wall and its molding *are*
+2 mm away, so the physics is intact; making the drawn shell collidable is the fix that would make the picture match the
+physics.
+
+**Follower stops.** Every commanded stop on the s16 routes was a route pose with `stop_here`: the lattice marks one at
+every heading-bin change, and a one-bin change is 22.5 deg. `planning/global_planner/core/route_stops.py` clears
+`stop_here` on shallow corners (25 deg tight, 60 deg roomy, never on door poses or goals) and never moves a pose:
+18-19 -> 8-9 stops per route, 62 -> 53 s, still 4/4, wall contact unchanged. Force-merging every corner collides
+(34-71 contact ticks), so the remaining 4-5 corner stops are real 45-67 deg turns in 0.42 m clearance.
+
+**Speed cells.** Measure a speed cell by the first second, not by net displacement over the whole cell: at the s16
+start pose there is 1.2 m of free floor, so a 6-second cell stops after 1.3 s and the 6-second average reports the
+distance to the wall (0.20 m/s for every policy and every command — that is what fooled me before the per-second trace
+was checked). Per second, the adapted policy tracks 96/94/89/83 % at 0.5/0.6/0.8/1.0 m/s.
+
 ## Session 17: the pick-and-place controller (Kevin asked which kind of IK it is)
 
 `scripts/scene_arm_grasp.py` uses **differential IK**, not classical/analytic IK:

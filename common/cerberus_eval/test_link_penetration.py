@@ -58,8 +58,8 @@ def write_urdf(path, parent_xyz=(0.0, 0.0, 0.0), child_xyz=(0.5, 0.0, 0.0)):
 
 def test_scene_triangles_are_in_world_space(tmp_path):
     usd = write_wall_usd(tmp_path / "scene.usd", lo=(-1.0, 0.4, 0.0), hi=(1.0, 0.6, 1.0))
-    tris, paths = lp.scene_triangles(usd)
-    assert paths and len(tris) == 12
+    tris, paths, tri_prim, bounds = lp.scene_triangles(usd)
+    assert paths and len(tris) == 12 and bounds.shape == (len(paths), 6)
     assert tris.min() >= -1.0001 and tris.max() <= 1.0001
 
 
@@ -76,8 +76,8 @@ def test_fk_places_the_link_at_the_joint_origin(tmp_path):
 
 def test_points_inside_the_wall_are_reported_with_a_depth(tmp_path):
     usd = write_wall_usd(tmp_path / "scene.usd", lo=(-1.0, 0.4, 0.0), hi=(1.0, 0.6, 1.0))
-    tris, _ = lp.scene_triangles(usd)
-    grid = lp.TriangleGrid(tris, cell_m=0.5)
+    tris, _, tri_prim, bounds = lp.scene_triangles(usd)
+    grid = lp.TriangleGrid(tris, cell_m=0.5, tri_prim=tri_prim, prim_bounds=bounds)
     inside_pts = np.asarray([[0.0, 0.5, 0.5]])   # middle of the 0.2 m thick wall
     outside_pts = np.asarray([[0.0, 0.0, 0.5]])
     inside, depth, method = lp.penetration_of_points(inside_pts, grid)
@@ -89,8 +89,8 @@ def test_points_inside_the_wall_are_reported_with_a_depth(tmp_path):
 def test_audit_frame_blames_the_link_that_crossed_the_wall(tmp_path):
     usd = write_wall_usd(tmp_path / "scene.usd", lo=(-1.0, 0.4, 0.0), hi=(1.0, 0.6, 1.0))
     model = lp.UrdfModel(write_urdf(tmp_path / "r.urdf"))
-    tris, _ = lp.scene_triangles(usd)
-    grid = lp.TriangleGrid(tris)
+    tris, _, tri_prim, bounds = lp.scene_triangles(usd)
+    grid = lp.TriangleGrid(tris, tri_prim=tri_prim, prim_bounds=bounds)
     far = lp.audit_frame(model, grid, [0.0, 0.0, 0.3], [0, 0, 0, 1], {})
     assert far["arm"]["depth_m"] == 0.0
     hit = lp.audit_frame(model, grid, [0.0, 0.5, 0.3], [0, 0, 0, 1], {})
@@ -117,3 +117,16 @@ def test_joint_values_are_matched_by_name_not_position(tmp_path):
     # joint1 is the SECOND value (pi/2): its frame turns x into y. A positional reader would have used 1.2 rad.
     assert np.allclose(poses["arm"][1], [0.5, 0.0, 0.0], atol=1e-9)
     assert np.allclose(poses["arm"][0] @ np.asarray([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0], atol=1e-9)
+
+
+def test_a_foot_under_a_door_header_is_not_inside_the_wall(tmp_path):
+    """The first real run's false positive: parity through an open header 2.5 m above the foot."""
+    usd = write_wall_usd(tmp_path / "header.usd", lo=(-2.0, 0.4, 2.2), hi=(2.0, 0.6, 2.6))
+    tris, _, tri_prim, bounds = lp.scene_triangles(usd)
+    grid = lp.TriangleGrid(tris, tri_prim=tri_prim, prim_bounds=bounds)
+    foot = np.asarray([[0.0, 0.5, 0.02]])          # under the header, on the floor
+    inside, depth, method = lp.penetration_of_points(foot, grid)
+    assert not inside[0] and depth[0] == 0.0
+    in_header = np.asarray([[0.0, 0.5, 2.4]])      # between the header faces
+    inside, depth, _ = lp.penetration_of_points(in_header, grid)
+    assert inside[0] and depth[0] > 0.0

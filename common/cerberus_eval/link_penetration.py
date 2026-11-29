@@ -260,14 +260,23 @@ def wall_mesh_paths(usd_path: str | Path) -> list[str]:
             if is_wall_structure_mesh(str(prim.GetPath()), str(prim.GetTypeName()), active=bool(prim.IsActive()))]
 
 
-def scene_triangles(usd_path: str | Path, max_triangles: int | None = None) -> tuple[np.ndarray, list[str]]:
-    """World-space triangles of the wall/door-structure meshes, as (T, 3, 3)."""
+def scene_triangles(usd_path: str | Path, max_triangles: int | None = None
+                    ) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray]:
+    """World-space triangles of the wall/door-structure meshes: (tris (T,3,3), prim paths, per-triangle prim index,
+    per-prim world bounds (P,6) as min/max).
+
+    The per-prim bounds matter: the first real run declared a foot inside a DOOR HEADER 2.5 m above it, because the
+    upward parity ray entered the header's open shell. A point can only be inside a mesh that contains it within its
+    own bounding box, so the tests are restricted to those meshes.
+    """
     from pxr import Usd, UsdGeom
 
     stage = Usd.Stage.Open(str(usd_path))
     paths = wall_mesh_paths(usd_path)
     tris: list[np.ndarray] = []
-    for path in paths:
+    tri_prim: list[int] = []
+    bounds: list[list[float]] = []
+    for prim_index, path in enumerate(paths):
         prim = stage.GetPrimAtPath(path)
         mesh = UsdGeom.Mesh(prim)
         pts = mesh.GetPointsAttr().Get()
@@ -279,30 +288,40 @@ def scene_triangles(usd_path: str | Path, max_triangles: int | None = None) -> t
         m = np.asarray(world, dtype=np.float64)  # Gf.Matrix4d: row-vector convention, translation in row 3
         p = np.asarray(pts, dtype=np.float64)
         p = p @ m[:3, :3] + m[3, :3]
+        bounds.append([float(p.min(axis=0)[0]), float(p.min(axis=0)[1]), float(p.min(axis=0)[2]),
+                       float(p.max(axis=0)[0]), float(p.max(axis=0)[1]), float(p.max(axis=0)[2])])
         i = np.asarray(idx, dtype=np.int64)
         start = 0
         for c in counts:
             if c == 3:
                 tris.append(p[i[start:start + 3]])
+                tri_prim.append(prim_index)
             elif c == 4:
                 q = p[i[start:start + 4]]
                 tris.append(q[[0, 1, 2]])
                 tris.append(q[[0, 2, 3]])
+                tri_prim.extend((prim_index, prim_index))
             start += c
+    all_bounds = np.asarray(bounds, dtype=np.float64).reshape(-1, 6)
     if not tris:
-        return np.zeros((0, 3, 3)), paths
+        return np.zeros((0, 3, 3)), paths, np.zeros(0, dtype=int), all_bounds
     all_tris = np.asarray(tris, dtype=np.float64)
+    all_prim = np.asarray(tri_prim, dtype=int)
     if max_triangles and len(all_tris) > max_triangles:
         idx = np.linspace(0, len(all_tris) - 1, max_triangles).astype(int)
         all_tris = all_tris[idx]
-    return all_tris, paths
+        all_prim = all_prim[idx]
+    return all_tris, paths, all_prim, all_bounds
 
 
 class TriangleGrid:
     """Coarse uniform hash of triangle AABBs: the nearest-triangle and inside tests only look at nearby cells."""
 
-    def __init__(self, tris: np.ndarray, cell_m: float = 0.5):
+    def __init__(self, tris: np.ndarray, cell_m: float = 0.5, *, tri_prim: np.ndarray | None = None,
+                 prim_bounds: np.ndarray | None = None):
         self.tris = tris
+        self.tri_prim = tri_prim
+        self.prim_bounds = prim_bounds
         self.cell = float(cell_m)
         self.cells: dict[tuple[int, int, int], list[int]] = {}
         if not len(tris):
@@ -336,6 +355,14 @@ class TriangleGrid:
                     for dz in range(-radius, radius + 1):
                         seen.update(self.cells.get((kx + dx, ky + dy, kz + dz), ()))
         return np.asarray(sorted(seen), dtype=int)
+
+    def in_prim_bounds(self, point: np.ndarray, candidate: int, margin: float = 0.02) -> bool:
+        """Is the point inside the mesh that owns this triangle (within ``margin``)? Unknown prim info -> True."""
+        if self.tri_prim is None or self.prim_bounds is None or not len(self.prim_bounds):
+            return True
+        b = self.prim_bounds[int(self.tri_prim[candidate])]
+        return bool(b[0] - margin <= point[0] <= b[3] + margin and b[1] - margin <= point[1] <= b[4] + margin
+                    and b[2] - margin <= point[2] <= b[5] + margin)
 
     def column(self, point: np.ndarray, up_m: float = 3.0, radius: int = 0) -> np.ndarray:
         """Triangles in the vertical column above ``point``: the cells a +Z parity ray can cross.
@@ -418,33 +445,30 @@ def _moller_trumbore(origin: np.ndarray, direction: np.ndarray, tri: np.ndarray)
 
 
 def point_inside(p: np.ndarray, grid: TriangleGrid, cand: np.ndarray, up_m: float = 3.0) -> tuple[bool, str]:
-    """Inside test for one point: ray parity up a vertical column, else the nearest triangle's normal sign.
+    """Inside test for one point against the meshes whose own bounds contain it.
 
-    Walls authored as single-sided planes are not closed, so parity can only say "on one side". The fallback
-    returns "normal" in the method string so a report can say which points were decided that way.
+    Two independent tests must agree: an upward ray parity (restricted to triangles of meshes that contain the point)
+    and the nearest triangle's outward normal. Measured on the first real run: a foot under a door header was called
+    "inside" by parity alone (the header's open shell), and a foot 0.3 m beside a corridor wall was called "inside"
+    by a grazing normal (the closest point lay on a triangle edge). Requiring both, each restricted to the owning
+    mesh's bounds, removes both; a genuine graze is reported by the contact-force record instead of invented here.
     """
-    column = grid.column(p, up_m=up_m)
-    parity = False
-    if len(column):
-        direction = np.asarray([1e-3, 7e-4, 1.0])
-        direction = direction / np.linalg.norm(direction)
-        hit = _moller_trumbore(p, direction, grid.tris[column])
-        parity = int(np.count_nonzero(~np.isnan(hit))) % 2 == 1
     if not len(cand):
-        return parity, ("parity" if parity else "none")
+        return False, "none"
     close = _closest_on_triangle(p, grid.tris[cand])
     k = int(np.argmin(np.linalg.norm(close - p, axis=-1)))
     tri = grid.tris[cand][k]
     normal = np.cross(tri[1] - tri[0], tri[2] - tri[0])
-    norm = np.linalg.norm(normal)
-    if norm < 1e-12:
-        return False, "none"
-    by_normal = bool(np.dot(p - close[k], normal / norm) < 0.0)
-    # Both tests must agree. The house's wall meshes are not guaranteed closed shells (single-sided faces, door
-    # openings), and one face between a point and the sky makes a parity count odd: the first real run declared a
-    # foot 0.30 m from a corridor wall "inside" it. Requiring the nearest face to also point away from the point
-    # costs a few missed grazes and removes those false positives; a missed graze is reported by the separate
-    # contact-force check rather than invented here.
+    norm = float(np.linalg.norm(normal))
+    by_normal = bool(norm > 1e-12 and np.dot(p - close[k], normal / norm) < 0.0)
+    parity = False
+    column = grid.column(p, up_m=up_m)
+    if len(column):
+        direction = np.asarray([1e-3, 7e-4, 1.0])
+        direction = direction / np.linalg.norm(direction)
+        hit = _moller_trumbore(p, direction, grid.tris[column])
+        crossings = sum(1 for j in np.where(~np.isnan(hit))[0] if grid.in_prim_bounds(p, int(column[j])))
+        parity = crossings % 2 == 1
     if parity and by_normal:
         return True, "parity+normal"
     return False, ("parity_only" if parity else ("normal_only" if by_normal else "outside"))
@@ -462,11 +486,14 @@ def penetration_of_points(points: np.ndarray, grid: TriangleGrid, *, near_m: flo
         cand = grid.near(p[None, :], radius=1)
         if not len(cand):
             continue
-        close = _closest_on_triangle(p, grid.tris[cand])
+        owned = np.asarray([j for j in cand if grid.in_prim_bounds(p, int(j))], dtype=int)
+        if not len(owned):
+            continue
+        close = _closest_on_triangle(p, grid.tris[owned])
         dist = float(np.min(np.linalg.norm(close - p, axis=-1)))
         if dist > near_m:
-            continue  # farther than any real wall's half thickness: cannot be inside one
-        is_in, method = point_inside(p, grid, cand, up_m=up_m)
+            continue
+        is_in, method = point_inside(p, grid, owned, up_m=up_m)
         methods[k] = method
         if is_in:
             inside[k] = True

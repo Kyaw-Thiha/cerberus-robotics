@@ -146,11 +146,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{args.tour}: not a tour record with root_pos/joint_pos", file=sys.stderr)
         return 2
     model = lp.UrdfModel(args.urdf)
-    tris, wall_paths = lp.scene_triangles(args.scene_usd)
+    tris, wall_paths, tri_prim, prim_bounds = lp.scene_triangles(args.scene_usd)
     if not len(tris):
         print(f"{args.scene_usd}: no wall triangles selected", file=sys.stderr)
         return 2
-    grid = lp.TriangleGrid(tris, cell_m=0.5)
+    grid = lp.TriangleGrid(tris, cell_m=0.5, tri_prim=tri_prim, prim_bounds=prim_bounds)
 
     if args.check_feet:
         names = np.asarray([str(n) for n in tour["joint_names"]])

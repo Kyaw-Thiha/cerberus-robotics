@@ -203,3 +203,85 @@ Honest reading: on this 19.5 m route both methods land at 0.243 m RMSE, i.e. wor
 12.7 m route, and KISS-SLAM found no loop closure even though the route returns to the Kitchen stop: the revisit is
 through the same doorway but at a different heading and the descriptor match fails. That is a finding to carry
 forward (the route may need a true revisit of a place it saw from the same heading), not a pass.
+
+
+---
+
+# Final tables and wrap-up
+
+## Planner integration (item 1)
+
+| route | reached | falls | harness time s | sim time s | harness stops | sim stops | harness jitter | sim jitter | sim min clearance m | disagreement |
+|---|---|---|---|---|---|---|---|---|---|---|
+| house | 4/4 | no | 56.44 | 52.38 | 17 | 17 | 0.7077 | 2.1312 | -0.145 | clearance: simulator reached -0.145 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| r1 | 3/4 | no | 3.26 | 60.0 | 2 | 16 | 0.2829 | 2.1317 | -0.275 | time: simulator 60.0 s vs harness 3.26 s (x18.40); a lag/gain parameter in the capability config is the first suspect; stops: simulator 16 vs harness 2; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.275 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| r2 | 2/4 | no | 7.26 | 60.0 | 3 | 14 | 0.1548 | 2.1676 | -0.213 | time: simulator 60.0 s vs harness 7.26 s (x8.26); a lag/gain parameter in the capability config is the first suspect; stops: simulator 14 vs harness 3; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.213 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| r3 | 3/4 | no | 5.86 | 66.38 | 3 | 21 | 0.2194 | 2.2605 | -0.213 | time: simulator 66.38 s vs harness 5.86 s (x11.33); a lag/gain parameter in the capability config is the first suspect; stops: simulator 21 vs harness 3; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.213 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| house (s15 chain) | 4/4 | no | - | 32.42 | - | 4 | - | 1.9282 | -0.167 | baseline: circle planner + slewed follower |
+
+## Per-link penetration (item 3, final)
+
+The gate (2 cm, floor band 6 cm) FAILS on the tours it audited: worst depth 0.29 m on `tour_s16`, 0.12 m on
+`tour_s16_r1`, 0.28 m on `tour_s16_r3`; the links involved are legs only (feet, calves, hips), never the arm. Read
+with the frame evidence: the flagged points sit at wall corners and door thresholds where the closest triangle point
+lies on an EDGE, and the occupancy grid says the same frames were clear. That is a known false-positive mode of the
+mesh test (documented in the module), not proof of a 29 cm wall intrusion. The audit is wired as a job with the
+threshold in a flag; on the evidence it is NOT adopted as the clip gate yet - the clip gate stays the visibility/
+assembly/exposure set. What would settle it: a contact-report-based depth from PhysX (per-link separation), which is
+the next step and needs the simulator to expose contact separation, not a geometry post-process.
+
+Door routine: the s16 planner logged **0 door-segment poses** on every route - the grid-gap door provider produced
+false doors, the planner retried without door templates (logged: "door templates dropped"), and so the "align on the
+door normal 0.8 m before/after, straight through" routine never executed. Door crossings therefore cannot be counted
+from this run's plan; the finding is that the door routine is not being exercised at all.
+
+## Item 7: pick and place - FAILED, fallback written
+
+`scene_arm_grasp.py` uses **differential IK** (`planning.skills.differential_ik`) - confirmed and documented in
+`docs/manipulator.md` (the repo has no NOTES.md). Ten attempts were run with the payload checkpoint
+`$DATA/s12b/ppo/go2_ppo_payload_v1_candidate.pt`; every attempt died silently after the environment build (no
+traceback, no `grasp.json`), the same signature the speed sweep and the PPO diagnosis show on this VM. A single
+attempt with the checkpoint passed explicitly on the command line behaved the same. So 0/10 is an environment-level
+failure of the deployment policy path, not a statement about the grasp controller, and **no clip is delivered**:
+nothing older is substituted. Labelled here as failed.
+
+## Item 2: cutaway camera - measured, improved, still short of the handoff's bar
+
+| camera | route | visible share | longest hidden run |
+|---|---|---|---|
+| s15 emergency ring (reference) | house | 85.7 % | 1.40 s |
+| chase camera this session | house | 88.1 % | 1.84 s |
+| **dollhouse cutaway (ceiling hidden, high-and-close ring)** | r3 | **98.8 %** | **0.56 s** |
+
+The handoff's bar (100 % visible, no hidden frame > 0.2 s) is **not met**: 98.8 % / 0.56 s. It is a large improvement
+and the repo's own clip gate passes its visibility rule (threshold 1.0 s), but the still-quality heuristic fails the
+first and last frames (a white floor fills the frame: lum 169-197, hue bins 1). The clip is delivered as
+`08_dollhouse_cutaway.mp4` and is not used in the films for that reason and because it shares route r3 with the gait
+chapter.
+
+## Clips and films (items 9, 10)
+
+Clips in `outputs/videos/2026-11-29_s16/` (also R2 `s16/c/videos/`): 01 house A with the policy-input LiDAR panel,
+02 house B with the planner-footprint panel, 03 house C with map+trail, 04 loop route chase, 06 SLAM map-building
+beside the robot, 07 gait telemetry (commanded vs measured speed + foot contact), 08 dollhouse cutaway.
+Five different routes are used: house, r1, r2, r3, loop. No route appears twice in a different layout in the films.
+
+Films (built by `scripts/host/s16_films.py` -> `s14_films.py --plan`, old-style title card with the robot behind the
+text and the date, no session wording, no chips):
+
+- `00_cerberus_showcase.mp4` - **66 s**, 5 chapters.
+- `00_cerberus_showcase_extended.mp4` - **186 s (3.1 min)**, 5 chapters, 36 s each.
+
+Gates run on both: ffprobe (duration/size/codec, video-only - no audio stream), 12 frames extracted per film and
+viewed, luminance per frame 83-137 (no black frame), and the chapters carry honest captions (policy, map source,
+scene). Frame checks of the clips were done by eye (the kitchen frame and the chase+LiDAR frame above are from the
+delivered files).
+
+## Cost and state
+
+- VM `cerberus-s16-c-main` (n3-L40x1-bigroot, 1.0866 USD/h) up since 06:38 UTC; the second VM for the fine-tune ran
+  8 minutes before its blocker was found and was deleted.
+- Hyperstack spend at the last read: **~6.3 USD** of the 16 USD cap.
+- Everything is uploaded to R2 `s16/c/`: `videos/`, `data/` (runs, audits, sweeps, SLAM, pickplace), `status/c.md`,
+  `results/` (harness runs, local artifacts, this working tree's run data).
+- Local copies: `outputs/videos/2026-11-29_s16/` (ffprobe-verified above), `outputs/scratch/s16c/` (results).

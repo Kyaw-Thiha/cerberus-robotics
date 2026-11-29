@@ -606,6 +606,23 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Item 6: the simulator verification came in — r1 is 4/4 in 54 s with 9 stops
+
+The r1 tour finished on the VM at 23:45Z and the record was audited with the same metric the session-16 table used:
+
+| route | session 16 (before) | this run (merged-stop config) |
+|---|---|---|
+| r1 | 3/4, 60.0 s (hit the cap), 16 stops | **4/4, 54.0 s, 9 stops**, no fall, final distances 0.049 / 0.060 / 0.078 / 0.054 m |
+
+Path 20.3 m, net 11.2 m, yaw travel 3.95 rad. The planner's own notes show the mechanism working in the simulator, not
+just on the harness: *"goal 1: 1 shallow corner stop(s) turned into drive-throughs; kept none"*, *"goal 3: 7 shallow
+corner stop(s) turned into drive-throughs (<= 25 deg); kept [('turn too large', 3)]"*, plus three
+`plan_from_pose` recoveries at doorways. Stops counted exactly as in session 16 (commanded all-zero runs >= 0.3 s):
+**9**. So the harness prediction (18-19 -> 8-9 stops, 62 -> 53 s, 4/4) held in the simulator, and the "<= 6 stops"
+target remains unmet for the measured reason (4 goal stops + real 45-67 deg corners).
+
+r2 and r3 are next in the same unit, uploading to `s17/d/tours` as they finish.
+
 ## Where the handoff stands (23:15Z)
 
 * **item 1**: the camera-pipeline root cause is fixed and measured (450+ s -> 79-136 s, 11/11 sweep cells produce

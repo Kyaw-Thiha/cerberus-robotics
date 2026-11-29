@@ -114,6 +114,26 @@ Filled in from the run logs; every number below is from this session's VM.
 - Course evaluation (10 attempts per element, adapted vs released) and the perception (LiDAR depth + height scan)
   numbers are written into `outputs/s16_status/b.md` and R2 `s16/b/results/` as each job finishes.
 
+
+### Course evaluation (adapted JEPLO, 10 attempts per element, 0.6 m/s, 12 s cap)
+
+| element | reached | falls | stuck |
+|---|---|---|---|
+| `box_high` | 0/10 | 7 | 3 |
+| `box_low` | 9/10 | 1 | 0 |
+| `box_mid` | 9/10 | 1 | 0 |
+| `gap` | 0/10 | 7 | 3 |
+| `ramp` | 0/10 | 8 | 2 |
+| `slalom` | 9/10 | 0 | 1 |
+
+The adapted policy clears the 0.10/0.20 m boxes and the 0.8 m slalom (9/10 each) and fails **all ten** attempts on
+the 0.30 m box, the 0.15 m-riser ramp and the 0.70 m gap, mostly by falling. Two independent elements share the
+0.30 m step height, so the limit this run found is the 0.30 m step, not a single flaky element.
+
+The released checkpoint's arm is **not measured**: its run died at 1.2 s in the documented `libcarb.tasking` startup
+SIGSEGV (exit 139), the same crash class the repo's driver gate exists for, and there was no time left to clear
+caches and retry before the VM's hard stop.
+
 ## Known issues / next steps
 
 1. The store's LiDAR proxy had to be cropped to a route corridor; a proxy for a different route needs its own crop

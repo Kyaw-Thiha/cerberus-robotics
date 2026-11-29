@@ -67,8 +67,9 @@ ros2 launch planning/launch/planning.launch.py capabilities:=jeplo       # needs
 - Harness only. The harness is first-order lag + noise on a 0.05 m grid, not legs or the policy. Lag/gain numbers are a
   rough fit of S9-S14 JEPLO tour telemetry; turn-drift and sliding noise are assumptions (labelled in the configs).
 - Capability configs for `jeplo_adapted`, `jeplo_slow` and `ppo` partly copy JEPLO values (`source: assumed`).
-- Door detection from grid gaps (fallback) has false positives (furniture gaps, corridor stubs). With them,
-  `lattice_hull` loses many routes on the house grid; compare `lattice_hull` with `lattice_hull_no_doors` in the eval.
+- Door detection from grid gaps (fallback) has false positives (furniture gaps, corridor stubs). `lattice_hull` therefore
+  retries without door templates (logged) when no route exists with them (`retry_without_doors`); with the fallback detector on
+  `house_b` the templates are effectively inert.
   Real `doors.yaml` from Track B is the intended source.
 - Rotation-safe cells and door zones are conservative: narrow corridors (< about 0.8 m) cannot be turned in.
 - Lattice positions are cell-aligned; lateral alignment to a door needs short steps (0.1 m primitives exist only on the

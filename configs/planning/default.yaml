@@ -24,6 +24,7 @@ global:
     door_zone_half_length_m: 0.8
     goal_heading_weight: 0.3
     snap_radius_m: 0.6
+    retry_without_doors: true    # if no route exists with door templates, retry without them (logged); set false for trusted doors.yaml
     max_expansions: 400000
   astar_circle:
     radius_m: 0.32               # baseline radii compared: 0.25 / 0.32 / 0.40

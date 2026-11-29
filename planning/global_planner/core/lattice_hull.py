@@ -123,6 +123,16 @@ class LatticeHullPlanner:
 
     # -- search -------------------------------------------------------------------------------
     def plan(self, grid: GridMap, start: Pose2D, goal: Pose2D, doors: Sequence[Door] = ()) -> PlanResult:
+        res = self._plan(grid, start, goal, doors)
+        if not res.success and doors and self.p.get("retry_without_doors", False):
+            retry = self._plan(grid, start, goal, ())
+            if retry.success:
+                retry.snapped.append("door templates dropped: no route exists with them (door data may contain false doors)")
+                retry.planning_time_s += res.planning_time_s
+                return retry
+        return res
+
+    def _plan(self, grid: GridMap, start: Pose2D, goal: Pose2D, doors: Sequence[Door]) -> PlanResult:
         t0 = time.perf_counter()
         ctx = self._context(grid, doors)
         res, nb = grid.resolution_m, ctx.n_bins

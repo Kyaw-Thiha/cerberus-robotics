@@ -58,6 +58,33 @@ live VM, 4.2 h per-VM timer. Note the org also has `cerberus-s17-e-round2` live 
   `_to_delete/` move of other homes is safe for this track as long as `MV7J6NIKTKJZ2AABAAAAADQ8_usd` stays where
   `fetch_grscenes_from_r2.py` expects it.
 
+## Launch-path bisect (4 launches per step, same host/image, single-threaded BLAS in every step)
+
+Start from a job that launches (the smoke entry), swap one component at a time toward the failing scripts:
+
+| step | what it changes | launches | segfaults |
+|---|---|---|---|
+| s0 reference | smoke's own `argparse` + `AppLauncher(args)`, no pre-import | 4 | **0** |
+| s1 `--preimport numpy` | numpy (and its BLAS threads) loaded **before** Kit | 4 | **0** |
+| s2 `--app-style namespace` | the bare `argparse.Namespace(headless, device, enable_cameras, livestream, kit_args)` the sweep and the dump use | 4 | **0** |
+| s3 `--preimport torch` | torch/CUDA initialised before Kit | 4 | **0** |
+
+**All four candidate components are refuted: 16/16 launches clean.** So the deterministic death of
+`s14_ppo_diag.py` and `scene_pick_place.py` at `AppLauncher` is not the launcher-argument shape, not numpy or torch
+before Kit, not `enable_cameras`, not `headless`/`device`. What the bisect *did* show is that with
+`OPENBLAS/OMP/MKL_NUM_THREADS=1` inside the container the smoke entry stopped crashing altogether — 0/16 here against
+2/6 earlier with default pools and ~45 % in the first, mixed window. Pooled, that is the strongest evidence yet that
+single-threaded BLAS suppresses the *random* segfault, but it does **not** explain the failing scripts, so the A/B stays
+"2/6 vs 0/6, Fisher p≈0.45, n too small to call" and the fix is a mitigation, not a proven root cause.
+
+**Next candidate, test in flight when this file was written:** `get_backend("plain_usd").prepare_scene_env(scene)` sets
+`MDL_SYSTEM_PATH` before Kit starts, and the repo's own history records exactly that as a Kit-startup crash
+(`dfffc11 "fix(worlds): allow skipping MDL_SYSTEM_PATH, which crashes Kit at startup"`). Both failing scripts call it;
+the smoke entry does not. `s14_jobs.sh` exports `CERBERUS_SKIP_MDL_PATH=1` for every job (s16 did), **my queue did
+not** — so the test is `CERBERUS_SKIP_MDL_PATH=1` in the container command, one launch of
+`scene_pick_place.py --attempts 1` (unit `mdltest` on the VM, log `~/mdltest.log`). If it reaches `stage=surface ok`
+instead of dying at `stage=scene`, that is the root cause and the fix is one line in the queue.
+
 ## Launch-crash A/B, numbers per arm (top of the VM section, as requested)
 
 Same tiny command (`smoke_policy_path --stop-after app`), same host, arms interleaved, 16 launches:

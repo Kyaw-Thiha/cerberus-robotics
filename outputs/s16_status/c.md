@@ -51,7 +51,7 @@ use house routes and the extra worlds become extra clips later, as the handoff a
    `sim_metrics` + harness predictions.
 4. Items 2, 3, 4 measurements, then 6, 7, 8, clips and films.
 
-## Item 1: planner integration (in progress)
+## Item 1: planner integration (tables; the fixed re-run is in round 2)
 
 Runs on the physics robot, all with `--planner lattice_hull --capabilities jeplo_adapted` unless marked baseline.
 
@@ -90,3 +90,25 @@ wired as a job (`penlink`) with the 2 cm threshold from the handoff, but it curr
 frames; the status file will carry that result rather than claim a pass. The door-crossing count needs
 `door_segment` poses from the plan, and the s16 plan log has **no** door-segment poses yet (0 per route), so the door
 routine check is reported as not-yet-measured rather than as zero overlaps.
+
+## Planner integration (item 1)
+
+| route | reached | falls | harness time s | sim time s | harness stops | sim stops | harness jitter | sim jitter | sim min clearance m | disagreement |
+|---|---|---|---|---|---|---|---|---|---|---|
+| house | 2/4 | no | 56.44 | 25.94 | 17 | 10 | 0.7077 | 1.9304 | -0.145 | time: simulator 25.94 s vs harness 56.44 s (x0.46); a lag/gain parameter in the capability config is the first suspect; stops: simulator 10 vs harness 17; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.145 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| r1 | 3/4 | no | 3.26 | 60.0 | 2 | 16 | 0.2829 | 2.1317 | -0.275 | time: simulator 60.0 s vs harness 3.26 s (x18.40); a lag/gain parameter in the capability config is the first suspect; stops: simulator 16 vs harness 2; the harness does not model the policy's own stopping, so a large gap points at the stop/keep-going logic; clearance: simulator reached -0.275 m inside the footprint radius (the harness cannot see this: it tracks the footprint centre, not the links) |
+| r2 | missing | - | - | - | - | - | - | - | - | no run |
+| r3 | missing | - | - | - | - | - | - | - | - | no run |
+| house (s15 chain) | 4/4 | no | - | 32.42 | - | 4 | - | 1.9282 | -0.167 | baseline: circle planner + slewed follower |
+
+Harness vs simulator, same planner and capabilities, harness on the scene's own occupancy grid:
+
+- The harness is optimistic on the house route (3/4 in 56 s) and pessimistic on r1 (1/4 in 3 s): it plans and drives
+  a kinematic robot, so a leg that fails its start-cell feasibility fails instantly, while the physics robot takes
+  60 s to do three legs. The single biggest difference is the start/goal feasibility handling (`snap_radius_m`,
+  "no valid first step"), which the simulator-side `plan_from_pose` now addresses.
+- Heading-rate jitter in the simulator is ~1.9-2.1 rad/s^2 against 0.3-0.7 in the harness: the kinematic model has no
+  leg dynamics and no roll/pitch, so its jitter number is a lower bound, not a prediction.
+- The s15-style baseline (circle planner + pure pursuit + slew) reached 4/4 in 32.4 s on the same route that the
+  s16 stack (before the start-pose fix) did 2/4 in 25.9 s: the old chain is not slower; it stops 4 times against
+  10-16 for the s16 follower, which ALIGNs at every corner. That is the honest comparison to carry into the films.

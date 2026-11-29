@@ -534,6 +534,18 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Where the handoff stands (23:15Z)
+
+* **item 1**: the camera-pipeline root cause is fixed and measured (450+ s -> 79-136 s, 11/11 sweep cells produce
+  artifacts); the close()-eats-the-traceback half is fixed and tested; the launch segfault has a measured A/B
+  (2/6 default vs 0/6 single-threaded BLAS) and those variables are now defaults in `kit_retry.py` and `diag_job.sh`.
+  **One mode stays open**: `s14_ppo_diag.py` (dump) and `scene_pick_place.py` still die *at* `AppLauncher` on this
+  host, 22 s per attempt, 8/8 — after the BLAS fix and after moving the USD open to after the app. Next test: their
+  launcher-argument namespace vs the tour's `add_launcher_args` parser.
+* **item 6**: the three tours started at 23:13:41Z on the VM (they use the launcher that does start). Read
+  `s17/d/tours/tour_rX/tour_rX.json` for `reached` / `stops` / `time_s` per route, and `tour.npz` for the record; that
+  is the simulator verification the harness number (18-19 -> 8-9 stops, 62 -> 53 s, 4/4) predicts.
+
 ## Still running unattended on the VM when this file was last written (23:00Z)
 
 `systemd --user` unit **q3** on 62.169.159.211 runs `/tmp/s17d_queue3.sh`: the PPO closed-loop dump (3 attempts),

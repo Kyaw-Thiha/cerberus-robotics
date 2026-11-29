@@ -118,7 +118,10 @@ chapter's time slice of the trail.
 - Gates: ffprobe clean; 12 frames per film extracted and looked at (sheets in `_gates/`); a label check at every chapter
   start; robot 100 % visible in every chapter render; no flagged frame; 10/11 chapters pass `clip_qa` outright, and
   `06_east_hall_gait` fails only the exposure band on two sampled frames (89.6 / 95.2 luminance against a 100 floor, no
-  black frame, no clipped pixels). Pose gate passes on all eleven after trimming the SLAM window from 40.4 s to 42.0 s
+  black frame, no clipped pixels). Film-level exposure measured on the render half of 12 frames per film: luminance
+  90.8–190.4 (short) and 52.6–189.6 (extended), clipped ≤1.6 %, still heuristic 10/12 and 9/12 (the misses are
+  white-wall frames at ~190 luminance); the same check on the whole composite fails by construction because the right
+  half is a schematic panel, so the render half is the number that counts. Pose gate passes on all eleven after trimming the SLAM window from 40.4 s to 42.0 s
   (the earlier start had a collapsed boom and a white-wall frame).
 - Delivered locally in `outputs/videos/2026-11-29_s17_recut/` (films, eleven chapters, FILMS.md, coverage.md,
   inventory.md/json, chapters.json, `_gates/`) and to R2 `s17/f/`.
@@ -159,6 +162,11 @@ have no footage at all.
    screen windows exactly.
 6. **A stable chase framing at doorways**: the boom collapse to 0.2–0.3 m near walls is what removes the robot from
    frame; a floor on the boom with occlusion instead of pull-in would make much more footage usable.
+
+## Git
+
+Branch `s17-recut` (commit `03cfbad`), pushed to origin over https (SSH key denied, `gh auth git-credential` used).
+The GitHub release was not touched (it stays a draft).
 
 ## Files
 

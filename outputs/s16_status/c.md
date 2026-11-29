@@ -285,3 +285,23 @@ delivered files).
 - Everything is uploaded to R2 `s16/c/`: `videos/`, `data/` (runs, audits, sweeps, SLAM, pickplace), `status/c.md`,
   `results/` (harness runs, local artifacts, this working tree's run data).
 - Local copies: `outputs/videos/2026-11-29_s16/` (ffprobe-verified above), `outputs/scratch/s16c/` (results).
+
+## End of run: how the VM ended
+
+The 6 h kill timer armed at creation deleted `cerberus-s16-c-main` at 12:38 UTC, while a last optional cutaway
+iteration (two extra close/high candidates to close the 0.56 s hidden gap) was rendering. Nothing else was lost:
+clips, films, tables, the SLAM report and the run data were uploaded to R2 after every job and copied locally, and
+the delivered `08_dollhouse_cutaway.mp4` is the measured 98.8 % / 0.56 s version described above, not the interrupted
+attempt. Final ledger: **6.26 VM-hours, 6.80 USD of the 16 USD cap**, second VM deleted after 8 minutes, no VM left
+running, no further spend.
+
+## Files (local and R2)
+
+Local `outputs/videos/2026-11-29_s16/`: 00_cerberus_showcase.mp4 (66 s), 00_cerberus_showcase_extended.mp4 (186 s),
+00_title_hero.mp4, 01_house_a_policy_lidar.mp4, 02_house_b_footprint.mp4, 03_house_c_chase_map.mp4,
+04_house_loop_chase.mp4, 06_slam_map_building.mp4, 07_gait_telemetry.mp4, 08_dollhouse_cutaway.mp4, NOTES.md,
+FILMS.md. R2: `s16/c/videos/` (same files), `s16/c/data/` (per-run tour.json/npz, link_penetration, sweeps, rot,
+slam, pickplace, colliders), `s16/c/status/c.md`, `s16/c/results/` (harness runs, local artifacts, run data).
+
+Branch `s16-gpu` pushed (commits up to the film-window fix; the last three commits are the cutaway candidate
+iteration and this status). Release left as a draft, as instructed.

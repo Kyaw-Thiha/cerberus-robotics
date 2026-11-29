@@ -50,13 +50,18 @@ def main() -> int:
     parser.add_argument("--base-mass", type=float, default=6.921)
     parser.add_argument("--no-extend", action="store_true",
                         help="replace the authors' base-mass range instead of adding the payload to it")
+    parser.add_argument("--track-lin-weight", type=float, default=None,
+                        help="session 16 item 4c: override the authors' track_lin_vel_xy_exp weight. During a "
+                             "pure-yaw command the linear target is zero, so this term IS the x/y drift penalty; "
+                             "doubling it (2.0 -> 4.0) is the smallest change that targets drift without inventing "
+                             "a new reward term in the authors' env")
     known, passthrough = parser.parse_known_args()
 
     sys.path.insert(0, str(TRAINING / "scripts"))  # their train.py imports `cli_args` from its own dir
     os.chdir(TRAINING)
 
     import go2_parkour.tasks  # noqa: F401  registers Unitree-Go2-Locomotion
-    from go2_parkour.tasks.go2_loco_env_cfg import EventCfg
+    from go2_parkour.tasks.go2_loco_env_cfg import EventCfg, RewardCfg
 
     arm_payload = _load_arm_payload()
     report = arm_payload.apply_jeplo_payload_events(
@@ -68,6 +73,10 @@ def main() -> int:
         extend_authors_range=not known.no_extend,
     )
     print(f"[jeplo-payload] {report}", flush=True)
+    if known.track_lin_weight is not None:
+        before = RewardCfg.track_lin_vel_xy_exp
+        RewardCfg.track_lin_vel_xy_exp = float(known.track_lin_weight)
+        print(f"[jeplo-drift] track_lin_vel_xy_exp {before} -> {RewardCfg.track_lin_vel_xy_exp}", flush=True)
 
     sys.argv = [str(TRAINING / "scripts" / "train.py"), *passthrough]
     runpy.run_path(str(TRAINING / "scripts" / "train.py"), run_name="__main__")

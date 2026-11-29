@@ -98,6 +98,11 @@ in `diag_job.sh`.
 | `scene_pick_place.py` | `[pp] stage=run_enter` | **the import block inside `run()`** — `imageio`, `torch`, `isaaclab.sim`, `isaaclab.assets`, `common.cerberus_description`, `common.cerberus_eval.camera_rig`, `atomic_io`, `planning.skills`, `policy.locomotion.eval.scene_env` |
 | `s14_ppo_diag.py` | `[ppo-diag] stage=run_imports ok` | `torch.zeros/cuda`, `scene_env.build_loco_env(...)` — i.e. it dies **in the env build**, not at launch |
 
+**Correction from the same run:** the dump's `rc=137` is **my own 400 s timeout**, not a crash — `s14_ppo_diag.py` at
+20 steps needed longer than that. So part of what looked like "the dump always dies" is that the job is slow (the build
+comes before any output), and it was being killed by the harness. It is re-running now with a 1800 s cap (unit
+`dumplong`, log `~/dump_long.log`, after the tours), which is the honest test of whether it produces its dump at all.
+
 The smoke entry imports `scene_env` inside `build_env` and works, so `scene_env` alone is not it; for
 `scene_pick_place.py` the suspects narrow to `imageio` (its ffmpeg plugin) and `camera_rig` (pxr/replicator) inside a
 running Kit. **Next print is one line between them**, which is a two-minute run.

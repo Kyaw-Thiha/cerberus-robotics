@@ -845,7 +845,7 @@ def run(args) -> int:
             pass
         return row
 
-    from common.cerberus_policies.safety_limiter import SafetyLimiterConfig
+    from safety_filter.core.lidar_limiter import SafetyLimiterConfig
     from planning.local_planner.core.speed_cap import SpeedCapConfig
 
     cap_cfg = None

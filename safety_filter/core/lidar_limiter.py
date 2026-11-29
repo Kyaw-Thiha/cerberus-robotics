@@ -1,4 +1,8 @@
-"""Local safety limiter between the planner command and the policy: a control-barrier speed cap.
+"""LiDAR safety limiter between the local planner output and the robot: a control-barrier speed cap.
+
+Moved out of the planner chain in Session 16 (was common/cerberus_policies/safety_limiter.py). It takes the FINAL
+command and the LiDAR scan (``LidarLimiter``) or a precomputed clearance (``limit_command``) and reduces or zeroes the
+command. Switchable (``enabled``) so the Phase 3 on/off ablation still works.
 
 Form (handoff item 1d): ``v_cmd <= alpha * (d - d_min)`` where ``d`` is the distance from the footprint to the
 nearest obstacle along the commanded heading. It is the Phase-3 seed: a one-line barrier on the velocity command,
@@ -101,3 +105,62 @@ def heading_clearance(
         if arr[iy, ix] <= 0.0:
             return k * resolution_m
     return max_range_m
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Scan-based limiter (Session 16): the final command and the LiDAR scan in, a reduced or zeroed command out.
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def scan_clearance(ranges, angles, heading: float, *, half_width_m: float, body_extent_m: float,
+                   max_range_m: float = 5.0) -> float:
+    """Free distance along body-frame ``heading`` for a swept corridor of ``2 * half_width_m``.
+
+    ``ranges``/``angles`` are the scan (m, rad, body frame, LiDAR at the body origin); ``body_extent_m`` is how far
+    the hull reaches from the origin in that direction and is subtracted. Returns ``max_range_m`` if the corridor is
+    empty; non-finite and non-positive ranges are ignored.
+    """
+    import numpy as np
+
+    r = np.asarray(ranges, dtype=np.float64)
+    a = np.asarray(angles, dtype=np.float64)
+    ok = np.isfinite(r) & (r > 0.0)
+    x, y = r[ok] * np.cos(a[ok]), r[ok] * np.sin(a[ok])
+    along = x * math.cos(heading) + y * math.sin(heading)
+    lateral = -x * math.sin(heading) + y * math.cos(heading)
+    inside = (along > 0.0) & (np.abs(lateral) <= half_width_m)
+    if not inside.any():
+        return max_range_m
+    return float(max(along[inside].min() - body_extent_m, 0.0))
+
+
+class LidarLimiter:
+    """Stateless scan limiter. ``extents_m`` = (front, rear, side) reach of the hull from the base origin.
+
+    A scaled speed that would land in ``(0, min_nonzero_speed)`` becomes a hard zero: the limiter never creates a
+    command the policy was not trained on. Yaw is left alone.
+    """
+
+    def __init__(self, config: SafetyLimiterConfig, extents_m: tuple[float, float, float],
+                 min_nonzero_speed: float = 0.0, max_range_m: float = 5.0):
+        self.config, self.extents, self.min_nonzero = config, extents_m, min_nonzero_speed
+        self.max_range = max_range_m
+        self.activations = 0
+
+    def limit(self, vx: float, vy: float, wz: float, ranges, angles) -> tuple[float, float, float, LimitResult]:
+        speed = math.hypot(vx, vy)
+        if not self.config.enabled or speed == 0.0:
+            res = LimitResult({"vx": vx, "vy": vy}, self.config.max_vx_m_s, speed, False, float("inf"))
+            return vx, vy, wz, res
+        heading = math.atan2(vy, vx)
+        front, rear, side = self.extents
+        reach = front if abs(heading) <= math.pi / 2 else rear
+        clearance = scan_clearance(ranges, angles, heading, half_width_m=side, body_extent_m=reach,
+                                   max_range_m=self.max_range)
+        res = limit_command({"vx": vx, "vy": vy}, clearance, self.config)
+        nvx, nvy = res.command["vx"], res.command["vy"]
+        if 0.0 < math.hypot(nvx, nvy) < self.min_nonzero:
+            nvx = nvy = 0.0
+        if res.active:
+            self.activations += 1
+        return nvx, nvy, wz, res

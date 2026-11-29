@@ -20,7 +20,7 @@ from typing import Any, Protocol
 import numpy as np
 
 from common.cerberus_policies.command_limiter import CommandRateLimiter
-from common.cerberus_policies.safety_limiter import (
+from safety_filter.core.lidar_limiter import (
     SafetyLimiterConfig,
     heading_clearance,
     limit_command,

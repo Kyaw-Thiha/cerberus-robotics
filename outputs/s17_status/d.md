@@ -542,13 +542,14 @@ merged-stop config). Every job uploads to R2 as it finishes:
 
 * `s17/d/pickplace/` — the ten attempts' `pick_place.json`, the HUD clip `attempt*_closeup.mp4` / `_chase.mp4`, pose logs
 * `s17/d/pickplace_native/` — the GRScenes native-asset report and its clip
-* `s17/d/tours/` — r1/r2/r3 records (`tour.npz` per route for the stop/time/SQL metrics)
+* `s17/d/tours/` — r1/r2/r3 records (`tour.npz` per route; the merged-stop numbers come from
+  `planning/eval/sim_metrics.tour_summary` on each record: `stops`, `time_s`, `reached`)
 * `s17/d/ppo/` — the dump, if a launch finally lands
 
 Follow with `journalctl --user -u q3` on the VM. The VM's 4.2 h timer ends at **02:27Z**; the queue writes its
 artifacts to R2 after each job, so a short life still produces them.
 
-**The pick-and-place job is dying at every launch on this host (5/5 attempts, 22 s each, `[pp] stage=start` printed
+**The pick-and-place job is dying at every launch on this host (8/8 attempts in the last run, 22 s each, `[pp] stage=start` printed
 and then the pre-startup segfault).** That is the host's launch instability, not the controller: the surface finder
 runs and picks the real table first (`surface ok centre=(1.007,-2.468) top_z=0.711 half=(0.40,0.80) source=scene
 furniture`), and the start pose is derived from it. The queue keeps retrying (8 attempts per job); the mitigation I

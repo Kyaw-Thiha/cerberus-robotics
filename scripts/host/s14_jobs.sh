@@ -532,7 +532,7 @@ slam_both)
     [[ -f "$ST/streams/lidar.npz" ]] || ST="$OUT/tour_s16_r2"
     mkdir -p "$OUT/slam"
     "$VENV/bin/python" scripts/host/slam_validate.py --lidar "$ST/streams/lidar.npz" --method both \
-        --with-loop-closure --out "$OUT/slam/slam_both.json" || { say "slam_validate failed"; exit 1; }
+        --out "$OUT/slam/slam_both.json" || { say "slam_validate failed"; exit 1; }
     ;;
 pickplace_n)
     # session 16 item 7: ten scripted attempts, one process each (a crash costs one attempt), success counted

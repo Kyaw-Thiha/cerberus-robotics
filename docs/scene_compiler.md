@@ -180,8 +180,19 @@ A commercial scene has three separate asset layers and they fail in ways that lo
    getting it wrong leaves a 5,000-entry wall of unresolved `.mdl` paths that reads like a missing release. The retail
    store's 8,620 unresolved paths were exactly this: `commercial/Materials` was a symlink to the home tree.
 
+A fourth link, one level deeper, is what finally takes the closure to zero: **every model folder needs its own
+`Materials` adjacency link** (`models/<kind>/<hash>/Materials -> <category>/Materials`). A model's `instance.usd`
+references `./Materials/<hash>.mdl` relative to *its own* folder, so a shared tree at the category root leaves 19,167
+unresolved paths on the `MV4AFHQKTKJZ2AABAAAAADY8` retail scene even though every model file is present. Creating the link
+in all 3,499 model folders took that count from 19,167 to **0** in one step (measured on the laptop, `fetch_check
+assets_present: True`), after which the scene compiled on CPU in 2 min 30 s with `validate` 4/4 hard, 5/5 soft, peak
+4,735 MiB - the same numbers the VM produced in round 2 (free 0.5574, 65.2 m², aisles 1.04 m).
+
 Two consequences worth keeping:
 
+* The adjacency rule applies at **two depths**: `<category>/models` and `<category>/Materials` beside `scenes/`, and a
+  `Materials` link inside every `models/<kind>/<hash>/`. Getting only the first right looks like "all the models are
+  there but nothing resolves".
 * `fetch_check` must gate the pipeline on layer 2 and 3 together: geometry complete with materials missing is a *render*
   problem, geometry missing is a *scene* problem, and both exit non-zero (`compile` exits 3) unless
   `--allow-unresolved-assets` says otherwise on purpose.

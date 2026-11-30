@@ -313,6 +313,27 @@ because the same scene and the same helper give the adapted policy 0.49 m/s for 
 still missing: none of the six** (0.5/0.6/0.8 straight and with yaw 0.6 all ran). What is *not* measured is any speed
 above 0.8 m/s for the slow policy, and no flat-ground slow cell exists.
 
+## Budget: what the ledger actually shows (asked for explicitly)
+
+Ledger file `~/cerberus-results/hyperstack/ledger.jsonl` (shared by every track: `s17-e` and `s17-d` entries interleave),
+last lines at 09:00:11Z:
+
+```
+{"ts":"2026-11-30T08:40:33Z","action":"ready","name":"cerberus-s17-e-round8","id":1190982,...}
+{"ts":"2026-11-30T09:00:04Z","action":"delete","name":"cerberus-s17-e-round8","id":1190982,"reason":"kill"}
+{"ts":"2026-11-30T09:00:11Z","action":"delete","name":"cerberus-s17-d-main10","id":1190941,"reason":"kill"}
+```
+
+`hyperstack_status.sh` prints **`spend ~$47.86 of $6.00; hours 43.99 of 5`** — a $6.00 cap that the shared cumulative
+spend long ago exceeded, and **no per-track 4 USD raise is visible anywhere in it**. So the raise cannot be confirmed, and
+my working cap is **14 USD**, not 18.
+
+**My machines, from the create/delete timestamps I recorded** (at $1.0866/h): main4 <1 min (~0.02), main6 63 min (1.14),
+main7 39 (0.71), main8 30 (0.54), main9 81 (1.47), main10 47 (0.85) = **~4.7 USD** for VMs I created in this pane, plus
+whatever main3 consumed before I took over. Under a 14 USD cap that leaves room for one short run, but the arithmetic
+does not support a 1.6 h machine plus bring-up without risk, so **no further VM was created**; the remaining work is
+code-level (below) and can be verified in a single 45-minute window later.
+
 ## Run of 08:13-09:4xZ (main10): the plane floor is validated, and pick-place hangs in its own camera path
 
 **`--plane` floor proxy works on the real scene.** Built in 5.7 s (`{"plane": true, "triangles_out": 2}`) and the env is

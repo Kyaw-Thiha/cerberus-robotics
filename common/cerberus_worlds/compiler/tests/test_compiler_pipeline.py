@@ -213,3 +213,15 @@ def test_a_missing_scene_is_reported_as_assets_missing_not_crashed(tmp_path):
     assert manifest.status == "partial"
     packages = list((tmp_path / "compiled").rglob("manifest.json"))
     assert packages and json.loads(packages[0].read_text())["status"] == "partial"
+
+
+def test_cli_exit_code_says_assets_missing(tmp_path, capsys):
+    """A queue reads exit codes, not prose: a scene whose assets are missing must not exit 0 (`--allow-unresolved-assets`
+    is the deliberate override)."""
+    from common.cerberus_worlds.compiler import cli
+
+    code = cli.main(["compile", "grscenes:NOTFETCHEDANY0000000000000_usd", "--category", "commercial",
+                     "--scenes-root", str(tmp_path), "--compiled", str(tmp_path / "compiled")])
+    assert code == 3
+    out = capsys.readouterr().out
+    assert "NOTFETCHEDANY0000000000000_usd" in out  # it still prints what it did, so a human can read the reason

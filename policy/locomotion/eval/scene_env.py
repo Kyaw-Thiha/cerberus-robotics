@@ -144,6 +144,34 @@ def loco_scene_paths(scene: dict[str, Any], *, scan_proxy: str | Path | None = N
     return LocoScenePaths(terrain_usd=collision, render_layer=render_layer, scan_proxy=proxy, floor_proxy=floor)
 
 
+def author_collision_off(stage: Any, root_path: str) -> int:
+    """Set ``physics:collisionEnabled = false`` on every prim under ``root_path``; returns how many it changed.
+
+    A visual layer spawned with ``UsdFileCfg(collision_props=None)`` still gets cooked: the flag stops the spawner adding
+    collision properties, not the file's own prims from being colliders. Measured session 17 on
+    ``MV5M25QKTKJZ2AABAAAAAAI8``: 282 ``Cooking::cookConvexMesh`` warnings over 7 min 55 s with the render layer
+    spawned that way, i.e. the visual layer was the thing being cooked, not the 316-box collision proxy. Writing the
+    attribute is the only reliable way to keep PhysX off it.
+
+    Pure pxr (takes an already-open stage), so pytest covers it with usd-core and no simulator.
+    """
+    from pxr import Usd, UsdPhysics
+
+    root = stage.GetPrimAtPath(root_path)
+    if not root or not root.IsValid():
+        return 0
+    changed = 0
+    for prim in Usd.PrimRange(root):
+        # Mesh, plus the Xforms that carry instanced geometry: a collider is any prim with CollisionAPI, and disabling on
+        # every prim of the subtree covers both without having to classify.
+        api = UsdPhysics.CollisionAPI.Apply(prim)
+        attr = api.CreateCollisionEnabledAttr()
+        if attr.Get() is not False:
+            attr.Set(False)
+            changed += 1
+    return changed
+
+
 def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | Path | None = None,
                      compiled: Any | None = None) -> None:
     """Swap the generated terrain for the scene and point the sensors at their proxies.
@@ -314,6 +342,18 @@ def build_loco_env(
     # initialised. They are one call in Isaac Lab, so they are timed together and named for what they cover.
     raw_env = gym.make(task, cfg=env_cfg)
     t_make = time.perf_counter()
+    if compiled is not None or (scene.get("render_layer") and scene.get("collision_proxy")):
+        # The visual layer must not be a collider: PhysX cooks whatever has collision enabled, and on a 13 M-triangle
+        # commercial scene that is 7+ minutes before the first step (measured 282 cook warnings past 7:55 on the
+        # round-4 box). Authored after the spawn, because the spawner cannot be asked to strip it.
+        try:
+            import omni.usd
+
+            changed = author_collision_off(omni.usd.get_context().get_stage(), RENDER_SCENE_PRIM_PATH)
+            print(f"[scene_env] render layer collisions off on {changed} prim(s) under {RENDER_SCENE_PRIM_PATH}",
+                  flush=True)
+        except Exception as exc:  # the attribute is an optimisation, never a reason to lose a run
+            print(f"[scene_env] could not disable collisions on the render layer: {exc}", flush=True)
     env = RslRlVecEnvWrapper(raw_env, clip_actions=None)
     env.reset()  # initialises the managers/buffers; the teleport below is what actually places the robots
     t_reset = time.perf_counter()

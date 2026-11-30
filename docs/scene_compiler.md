@@ -163,6 +163,33 @@ Everything else is *measured and reported*, not gated: aisles p50/p90, footprint
 materials, whether the room split is fragmented. The catalogue tabulates them, so a scene can be "compiled, narrow aisles"
 instead of "failed".
 
+## The three fetch layers (what a scene needs, and where each layer lives)
+
+A commercial scene has three separate asset layers and they fail in ways that look alike until they are separated:
+
+1. **The scene folder** (`commercial/scenes/<id>/`): `start_result_navigation.usd`, `metadata.json`,
+   `interactive_obj_list.json`. Small (a few MB), fetched by `grscenes_list_and_extract.py --extract-missing`.
+2. **The shared `models/` tree**: one `instance.usd` (plus its textures) per model hash the scene references. It must sit
+   at `<category>/models/`, i.e. *beside* `scenes/` — the references are written as `models/<kind>/<hash>/instance.usd`
+   and resolve against that root. Extracted by `--extract-missing-assets`, which reads the scene's unresolved list and
+   pulls exactly those members. **A scene whose models are still downloading resolves to a stage with no meshes**, and the
+   symptom is `inspect: every mesh prim was classified as a backdrop`, not "file not found".
+3. **The shared `Materials/` tree**: `<hash>.mdl` modules plus their `Textures/`. The published release nests them under
+   `*/Materials`, so an extraction that keeps the archive's prefix gives `commercial_scenes/Materials` while the scenes
+   ask for `<category>/Materials`. That single directory is worth 8,451 files / 11.9 GB for the commercial category, and
+   getting it wrong leaves a 5,000-entry wall of unresolved `.mdl` paths that reads like a missing release. The retail
+   store's 8,620 unresolved paths were exactly this: `commercial/Materials` was a symlink to the home tree.
+
+Two consequences worth keeping:
+
+* `fetch_check` must gate the pipeline on layer 2 and 3 together: geometry complete with materials missing is a *render*
+  problem, geometry missing is a *scene* problem, and both exit non-zero (`compile` exits 3) unless
+  `--allow-unresolved-assets` says otherwise on purpose.
+* The compiled package's physics is the package's `collision_proxy.usd`; the detailed geometry is a visual layer whose
+  collision must be switched off explicitly (`policy/locomotion/eval/scene_env.py:author_collision_off`). Spawning it with
+  `UsdFileCfg(collision_props=None)` is not enough: measured on `MV5M25QKTKJZ2AABAAAAAAI8` (13.1 M triangles), 282
+  `Cooking::cookConvexMesh` warnings and 7 min 55 s of `omni.physx.cooking` before any frame.
+
 ## Spawn/render traps found on the VM (each cost a debugging round)
 
 * **Asset placement.** GRScenes resolves per-instance materials as `<dataset>/<category>/Materials/<hash>.mdl`, so a

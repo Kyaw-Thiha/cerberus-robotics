@@ -84,16 +84,23 @@ def inspect_views(base_pos, yaw: float) -> list[tuple[str, tuple[float, float, f
     return poses
 
 
-def compiled_package(scene_id: str):
-    """The compiled package for ``scene_id`` under ``--compiled-dir`` (or ``CERBERUS_COMPILED_DIR``), else None."""
+def compiled_package(scene_id: str, root: str | None = None):
+    """The compiled package for ``scene_id`` (``--compiled-dir`` wins over ``CERBERUS_COMPILED_DIR``), else None.
+
+    Goes through the backend's own lookup so the "several profiles compiled this scene" rule (highest tier, newest
+    manifest) is shared rather than re-implemented.
+    """
     import os
 
-    root = os.environ.get("CERBERUS_COMPILED_DIR")
-    if not root:
+    if root:
+        # The backend reads its compiled root from this env (compiler.types.compiled_root), and going through the
+        # registry is the repo rule: no module may import a backend directly (AST-scan test).
+        os.environ["CERBERUS_COMPILED_DIR"] = str(root)
+    elif not os.environ.get("CERBERUS_COMPILED_DIR"):
         return None
-    from common.cerberus_worlds.compiler.types import CompiledScene
+    from common.cerberus_worlds.registry import get_backend
 
-    return CompiledScene.find(scene_id, root=root)
+    return get_backend("plain_usd").compiled_package(str(scene_id).split(":", 1)[-1])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -144,7 +151,7 @@ def render(args, out_dir: Path, width: int, height: int) -> int:
     # A compiled package gives the env a box collider (the package's collision_proxy.usd) and spawns the detailed scene
     # as a visual-only layer. Without this, PhysX cooks the full render geometry and a 13-50 M-triangle commercial
     # scene never reaches its first frame (measured session 17: 8+ minutes of omni.physx.cooking).
-    compiled = compiled_package(args.scene) if getattr(args, "compiled_dir", None) else None
+    compiled = compiled_package(args.scene, getattr(args, "compiled_dir", None))
     env, scene = se.build_loco_env(args.scene, spawns, task=task, num_envs=1, episode_length_s=120.0,
                                   seed=args.seed, with_cameras=False, compiled=compiled)
     if args.exposure_stops is not None:

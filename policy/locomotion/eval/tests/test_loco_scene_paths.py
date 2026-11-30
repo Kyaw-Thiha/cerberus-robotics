@@ -113,3 +113,32 @@ def test_a_raw_scene_missing_its_proxies_names_the_builder(tmp_path: Path) -> No
     (scene / "scan_proxy.usd").unlink()
     with pytest.raises(FileNotFoundError, match="build_scan_proxy"):
         loco_scene_paths({"scene_id": "grscenes:MV1_usd", "usd_path": str(scene / "start_result_navigation.usd")})
+
+
+def test_author_collision_off_disables_every_collider_in_the_visual_layer(tmp_path: Path) -> None:
+    """The render layer must not be cooked: measured 282 PhysX cook warnings past 7:55 with collision_props=None."""
+    from pxr import Usd, UsdGeom
+
+    stage = Usd.Stage.CreateNew(str(tmp_path / "visual.usd"))
+    UsdGeom.Xform.Define(stage, "/World")
+    layer = UsdGeom.Xform.Define(stage, "/World/render_scene")
+    mesh_a = UsdGeom.Mesh.Define(stage, "/World/render_scene/shelf")
+    mesh_b = UsdGeom.Mesh.Define(stage, "/World/render_scene/table")
+    other = UsdGeom.Mesh.Define(stage, "/World/ground")
+    stage.SetDefaultPrim(UsdGeom.Xform.Define(stage, "/World").GetPrim())
+    assert layer and mesh_a and mesh_b and other
+
+    changed = _mod.author_collision_off(stage, "/World/render_scene")
+    assert changed > 0
+
+    from pxr import UsdPhysics
+
+    def enabled(prim) -> bool:
+        api = UsdPhysics.CollisionAPI(prim)
+        value = api.GetCollisionEnabledAttr().Get()
+        return value is not False
+
+    assert enabled(stage.GetPrimAtPath("/World/render_scene/shelf")) is False
+    assert enabled(stage.GetPrimAtPath("/World/render_scene/table")) is False
+    # the terrain proxy outside the visual layer is untouched
+    assert enabled(stage.GetPrimAtPath("/World/ground")) is True

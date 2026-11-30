@@ -265,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     # the capture path needs `enable_cameras` at APP LAUNCH (not only the env's with_cameras); without it the rig calls
     # into omni.kit.viewport and dies with ModuleNotFoundError. Measured 2026-11-30.
     if getattr(args, "hud", False):
-        setattr(args, "enable_cameras", True)
+        args.enable_cameras = True
     app = AppLauncher(args).app
     print("[pp] stage=app_launcher ok", flush=True)
     for _ in range(5):

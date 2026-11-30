@@ -1,3 +1,43 @@
+# RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
+
+**VM: NONE.** `cerberus-s17-d-main3` (id 1190368) was deleted at 00:26Z; the replacement attempt `main4` (id 1190510)
+was deleted at 00:37Z because it was created with the wrong keypair, and `main5` never got created — the create call
+failed on "could not determine the current public IP". Per the coordinator's instruction, no VM was started when the
+laptop went down. **Nothing is running and nothing is billing.**
+
+- **Cost so far: ~7.75 USD of 14** (ledger `~/cerberus-s17-d/hyperstack_s17d` style file; see
+  `bash scripts/host/hyperstack_status.sh`). Track E's VM `cerberus-s17-e-round4` (69.19.136.52) is not mine — never
+  touch it.
+- **Keypair**: register/create with `--key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d`. The key named
+  `cerberus-hyperstack` does **not** map to any local key and produces `Permission denied (publickey)`.
+- **The laptop's public IP will have changed.** `hyperstack_up.sh` derives the /32 from the current public IP and
+  failed to do so ("could not determine the current public IP") — pass `--cidr <my.ip>/32` explicitly, and confirm
+  `https://ifconfig.me` first. Then re-run `scripts/host/s17_vm_bringup`-equivalent (see below).
+
+**What to do, in order**
+
+1. `bash scripts/host/hyperstack_up.sh --name cerberus-s17-d-main5 --flavor n3-L40x1-bigroot --hours 3
+   --key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d --cidr <current>/32` with `HYPERSTACK_MAX_HOURS=3`.
+2. Bring up: `bash /tmp/s17d_bringup.sh` (re-create it if /tmp is gone — it is 12 lines: wait for SSH, `git clone -b
+   s17-d`, `scp .env`, then `scripts/host/s15_vm_bringup.sh --ip IP --key ~/.ssh/cerberus_s17_d`). It installs driver
+   580 (reboots once), pulls the 35 GB image, fetches the scene and the three policies from R2.
+3. First job on the VM, always: `scripts/smoke_policy_path.py --scene grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd
+   --start=-3.75,0.73,0 --policy adapted --episode-seconds 4` — it must print SMOke PASS.
+4. Then the items, in value order (each one runnable alone; keep `timeout --signal=KILL`):
+   - **item 1 acceptance**: `s14_ppo_diag.py --mode dump --steps 200 --onnx <ppo>.onnx --spec obs_spec.json` (now goes
+     through `common.cerberus_eval.observations.fresh_policy_observation`, tested by
+     `common/cerberus_eval/tests/test_observations.py`, 6 tests). Then one sweep cell and one grasp.
+   - **item 3b**: `scene_pick_place.py --attempts 10 --hud --clip-attempt <n>` on the house; clip with HUD + wrist view.
+   - **item 5**: `s14_speed_sweep.py` cells (0.5/0.6/0.8/1.0 straight, 0.6 with yaw) for adapted and slow;
+     `house_tour.py --policy jeplo --models <slow>` on the same house route as the adapted run (heading-rate jitter
+     from the npz); `s16_rotation_drift.py --revs 10`.
+   - **item 4**: smoke with `--policy ppo` on the house and `--env flat` at 0.6 m/s, same command, compare distance.
+5. Upload each result to `s17/d/{smoke,ppo,pickplace,sweep,tours,data}` as it finishes; status to
+   `s17/d/status/d.md`.
+
+**Already on R2 and safe**: `s17/d/status/d.md`, `s17/d/NOTES.md`, `s17/d/data/*` (ppo26 run + analysis, tour records,
+flags.json, per-second sweeps), `s17/d/pickplace*`, `s17/d/tours`, `s17/d/tools`.
+
 ## Session 17 D, final state (time budget spent)
 
 **Done with numbers**

@@ -233,34 +233,33 @@ experiment is the same 26 s run on the free line (`-5.6, -0.85` is blocked in 3D
 route, e.g. the loop corridor). What remains genuinely unproven is the closed-loop *dump* (it now reaches the loop and
 fails on the observation-dict API, which is being fixed line by line), not the policy's ability to walk.
 
-## ITEM 1, DRIFT RECONCILIATION (result for the F2 caption)
+## ITEM 1, DRIFT RECONCILIATION (F2 must NOT show a number yet)
 
-**Same checkpoint, same rate (1.0 rad/s), same script, same machine, one session, and now repeated across seeds.**
-Drift per cell = x/y displacement between the pose at a revolution's start and one full turn of travelled yaw later
-(`s16_rotation_drift.py`), 10 revolutions.
+Same checkpoint, same script, same rate (1.0 rad/s), same session, 10 revolutions; drift per cell = x/y displacement
+between the pose at a revolution's start and one full turn of travelled yaw later.
 
 | cell | variation | mean m/rev | max m/rev |
 |---|---|---|---|
 | A, seed 0 | session-16 protocol (house, spawn -3.75/0.73, 60 settle steps) | 0.0718 | 0.119 |
 | A, seed 1 | identical | **0.0591** | 0.138 |
 | A, seed 2 | identical | **0.0704** | 0.133 |
-| B | identical but **no settle** (turn starts from the cfg default stance) | 0.0640 | 0.119 |
-| C | flat ground (scene control) | _running_ | |
-| D | **3 revolutions** instead of 10 (the rev count is the unnamed free parameter) | _running_ | |
+| B | identical but **no settle** | 0.0640 | 0.119 |
+| D | **3 revolutions** instead of 10 | **0.0734** | 0.119 |
+| C | flat ground (the scene control) | **not run** — the first attempt died on the house scan-proxy prim; the fix is committed and unverified | — |
 
-**The number is repeatable**: three seeds give **0.067 ± 0.007 m/rev** (mean of 0.0718, 0.0591, 0.0704; sample sd
-0.0070), with peak per-revolution drift 0.12-0.14 m and **no fall in 10 revolutions of every cell**. So session 16's
-0.160 is **13σ above** this mean and session 17's earlier 0.0495 is 2.5σ below it — they are not two ends of a noisy
-quantity, they are measurements of a *different environment or protocol*, and the spread of the honest measurement is
-about ±0.007, not ±0.05. Start-state settling is worth 0.003-0.008 (B vs A) — real but small.
+**Across three seeds: 0.059-0.072 m/rev.** Session 16's 0.160 is **2.2x the largest** of those and the earlier 0.0495 is
+**below the smallest**, so **neither is explained by seed noise**. Three samples do not support a sigma claim, and none is
+made here. Start-state settling moves the number by 0.003-0.008 and the revolution count by ~0.006 — both far too small to
+cover a 2.2x gap, and D (0.0734) rules the revolution count out.
 
-**What that means for the caption, right now (safe to show):**
-> *In-place rotation at 1 rad/s, adapted checkpoint: drift 0.067 ± 0.007 m/rev over three seeds, 10 revolutions each,
-> peak 0.14 m in one revolution, no fall.*
+**What remains unresolved**: with script, rate, checkpoint, settle and rev count held fixed, one run of the session-16
+protocol gives 0.0718 and session 16 recorded 0.160. The candidates left are the environment this session rebuilt (the
+height-scan and floor proxies, the latter now a plane) and the earlier measurement's exact conditions. **Cell C is the
+experiment that separates them and it has not run.** Until it does:
 
-**Do not show** 0.0495 or 0.160: each is outside the measured spread by more than 2.5 sd, and neither reproduces under
-the protocol it claims to come from. C (flat) and D (3 revs) are running and will name which environment or protocol
-difference produced them; until they land the sentence above is the only defensible claim.
+> **F2 must NOT show a number yet.** Safe wording only: *"in-place rotation at 1 rad/s, adapted checkpoint: no fall in ten
+> revolutions; seed noise does not explain the disagreement with session 16's 0.160; the protocol/environment difference is
+> unresolved and the flat-ground control is pending."*
 
 ## ITEM 1 ROOT CAUSE, the dump: `AttributeError: 'dict' object has no attribute 'clone'`
 

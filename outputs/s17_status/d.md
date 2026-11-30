@@ -44,23 +44,32 @@ whole-window number is the one to quote as "it does not walk", the per-second on
 **The house *route*** (a tour with the slow policy) is still **not run** — these six cells are at the house start pose, not
 on a route, so the item's route half remains open and is named as such.
 
-## Pick-and-place: the one hypothesis worth the next box, and the A/B that settles it
+## Pick-and-place: four configurations tried, all block in the build — the A/B list for the next box
 
-Every attempt blocked in `build_loco_env` at **CPU 0.0 % with ~7.5 GB of GPU memory held**, after the articulation table
-and the floor-mesh read. What differs from the run that works: `smoke_policy_path.py` builds the same scene in ~100 s and
-**never opens a USD stage by hand**, while `scene_pick_place.py` runs `find_surface(usd)` (a `Usd.Stage.Open` +
-`UsdGeom.BBoxCache` traversal of the same file) *before* `gym.make` opens it again through Kit. A second USD stage held
-open on the same root layer is the leading explanation for the block; it is **untested**.
+Run on `main12` (20:21-20:52Z), one after another, the same ten-attempt command each time except for the one variation:
 
-**Two changes committed (`9f4c7b6`)**:
-* `find_surface` now releases its stage and bbox cache before returning, with the hypothesis written in the code.
-* `--surface-xy` bypasses the scan entirely, so the A/B is one flag.
+| # | variation | result |
+|---|---|---|
+| 1 | `--hud` (scan on) | app launch **stalled at 727 MiB for >7 min** and never reached the build |
+| 2 | `--hud --surface-xy …` (scan skipped) | same app-launch stall at 727 MiB |
+| 3 | `--no-hud --surface-xy …` (no cameras at launch, no rig, no scan) | app launched in **55 s**, reached `build start`, then **blocked at CPU 0.0 %** |
+| 4 | as 3 plus a **plane floor proxy** built first (`triangles_out: 2`) | identical: `build start`, **CPU 0.0 %**, no attempt |
 
-**The experiment, in one line, on the next box** (surface from the 20:05 run):
-`--surface-xy 1.00708,-2.46848,0.711` — the scan reported `centre=(1.0071, -2.4685) top_z=0.711 half=(0.40,0.80)`.
-If it reaches attempt 1, the scan is the cause and the fix above is the cure; if it blocks identically, the cause is inside
-`gym.make` for this script's cfg (`episode_length_s=1800`, `num_envs=1`) and the next probe is to bisect those two
-values against smoke's `180`.
+**So the surface scan is NOT the cause** (3 and 4 skip it), **cameras are not** (3 and 4 have none), **the rig is not**
+(it is not built without `--hud`), and **the floor proxy is not** (4 has the 2-triangle plane and still blocks). What
+remains is `gym.make` for this script's own cfg. The one difference from `smoke_policy_path.py` — which builds the same
+scene in ~100 s — is the episode length, so **`--episode-seconds` is now a flag** (default 1800; smoke uses 180). The next
+run's first command is therefore:
+
+```
+scene_pick_place.py … --no-hud --surface-xy 1.00708,-2.46848,0.711 --episode-seconds 180
+```
+
+If that builds, the episode length is the cause and the ten attempts follow immediately; if it blocks, the remaining
+difference is the surface/attempt bookkeeping around the build and the next probe is a minimal `gym.make` in the same
+process.
+
+**Job 3 remains NOT RUN**: no attempts, no success rate, no failure breakdown, no clip. Not a pass.
 
 ## FINAL LISTS
 
@@ -82,14 +91,14 @@ values against smoke's `180`.
   earlier on the mesh floor and is quoted as such).
 
 **Not run**
-- Pick and place: ten attempts, success rate, failure-cause breakdown, the HUD clip (blocked as above).
+- Pick and place: ten attempts, success rate, failure-cause breakdown, the HUD clip (blocked in `gym.make`; four configurations excluded, `--episode-seconds 180` is the next A/B).
 - A PPO clip (optional item 6) and the stops-per-route corner diagnosis (optional item 7).
 
 ## FINAL LEDGER
 
-`cerberus-s17-d-main11`: created 19:23Z, deleted 20:11Z, **48 min = 0.87 USD**; both timers armed (Hyperstack at creation,
+`cerberus-s17-d-main11`: created 19:23Z, deleted 20:11Z, **48 min = 0.87 USD**; `cerberus-s17-d-main12`: created 20:21Z, deleted 20:52Z, **31 min = 0.56 USD**; both timers armed (Hyperstack at creation,
 VM-side `poweroff` at +115 min) and the machine is verified gone in the Hyperstack list. This track's machines total
-**~14.0 USD of the 16 cap**, leaving ~2.0 USD unspent. Ledger notes appended for both the cap raise and this run.
+**~14.6 USD of the 16 cap**, leaving ~1.4 USD unspent. Ledger notes appended for both the cap raise and this run.
 
 # FINAL REPORT, Session 17 Track D (written 05:10Z, no VM, nothing billing)
 

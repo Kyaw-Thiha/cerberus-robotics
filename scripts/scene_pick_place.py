@@ -389,7 +389,10 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     # the prop must exist before gym.make: PhysX refuses a rigid body created after the sim is running
     obj_cfg = None if args.object == "native" else _object_config(args, surface)
     env, _scene = se.build_loco_env(args.scene, [(sx, sy, syaw, sz)], task=se.task_for_embodiment("go2_arx5"),
-                                    num_envs=1, episode_length_s=1800.0, seed=args.seed, with_cameras=False,
+                                    num_envs=1, episode_length_s=1800.0, seed=args.seed,
+                                    # the HUD/clip path needs the capture visualizer and the viewport extension; without
+                                    # this the rig raises ModuleNotFoundError: No module named 'omni.kit.viewport'
+                                    with_cameras=bool(args.hud),
                                     extra_objects={"object": obj_cfg} if obj_cfg is not None else None)
     print("[pp] stage=build ok", flush=True)
     policy = se.load_policy(env, task=se.task_for_embodiment("go2_arx5"), checkpoint=args.checkpoint)

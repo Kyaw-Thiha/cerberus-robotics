@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
 
                 # The Play task's generated terrain lives at /World/terrain/terrain in Isaac Lab; /World/ground... does
                 # not exist in this build (measured 2026-11-30). The ray caster must target a real mesh prim.
-                flat_extra = jeplo_lidar_sensors(args.embodiment, mesh_prim_path="/World/terrain/terrain")
+                flat_extra = jeplo_lidar_sensors(args.embodiment, mesh_prim_path="/World/ground")  # the flat env height scanner targets /World/ground (probed)
             env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed,
                                             extra_sensors=flat_extra)
         else:

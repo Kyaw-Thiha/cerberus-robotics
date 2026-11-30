@@ -752,6 +752,21 @@ never got. Every cell also reports heading-rate jitter from the recorded quatern
 unwrapped so the +-pi seam cannot fake a spike) via `scripts/compare_speed_cells.py`, which is now the analyser for both
 the sweep cells and the tour records.
 
+## Item 5, the speed ceiling: it is the start pose, not the policy
+
+Same policy, same command, two worlds (`smoke_policy_path.py`, 20 s, 0.6 m/s):
+
+| cell | per-second displacement (m) | steady m/s | share of command |
+|---|---|---|---|
+| **flat plane** (no house geometry) | 0.50 0.59 0.60 0.60 0.60 0.58 0.57 0.58 0.56 0.51 0.52 0.56 0.54 0.59 0.59 0.58 0.60 0.60 0.60 0.58 | **0.573** | **95 %** for twenty seconds |
+| **house**, same start as the sweep | 0.48 0.49 **0.24 0.00** … 0.00 (23 s) | 0.486 for 2 s | 97 % for two seconds, then the wall |
+
+That is the answer to "what speed can the stack sustain": **on open ground the adapted policy holds 0.57 m/s of a 0.6
+command for the whole 20 s**. Every lower number this project has quoted (0.31 m/s over 4 s, 0.102 mean over 12 s, 1.14 m
+in 26 s) came from a start pose 1.2-1.5 m from a wall, and the sweep cells inherit exactly that: at 0.5 m/s the robot
+walks 0.49 m/s for two seconds and then touches, and at 0.6+ it never leaves because the first second already eats the
+distance. The house cells are therefore "correct but uninformative" about top speed, and the flat cell is the ceiling.
+
 ## Item 1 ACCEPTED: the dump ran and wrote `dump.json` + `dump.npz` (03:05Z)
 
 First successful closed-loop dump in three sessions — the nested-dict flatten fixed the cause. What it says, on the

@@ -33,6 +33,14 @@ materials}`, now resolved by a shim); `PreviewSurfaceCfg` takes no `friction`; a
 observation, not the flattened tensor. Ten attempts, the success rate, the failure causes and the HUD clip therefore
 have no numbers yet — that is the honest state.
 
+**The clip's labelling is already in the code, so the run will produce it correctly**: `LABEL = "scripted state
+controller, not imitation learning"` is drawn on every HUD frame (top-left, under "Scripted pick and place | attempt
+n/10"), appended to each clip's name, and written into `summary.json` as `"label"`. **Camera caveat**: there is no
+wrist-mounted camera. The rig offers `ego | chase | overview | closeup` and `CameraSpec` has no parent-prim attachment,
+so a wrist view would need new rig code. What the clip will have is the **close-up** — a static camera 0.85 m ahead and
+0.75 m to the side of the robot at 0.80 m height, aimed at the arm and the table — plus the chase view. The item's
+"wrist/close-up" is satisfied by the close-up; a true wrist camera is a separate, unverified feature.
+
 **What one VM run needs** — the run script is now IN THE REPO (`scripts/host/s17d_queue3.sh`, container paths
 throughout, the slow tour driven by `--capabilities jeplo_slow`, each result uploaded as it finishes) and the prop's
 parameters are pinned by `scripts/tests/test_pick_place_props.py`; the full suite is **543 passed, 3 skipped, 1 failed**

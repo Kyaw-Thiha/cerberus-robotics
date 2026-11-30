@@ -43,7 +43,9 @@ from pathlib import Path
 
 import numpy as np
 
-from common.cerberus_eval.observations import fresh_policy_observation
+# NB: this script feeds an rsl-rl checkpoint policy (not the ONNX actor), which indexes the env's own observation
+# object; flattening it broke with "too many indices for tensor of dimension 2" (measured 2026-11-30), so this file
+# keeps the raw object. The flatten is for analysis and ONNX paths (dump, records, smoke).
 
 _REPO = Path(__file__).resolve().parents[1]
 for _p in (_REPO, _REPO / "scripts", _REPO / "scripts" / "host"):
@@ -347,7 +349,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     zero = torch.zeros((1, 3), device=device)
     for _ in range(60):
         hook.apply(zero)
-        env.step(policy(fresh_policy_observation(env)))
+        env.step(policy(se.fresh_observations(env)))
     print("[pp] stage=settle ok", flush=True)
 
     base = robot.data.root_pos_w[0].detach().cpu().numpy()
@@ -446,7 +448,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         obj.write_root_velocity_to_sim(torch.zeros((1, 6), device=device))
         for _ in range(10):
             hook.apply(zero)
-            env.step(policy(fresh_policy_observation(env)))
+            env.step(policy(se.fresh_observations(env)))
 
         grasp_world = np.array([obj_xy[0], obj_xy[1], surface.top_z + 0.035])
         pre_world = grasp_world + np.array([0.0, 0.0, 0.08])
@@ -477,7 +479,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                 name, q, grip, duration = phases[phase_index]
                 set_arm(q, grip)
                 hook.apply(zero)
-                env.step(policy(fresh_policy_observation(env)))
+                env.step(policy(se.fresh_observations(env)))
                 obj_now = obj.data.root_pos_w[0].detach().cpu().numpy()
                 # closed on the object: a physical hold shows up as the object rising with the gripper, so a TCP
                 # that is not within 3.5 cm of the object means the fingers are not holding it

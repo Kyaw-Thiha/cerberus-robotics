@@ -44,6 +44,24 @@ whole-window number is the one to quote as "it does not walk", the per-second on
 **The house *route*** (a tour with the slow policy) is still **not run** — these six cells are at the house start pose, not
 on a route, so the item's route half remains open and is named as such.
 
+## Pick-and-place: the one hypothesis worth the next box, and the A/B that settles it
+
+Every attempt blocked in `build_loco_env` at **CPU 0.0 % with ~7.5 GB of GPU memory held**, after the articulation table
+and the floor-mesh read. What differs from the run that works: `smoke_policy_path.py` builds the same scene in ~100 s and
+**never opens a USD stage by hand**, while `scene_pick_place.py` runs `find_surface(usd)` (a `Usd.Stage.Open` +
+`UsdGeom.BBoxCache` traversal of the same file) *before* `gym.make` opens it again through Kit. A second USD stage held
+open on the same root layer is the leading explanation for the block; it is **untested**.
+
+**Two changes committed (`9f4c7b6`)**:
+* `find_surface` now releases its stage and bbox cache before returning, with the hypothesis written in the code.
+* `--surface-xy` bypasses the scan entirely, so the A/B is one flag.
+
+**The experiment, in one line, on the next box** (surface from the 20:05 run):
+`--surface-xy 1.00708,-2.46848,0.711` — the scan reported `centre=(1.0071, -2.4685) top_z=0.711 half=(0.40,0.80)`.
+If it reaches attempt 1, the scan is the cause and the fix above is the cure; if it blocks identically, the cause is inside
+`gym.make` for this script's cfg (`episode_length_s=1800`, `num_envs=1`) and the next probe is to bisect those two
+values against smoke's `180`.
+
 ## FINAL LISTS
 
 **Verified (measured this session, on hardware)**

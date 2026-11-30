@@ -396,7 +396,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                                     num_envs=1, episode_length_s=1800.0, seed=args.seed,
                                     # the HUD/clip path needs the capture visualizer and the viewport extension; without
                                     # this the rig raises ModuleNotFoundError: No module named 'omni.kit.viewport'
-                                    with_cameras=bool(args.hud),
+                                    with_cameras=True,
                                     extra_objects={"object": obj_cfg} if obj_cfg is not None else None)
     print("[pp] stage=build ok", flush=True)
     policy = se.load_policy(env, task=se.task_for_embodiment("go2_arx5"), checkpoint=args.checkpoint)

@@ -92,6 +92,9 @@ beats:
       - keyword: "0.24 m."
         text: "Trajectory error over a 19.5 m loop"
         icon: ruler
+      - keyword: "Today."
+        text: "Planning still uses the simulator's true map"
+        icon: map
   execution:
     title: Execution
     subtitle: Local planner and safety
@@ -109,7 +112,7 @@ beats:
 comparison:
   left_label: "Released checkpoint (zero-shot, trained without arm)"
   right_label: "Fine-tuned by us (arm payload)"
-  caption: "Representative segments from our runs. In our in-place turn test, the released checkpoint fell at every rate tested."
+  caption: "Representative segments from our runs. In our in-place rotation test (10 revolutions, 0.5 to 2.0 rad/s), the released checkpoint falls and the fine-tuned one does not."
 
 end_card:
   title: Cerberus

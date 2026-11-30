@@ -1,10 +1,8 @@
-# Session 17 track F2 (recut3): which window of which recording is a chapter, which panel it carries and which
-# explainer beat plays over it. Copy and style live in film_copy.yaml / film_style.yaml.
+# Session 17 track F2, recut5 (30 November): footage plan.
 #
-# Every window passed the door-clean and contact review (frames every 0.25 s over the whole window, verdicts in
-# the films' FILMS.md) and the robot-visibility gate (visible_share 1.0). Beat chapters are 15 s or more so that
-# after the 6 s beat and the 0.5 s dissolve at least 8 s of the live panel remains; chapters without a beat are
-# 8 s or more.
+# Every window here contains no window listed in flags.json (R2 s17/d/flags.json, 13 windows over six s16
+# clips); the flagged spans are excluded from the clips and from the contact-sheet review. Every window passed
+# the door-clean and contact review at 0.25 s and the robot-visibility gate.
 #
 #   panels: lidar | minimap | map | footprint | gait | slam
 #   beats:  jeplo | planning | execution | slam
@@ -19,7 +17,7 @@ chapters:
   - short
   - extended
   door_clean: 'yes'
-  note: corridor walk in the living room; the glass door at 31.3 s caps the clean length at 8 s
+  note: corridor walk; the glass door at 31.3 s caps the clean length at 8 s; no flags.json window in it
 - stem: 02_west_room_minimap
   room: west_room
   route: tour_s16_r2
@@ -30,7 +28,7 @@ chapters:
   - short
   - extended
   door_clean: 'yes'
-  note: bedroom, doorway at 7.32 s; the chase camera leaves the robot at 12.28 s, so the window stops at 12.20
+  note: bedroom and the widest doorway; camera loses the robot at 12.28 s so the window stops at 12.20
 - stem: 03_kitchen_map
   room: kitchen
   route: tour_s16
@@ -41,7 +39,7 @@ chapters:
   films:
   - short
   door_clean: 'yes'
-  note: bathroom corner and kitchen; black cabinet in front of the camera at 11.4 s, robot clear of it
+  note: bathroom corner and kitchen; the s16 flags are at 3.8/4.8 and 41.2-44.0 s, outside the window
 - stem: 04_corridor_slam
   room: corridor
   route: tour_loop
@@ -53,30 +51,31 @@ chapters:
   - short
   - extended
   door_clean: 'yes'
-  note: KISS-ICP map closing its loop; the run before 42.0 s has the boom collapsed and the robot out of frame
+  note: KISS-ICP map to the end of the SLAM recording; the loop flags are at 3.8/4.8 s, outside
 - stem: 05_dining_room_footprint
   room: dining_room
-  route: tour_s16_r1
-  start: 41.46
-  duration: 15.0
+  route: tour_loop
+  start: 28.0
+  duration: 8.9
   panel: footprint
-  beat: planning
-  films:
-  - short
-  door_clean: 'yes'
-  note: dining hallway past the shoe cabinet into the far east room
-- stem: 06_east_hall_gait
-  room: east_hall
-  route: tour_s16_r3
-  start: 46.0
-  duration: 15.1
-  panel: gait
-  beat: execution
   films:
   - short
   - extended
   door_clean: 'yes'
-  note: office approach and walk, ends at 61.10 s before the desk slab crosses the body
+  note: corridor past the shoe cabinet; the both-ends window 28.0-42.0 fails the visibility gate (robot out of frame
+    at 36.96-38.0 and 38.84-40.36), so the window stops at 36.9; no beat, which needs 15 s and no dining window
+    that long is clean under the flags exclusion
+- stem: 06_east_hall_gait
+  room: east_hall
+  route: tour_s16_r3
+  start: 56.82
+  duration: 4.28
+  panel: gait
+  films:
+  - short
+  - extended
+  door_clean: 'yes'
+  note: office walk; the r3 flags at 53.34-55.62 s are excluded, which removes everything longer than 4.28 s
 - stem: 07_kitchen_map_long
   room: kitchen
   route: tour_s16
@@ -88,17 +87,6 @@ chapters:
   - extended
   door_clean: 'yes'
   note: kitchen through its doorway and along the corridor; stops at 22.6 s where the camera loses the robot
-- stem: 09_dining_room_footprint_long
-  room: dining_room
-  route: tour_s16_r1
-  start: 41.46
-  duration: 16.54
-  panel: footprint
-  beat: planning
-  films:
-  - extended
-  door_clean: 'yes'
-  note: dining room and the far east room doorway, 16.5 s
 comparison:
   left_route: s10_released
   right_route: tour_s16_r2
@@ -135,7 +123,7 @@ films:
     - 02_west_room_minimap
     - 07_kitchen_map_long
     - 04_corridor_slam
-    - 09_dining_room_footprint_long
+    - 05_dining_room_footprint
     - 06_east_hall_gait
 title:
   hero: _clips/title_hero.mp4

@@ -529,15 +529,24 @@ def comparison_labels(style: Style, copy: dict, t: float, duration: float, size:
         box = (x - 12, conf["label_y"] - 8, x + tw + 12, conf["label_y"] + conf["label_size"] + 12)
         _blend_rect(layer, box, (*style.colour("card_bg")[:3], int(165 * fade)))
         draw.text((x, conf["label_y"]), text, font=font, fill=(*style.colour("text")[:3], alpha))
-    _blend_rect(layer, (width // 2 - conf["divider_w"] // 2, 0, width // 2 + conf["divider_w"] // 2, height),
-                (*style.colour("blue")[:3], int(70 * fade)))
     caption = copy["comparison"]["caption"]
     font = style.font(conf["caption_size"])
-    tw = draw.textlength(caption, font=font)
-    left = int((width - tw) / 2)
-    _blend_rect(layer, (left - 20, conf["caption_y"] - 8, left + tw + 20, conf["caption_y"] + conf["caption_size"] + 12),
+    max_width = width - 2 * conf["caption_margin"] - 40
+    lines = _wrap(draw, caption, font, max_width)
+    line_h = int(conf["caption_size"] * 1.25)
+    total_h = line_h * len(lines)
+    top = conf["caption_y"] - (total_h - line_h)
+    # the divider stops above the caption band so it cannot cut through the text
+    _blend_rect(layer, (width // 2 - conf["divider_w"] // 2, 0, width // 2 + conf["divider_w"] // 2, top - 16),
+                (*style.colour("blue")[:3], int(70 * fade)))
+    widest = max(draw.textlength(line, font=font) for line in lines)
+    left = int((width - widest) / 2)
+    _blend_rect(layer, (left - 20, top - 8, left + widest + 20, top + total_h + 12),
                 (*style.colour("card_bg")[:3], int(185 * fade)))
-    draw.text((left, conf["caption_y"]), caption, font=font, fill=(*style.colour("text")[:3], alpha))
+    for index, line in enumerate(lines):
+        line_w = draw.textlength(line, font=font)
+        draw.text(((width - line_w) / 2, top + index * line_h), line, font=font,
+                  fill=(*style.colour("text")[:3], alpha))
     return layer
 
 

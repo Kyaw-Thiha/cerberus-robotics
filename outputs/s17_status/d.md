@@ -12,11 +12,11 @@ laptop was about to shut down, so it would have idled until 03:38Z with no queue
    `curl -4 -s https://ifconfig.me` because the address changes):
    `HYPERSTACK_MAX_HOURS=3 bash scripts/host/hyperstack_up.sh --name cerberus-s17-d-main6 --flavor n3-L40x1-bigroot
    --hours 3 --key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d --cidr <ipv4>/32`
-2. Bring up, from the laptop: `/tmp/s17d_chain.sh` (log `/tmp/chain5.log`). It waits for the IP in `/tmp/s17d_ip.txt`,
+2. Bring up, from the laptop: `bash scripts/host/s17d_chain.sh` (log `/tmp/chain5.log`). It waits for the IP in `/tmp/s17d_ip.txt`,
    clones `s17-d` into `~/cerberus-robotics`, copies `.env`, runs `scripts/host/s15_vm_bringup.sh` (driver 580 + one
    reboot + the image pull + scene + the three policies from R2), then starts the queue. **The chain must not be
    interrupted**: it died once at the reboot step and the VM had to be deleted.
-3. The queue is `/tmp/s17d_queue.sh`, copied to the VM as `~/s17d_queue.sh` and run as the systemd user unit
+3. The queue is `scripts/host/s17d_queue.sh`, copied to the VM as `~/s17d_queue.sh` and run as the systemd user unit
    `s17d-queue` under `timeout 9000`. Order: smoke → dump → pick-place 10 + clip → adapted sweep → slow sweep → 10-rev
    drift → PPO house and flat. Uploads as each finishes to `s17/d/{smoke2,ppo,pickplace,sweep,data,logs}`.
 
@@ -697,6 +697,18 @@ What that cost, in deliverables: the pick-and-place attempts and clip (item 3b/d
 scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`sweep2`, item 5), the 10-revolution
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
+
+## Item 3c, verified: the physics script works end to end
+
+`scripts/host/add_physics_to_scene.py` was run against a real USD stage in this checkout (pxr is present locally):
+a bare 10 cm quad mesh reports `collision: 0, rigid_body: 0, mass: 0, friction: 0`, and after one call it reports
+`collision: 1, rigid_body: 1, mass: 1, friction: 1` with the mass it was given (0.35 kg) and dynamic friction 0.5.
+Three tests pin that (`scripts/tests/test_add_physics_to_scene.py`, all passing). `PhysxSchema` is optional in the script
+so it degrades cleanly where Isaac's PhysX extensions are absent.
+
+Both run scripts are now in the repo, not `/tmp`: `scripts/host/s17d_queue.sh` (the one detached job) and
+`scripts/host/s17d_chain.sh` (create-adjacent bring-up). Every flag in the queue was checked against the argparse
+declarations of the five job scripts — 41 flags, no unknown ones.
 
 ## Item 3c: the small-script answer, and articulated parts
 

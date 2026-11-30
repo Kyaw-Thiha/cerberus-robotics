@@ -22,10 +22,15 @@ import sys
 
 
 def _pxr():
+    """The USD modules this script needs; PhysxSchema is optional (it ships with Isaac Sim, not with plain USD)."""
     try:
-        from pxr import Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics
+        from pxr import Gf, Usd, UsdGeom, UsdPhysics
     except ImportError as exc:  # pragma: no cover - only runs inside a USD-capable interpreter
-        raise SystemExit(f"add_physics_to_scene: pxr is required ({exc}); run it in the Isaac container") from exc
+        raise SystemExit(f"add_physics_to_scene: pxr is required ({exc})") from exc
+    try:
+        from pxr import PhysxSchema
+    except ImportError:  # plain USD: the sleep-threshold tweak is skipped, the four required APIs are not
+        PhysxSchema = None
     return Gf, PhysxSchema, Usd, UsdGeom, UsdPhysics
 
 
@@ -66,8 +71,9 @@ def add_rigid_body(stage, prim, mass, shape, static_friction, dynamic_friction, 
     material.CreateDynamicFrictionAttr().Set(float(dynamic_friction))
     material.CreateRestitutionAttr().Set(float(restitution))
     # PhysX needs to know the object may move, and a sleep threshold keeps idle props from jittering on a counter
-    physx_api = physx_schema.PhysxRigidBodyAPI.Apply(prim)
-    physx_api.CreateSleepThresholdAttr().Set(0.0)
+    if physx_schema is not None:
+        physx_api = physx_schema.PhysxRigidBodyAPI.Apply(prim)
+        physx_api.CreateSleepThresholdAttr().Set(0.0)
     return prim.GetPath().pathString
 
 

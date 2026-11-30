@@ -398,7 +398,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                                     num_envs=1, episode_length_s=1800.0, seed=args.seed,
                                     # the HUD/clip path needs the capture visualizer and the viewport extension; without
                                     # this the rig raises ModuleNotFoundError: No module named 'omni.kit.viewport'
-                                    with_cameras=True,
+                                    with_cameras=bool(args.hud),
                                     extra_objects={"object": obj_cfg} if obj_cfg is not None else None)
     print("[pp] stage=build ok", flush=True)
     policy = se.load_policy(env, task=se.task_for_embodiment("go2_arx5"), checkpoint=args.checkpoint)
@@ -434,7 +434,10 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         cr.CameraSpec("chase", "chase", (width, height), hfov_deg=70.0, distance=1.9, height=1.05,
                       pitch_down_deg=16.0),
     ]
-    rig = cr.CameraRig(robot_prim_path=robot_prim, specs=specs)
+    # The rig is built only when a clip is requested. Session 17 D measured the metric path blocking with CPU 0.0 % and
+    # 7.5 GB of GPU memory held after the articulation table, i.e. at the first rig/render step -- so the metric run must
+    # not touch the capture path at all, and a clip run can be re-tried separately once it is known to work.
+    rig = cr.CameraRig(robot_prim_path=robot_prim, specs=specs) if args.hud else None
     logs = {spec.name: cr.pose_log_for(spec) for spec in specs}
 
     arm_ids, _ = robot.find_joints(list(ARX5_ARM_JOINTS) + list(GRIPPER_JOINT_NAMES), preserve_order=True)
@@ -533,6 +536,15 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                     obj.write_root_velocity_to_sim(torch.zeros((1, 6), device=device))
                 if phase_index >= 4:
                     peak = max(peak, float(obj.data.root_pos_w[0][2].detach().cpu()))
+                if rig is None:
+                    phase_t += 1.0 / args.fps
+                    if phase_t >= duration:
+                        done.append(name)
+                        phase_index += 1
+                        phase_t = 0.0
+                    if not released and phase_index >= 8:
+                        released = True
+                    continue
                 rig.update()
                 sim.render()
                 for cam in rig.specs.values():   # specs is a name -> CameraSpec dict

@@ -698,6 +698,37 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Item 3c: the small-script answer, and articulated parts
+
+The inventory (187 graspable-size meshes at counter height, kitchen included) reported **0 collision APIs, 0 rigid
+bodies, 0 masses, 0 frictions, 0 physics materials, 0 joints, 0 articulation roots**. So the household props are render
+geometry: touching one does nothing, and a grasp would pass through it.
+
+**Could a small script add it? Yes for rigid props, and it is written**: `scripts/host/add_physics_to_scene.py` applies
+exactly the four things PhysX needs per prim — `UsdPhysics.CollisionAPI` (+ `MeshCollisionAPI` with `convexHull`), a
+`RigidBodyAPI`, an explicit `MassAPI` (default from the object's world bounds: `3 * size^2` kg clamped to 0.05-8 kg),
+and a `MaterialAPI` with static/dynamic friction and restitution — plus `PhysxSchema.PhysxRigidBodyAPI` with a zero
+sleep threshold so idle props do not jitter on a counter. `--under <prim> --all-meshes` does a whole counter in one call;
+`--report-articulation` prints what a scene actually has, so the count above is a measurement, not an assumption.
+
+**What it deliberately will not do: articulated parts.** A drawer or door needs a joint axis, a limit and an anchor that
+matches the visible hinge; guessing those is how a door flies off its frame. GRScenes has no joints to copy, so every
+articulated prop would be hand-authored per scene. That is the difference between "physics in an afternoon" (rigid
+props: yes) and "articulated kitchens" (Arena/Lightwheel: not reproducible by a small script), which is the answer Kevin
+asked for.
+
+## Item 5: the rotation protocol, and what would make the numbers differ from s16's 0.160 m/rev
+
+`s16_rotation_drift.py` measures drift as the x/y displacement between the pose at the start of a revolution and the
+pose one full turn of *travelled yaw* later, which is independent of how the policy splits the turn — the quantity the
+0.15 m/rev threshold refers to. Its defaults are `--revs 10 --settle-steps 60 --seed 0`, and the queue runs it with
+`--revs 10 --rates 0.5,1.0` explicitly, so **the adapted cell's protocol is identical to session 16's** and a difference
+in the number would be a reproducibility finding, not a protocol artefact. What does differ in this run: each rate is
+now its own process (s16 lost its 2.0 rad/s cell to the crash), and the same cells are run for JEPLO-slow, which s16
+never got. Every cell also reports heading-rate jitter from the recorded quaternion (sd and p99-p1 of the yaw rate,
+unwrapped so the +-pi seam cannot fake a spike) via `scripts/compare_speed_cells.py`, which is now the analyser for both
+the sweep cells and the tour records.
+
 ## Item 4 answered: the deployed PPO walks for two seconds and then stands against a wall
 
 The 26 s deployment run at a 0.6 m/s command (unit `final2`, record `s17/d/ppo26.npz`) walked **1.256 m in 26 s =

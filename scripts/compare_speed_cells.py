@@ -56,6 +56,26 @@ def free_run_speed(seconds: list[float], share: float = 0.5) -> tuple[float, int
     return round(sum(keep) / len(keep), 3), len(keep)
 
 
+def heading_rate_jitter(quat: np.ndarray, dt: float = 0.02) -> dict:
+    """Heading-rate stability from the recorded root quaternion (w, x, y, z): sd and peak-to-peak of the yaw rate.
+
+    A policy that tracks speed but shakes in heading is unusable on a tour even when its tracking ratio looks good, so
+    every cell reports this next to the speed. The yaw is unwrapped first: a raw difference across the +-pi seam would
+    report a fake 6 rad/s spike at every half turn.
+    """
+    q = np.asarray(quat, dtype=np.float64)
+    if q.ndim != 2 or q.shape[1] != 4 or len(q) < 5:
+        return {"yaw_rate_sd_rad_s": None, "yaw_rate_p2p_rad_s": None}
+    w, x, y, z = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    yaw = np.unwrap(np.arctan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z)))
+    rate = np.diff(yaw) / dt
+    rate = rate[np.isfinite(rate)]
+    if rate.size < 4:
+        return {"yaw_rate_sd_rad_s": None, "yaw_rate_p2p_rad_s": None}
+    return {"yaw_rate_sd_rad_s": round(float(np.std(rate)), 4),
+            "yaw_rate_p2p_rad_s": round(float(np.percentile(rate, 99) - np.percentile(rate, 1)), 4)}
+
+
 def one_cell(path: Path, dt: float) -> dict:
     with np.load(path, allow_pickle=True) as d:
         pos = np.asarray(d["root_pos"], dtype=np.float64)
@@ -69,6 +89,12 @@ def one_cell(path: Path, dt: float) -> dict:
     if obs is not None and obs.size >= COMMAND_INDEX + 3:
         row = obs[0].reshape(-1)
         command = [round(float(v), 3) for v in row[COMMAND_INDEX:COMMAND_INDEX + 3]]
+    quat = None
+    with np.load(path, allow_pickle=True) as d:
+        if "root_quat_xyzw" in d:
+            quat = np.asarray(d["root_quat_xyzw"], dtype=np.float64)
+    jitter = heading_rate_jitter(quat, dt) if quat is not None else {"yaw_rate_sd_rad_s": None,
+                                                                    "yaw_rate_p2p_rad_s": None}
     seconds = per_second(pos, t)
     steady, run_len = free_run_speed(seconds)
     span = float(t[-1] - t[0]) if t is not None and len(t) > 1 else len(pos) * dt
@@ -78,7 +104,8 @@ def one_cell(path: Path, dt: float) -> dict:
             "command_speed_m_s": round(cmd_speed, 3) if command else None,
             "seconds": round(span, 2), "net_m": round(net, 3), "net_over_span_m_s": round(net / max(span, 1e-6), 3),
             "per_second_m": seconds, "steady_m_s": steady, "free_seconds": run_len,
-            "tracking_ratio": round(steady / cmd_speed, 3) if command and cmd_speed > 1e-9 else None}
+            "tracking_ratio": round(steady / cmd_speed, 3) if command and cmd_speed > 1e-9 else None,
+            **jitter}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -95,12 +122,15 @@ def main(argv: list[str] | None = None) -> int:
         cell["label"] = label or Path(path).stem
         rows.append(cell)
 
-    print("| cell | command in obs[9:12] | per-second displacement m | steady m/s | tracking | net/span m/s |")
-    print("|---|---|---|---|---|---|")
+    print("| cell | command in obs[9:12] | per-second displacement m | steady m/s | tracking | net/span m/s | "
+          "yaw-rate sd | yaw-rate p99-p1 |")
+    print("|---|---|---|---|---|---|---|---|")
     for r in rows:
         secs = " ".join(f"{v:.2f}" for v in r["per_second_m"])
         print(f"| {r['label']} | {r['command_in_observation']} | {secs} | {r['steady_m_s']:.3f} | "
-              f"{r['tracking_ratio'] if r['tracking_ratio'] is not None else '-'} | {r['net_over_span_m_s']:.3f} |")
+              f"{r['tracking_ratio'] if r['tracking_ratio'] is not None else '-'} | {r['net_over_span_m_s']:.3f} | "
+              f"{r['yaw_rate_sd_rad_s'] if r['yaw_rate_sd_rad_s'] is not None else '-'} | "
+              f"{r['yaw_rate_p2p_rad_s'] if r['yaw_rate_p2p_rad_s'] is not None else '-'} |")
     if args.command:
         print(f"\ncommand line said {args.command} m/s; the observation is the authority for what the policy received.")
     if args.out:

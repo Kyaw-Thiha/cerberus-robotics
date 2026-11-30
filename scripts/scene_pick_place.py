@@ -387,8 +387,9 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         spawn=spawn(rigid_props=RigidBodyPropertiesCfg(disable_gravity=False),
                     mass_props=sim_utils.MassPropertiesCfg(mass=mass),
                     collision_props=sim_utils.CollisionPropertiesCfg(contact_offset=0.005, rest_offset=0.0),
-                    visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.25, 0.1),
-                                                                friction=friction),
+                    # friction lives on the physics material (spawn_kwargs' physics_material above), not on the
+                    # visual material: PreviewSurfaceCfg has no `friction` in this build (measured 2026-11-30).
+                    visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.25, 0.1)),
                     **spawn_kwargs),
         init_state=RigidObjectCfg.InitialStateCfg(pos=(surface.xy[0], surface.xy[1], surface.top_z + 0.05)),
     )

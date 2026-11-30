@@ -9,14 +9,14 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | metric | value |
 |---|---|
 | total | 100 |
-| complete | 20 |
-| partial | 77 |
+| complete | 21 |
+| partial | 76 |
 | failed | 3 |
 | not_compiled | 0 |
 | assets_missing | 79 |
 | homes | 70 |
 | commercial | 30 |
-| validated | 21 |
+| validated | 22 |
 
 ## Scenes
 
@@ -50,7 +50,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 782 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAADY8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 3760 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | restaurant | navigation | open plan | 27129581 | 16000000 | 2000000 | 0.722 | 141 | 0.5/1.4 | 12/13 | 9 | 2/4 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | commercial | restaurant | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | commercial | restaurant | navigation | open plan | 5854615 | 3970447 | 2000000 | 0.407 | 21 | 0.4/0.969 | 3/3 | 1 | - | complete | assets missing: 1 USD asset path(s) do not resolve |
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 358 USD asset path(s) do not resolve |
 | `MV4AFHQKTKZ2AABAAAAADY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | failed | validate: KeyError: 'aisles' |
 | `MV7J6NIKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1107 USD asset path(s) do not resolve |
@@ -157,7 +157,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAAEA8_usd` | restaurant | 60 | 1447 | 416 | 0.752 | 1.4 | 141 |
-| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | restaurant | 55 | 354 | 24 | 0.818 | - | - |
+| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | restaurant | 55 | 354 | 24 | 0.818 | 0.969 | 21 |
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 
 ## Proposed held-out split (PROPOSAL ONLY, not locked)
@@ -185,10 +185,10 @@ id prefixes are not layout families, so no prefix needs holding out wholesale.
 
 | scene | triangles | free | largest area (m2) | kind |
 |---|---|---|---|---|
-| `MVSYCXYKTKJ66AABAAAAADI8_usd` | 17776366 | 0.577 | 42.4 | retail |
+| `MWF4WLIKTIFZIAABAAAAAEI8_usd` | 5854615 | 0.407 | 21 | restaurant |
 | `MVSGSAIKTKJ66AABAAAAAEA8_usd` | 19917978 | 0.634 | 53.5 | restaurant |
 | `MWF4WLIKTIFZIAABAAAAAEA8_usd` | 27129581 | 0.722 | 141 | restaurant |
-| `MWF4WLIKTIFZIAABAAAAABY8_usd` | 46572566 | 0.533 | 243 | restaurant |
+| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | 30856124 | 0.662 | 77.3 | restaurant |
 | `MWF4WLIKTIFZIAABAAAAACY8_usd` | 53549332 | 0.497 | 149 | retail |
 
 ## How to regenerate

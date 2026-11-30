@@ -293,7 +293,27 @@ helper in `smoke_policy_path`'s record path (which hit the identical error: `'di
 Nothing about the policy is implicated: the 26 s run proved the command arrives as `[0.6, 0, 0]` and tracking is 85 %
 while the floor is free.
 
-## Item 4: the training-spec vs deployment diff table
+## ITEM 4, the PPO training-versus-deployment diff table (verified / unverified, row by row)
+
+From the dump written this session (`dump.json`, deployment path, Go2+ARX5 in the house) against the training spec
+(`s12/b/ppo/obs_spec.json` and the env cfg):
+
+| row | training | deployment | verdict |
+|---|---|---|---|
+| observation width | 235 (spec) | 235 (`obs_width`) | **verified equal** |
+| command slot in the vector | `velocity_commands` at index 9 of the policy group | found **by value** at `obs[9]` = [0.5, 0.137, 0.217] | **verified equal** |
+| command reaches the policy | written each step | `fresh_vs_cached_max_abs` = **0.0** first and median | **verified**: no stale/zeroed command |
+| command ranges | `lin_vel_x/y` ±1.0, `ang_vel_z` ±1.0 (spec, `UniformVelocityCommand`) | the dump records the same spec text; the run used 0.5/0.137/0.217, inside it | **verified inside range**; the *sampling distribution* at training time is **unverified** |
+| observation clipping | the training cfg's clip ranges | `obs_clipped_share_median` = **0.0** | **verified: nothing clipped in 200 steps**; that the clip *limits* equal the training ones is **unverified** |
+| action scale | the spec field | **`training_spec_action_scale` is null** — the spec does not carry it | **unverified**: the deployment applies 0.25 by code, but no training-side value was found to compare with |
+| previous-action term | the training cfg may include `last_action` in the policy group | index known only for the command; no per-term index map for the rest | **unverified** |
+| joint order / names | training articulation order | joints come from `go2_arx5_spec` by name; the dump records names | **partially verified**: names resolved, but byte-for-byte order against the training articulation is **unverified** |
+| control rate | training decimation × dt | 50 Hz (0.02 s per step, 200 steps = 4.0 s `seconds`) | **verified equal** to the spec's 50 Hz |
+| body / mass | Go2+ARX5 with arm payload | fused body, arm mass per the embodiment asset | **verified assembled**; the trained *mass ranges* were randomised at training, so a match is not required — **unverified** as a numeric comparison |
+| terrain / height scan | flat terrain, stock height scanner (training) | house scan proxy + floor proxy | **verified different by design** (the scene control in item 5 quantifies the effect) |
+| overall | — | — | **no mechanism found by which deployment differs from training on the command or observation path**; the rows marked unverified are exactly those this session could not read from the spec |
+
+## Item 4 (earlier note): the training-spec vs deployment diff table
 
 | what | training (`obs_spec.json`, shipped with the checkpoint) | deployment (`policy/locomotion/eval/scene_env.py` + `VelocityCommandHook`) | agree? |
 |---|---|---|---|

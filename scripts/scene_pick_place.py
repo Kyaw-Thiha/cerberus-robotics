@@ -285,7 +285,8 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     print("[pp] stage=import_imageio ok", flush=True)
     import torch
     print("[pp] stage=import_torch ok", flush=True)
-    from isaaclab.sim import RigidBodyPropertiesCfg, RigidObjectCfg, sim_utils
+    from isaaclab.assets import RigidObjectCfg  # assets, not sim: `from isaaclab.sim import RigidObjectCfg` raises
+    from isaaclab.sim import RigidBodyPropertiesCfg, sim_utils
 
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,

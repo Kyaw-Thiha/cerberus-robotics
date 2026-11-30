@@ -83,7 +83,8 @@ def run(args) -> int:
     import imageio
     import torch
     from isaaclab.assets import RigidObject
-    from isaaclab.sim import RigidBodyPropertiesCfg, RigidObjectCfg
+    from isaaclab.assets import RigidObjectCfg  # assets, not sim (ImportError was hidden by close())
+    from isaaclab.sim import RigidBodyPropertiesCfg
 
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,

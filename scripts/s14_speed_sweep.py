@@ -29,6 +29,7 @@ import numpy as np
 from common.cerberus_eval.observations import fresh_policy_observation
 
 REPO = Path(__file__).resolve().parents[1]
+THRASH_F_LO_HZ = 8.0  # session 16 reported 8 Hz band power; keep the number comparable
 for path in (REPO, REPO / "scripts", REPO / "scripts" / "host"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
@@ -67,7 +68,8 @@ def _metrics(arrays: dict, *, fs: float, speed: float, yaw_rate: float = 0.0) ->
     names = [str(n) for n in arrays["joint_names"]]
     front, rear = front_rear_columns(names)
     vel = np.asarray(arrays["joint_vel"], dtype=np.float64)
-    power = np.array([band_power(vel[:, j], fs) for j in range(vel.shape[1])])
+    # band power above 4 Hz: the "thrash" band the session-16 report compared (below that is gait, not shake)
+    power = np.array([band_power(vel[:, j], fs, THRASH_F_LO_HZ) for j in range(vel.shape[1])])
     front_p = float(power[list(front)].mean())
     rear_p = float(power[list(rear)].mean())
     roll, pitch = euler_from_quat_xyzw(np.asarray(arrays["root_quat_xyzw"], dtype=np.float64))

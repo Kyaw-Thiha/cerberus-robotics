@@ -191,3 +191,37 @@ add a rule afterwards** — `PUT`/`POST` to `/core/virtual-machines/<id>/securit
 exposes the rules read-only. The queue kept running on the VM, but verification stopped, and the only recovery is to
 delete and recreate the VM. For unattended runs, put the SSH rule on a wider prefix when the security posture allows it,
 or expect an IP change to end the session's ability to observe.
+
+## Session 17 D: measured results, one place
+
+**The silent policy death was a dict.** `observation_manager.compute()` returns a group dict (sometimes with a term dict
+inside); `s14_ppo_diag.py` called `.clone()` on it and died on the dump's first observation, and `close()` exits 0 before
+re-raising so nothing was printed. Fixed with `common/cerberus_eval/observations.flatten_observation()` (declared term
+order by name, six tests) and a guard that prints `FAILED: <exc>` plus a traceback. The dump then ran: width 235, command
+by value at `obs[9]`, `fresh_vs_cached_max_abs = 0.0`, clipped share 0.0, **1.501 m in 4.0 s (0.375 m/s of a 0.5 command)**.
+
+**PPO deployment vs training, same actor, same command, 20 s**: **1.245 m in the house vs 10.70 m on flat** (89 % of
+0.6 m/s for twenty seconds; per-second 0.44 0.56 0.55 0.57 0.52 … 0.51). The house run stops where the wall is, so
+"PPO baseline, deployment limited" is not supported — the policy, the command path and the spec are all clean.
+
+**Speed ceiling**: adapted JEPLO **0.573 m/s on flat (95 % of 0.6)** for twenty seconds; the house start pose (-3.75,
+0.73) has 1.2 m of floor before a wall, which is what every lower number in earlier sessions actually measured.
+
+**Scene assets**: 187 graspable-size household meshes, **0 collision APIs, 0 rigid bodies, 0 masses, 0 frictions,
+0 joints, 0 articulations**. `scripts/host/add_physics_to_scene.py` gives a render mesh real physics (verified on a USD
+stage: collision/rigid body/mass/friction 0 -> 1, mass honoured), but hinge axes for drawers and doors cannot be invented
+— that is why articulated kitchens need Arena/Lightwheel.
+
+**Pick-and-place: not run.** Four faults were found and fixed on the way to creating the prop (`RigidObjectCfg` is in
+`isaaclab.assets`; this build has no `sim_utils` name — the cfg classes are split across `isaaclab.sim` and
+`isaaclab.sim.spawners.{shapes,materials}`; `PreviewSurfaceCfg` takes no `friction`; the rsl-rl policy needs the raw
+observation, not the flattened tensor), and the fifth was PhysX refusing a rigid body created after the sim was running,
+now addressed by `build_loco_env(extra_objects=...)` placing the config on the scene before `gym.make`. Ten attempts, the
+success rate, the failure causes and the HUD clip have **no numbers yet** — the run needs one VM.
+
+**Rotation protocol** is `s16_rotation_drift.py`'s (drift per revolution of travelled yaw, `--revs 10 --settle 60
+--seed 0`), identical to session 16's 0.160 m/rev cell, so a difference would be a reproducibility finding; the JEPLO-slow
+cells and the slow house tour did not run.
+
+**Cost**: ~10.6 USD of 14, five VMs created and all five deleted and verified gone; ~1.5 USD of it went on a wrong
+keypair, a /32 SSH rule that a changing laptop IP invalidated, and one blind run.

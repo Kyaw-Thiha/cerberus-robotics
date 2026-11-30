@@ -103,10 +103,16 @@ def main(argv: list[str] | None = None) -> int:
         if args.env == "flat":
             # the same Play task on generated terrain: isolates the house scene (proxies, height scan, contacts) from the
             # policy. The flat builder takes no spawn pose, so the robot starts at the origin.
-            # the JEPLO LiDAR targets /World/scan_proxy, which only exists in the house; on flat terrain the policy
-            # needs no extra sensor (it consumes proprio history), so the extras are dropped rather than pointing the
-            # ray caster at a prim that is not there (ValueError: Prim at path '/World/scan_proxy' is not valid).
-            env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed)
+            # The JEPLO backend looks `jeplo_lidar` up by name, so the sensor must exist; on flat terrain there is no
+            # /World/scan_proxy, so the ray caster is retargeted at the generated terrain instead of dropped (dropping it
+            # raises KeyError: Scene entity with key 'jeplo_lidar' not found, measured 2026-11-30).
+            flat_extra = {}
+            if args.policy in ("adapted", "released", "slow"):
+                from scripts.jeplo_nav import jeplo_lidar_sensors
+
+                flat_extra = jeplo_lidar_sensors(args.embodiment, mesh_prim_path="/World/ground/GroundPlane/CollisionPlane")
+            env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed,
+                                            extra_sensors=flat_extra)
         else:
             env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw0, 0.0)], task=task,
                                             seed=args.seed, episode_length_s=1200.0, with_cameras=False,

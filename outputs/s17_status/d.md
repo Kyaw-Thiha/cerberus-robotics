@@ -293,6 +293,41 @@ helper in `smoke_policy_path`'s record path (which hit the identical error: `'di
 Nothing about the policy is implicated: the 26 s run proved the command arrives as `[0.6, 0, 0]` and tracking is 85 %
 while the floor is free.
 
+## ITEMS 2 AND 3, and the machine ledger (run of 06:42-08:03Z, main9)
+
+**Item 2, pick and place: still not run, and the blocker moved twice.** In this run the launcher fix (hand the launcher a
+namespace with `enable_cameras=True`, the pattern `smoke_policy_path.py` uses) **worked** — the viewport error is gone and
+the script reaches scene build. It then spends **more than seven minutes** cooking the floor collider
+(`/World/height_floor/Proxy`, 895,645 vertices / 2,950,056 faces) and never reaches attempt 1 inside the window. That
+mesh is what `build_floor_proxy.py --floor-z 0.0` writes when it is given a floor height instead of an occupancy grid:
+the floor proxy is being built as the whole floor *mesh* rather than a plane. **Next step, in order**: (1) check what
+`build_floor_proxy.py` emits for a `--floor-z` run and give it a low-poly plane path, (2) then the ten attempts plus the
+clip need ~20 minutes of GPU. No success rate, no failure breakdown, no clip — and nothing is claimed as a pass.
+
+**Item 3, slow-command cells: not run** in this window; the queue's sweep never got its turn because item 2 consumed it.
+Cells still missing, named: **JEPLO-slow at 0.5, 0.6 and 0.8 m/s straight, and 0.6 m/s with a 0.6 rad/s yaw command**, on
+the house start pose.
+
+**Item 5, SSH: narrow rule used, and it worked.** The VM was created with `--cidr 138.51.67.246/32` — my own address only,
+never 0.0.0.0/0 — and every connection in the run used it; no rule edit was needed because the address did not change
+during the session. The rule died with the VM at deletion, so nothing is left open. The Hyperstack kill timer was armed at
+creation **and** a VM-side `systemd-run --on-active=95min /usr/bin/systemctl poweroff` was armed after bring-up (visible
+in `systemctl list-timers`), so a suspended laptop could not leave the machine idling.
+
+**Machines this session** (create → delete, cost at $1.0866/h):
+
+| vm | created | deleted | minutes | USD | outcome |
+|---|---|---|---|---|---|
+| main3 | 20:2x (prior) | 00:26Z | — | ~3.1 | tours r1/r2/r3, dump bug found |
+| main4 | 00:37Z | 00:37Z | <1 | ~0.1 | wrong keypair |
+| main6 | 02:36Z | 03:39Z | 63 | 1.14 | dump accepted, PPO house vs flat |
+| main7 | 03:42Z | 04:21Z | 39 | 0.71 | SSH blinded by an IP change |
+| main8 | 04:34Z | 05:04Z | 30 | 0.54 | four pick-place faults fixed |
+| main9 | 06:42Z | 08:03Z | 81 | 1.47 | drift reconciliation; pick-place blocked at the cook |
+
+**This track: ~12.1 USD of the 18 USD ceiling after Kevin's raise** (the shared ledger reads 45.56 cumulative across all
+tracks, which is not this track's spend).
+
 ## ITEM 2, PICK AND PLACE: not run again — and the blocker is now a two-line app-launch issue, not the physics
 
 Four faults were fixed this session and the script now gets through scene build, object spawn and the policy, but the

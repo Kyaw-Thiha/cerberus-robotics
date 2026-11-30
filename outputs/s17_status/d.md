@@ -773,6 +773,28 @@ path (dump: command at obs[9], `fresh_vs_cached_max_abs = 0.0`, no clipping) or 
 honest residual: the sweep's house cells inherit the same start pose and therefore cannot measure top speed — they are
 valid but uninformative, and the flat cell is the measurement.
 
+## Per-second evidence for the item-4 comparison (records on R2)
+
+| cell | command in `obs[9:12]` | per-second displacement (m) | steady m/s | share of command |
+|---|---|---|---|---|
+| **PPO, house** | [0.6, 0.0, 0.0] | 0.46 0.56 0.23 0.04 0.01 0.03 0.03 … **0.00** from s11 | 0.509 (2 s) | 85 % for two seconds, then stopped |
+| **PPO, flat** | [0.6, 0.0, 0.0] | 0.44 0.56 0.55 0.57 0.52 0.59 0.50 0.51 0.50 0.48 0.56 0.55 0.58 0.57 0.55 0.56 0.51 0.56 0.56 0.51 | **0.536** | **89 % for twenty seconds** |
+| adapted, flat | (flat env's own buffer; the run was launched at `--vx 0.6`) | 0.50 0.59 0.60 0.60 0.60 0.58 0.57 0.58 0.56 0.51 … | **0.573** | **95 %** |
+
+Same actor, same command, same 20 s: **1.245 m in the house, 10.70 m on flat.** The command arrives correctly in both
+(`obs[9:12] = [0.6, 0, 0]`), so the difference is the world, and the house number is the wall.
+
+## VM closed out (03:39Z)
+
+`cerberus-s17-d-main6` (id 1190613) **deleted at 03:39:53Z** with `hyperstack_kill.sh` (it reports "gone" and cancels the
+timers); the Hyperstack list afterwards is empty of my VMs. Its VM-side poweroff backstop (armed at 05:05Z) died with
+it. Track E's VM was never touched. **This track's spend: ~9.1 USD of 14** (the ledger's 36.94 is cumulative across all
+tracks; the delta for this VM was ~1.14 USD of uptime plus ~0.3 for the two deleted strays).
+
+All results are on R2 under `s17/d/`: `results/q/` (every log and npz from the VM), `data/ppo_house.npz`,
+`data/ppo_flat.npz`, `data/flat_adapted.npz`, `data/ppo_pair_cells.json`, `data/ppo26.npz`, `ppo/dump.json`,
+`results/sweep_adapted/`, `status/d.md`.
+
 ## Item 5, the speed ceiling: it is the start pose, not the policy
 
 Same policy, same command, two worlds (`smoke_policy_path.py`, 20 s, 0.6 m/s):

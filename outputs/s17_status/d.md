@@ -1,3 +1,53 @@
+## FINAL RUN (main11, 19:23-20:11Z): job 1 and job 2 done, job 3 blocked
+
+**Job 1 — drift cell C, DONE**: flat ground, `0.0898 m/rev` mean (max 0.158), which is the **highest** of the six
+controlled cells (0.0591-0.0898). Session 16's 0.160 is 1.8x the largest and did not reproduce; the flat control shows the
+house scene suppresses drift slightly rather than creating it. Written as its own section above, with the caption cleared
+of any threshold claim. The LiDAR needed for the flat env had to be retargeted: the flat height scanner points at
+`/World/ground` (probed on the box), not `/World/scan_proxy`.
+
+**Job 2 — E's loader check, DONE**: `outputs/s17_status/e_gpu_check.md` (push `eb09267`, mirrored to `R2:s17/e/`). E's
+queue ran from E's own tree at `0e66835`; `s17-e` untouched. Compile **ok** (package `b017ec80ffb474f0`), then the **still
+failed in 30 s with 0 PNGs**: `FileNotFoundError: compiled package collision proxy …/collision_proxy.usd is missing;
+recompile the scene`. The smoke step was never reached because E's invocation passes `--scene`, which
+`compiler_smoke.py` rejects. **Loader fix `b7f72bb` is NOT validated**; what is validated is that its guard refuses an
+incomplete package, which is the behaviour it was meant to add. No frame, no `lidar_ok`, no first-frame time.
+
+**Job 3 — pick and place, NOT RUN**: four attempts on this box, every one blocking in `build_loco_env` with **CPU 0.0 %
+and ~7.5 GB of GPU memory held**, after the articulation table and the floor-mesh read. Ruled out on the way: the capture
+rig (the metric path builds none now), env cameras (`with_cameras=False` now), and `--hud` (same with `--no-hud`). The same
+image, scene and session builds fine under `smoke_policy_path.py`, so the blocker is this script's own env construction.
+No attempts, no success rate, no failure breakdown, no clip — **not a pass**.
+
+## FINAL LISTS
+
+**Verified (measured this session, on hardware)**
+- Drift across six controlled cells: house seeds 0.0718 / 0.0591 / 0.0704, no-settle 0.0640, 3 revs 0.0734, flat **0.0898**
+  m/rev at 1 rad/s; peak 0.119-0.158 per revolution; no fall in ten revolutions in any cell.
+- JEPLO-slow in the house: six cells, achieved **0.01-0.10 m/s** against 0.5-0.8 commands, yaw 0.19-0.28 of 0.6.
+- The plane floor proxy: `{"plane": true, "triangles_out": 2}`, env reads 4 vertices / 6 faces, and **smoke passes** on it.
+- The dump (item 1's acceptance): width 235, command at `obs[9]`, `fresh_vs_cached_max_abs` 0.0, no clipping, 0.375 m/s of
+  a 0.5 command; and the PPO house-vs-flat runs (1.245 m vs 10.70 m).
+- The PPO diff table's "verified" rows (width, command slot, command delivery, clipping share, 50 Hz).
+- E's loader check as reported above: compile ok, still refused by the missing collision proxy, smoke invocation invalid.
+
+**Unverified**
+- `b7f72bb` as a loader fix (no frame, no `lidar_ok`).
+- Every diff-table row marked unverified: action scale (the spec field is null), the previous-action term, byte-exact joint
+  order, trained mass ranges.
+- The 3-rev and flat cells' *re-run* on the plane-floor scene (all six drift cells above ran on it, but D was measured
+  earlier on the mesh floor and is quoted as such).
+
+**Not run**
+- Pick and place: ten attempts, success rate, failure-cause breakdown, the HUD clip (blocked as above).
+- A PPO clip (optional item 6) and the stops-per-route corner diagnosis (optional item 7).
+
+## FINAL LEDGER
+
+`cerberus-s17-d-main11`: created 19:23Z, deleted 20:11Z, **48 min = 0.87 USD**; both timers armed (Hyperstack at creation,
+VM-side `poweroff` at +115 min) and the machine is verified gone in the Hyperstack list. This track's machines total
+**~14.0 USD of the 16 cap**, leaving ~2.0 USD unspent. Ledger notes appended for both the cap raise and this run.
+
 # FINAL REPORT, Session 17 Track D (written 05:10Z, no VM, nothing billing)
 
 Every number below was measured on real hardware this session; nothing is inferred.

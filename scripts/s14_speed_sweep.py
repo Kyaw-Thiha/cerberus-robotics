@@ -26,6 +26,8 @@ from pathlib import Path
 
 import numpy as np
 
+from common.cerberus_eval.observations import fresh_policy_observation
+
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "scripts", REPO / "scripts" / "host"):
     if str(path) not in sys.path:
@@ -200,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
                         cmd = commands[0]
                         self.hook.apply(torch.tensor([[float(cmd["vx"]), float(cmd["vy"]), float(cmd["wz"])]],
                                                      device=self.env.unwrapped.device))
-                        self.env.step(self.policy(se.fresh_observations(self.env)))
+                        self.env.step(self.policy(fresh_policy_observation(self.env)))
 
                     def falls(self):
                         data = self.env.unwrapped.scene["robot"].data

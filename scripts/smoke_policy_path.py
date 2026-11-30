@@ -44,6 +44,8 @@ import time
 import traceback
 from pathlib import Path
 
+from common.cerberus_eval.observations import fresh_policy_observation
+
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "scripts", REPO / "scripts" / "host"):
     if str(path) not in sys.path:
@@ -279,22 +281,8 @@ def run_stage(journal: Journal, name: str, steps: int, step, command: dict, env,
 
 
                 obs = env.unwrapped.observation_manager.compute()
-                leaves = []
-
-                def _walk(o):
-                    import torch as _t
-
-                    if isinstance(o, dict):
-                        for v in o.values():
-                            _walk(v)
-                    elif hasattr(o, "detach"):
-                        leaves.append(o.detach().reshape(1, -1) if o.dim() <= 1 else o.detach())
-                _walk(obs)
-                import torch as _t
-
-                flat = _t.cat(leaves, dim=-1)
-                row = flat[0] if flat.dim() > 1 else flat
-                record.setdefault("obs_window", []).append(row.cpu().numpy())
+                row = fresh_policy_observation(env)
+                record.setdefault("obs_window", []).append((row[0] if row.shape[0] > 1 else row).detach().cpu().numpy())
         if i in (0, steps - 1):
             journal.stage(name, f"step{i}", steps=steps)
     end = env.unwrapped.scene["robot"].data.root_pos_w[0, :2].detach().cpu().numpy()

@@ -34,6 +34,8 @@ from pathlib import Path
 
 import numpy as np
 
+from common.cerberus_eval.observations import fresh_policy_observation
+
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "scripts", REPO / "scripts" / "host"):
     if str(path) not in sys.path:
@@ -55,38 +57,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--embodiment", default="go2_arx5")
     parser.add_argument("--spec", default=None, help="obs_spec.json (the training spec, for the report)")
     return parser
-
-
-def _flatten_obs(obj):
-    """One flat (B, D) tensor from whatever the observation API returns (tensor, or dicts nested any depth)."""
-    import torch
-
-    leaves = []
-
-    def walk(o):
-        if isinstance(o, dict):
-            for v in o.values():
-                walk(v)
-        elif isinstance(o, (list, tuple)):
-            for v in o:
-                walk(v)
-        elif hasattr(o, "detach"):
-            leaves.append(o.detach().reshape(1, -1) if o.dim() <= 1 else o.detach().reshape(o.shape[0], -1))
-        elif hasattr(o, "reshape"):
-            import numpy as np
-
-            a = np.asarray(o)
-            leaves.append(torch.as_tensor(a.reshape(1, -1)))
-
-    walk(obj)
-    if not leaves:
-        raise TypeError(f"no tensor leaves in the observation ({type(obj)})")
-    return torch.cat(leaves, dim=-1)
-
-
-def obs_vector(obs):
-    """The frame's observation as one flat tensor (see ``_flatten_obs`` for why: the API returns nested dicts)."""
-    return _flatten_obs(obs)
 
 
 def find_command_window(vec: np.ndarray, values: tuple[float, float, float], *, tol: float = 5e-3) -> dict:
@@ -160,7 +130,7 @@ def _run(args, out: Path) -> int:
     command = {"vx": float(args.vx), "vy": float(args.vy), "wz": float(args.wz)}
     for _ in range(20):  # settle with a zero command, like the tour does
         hook.apply(torch.zeros((1, 3), device=device))
-        env.step(policy(se.fresh_observations(env)))
+        env.step(policy(fresh_policy_observation(env)))
 
     rows: dict[str, list] = {k: [] for k in (
         "t", "cached_cmd_window", "fresh_cmd_window", "action", "joint_pos_target", "joint_pos", "root_pos",
@@ -169,8 +139,8 @@ def _run(args, out: Path) -> int:
     start_xy = None
     for step in range(int(args.steps)):
         hook.apply(torch.tensor([[command["vx"], command["vy"], command["wz"]]], device=device))
-        cached = obs_vector(env.get_observations()).clone()
-        fresh = obs_vector(se.fresh_observations(env)).clone()
+        cached = fresh_policy_observation(env).clone()
+        fresh = fresh_policy_observation(env).clone()
         action = policy(cached)
         env.step(action)
         data = robot.data

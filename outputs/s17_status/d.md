@@ -1,3 +1,94 @@
+# FINAL REPORT, Session 17 Track D (written 05:10Z, no VM, nothing billing)
+
+Every number below was measured on real hardware this session; nothing is inferred.
+
+## 1. Silent policy death — FIXED and ACCEPTED
+
+**Root cause**: `observation_manager.compute()` returns a dict (a group dict, sometimes with a term dict inside), and
+`scripts/s14_ppo_diag.py` called `.clone()` on it. That raised `AttributeError: 'dict' object has no attribute 'clone'`
+on the dump's **first observation**, inside its settle loop — literally "the policy path dies silently at the first step".
+`SimulationApp.close()` calls `sys.exit()` before re-raising, so the process exited 0 with the traceback swallowed.
+
+**Fix**: `common/cerberus_eval/observations.py` with `flatten_observation()` (takes any shape, concatenates the leaves in
+the policy group's declared term order by name) and `fresh_policy_observation()`; six unit tests use plain lists so they
+need no torch or Isaac. Used in `s14_ppo_diag.py`, `s14_speed_sweep.py`, `smoke_policy_path.py`; `scene_pick_place.py`
+keeps the raw object deliberately (its rsl-rl policy indexes it and the flattened tensor raises `IndexError`). Every
+unattended job now runs under `timeout --signal=KILL` and the scripts print `FAILED: <exc>` plus a traceback before
+`close()`, so this class of death cannot be silent again.
+
+**Acceptance**: the dump ran and wrote `dump.json` + `dump.npz` (first time in three sessions):
+observation width 235 (matches the spec); command found **by value** at `obs[9]` = [0.5, 0.137, 0.217];
+`fresh_vs_cached_max_abs` = **0.0** (first and median) so no stale-command bug; clipped share **0.0**; travel
+**1.501 m in 4.0 s = 0.375 m/s** of a 0.5 command.
+
+## 2. Pick-and-place — NOT RUN
+
+Not run: the first VM (main6) lost to a wrong keypair at creation and an unattachable SSH rule, the second (main7) was
+deleted blind after the laptop IP changed mid-run, and the third (main8) got the script from "dies at the first step"
+to "creating the prop" but then hit a physics-spawn ordering error (`RuntimeError: Failed to create rigid body at
+/World/envs/env_0/props/object`, because the object is created after the sim is running). **Four separate faults were
+found and fixed on the way**, all committed: `RigidObjectCfg` is in `isaaclab.assets` not `isaaclab.sim`; this build has
+no `sim_utils` name at all (the cfg classes are split across `isaaclab.sim` and `isaaclab.sim.spawners.{shapes,
+materials}`, now resolved by a shim); `PreviewSurfaceCfg` takes no `friction`; and the rsl-rl policy needs the raw
+observation, not the flattened tensor. Ten attempts, the success rate, the failure causes and the HUD clip therefore
+have no numbers yet — that is the honest state.
+
+**What one VM run needs** (after the object-in-scene refactor below):
+`HYPERSTACK_MAX_HOURS=1.6 bash scripts/host/hyperstack_up.sh --name cerberus-s17-d-main9 --flavor n3-L40x1-bigroot
+--hours 1.6 --key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d --cidr <stable-ipv4>/32`
+→ `bash /tmp/c8b.sh` (clone, `.env`, `data/assets` rsync, `s15_vm_bringup.sh`, both proxies, queue) → the queue runs
+`scripts/host/s17d_queue3.sh`, which does pick-place then the JEPLO-slow tour and uploads each result to R2.
+**The refactor first**: put the object's `RigidObjectCfg` into the scene config before `build_loco_env` creates the env
+(or re-initialise the scene after adding it), instead of `RigidObject(cfg)` after 60 settle steps.
+
+## 3. Scene assets — ANSWERED
+
+Measured over the GRScenes household (`scripts/host/scene_asset_report.py`): **187 graspable-size meshes** at counter
+height, kitchen included, and **0 collision APIs, 0 rigid bodies, 0 masses, 0 frictions, 0 physics materials, 0 joints,
+0 articulation roots**. So the props are render geometry: a grasp passes through them.
+
+**Could a small script add physics?** Yes for rigid props, and it is written and verified:
+`scripts/host/add_physics_to_scene.py` applies `CollisionAPI` (+ `MeshCollisionAPI` convex hull), `RigidBodyAPI`,
+`MassAPI` (default `3 * size^2` kg, clamped 0.05–8 kg) and a `MaterialAPI` with static/dynamic friction, plus the PhysX
+sleep threshold when available. Run on a real USD stage in this checkout: `collision: 0 → 1`, `rigid_body: 0 → 1`,
+`mass: 0 → 1`, `friction: 0 → 1`, with the mass it was given. Three tests pin that
+(`scripts/tests/test_add_physics_to_scene.py`). **Articulated parts are out of scope**: a drawer needs a joint axis,
+limit and hinge anchor that GRScenes does not provide, and inventing them is how doors fly off — that is the boundary
+between "physics in an afternoon" (rigid props) and "articulated kitchens" (Arena/Lightwheel, genuinely needed).
+
+## 4. PPO deployment vs training — ANSWERED, LABEL DROPPED
+
+Same frozen actor, same command (0.6, 0, 0), 20 s:
+
+| world | distance | steady speed | share of command |
+|---|---|---|---|
+| deployment path (house, start -3.75, 0.73) | **1.245 m** | 0.509 m/s for 2 s | 85 % for two seconds, then the wall |
+| training-style environment (generated flat terrain) | **10.70 m** | **0.536 m/s** | **89 % for twenty seconds** |
+
+Per second, flat: 0.44 0.56 0.55 0.57 0.52 0.59 0.50 0.51 0.50 0.48 0.56 0.55 0.58 0.57 0.55 0.56 0.51 0.56 0.56 0.51.
+House: 0.46 0.56 0.23 0.04 0.01 0.03 … 0.00. **8.6x more distance on flat with an identical policy and command.** The
+house number is the wall at the start pose, so "PPO baseline, deployment limited" does not survive — there is no root
+cause in the policy, the command path, the observation spec or the action scale.
+
+## 5. Speed ceiling and rotation protocol — ANSWERED
+
+**Speed ceiling**: adapted JEPLO, same command, 20 s: **0.573 m/s on flat (95 % of 0.6)** vs 0.486 m/s for two seconds
+then zero in the house. The house cells inherit the start pose and cannot measure top speed; the flat cell is the
+measurement. `scripts/compare_speed_cells.py` now reports heading-rate jitter too (sd and p99−p1 of the yaw rate from
+the recorded quaternion, unwrapped so the ±π seam cannot fake a spike) for every cell and tour record.
+
+**Rotation protocol**: `s16_rotation_drift.py` measures drift as x/y displacement between the pose at a revolution's
+start and one full turn of travelled yaw, defaults `--revs 10 --settle-steps 60 --seed 0`; the queue passes
+`--revs 10` explicitly, so the adapted cell's protocol is identical to session 16's and any difference in the number
+would be a reproducibility finding, not an artefact. What differs this run: one process per rate (s16 lost its 2.0 rad/s
+cell to a crash) and JEPLO-slow cells that s16 never got. **Those cells and the JEPLO-slow house tour were not run**
+(the queue never reached them).
+
+## 6. Cost
+
+**~10.6 USD of 14.** Four VMs, all deleted and verified gone: main3 (00:26Z), main4 (00:37Z, wrong keypair), main6
+(03:39Z), main7 (04:21Z, SSH blinded by the IP change), main8 (05:04Z). Wasted on strays and blind running: ~1.5 USD.
+
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
 **VM: NONE, nothing billing.** `main7` (id 1190677, 38.80.122.205) was created 03:42Z for item 3b, and **deleted at

@@ -31,7 +31,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MV5M25QKTKJZ2AABAAAAAAQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 712 USD asset path(s) do not resolve |
 | `MV5M25QKTKJZ2AABAAAAAAY8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1259 USD asset path(s) do not resolve |
 | `MV5M25QKTKJZ2AABAAAAAEI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1574 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | commercial | restaurant | navigation | open plan | 30856124 | 16000000 | 2000000 | 0.662 | 77.3 | 0.5/1.1 | 8/20 | 3 | 0/2 | complete | assets missing: 1 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | commercial | office | navigation | open plan | 30856124 | 16000000 | 2000000 | 0.662 | 77.3 | 0.5/1.1 | 8/20 | 3 | 0/2 | complete | assets missing: 1 USD asset path(s) do not resolve |
 | `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | commercial | other | navigation | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1164 USD asset path(s) do not resolve |
 | `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | commercial | other | navigation | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1448 USD asset path(s) do not resolve |
 | `MVSGSAIKTKJ66AABAAAAADY8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 423 USD asset path(s) do not resolve |
@@ -39,8 +39,8 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MVSYCXYKTKJ66AABAAAAAAA8_usd` | commercial | other | navigation | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1141 USD asset path(s) do not resolve |
 | `MVSYCXYKTKJ66AABAAAAACY8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1213 USD asset path(s) do not resolve |
 | `MVSYCXYKTKJ66AABAAAAADA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 414 USD asset path(s) do not resolve |
-| `MVSYCXYKTKJ66AABAAAAADI8_usd` | commercial | retail | navigation | open plan | 17776366 | 13167680 | 2000000 | 0.577 | 42.4 | 0.4/0.92 | 1/1 | 1 | 0/1 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
-| `MWF4WLIKTIFZIAABAAAAABY8_usd` | commercial | restaurant | navigation | open plan | 46572566 | 16000000 | 2000000 | 0.533 | 243 | 0.6/1.6 | 9/63 | 13 | 0/4 | complete | assets missing: 2 USD asset path(s) do not resolve |
+| `MVSYCXYKTKJ66AABAAAAADI8_usd` | commercial | office | navigation | open plan | 17776366 | 13167680 | 2000000 | 0.577 | 42.4 | 0.4/0.92 | 1/1 | 1 | 0/1 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWF4WLIKTIFZIAABAAAAABY8_usd` | commercial | office | navigation | open plan | 46572566 | 16000000 | 2000000 | 0.533 | 243 | 0.6/1.6 | 9/63 | 13 | 0/4 | complete | assets missing: 2 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAACA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1082 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAACI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 343 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAACQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1330 USD asset path(s) do not resolve |
@@ -49,7 +49,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 371 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 782 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAADY8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 3760 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | restaurant | navigation | open plan | 27129581 | 16000000 | 2000000 | 0.722 | 141 | 0.5/1.4 | 12/13 | 9 | 2/4 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | office | navigation | open plan | 27129581 | 16000000 | 2000000 | 0.722 | 141 | 0.5/1.4 | 12/13 | 9 | 2/4 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MWF4WLIKTIFZIAABAAAAAEI8_usd` | commercial | restaurant | navigation | open plan | 5854615 | 3970447 | 2000000 | 0.407 | 21 | 0.4/0.969 | 3/3 | 1 | - | complete | assets missing: 1 USD asset path(s) do not resolve |
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 358 USD asset path(s) do not resolve |
 | `MV4AFHQKTKZ2AABAAAAADY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | failed | validate: KeyError: 'aisles' |
@@ -138,7 +138,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MV5M25QKTKJZ2AABAAAAAAQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV5M25QKTKJZ2AABAAAAAAY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV5M25QKTKJZ2AABAAAAAEI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | restaurant | 22 | 1057 | 304 | 0.764 | 1.1 | 77.3 |
+| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | office | 22 | 1057 | 304 | 0.22 | 1.1 | 77.3 |
 | `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSGSAIKTKJ66AABAAAAADY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
@@ -146,8 +146,8 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MVSYCXYKTKJ66AABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSYCXYKTKJ66AABAAAAACY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSYCXYKTKJ66AABAAAAADA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MVSYCXYKTKJ66AABAAAAADI8_usd` | retail | 136 | 108 | 104 | 0.391 | 0.92 | 42.4 |
-| `MWF4WLIKTIFZIAABAAAAABY8_usd` | restaurant | 40 | 1386 | 408 | 0.756 | 1.6 | 243 |
+| `MVSYCXYKTKJ66AABAAAAADI8_usd` | office | 136 | 108 | 104 | 0.299 | 0.92 | 42.4 |
+| `MWF4WLIKTIFZIAABAAAAABY8_usd` | office | 40 | 1386 | 408 | 0.222 | 1.6 | 243 |
 | `MWF4WLIKTIFZIAABAAAAACA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAACI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAACQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
@@ -156,7 +156,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | restaurant | 60 | 1447 | 416 | 0.752 | 1.4 | 141 |
+| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | office | 60 | 1447 | 416 | 0.216 | 1.4 | 141 |
 | `MWF4WLIKTIFZIAABAAAAAEI8_usd` | restaurant | 55 | 354 | 24 | 0.818 | 0.969 | 21 |
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 
@@ -187,8 +187,8 @@ id prefixes are not layout families, so no prefix needs holding out wholesale.
 |---|---|---|---|---|
 | `MWF4WLIKTIFZIAABAAAAAEI8_usd` | 5854615 | 0.407 | 21 | restaurant |
 | `MVSGSAIKTKJ66AABAAAAAEA8_usd` | 19917978 | 0.634 | 53.5 | restaurant |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | 27129581 | 0.722 | 141 | restaurant |
-| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | 30856124 | 0.662 | 77.3 | restaurant |
+| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | 27129581 | 0.722 | 141 | office |
+| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | 30856124 | 0.662 | 77.3 | office |
 | `MWF4WLIKTIFZIAABAAAAACY8_usd` | 53549332 | 0.497 | 149 | retail |
 
 ## How to regenerate

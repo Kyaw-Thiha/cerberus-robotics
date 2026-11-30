@@ -186,6 +186,16 @@ def classify_commercial(row: dict[str, Any], keyword_hits: dict[str, int]) -> di
     office = sum(hits.get(w, 0) for w in ("desk", "monitor", "whiteboard", "locker"))
     scores = {"retail": retail, "restaurant": seating, "office": office}
     kind = max(scores, key=lambda k: scores[k]) if max(scores.values()) > 0 else "other"
+    # Seating prims dominate almost every commercial scene numerically (a chair mesh is instanced once per chair), so the
+    # raw argmax calls a furnitured office a restaurant. Two share rules, both readable off the numbers above, fix that
+    # and the retail case without the object-list guess that flipped the store in the earlier attempt:
+    #   * retail wins outright when its prims outnumber seating 5:1 (the shelved retail floor: 7,169 vs 12);
+    #   * office wins over restaurant when offices are a real share of the furniture (>= 100 prims and >= 20 % of
+    #     office+seating+retail) - a canteen has desks but far fewer than its chairs.
+    if retail >= 5 * max(seating, 1):
+        kind = "retail"
+    elif office >= 100 and office >= 0.20 * max(1, retail + seating + office):
+        kind = "office"
     # a seating-heavy scene with no chairs per table is a hall of tables, not a restaurant
     if kind == "restaurant" and (tables == 0 or chairs < tables / 2):
         kind = "other"

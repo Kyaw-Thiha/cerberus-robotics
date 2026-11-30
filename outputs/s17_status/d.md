@@ -8,6 +8,11 @@ git-ignored `data/assets/` tree (82 MB, incl. `go2_arx5.usd`) had to be rsynced,
 container must be the container's mount path** (`/workspace/cerberus-data/...`), not the host's — the host path made
 `sensor_estimator.onnx` "missing" while it was right there.
 
+**VM-side backstop armed 03:25Z**: `sudo systemd-run --on-active=100min /usr/bin/systemctl poweroff`, shown in
+`systemctl list-timers` at **05:05:27Z** — the Hyperstack kill timer runs on the *laptop* and does not fire if the laptop
+sleeps (Track E's VM billed 48 min past its deadline that way). Poweroff does not stop billing, so the delete below is
+still mine to do.
+
 **Queue relaunched 02:53Z as `s17d-queue` (active) after linger was enabled.** The first launch died at 02:50:30 with
 `Stopping s17d-queue.service`: a `systemd --user` unit is torn down when the last SSH session closes unless
 `Linger=yes`, now set (`sudo loginctl enable-linger ubuntu`). Timeout 6600 s, so it ends ~04:43Z, 24 min before the
@@ -758,7 +763,7 @@ Same policy, same command, two worlds (`smoke_policy_path.py`, 20 s, 0.6 m/s):
 
 | cell | per-second displacement (m) | steady m/s | share of command |
 |---|---|---|---|
-| **flat plane** (no house geometry) | 0.50 0.59 0.60 0.60 0.60 0.58 0.57 0.58 0.56 0.51 0.52 0.56 0.54 0.59 0.59 0.58 0.60 0.60 0.60 0.58 | **0.573** | **95 %** for twenty seconds |
+| **flat plane** (no house geometry; smoke's own tally: **11.407 m in 20 s = 0.570 m/s**) | 0.50 0.59 0.60 0.60 0.60 0.58 0.57 0.58 0.56 0.51 0.52 0.56 0.54 0.59 0.59 0.58 0.60 0.60 0.60 0.58 | **0.573** | **95 %** for twenty seconds |
 | **house**, same start as the sweep | 0.48 0.49 **0.24 0.00** … 0.00 (23 s) | 0.486 for 2 s | 97 % for two seconds, then the wall |
 
 That is the answer to "what speed can the stack sustain": **on open ground the adapted policy holds 0.57 m/s of a 0.6

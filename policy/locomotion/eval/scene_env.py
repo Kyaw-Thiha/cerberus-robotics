@@ -32,6 +32,7 @@ import json
 import os
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +50,7 @@ def task_for_embodiment(embodiment: str | None) -> str:
     if embodiment == "go2_arx5":
         return ARM_LOCO_TASK
     raise ValueError(f"unknown embodiment {embodiment!r}; expected 'go2' or 'go2_arx5'")
+RENDER_SCENE_PRIM_PATH = "/World/render_scene"
 SCAN_PROXY_PRIM_PATH = "/World/scan_proxy"
 HEIGHT_FLOOR_PRIM_PATH = "/World/height_floor"
 GROUND_PRIM_PATH = "/World/ground"
@@ -74,29 +76,104 @@ def prepare_scene(scene_id: str) -> None:
     get_backend("plain_usd").prepare_scene_env(scene_id)
 
 
-def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | Path | None = None) -> None:
-    """Swap the generated terrain for the scene USD and point the height scanner at the scene's scan proxy."""
-    import isaaclab.sim as sim_utils
-    from isaaclab.assets import AssetBaseCfg
-    from isaaclab.terrains import TerrainImporterCfg
+class _SceneDictPackage:
+    """Adapter: a scene dict that carries the backend's compiled-package paths, shaped like a CompiledScene."""
 
+    def __init__(self, scene: dict[str, Any]) -> None:
+        self.collision_proxy = scene["collision_proxy"]
+        self.render_layer = scene.get("render_layer")
+        self.lidar_proxy = scene["scan_proxy"] if scene.get("scan_proxy") else scene["lidar_proxy"]
+        self.floor_proxy = scene["floor_proxy"]
+
+
+@dataclass(frozen=True)
+class LocoScenePaths:
+    """What the loco env spawns for a scene, and in which role.
+
+    ``terrain_usd`` is the ONLY thing PhysX cooks. For a raw dataset scene that is the scene itself (session-16
+    behaviour). For a compiled package it is the package's ``collision_proxy.usd`` - a few hundred boxes - and the
+    detailed geometry is a VISUAL layer with collisions off. That split is the compiler's point: the cook scales with
+    the geometry handed to PhysX, and a 13-50 M-triangle retail scene costs 8+ minutes of ``omni.physx.cooking``
+    before the first physics step (measured session 17; it is why session 16 could not drive the store).
+    """
+
+    terrain_usd: Path
+    render_layer: Path | None
+    scan_proxy: Path
+    floor_proxy: Path
+
+
+def loco_scene_paths(scene: dict[str, Any], *, scan_proxy: str | Path | None = None,
+                     compiled: Any | None = None) -> LocoScenePaths:
+    """Resolve the spawn paths for ``scene``, honouring a compiled package when one is given.
+
+    Pure (no isaaclab, no pxr), so the pytest suite covers it without a simulator. ``compiled`` is anything with
+    ``collision_proxy``, ``render_layer``, ``lidar_proxy`` and ``floor_proxy`` attributes (a CompiledScene).
+    """
     usd_path = scene.get("usd_path")
     if not usd_path:
         raise ValueError(f"scene {scene.get('scene_id')!r} has no usd_path (the stock scene is not supported here)")
-    proxy = Path(scan_proxy) if scan_proxy is not None else scan_proxy_path(usd_path)
+    usd = Path(usd_path)
+    if compiled is None and scene.get("collision_proxy") and scene.get("render_layer"):
+        # The plain_usd backend already reports the package it found (``compiled_package``) in the scene dict, so a
+        # caller that only has the dict still gets the slim collider + visual layer without passing anything.
+        compiled = _SceneDictPackage(scene)
+    if compiled is not None:
+        collision = Path(compiled.collision_proxy)
+        render_layer = Path(compiled.render_layer) if compiled.render_layer else None
+        proxy = Path(scan_proxy) if scan_proxy is not None else Path(compiled.lidar_proxy)
+        floor = Path(compiled.floor_proxy)
+        if not collision.is_file():
+            raise FileNotFoundError(f"compiled package collision proxy {collision} is missing; recompile the scene")
+        if render_layer is not None and not render_layer.is_file():
+            raise FileNotFoundError(f"compiled package render layer {render_layer} is missing; recompile the scene")
+    else:
+        collision = usd
+        render_layer = None
+        proxy = Path(scan_proxy) if scan_proxy is not None else scan_proxy_path(usd)
+        floor = floor_proxy_path(usd)
     if not proxy.is_file():
         raise FileNotFoundError(
             f"height-scan proxy {proxy} is missing: run scripts/build_scan_proxy.py --scene {scene.get('scene_id')}"
         )
+    if not floor.is_file():
+        raise FileNotFoundError(
+            f"height-scan floor proxy {floor} is missing: run scripts/build_floor_proxy.py --scene "
+            f"{scene.get('scene_id')}"
+        )
+    return LocoScenePaths(terrain_usd=collision, render_layer=render_layer, scan_proxy=proxy, floor_proxy=floor)
+
+
+def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | Path | None = None,
+                     compiled: Any | None = None) -> None:
+    """Swap the generated terrain for the scene and point the sensors at their proxies.
+
+    With ``compiled`` (a compiled package) the terrain is the package's ``collision_proxy.usd`` (boxes), the detailed
+    scene is spawned as a VISUAL-only layer with collisions off, and the sensors read the package's lidar/floor proxies.
+    Without it, the behaviour is exactly session 16's: the raw scene USD is the terrain.
+    """
+    import isaaclab.sim as sim_utils
+    from isaaclab.assets import AssetBaseCfg
+    from isaaclab.terrains import TerrainImporterCfg
+
+    paths = loco_scene_paths(scene, scan_proxy=scan_proxy, compiled=compiled)
 
     scene_cfg = env_cfg.scene
     scene_cfg.terrain = TerrainImporterCfg(
         prim_path=GROUND_PRIM_PATH,
         terrain_type="usd",
-        usd_path=str(usd_path),
+        usd_path=str(paths.terrain_usd),
         collision_group=-1,
         debug_vis=False,
     )
+    if paths.render_layer is not None:
+        # VISUAL ONLY. `collision_props=None` stops the spawner adding CollisionAPI to the meshes, and the render layer
+        # is authored from the preview scene (no rigid bodies), so PhysX never cooks it. If this ever gains colliders the
+        # cook time comes straight back, which is why the test asserts the spawn is collision-free.
+        scene_cfg.render_scene = AssetBaseCfg(
+            prim_path=RENDER_SCENE_PRIM_PATH,
+            spawn=sim_utils.UsdFileCfg(usd_path=str(paths.render_layer), visible=True, collision_props=None),
+        )
     scene_cfg.sky_light = AssetBaseCfg(
         prim_path="/World/skyLight",
         spawn=sim_utils.DomeLightCfg(intensity=SCENE_LIGHT_INTENSITY, color=SCENE_LIGHT_COLOR),
@@ -108,20 +185,15 @@ def apply_loco_scene(env_cfg: Any, scene: dict[str, Any], *, scan_proxy: str | P
     # scene), so making it visible costs nothing and fixes the depth signal.
     scene_cfg.scan_proxy = AssetBaseCfg(
         prim_path=SCAN_PROXY_PRIM_PATH,
-        spawn=sim_utils.UsdFileCfg(usd_path=str(proxy), visible=True),
+        spawn=sim_utils.UsdFileCfg(usd_path=str(paths.scan_proxy), visible=True),
     )
 
     # The HEIGHT SCANNER targets a FLOOR-ONLY mesh, not the scan proxy: the policy trained on flat ground where its
     # downward 20 m rays read one constant floor height. With walls/furniture kept, every furniture or wall top
     # under a ray injects a spike the frozen policy has never seen (the owner's check). LiDAR keeps scan_proxy.
-    floor_proxy = floor_proxy_path(usd_path)
-    if not floor_proxy.is_file():
-        raise FileNotFoundError(
-            f"height-scan floor proxy {floor_proxy} is missing: run scripts/build_floor_proxy.py --scene "
-            f"{scene.get('scene_id')}")
     scene_cfg.height_floor = AssetBaseCfg(
         prim_path=HEIGHT_FLOOR_PRIM_PATH,
-        spawn=sim_utils.UsdFileCfg(usd_path=str(floor_proxy), visible=True),  # see the scan_proxy note above
+        spawn=sim_utils.UsdFileCfg(usd_path=str(paths.floor_proxy), visible=True),  # see the scan_proxy note above
     )
     scanner = getattr(scene_cfg, "height_scanner", None)
     if scanner is None:
@@ -180,6 +252,7 @@ def build_loco_env(
     seed: int = 0,
     env_spacing: float = DEFAULT_ENV_SPACING_M,
     scan_proxy: str | Path | None = None,
+    compiled: Any | None = None,
     timings_path: str | Path | None = None,
     with_cameras: bool = False,
     camera_resolution: tuple[int, int] | None = None,
@@ -220,7 +293,7 @@ def build_loco_env(
     env_cfg.scene.env_spacing = float(env_spacing)
     env_cfg.episode_length_s = float(episode_length_s)
     env_cfg.seed = int(seed)
-    apply_loco_scene(env_cfg, scene, scan_proxy=scan_proxy)
+    apply_loco_scene(env_cfg, scene, scan_proxy=scan_proxy, compiled=compiled)
     apply_deterministic_commands(env_cfg)
     for sensor_name, sensor_cfg in (extra_sensors or {}).items():
         # an optional sensor (e.g. the JEPLO LiDAR) must go through the scene manager so its buffers initialise

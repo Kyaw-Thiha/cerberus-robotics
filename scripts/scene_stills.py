@@ -56,6 +56,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # AppLauncher-compatible extras
     parser.add_argument("--headless", action="store_true", default=True)
     parser.add_argument("--device", default="cuda:0")
+    parser.add_argument("--compiled-dir", default=None,
+                        help="compiled package root; when set, the env's physics is the package's collision proxy and "
+                             "the scene is a visual layer (see policy/locomotion/eval/scene_env.py)")
     return parser.parse_args(argv)
 
 
@@ -79,6 +82,18 @@ def inspect_views(base_pos, yaw: float) -> list[tuple[str, tuple[float, float, f
     poses.append(("high_wide", (base_pos[0] - 1.0, base_pos[1] - 1.0, base_pos[2] + 2.6,
                                 math.atan2(base_pos[1] - (base_pos[1] - 1.0), base_pos[0] - (base_pos[0] - 1.0)), 55.0)))
     return poses
+
+
+def compiled_package(scene_id: str):
+    """The compiled package for ``scene_id`` under ``--compiled-dir`` (or ``CERBERUS_COMPILED_DIR``), else None."""
+    import os
+
+    root = os.environ.get("CERBERUS_COMPILED_DIR")
+    if not root:
+        return None
+    from common.cerberus_worlds.compiler.types import CompiledScene
+
+    return CompiledScene.find(scene_id, root=root)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -126,8 +141,12 @@ def render(args, out_dir: Path, width: int, height: int) -> int:
     task = se.task_for_embodiment(args.embodiment)
     x, y, yaw0 = (float(v) for v in args.spawn.split(","))
     spawns = [(x, y, yaw0, 0.0)]
+    # A compiled package gives the env a box collider (the package's collision_proxy.usd) and spawns the detailed scene
+    # as a visual-only layer. Without this, PhysX cooks the full render geometry and a 13-50 M-triangle commercial
+    # scene never reaches its first frame (measured session 17: 8+ minutes of omni.physx.cooking).
+    compiled = compiled_package(args.scene) if getattr(args, "compiled_dir", None) else None
     env, scene = se.build_loco_env(args.scene, spawns, task=task, num_envs=1, episode_length_s=120.0,
-                                  seed=args.seed, with_cameras=False)
+                                  seed=args.seed, with_cameras=False, compiled=compiled)
     if args.exposure_stops is not None:
         import carb.settings
 

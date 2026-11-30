@@ -9,21 +9,21 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | metric | value |
 |---|---|
 | total | 99 |
-| complete | 25 |
+| complete | 24 |
 | partial | 74 |
-| failed | 0 |
+| failed | 1 |
 | not_compiled | 0 |
 | assets_missing | 81 |
 | homes | 69 |
 | commercial | 30 |
-| validated | 26 |
+| validated | 25 |
 
 ## Scenes
 
 | scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | aisle p50/p90 | doors (passable) | rooms | tour | status | reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | `MV4AFHQKTKJZ2AABAAAAADQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 989 USD asset path(s) do not resolve |
-| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | commercial | retail | raw | open plan | 36728077 | 12304272 | 2000000 | 0.557 | 65.2 | 0.5/1.039 | 2/31 | 2 | 0/1 | complete | assets missing: 11161 USD asset path(s) do not resolve |
+| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | commercial | other | raw | - | 3138184 | 1440976 | 2000000 | 0 | 0 | 0/0 | 0/0 | 0 | - | failed | validate: hard checks failed: free fraction 0.0 below the minimum: the |
 | `MV4AFHQKTKJZ2AABAAAAAEA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1965 USD asset path(s) do not resolve |
 | `MV4AFHQKTKJZ2AABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 2189 USD asset path(s) do not resolve |
 | `MV5M25QKTKJZ2AABAAAAAAA8_usd` | commercial | restaurant | raw | open plan | 18531035 | 12568380 | 2000000 | 0.315 | 68.1 | 0.5/1.5 | 5/5 | 3 | 0/3 | complete | assets missing: 3869 USD asset path(s) do not resolve |
@@ -129,7 +129,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | scene | kind (heuristic) | retail | seating | office | share | aisle p90 (m) | largest area (m2) |
 |---|---|---|---|---|---|---|---|
 | `MV4AFHQKTKJZ2AABAAAAADQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | retail | 4564 | 40 | 9 | 0.989 | 1.039 | 65.2 |
+| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | other | 15 | 31 | 0 | 0.0 | 0 | 0 |
 | `MV4AFHQKTKJZ2AABAAAAAEA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV4AFHQKTKJZ2AABAAAAAEI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV5M25QKTKJZ2AABAAAAAAA8_usd` | restaurant | 20 | 437 | 46 | 0.869 | 1.5 | 68.1 |
@@ -186,8 +186,8 @@ id prefixes are not layout families, so no prefix needs holding out wholesale.
 |---|---|---|---|---|
 | `MV5M25QKTKJZ2AABAAAAAAI8_usd` | 13132111 | 0.694 | 68.7 | restaurant |
 | `MV5M25QKTKJZ2AABAAAAAAA8_usd` | 18531035 | 0.315 | 68.1 | restaurant |
+| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | 23712418 | 0.491 | 20.1 | retail |
 | `MWF4WLIKTIFZIAABAAAAAEA8_usd` | 27129581 | 0.722 | 141 | restaurant |
-| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | 33447311 | 0.617 | 76.2 | restaurant |
 | `MWF4WLIKTIFZIAABAAAAACY8_usd` | 53549332 | 0.497 | 149 | retail |
 
 ## How to regenerate

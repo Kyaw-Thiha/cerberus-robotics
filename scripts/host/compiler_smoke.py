@@ -152,7 +152,7 @@ def run(args, package, meta, spawn, stops) -> int:
     scan_proxy = Path(args.scan_proxy) if args.scan_proxy else package.lidar_proxy
     env, scene = se.build_loco_env(scene_id, [(x, y, 0.0, 0.0)], task=task, num_envs=1,
                                    episode_length_s=60.0, seed=0, with_cameras=False,
-                                   scan_proxy=str(scan_proxy), extra_sensors=sensors)
+                                   scan_proxy=str(scan_proxy), compiled=package, extra_sensors=sensors)
     built_s = round(time.time() - started, 1)
 
     robot = env.unwrapped.scene["robot"]

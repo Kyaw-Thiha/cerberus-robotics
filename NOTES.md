@@ -156,3 +156,13 @@ differences, damping 0.05, step limit 0.12 rad, 200 iterations, 5 mm tolerance) 
 It is differential IK applied to a **3-DoF position-only model** of the arm (`ArmModel`: pan, lift, elbow; the ARX5
 wrist joints are held at zero), not to the full 6-DoF chain, and it does not solve orientation. So the honest label is
 "scripted differential IK on a 3-DoF abstraction", and the arm's motion is scripted, not learned.
+
+## Session 17 D: a systemd --user unit dies when the last SSH session closes unless linger is on
+
+The queue was launched with `systemd-run --user --unit s17d-queue` from an SSH command. Sixteen seconds later the
+journal showed `Stopping s17d-queue.service` with nothing else running: the user manager was torn down when that SSH
+session ended, taking the unit with it, because `Linger=no` for `ubuntu`. `sudo loginctl enable-linger ubuntu` fixes it
+(`Linger=yes`), and then the same `systemd-run` line survives disconnects. **Any detached job on these VMs must either
+run under `sudo systemd-run --system` or start with linger enabled** — otherwise it looks like the job "crashed" when
+nothing was wrong with it. This is the third "silent death" of the session, and like the other two it was the harness,
+not the code.

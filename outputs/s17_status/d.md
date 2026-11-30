@@ -1,7 +1,10 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
 **VM: `cerberus-s17-d-main6` id 1190613, created 02:36Z, kill timer 05:06Z (2.5 h, ~2.72 USD).**
-**Queue launched 02:50:08Z as systemd user unit `s17d-queue` (active); bring-up 0 missing items.** Logs on the VM:
+**Queue relaunched 02:53Z as `s17d-queue` (active) after linger was enabled.** The first launch died at 02:50:30 with
+`Stopping s17d-queue.service`: a `systemd --user` unit is torn down when the last SSH session closes unless
+`Linger=yes`, now set (`sudo loginctl enable-linger ubuntu`). Timeout 6600 s, so it ends ~04:43Z, 24 min before the
+05:07Z timer. Bring-up 0 missing items. Logs on the VM:
 `~/cerberus-data/s17/q/<job>.log`; live tail mirrored to `R2:s17/d/logs/queue_tail.txt` by `/tmp/s17d_monitor.sh`.
 Cumulative Hyperstack caps had to be raised for this creation because the ledger counts every track: spend estimate
 34.03 was against a 6.00 cap and 31.2 h against 5 h — raised to 37.00 / 34 h / 2 live (Track E's VM holds one of them),

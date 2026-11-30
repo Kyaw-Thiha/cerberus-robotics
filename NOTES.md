@@ -4,6 +4,34 @@ Session notes that are not a status report: what was measured, what the cause wa
 session first. The per-session status files (`outputs/s<NN>_status/<track>.md`) hold the running log and the tables;
 this file holds the conclusions a later session needs before touching the code.
 
+## Session 17 D: the silent policy death was an AttributeError hidden by `close()`
+
+**Root cause.** `observation_manager.compute()` (and the eval package's `fresh_observations`) return a **dict** on this
+Isaac Lab line — a nested one, `{"policy": {term: value, ...}}` — while `scripts/s14_ppo_diag.py` (session-12 code)
+treated the result as a flat tensor: `se.fresh_observations(env).clone()` raised
+
+```
+AttributeError: 'dict' object has no attribute 'clone'
+```
+
+on the dump's **first observation**, inside the settle loop — i.e. "the policy path dies silently at the first step".
+It stayed invisible for two sessions because `simulation_app.close()` calls `sys.exit()` **before** re-raising, so the
+process exited 0 with the traceback swallowed: no traceback, no non-zero code, nothing in the log after the last
+`flush=True` print. The same API mismatch killed the grasp script (`'dict' object has no attribute 'detach'`) and the
+26 s record path.
+
+**Fix.** One helper, `_flatten_obs()`, walks dicts/lists/tuples at any depth and concatenates the tensor leaves into one
+`(B, D)` tensor; `obs_vector()` in `s14_ppo_diag.py` and the record path in `smoke_policy_path.py` both use it. And the
+structural half of the fix: **`main()` now wraps its call in `try/except` and prints a `[<tag>] FAILED: <exc>` line plus
+`traceback.print_exc()` before `close()` runs**, and every unattended job is invoked with `timeout --signal=KILL
+<seconds>` so the last line of the log is always `<job> rc=<code>`. A silent death is now impossible: either a
+traceback, a FAILED line, or a timeout rc.
+
+**Consequence measured.** With the observation API understood, the deployed PPO at a 0.6 m/s command walked **1.256 m in
+26 s**, but the per-second profile shows 0.46 / 0.56 m in the first two seconds (85 % tracking) and nothing for the
+remaining 23 — 1.26 m is the distance to the wall at that start pose. The "1.14 m in 26 s" figure is a measurement
+artefact of the start pose, not a policy limitation; the command arrives correctly as `obs[9:12] = [0.6, 0, 0]`.
+
 ## Session 17 (Track D): the silent policy death
 
 ### What "the policy path dies silently at the first step" actually was

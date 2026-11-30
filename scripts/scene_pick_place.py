@@ -526,7 +526,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                     peak = max(peak, float(obj.data.root_pos_w[0][2].detach().cpu()))
                 rig.update()
                 sim.render()
-                for cam in rig.specs:
+                for cam in rig.specs.values():   # specs is a name -> CameraSpec dict
                     frame = rig.capture(cam.name)
                     bpos = robot.data.root_pos_w[0].detach().cpu().numpy()
                     bquat = robot.data.root_quat_w[0].detach().cpu().numpy()

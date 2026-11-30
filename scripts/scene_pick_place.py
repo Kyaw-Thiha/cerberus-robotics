@@ -113,6 +113,10 @@ def find_surface(usd_path: str, near_xy: tuple[float, float] | None = None,
     """
     from pxr import Usd, UsdGeom
 
+    # The stage is released before returning. This process later calls gym.make on the same file, and holding a second
+    # USD stage open on it is the leading (untested) explanation for pick-and-place blocking in build_loco_env at CPU
+    # 0.0 % with GPU memory held, while smoke - which never scans - builds the same scene in ~100 s. `--surface-xy`
+    # bypasses this function entirely, and is the A/B that will confirm or kill the hypothesis.
     stage = Usd.Stage.Open(usd_path)
     if not stage:
         return None
@@ -141,6 +145,9 @@ def find_surface(usd_path: str, near_xy: tuple[float, float] | None = None,
         cand = Surface((cx, cy), top, dx / 2.0, dy / 2.0, "scene furniture", path)
         if best is None or score > best[0]:
             best = (score, cand)
+    # release the USD stage before returning: this process opens the same scene again through gym.make
+    del cache
+    stage = None
     return best[1] if best else None
 
 

@@ -1,6 +1,8 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
-**VM: `cerberus-s17-d-main6` id 1190613, created 02:36Z, kill timer 05:06Z (2.5 h, ~2.72 USD).**
+**VM: `cerberus-s17-d-main7` id 1190677, ip 38.80.122.205, timer ~05:12Z** (main6 deleted 03:39Z). Laptop IP for the /32: **138.51.67.246** — it changed again and my SSH went blind; security rules cannot be edited after creation through the documented API (404 on every `security-rules` path), so verification runs through R2, where the queue uploads each job.
+
+**Earlier VM: `cerberus-s17-d-main6` id 1190613, created 02:36Z, kill timer 05:06Z (2.5 h, ~2.72 USD).**
 **Smoke gate PASSED 03:03Z** (`SMOKE PASS JEPLO adapted (adapted_onnx): 50 zero-command steps + 200 steps at
 (0.6, 0.0, 0.0)`) after four bring-up gaps were closed one at a time, each a measured fact rather than a guess:
 `scan_proxy.usd` and `height_floor.usd` had to be built on the pod (`CERBERUS_ON_POD=1 ... --floor-z 0.0`), the
@@ -772,6 +774,23 @@ the wall is from the start pose; the policy itself crosses 10.7 m in the same tw
 path (dump: command at obs[9], `fresh_vs_cached_max_abs = 0.0`, no clipping) or the observation spec. What remains is one
 honest residual: the sweep's house cells inherit the same start pose and therefore cannot measure top speed — they are
 valid but uninformative, and the flat cell is the measurement.
+
+## Item 3b: the grasp script's silent death, root-caused by direct import test
+
+Same class again, and now measured instead of guessed. Two separate faults:
+
+1. `from isaaclab.sim import RigidObjectCfg` — **`RigidObjectCfg` lives in `isaaclab.assets`** (the working
+   `policy/manipulation/.../env_cfg.py` and `go2_arx5_embodiment.py` both import it from there). Fixed in
+   `scene_pick_place.py` and `scene_arm_grasp.py`.
+2. `from isaaclab.sim import sim_utils` — **this Isaac Lab build has no `sim_utils` name in `isaaclab.sim` at all**, and
+   `isaaclab.sim.sim_utils` is not a module either. Measured inside the container:
+   `import isaaclab.sim as s; hasattr(s, "sim_utils")` → False; `importlib.import_module("isaaclab.sim.sim_utils")` →
+   ModuleNotFoundError; but `isaaclab.sim.spawners` exists and re-exports the shape/material cfgs, so the working
+   import is `from isaaclab.sim.spawners import shapes as sim_utils`.
+
+Both raised inside `run()`, after `AppLauncher`, where `SimulationApp.close()` exits 0 — which is why the script "died
+silently at the first step" in five consecutive sessions. Fixed and pushed (`8565486`); the `sim_utils` line is the one
+that could not be found by reading the code, only by running the import in the image.
 
 ## Per-second evidence for the item-4 comparison (records on R2)
 

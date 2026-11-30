@@ -57,16 +57,36 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def obs_vector(obs):
-    """The frame's observation as one tensor: ``compute()`` returns a GROUP DICT on this stack, not a tensor.
+def _flatten_obs(obj):
+    """One flat (B, D) tensor from whatever the observation API returns (tensor, or dicts nested any depth)."""
+    import torch
 
-    Session 16's dump died here with ``AttributeError: 'dict' object has no attribute 'clone'`` and, because
-    ``SimulationApp.close()`` exits 0 and swallows the traceback, it looked like "the policy path dies silently at the
-    first step" for two sessions. The guard in ``main`` now prints the traceback; this function removes the cause.
-    """
-    if isinstance(obs, dict):
-        obs = obs.get("policy", next(iter(obs.values())))
-    return obs
+    leaves = []
+
+    def walk(o):
+        if isinstance(o, dict):
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                walk(v)
+        elif hasattr(o, "detach"):
+            leaves.append(o.detach().reshape(1, -1) if o.dim() <= 1 else o.detach().reshape(o.shape[0], -1))
+        elif hasattr(o, "reshape"):
+            import numpy as np
+
+            a = np.asarray(o)
+            leaves.append(torch.as_tensor(a.reshape(1, -1)))
+
+    walk(obj)
+    if not leaves:
+        raise TypeError(f"no tensor leaves in the observation ({type(obj)})")
+    return torch.cat(leaves, dim=-1)
+
+
+def obs_vector(obs):
+    """The frame's observation as one flat tensor (see ``_flatten_obs`` for why: the API returns nested dicts)."""
+    return _flatten_obs(obs)
 
 
 def find_command_window(vec: np.ndarray, values: tuple[float, float, float], *, tol: float = 5e-3) -> dict:

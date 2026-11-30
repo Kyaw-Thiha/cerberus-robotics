@@ -1,3 +1,30 @@
+## Session 17 D, final state (time budget spent)
+
+**Done with numbers**
+
+| item | result |
+|---|---|
+| 6 stops | r1 4/4 54.0 s **9 stops**, r2 4/4 59.6 s **12 stops**, r3 4/4 54.1 s **8 stops**; no falls; 3-23 cm from every goal (was 3/4, 2/4, 3/4) |
+| 4 PPO | 1.256 m in 26 s at 0.6 m/s, but **0.46/0.56 m in the first two seconds (85 % tracking) then zero for 23 s** — 1.26 m is the wall at that start pose; command arrives as obs[9:12]=[0.6,0,0]; "deployment limited" is not supported |
+| 3c assets | 187 graspable-size house meshes, **0 with collider, 0 rigid body, 0 mass, 0 friction, 0 joint** — GRScenes household assets are scenery; the Arena/Lightwheel kitchens are needed |
+| 1 root cause | `compute()`/`fresh_observations` return a **nested dict**; `s14_ppo_diag.py` called `.clone()` on it → `AttributeError` on the dump's first observation; `close()` hid it (exit 0) for two sessions. Fix: `_flatten_obs()`; guard prints FAILED+traceback; all jobs run under `timeout --signal=KILL` so the last log line is `<job> rc=` |
+
+**Still open, with the exact next line**
+
+1. `dump.npz`: after the flatten, `cached` is still not a plain tensor at
+   `cv = cached[0].detach().cpu().numpy()...` (`AttributeError: 'dict' object has no attribute 'reshape'`) — the eval
+   package's observation object wraps groups; the next step is to call `env.unwrapped.observation_manager.compute()`
+   directly and index the flat policy group, or to use `env.get_observations()` (which the policy itself consumes and
+   which is a tensor) for both cached and fresh, keeping `fresh_observations` only for the comparison.
+2. Item 3b ten attempts + clip: `scene_arm_grasp.py` dies after `import imageio ok` / `import torch ok`, i.e. in
+   `from isaaclab.sim import RigidBodyPropertiesCfg, RigidObjectCfg, sim_utils` / `from isaaclab.assets import
+   RigidObject` — bisect those two imports one per run (the same technique that found items 1 and 4).
+3. Item 7 not started.
+
+**VM**: left running with its 8 h timer (~02:27Z) rather than deleted, because uploads are complete but items 1b/2/3b
+remain and the machine holds the working image; the dead-man watchdog shuts it down. Cost ~3.9 USD of 14.
+Branch `s17-d` pushed at the commit below; status and `NOTES.md` on R2 under `s17/d/`.
+
 # Session 17, Track D — silent policy death, leg-in-wall, pick and place
 
 Branch `s17-d` in worktree `/home/kevin/Documents/Projects/cerberus-d`, branched from merged main `f05542b`

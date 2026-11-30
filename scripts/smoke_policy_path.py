@@ -276,9 +276,25 @@ def run_stage(journal: Journal, name: str, steps: int, step, command: dict, env,
                 target[0].detach().cpu().numpy() if target is not None else np.zeros(0))
             record.setdefault("root_pos", []).append(data.root_pos_w[0].detach().cpu().numpy())
             if i == 0:  # the observation the policy is fed, for the command-index check
+
+
                 obs = env.unwrapped.observation_manager.compute()
-                row = obs[0] if getattr(obs, "ndim", 1) > 1 else obs
-                record.setdefault("obs_window", []).append(row.detach().cpu().numpy())
+                leaves = []
+
+                def _walk(o):
+                    import torch as _t
+
+                    if isinstance(o, dict):
+                        for v in o.values():
+                            _walk(v)
+                    elif hasattr(o, "detach"):
+                        leaves.append(o.detach().reshape(1, -1) if o.dim() <= 1 else o.detach())
+                _walk(obs)
+                import torch as _t
+
+                flat = _t.cat(leaves, dim=-1)
+                row = flat[0] if flat.dim() > 1 else flat
+                record.setdefault("obs_window", []).append(row.cpu().numpy())
         if i in (0, steps - 1):
             journal.stage(name, f"step{i}", steps=steps)
     end = env.unwrapped.scene["robot"].data.root_pos_w[0, :2].detach().cpu().numpy()

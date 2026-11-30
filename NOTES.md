@@ -166,3 +166,19 @@ session ended, taking the unit with it, because `Linger=no` for `ubuntu`. `sudo 
 run under `sudo systemd-run --system` or start with linger enabled** — otherwise it looks like the job "crashed" when
 nothing was wrong with it. This is the third "silent death" of the session, and like the other two it was the harness,
 not the code.
+
+## Session 17 D: four bring-up gaps, all of them "the file exists but the job cannot see it"
+
+Starting a job on a fresh VM failed four times for four different reasons, each costing a run and a restart:
+
+1. `scan_proxy.usd` missing — the height scanner's ray-cast target is built on the pod, not fetched:
+   `CERBERUS_ON_POD=1 ... scripts/build_scan_proxy.py --scene grscenes:ID --floor-z 0.0` (without `--floor-z` it wants
+   an occupancy grid and refuses).
+2. `height_floor.usd` missing — the same for `build_floor_proxy.py`, and the same `--floor-z 0.0`.
+3. `data/assets/go2_arx5/go2_arx5.usd` missing — `data/assets/` is git-ignored, so a fresh clone has no robot. 82 MB,
+   `rsync` it.
+4. `JEPLO ONNX file missing: .../adapted_onnx` — the directory was there with both ONNX files. The bug was the path:
+   the queue passed the HOST path (`/home/ubuntu/cerberus-data/...`) inside `docker run`, where the same data lives at
+   `/workspace/cerberus-data/...`, so `path.is_dir()` was False and the backend looked for a file with that name.
+
+`scripts/host/s17d_queue.sh` now does 1-2 automatically and uses container paths throughout; add 3 to the bring-up.

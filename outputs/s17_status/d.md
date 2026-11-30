@@ -1,6 +1,13 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
 **VM: `cerberus-s17-d-main6` id 1190613, created 02:36Z, kill timer 05:06Z (2.5 h, ~2.72 USD).**
+**Smoke gate PASSED 03:03Z** (`SMOKE PASS JEPLO adapted (adapted_onnx): 50 zero-command steps + 200 steps at
+(0.6, 0.0, 0.0)`) after four bring-up gaps were closed one at a time, each a measured fact rather than a guess:
+`scan_proxy.usd` and `height_floor.usd` had to be built on the pod (`CERBERUS_ON_POD=1 ... --floor-z 0.0`), the
+git-ignored `data/assets/` tree (82 MB, incl. `go2_arx5.usd`) had to be rsynced, and **every path passed into the
+container must be the container's mount path** (`/workspace/cerberus-data/...`), not the host's — the host path made
+`sensor_estimator.onnx` "missing" while it was right there.
+
 **Queue relaunched 02:53Z as `s17d-queue` (active) after linger was enabled.** The first launch died at 02:50:30 with
 `Stopping s17d-queue.service`: a `systemd --user` unit is torn down when the last SSH session closes unless
 `Linger=yes`, now set (`sudo loginctl enable-linger ubuntu`). Timeout 6600 s, so it ends ~04:43Z, 24 min before the

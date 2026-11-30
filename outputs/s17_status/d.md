@@ -757,6 +757,22 @@ never got. Every cell also reports heading-rate jitter from the recorded quatern
 unwrapped so the +-pi seam cannot fake a spike) via `scripts/compare_speed_cells.py`, which is now the analyser for both
 the sweep cells and the tour records.
 
+## Item 4 ANSWERED, before/after on the same command: the label does not survive
+
+Same frozen PPO actor, same command (0.6, 0, 0), 20 s (1000 steps), two worlds:
+
+| run | world | distance in 20 s | steady speed |
+|---|---|---|---|
+| deployment path (house, `-3.75, 0.73`) | house | **1.245 m** | 0.062 m/s |
+| training-style environment (generated flat terrain, no GRScenes) | flat | **10.70 m** | **0.535 m/s = 89 % of command** |
+
+**8.6x more distance on flat with an identical policy and command.** The house run stops at 1.25 m because that is where
+the wall is from the start pose; the policy itself crosses 10.7 m in the same twenty seconds on open ground. So
+"PPO baseline, deployment limited" **must be dropped**: there is no root cause in the policy, the harness, the command
+path (dump: command at obs[9], `fresh_vs_cached_max_abs = 0.0`, no clipping) or the observation spec. What remains is one
+honest residual: the sweep's house cells inherit the same start pose and therefore cannot measure top speed — they are
+valid but uninformative, and the flat cell is the measurement.
+
 ## Item 5, the speed ceiling: it is the start pose, not the policy
 
 Same policy, same command, two worlds (`smoke_policy_path.py`, 20 s, 0.6 m/s):

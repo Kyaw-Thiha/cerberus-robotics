@@ -112,7 +112,7 @@ beats:
 comparison:
   left_label: "Released checkpoint (zero-shot, trained without arm)"
   right_label: "Fine-tuned by us (arm payload)"
-  caption: "Representative segments from our runs. In our in-place rotation test (10 revolutions, 0.5 to 2.0 rad/s), the released checkpoint falls and the fine-tuned one does not."
+  caption: "Representative segments from our runs. In-place rotation at 1 rad/s: the released checkpoint falls at every tested rate; the adapted checkpoint does not fall (10 revolutions)."
 
 end_card:
   title: Cerberus

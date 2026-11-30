@@ -79,8 +79,10 @@ if [ "$DRY" -eq 0 ]; then
     # (`nvidia-container-cli: open failed: libnvoptix.so.1`), which is what an interrupted libnvidia-gl-580 install
     # leaves behind.
     cuda_ok=0
-    if sudo docker run --rm --gpus all kevinkyawthiha/cerberus-remote-v6:v6-ga \
-         python3 -c 'import torch; torch.zeros(1).cuda(); print("cuda ok")' 2>&1 | grep -q "cuda ok"; then
+    # --entrypoint /isaac-sim/python.sh: the image has NO `python3` on PATH and its default entrypoint is Kit, so the
+    # obvious invocation hangs for minutes instead of failing (measured round 6: a 3-minute stall, then this form in 8.6 s).
+    if sudo docker run --rm --gpus all --entrypoint /isaac-sim/python.sh kevinkyawthiha/cerberus-remote-v6:v6-ga \
+         -c 'import torch; torch.zeros(1).cuda(); print("cuda ok")' 2>&1 | grep -q "cuda ok"; then
         cuda_ok=1
     fi
     say "container CUDA gate: $cuda_ok"

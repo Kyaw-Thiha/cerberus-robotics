@@ -140,6 +140,26 @@ def run(ctx) -> dict[str, Any]:
         raise RuntimeError(f"preview layer {preview.name} was not written (see the materials report)")
     counts = _count_materials(preview)
 
+    # COLLISION OFF IN THE PREVIEW ITSELF. Round 7 measured why the wrapper is the wrong place: the spawner mounts the
+    # reference under /World/render_scene/Preview and re-creates its prims, so override opinions authored on the wrapper's
+    # /Scene do not travel with them (101 cook warnings, the warnings naming /World/render_scene/Preview/...). The preview
+    # is a package-side generated file (not the dataset's), so editing it is safe and it is the layer whose prims exist.
+    preview_disabled = 0
+    try:
+        from pxr import Sdf, Usd, UsdPhysics
+
+        ps = Usd.Stage.Open(str(preview))
+        if ps is not None:
+            preview_disabled = author_collision_off_in_layer(ps, "/")
+            ps.GetRootLayer().customLayerData = {
+                **(ps.GetRootLayer().customLayerData or {}),
+                "collision_disabled_prims": preview_disabled,
+            }
+            ps.GetRootLayer().Save()
+            del ps
+    except Exception as exc:  # a preview we cannot edit is a cook cost, not a failed compile
+        ctx.log(f"materials: could not disable collisions in the preview: {exc}")
+
     # The package owns a thin wrapper so ``render_layer.usd`` is a package file. The wrapper references the generated
     # metre-scale preview beside the scene by RELATIVE path where possible, so the package keeps working when the data
     # root moves with it (the raw scene is never edited).

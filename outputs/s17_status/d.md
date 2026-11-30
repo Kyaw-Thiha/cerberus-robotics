@@ -233,6 +233,28 @@ experiment is the same 26 s run on the free line (`-5.6, -0.85` is blocked in 3D
 route, e.g. the loop corridor). What remains genuinely unproven is the closed-loop *dump* (it now reaches the loop and
 fails on the observation-dict API, which is being fixed line by line), not the policy's ability to walk.
 
+## ITEM 1, DRIFT RECONCILIATION (result for the F2 caption)
+
+**Same checkpoint, same rate (1.0 rad/s), same script, same session — the session-16 protocol re-run reproduces
+0.0718 m/rev, not 0.160.** So the gap between session 16's 0.160 and session 17's 0.0495 is **not the protocol**: the
+protocol produces a third number. Measurements, one machine, one checkpoint (adapted JEPLO, `s12/b/jeplo/adapted_onnx`),
+10 revolutions each, `s16_rotation_drift.py` (drift = x/y displacement between the pose at a revolution's start and one
+full turn of travelled yaw later):
+
+| cell | protocol | mean drift m/rev | max m/rev | final m | roll / pitch deg |
+|---|---|---|---|---|---|
+| A | **session-16 protocol**: house scene, house spawn (-3.75, 0.73), 60 settle steps | **0.0718** | 0.1190 | 0.2600 | 5.75 / 6.78 |
+| B | same, **no settle** (turns from the cfg default stance) | _running_ | | | |
+| C | same, **flat ground** (settled) | _running_ | | | |
+
+**What this says so far**: the number is not stable across runs of the *same* protocol, so the earlier 0.160 and 0.0495
+were both single samples of one quantity, not two measurement definitions. The remaining candidates are the ones B and C
+isolate — start state (settled vs not) and scene (house vs flat, including this session's rebuild of the height-scan and
+floor proxies with `--floor-z 0.0` instead of an occupancy-grid-derived floor). **Safe to show**: the *band*
+"0.07-0.16 m/rev at 1.0 rad/s, i.e. roughly half the 0.15 m/rev threshold to just over it", **not** any single figure.
+The honest caption is that the adapted policy's in-place drift at 1 rad/s is at or near the 0.15 m/rev threshold and
+varies run to run; "0.0495" was optimistic and "0.160" was pessimistic.
+
 ## ITEM 1 ROOT CAUSE, the dump: `AttributeError: 'dict' object has no attribute 'clone'`
 
 The dump with a real timeout finally printed its traceback (the guard working):

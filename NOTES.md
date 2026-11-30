@@ -182,3 +182,12 @@ Starting a job on a fresh VM failed four times for four different reasons, each 
    `/workspace/cerberus-data/...`, so `path.is_dir()` was False and the backend looked for a file with that name.
 
 `scripts/host/s17d_queue.sh` now does 1-2 automatically and uses container paths throughout; add 3 to the bring-up.
+
+## Session 17 D: a /32 SSH rule plus a changing laptop IP blinds the run
+
+The VM's security rule is baked in at creation (`security_rules` in the create payload). When the laptop's public IP
+changed mid-run (twice: .71.86 -> .67.246), every SSH connection timed out and there is **no documented API endpoint to
+add a rule afterwards** — `PUT`/`POST` to `/core/virtual-machines/<id>/security-rules` returns 404, and the VM object
+exposes the rules read-only. The queue kept running on the VM, but verification stopped, and the only recovery is to
+delete and recreate the VM. For unattended runs, put the SSH rule on a wider prefix when the security posture allows it,
+or expect an IP change to end the session's ability to observe.

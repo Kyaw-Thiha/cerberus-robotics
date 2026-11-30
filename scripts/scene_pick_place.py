@@ -68,6 +68,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", default="policy/locomotion/checkpoints/go2_arx5_locomotion_ga_v1_candidate.pt")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--resolution", default="1280x720")
+    parser.add_argument("--episode-seconds", type=float, default=1800.0,
+                        help="env episode length. Smoke builds this scene with 180 s; 1800 is the one remaining "
+                             "difference between the build that works and the one that blocks, so it is a flag")
     parser.add_argument("--fps", type=int, default=20)
     parser.add_argument("--lift-m", type=float, default=0.05)
     parser.add_argument("--place-tol-m", type=float, default=0.05)
@@ -402,7 +405,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     # the prop must exist before gym.make: PhysX refuses a rigid body created after the sim is running
     obj_cfg = None if args.object == "native" else _object_config(args, surface)
     env, _scene = se.build_loco_env(args.scene, [(sx, sy, syaw, sz)], task=se.task_for_embodiment("go2_arx5"),
-                                    num_envs=1, episode_length_s=1800.0, seed=args.seed,
+                                    num_envs=1, episode_length_s=float(args.episode_seconds), seed=args.seed,
                                     # the HUD/clip path needs the capture visualizer and the viewport extension; without
                                     # this the rig raises ModuleNotFoundError: No module named 'omni.kit.viewport'
                                     # the ENV must not build its own cameras: with_cameras=True hangs this scene's build

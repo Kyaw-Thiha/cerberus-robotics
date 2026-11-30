@@ -1,6 +1,15 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
-**VM: NONE.** `cerberus-s17-d-main3` (id 1190368) was deleted at 00:26Z; the replacement attempt `main4` (id 1190510)
+**VM: `cerberus-s17-d-main5` id 1190516, ip 38.128.233.107, kill timer 03:38Z** (created 00:38Z with
+`--cidr 138.51.70.73/32`; the key must be `--key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d`). Bring-up chain
+runs on the laptop as `/tmp/s17d_chain.sh` (log `/tmp/chain5.log`): clone `s17-d`, copy `.env`, `s15_vm_bringup.sh`,
+then `systemd-run --user --unit s17d-queue` on the VM running `/tmp/s17d_queue.sh` under `timeout 9000` (ends ~03:05Z,
+30 min before the timer). **Queue log on the VM: `~/cerberus-data/s17/q/<job>.log`; unit state:
+`systemctl --user is-active s17d-queue`.** Queue order: smoke → dump → pick-place 10 + clip → adapted sweep → slow sweep
+→ 10-rev drift → PPO house and flat. Each result uploads to `s17/d/{smoke2,ppo,pickplace,sweep,data,logs}` as it
+finishes. If the pane dies, nothing on the VM stops.
+
+**Earlier VM, deleted:** `cerberus-s17-d-main3` (id 1190368) was deleted at 00:26Z; the replacement attempt `main4` (id 1190510)
 was deleted at 00:37Z because it was created with the wrong keypair, and `main5` never got created — the create call
 failed on "could not determine the current public IP". Per the coordinator's instruction, no VM was started when the
 laptop went down. **Nothing is running and nothing is billing.**

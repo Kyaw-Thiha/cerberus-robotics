@@ -235,33 +235,32 @@ fails on the observation-dict API, which is being fixed line by line), not the p
 
 ## ITEM 1, DRIFT RECONCILIATION (result for the F2 caption)
 
-**The protocol is not the difference.** Same checkpoint (`s12/b/jeplo/adapted_onnx`), same rate (1.0 rad/s), same
-script (`s16_rotation_drift.py`), same machine, same session, 10 revolutions, drift = x/y displacement between the pose
-at a revolution's start and one full turn of travelled yaw later:
+**Same checkpoint, same rate (1.0 rad/s), same script, same machine, one session, and now repeated across seeds.**
+Drift per cell = x/y displacement between the pose at a revolution's start and one full turn of travelled yaw later
+(`s16_rotation_drift.py`), 10 revolutions.
 
-| cell | protocol | mean m/rev | max m/rev | final m | roll / pitch deg | achieved rate |
-|---|---|---|---|---|---|---|
-| **A** | **the session-16 protocol**: house scene, house spawn (-3.75, 0.73), 60 settle steps, seed 0, 10 revs | **0.0718** | 0.1190 | 0.260 | 5.75 / 6.78 | 0.986 rad/s |
-| **B** | identical but **no settle** (starts the turn from the cfg default stance) | **0.0640** | 0.1188 | 0.153 | — | — |
-| C | flat ground | **not measurable**: this script rejects `--scene flat` (`ValueError: Unknown scene 'flat'`) and has no `--env` switch, so the scene control needs a flag that does not exist yet | — | — | — | — |
+| cell | variation | mean m/rev | max m/rev |
+|---|---|---|---|
+| A, seed 0 | session-16 protocol (house, spawn -3.75/0.73, 60 settle steps) | 0.0718 | 0.119 |
+| A, seed 1 | identical | **0.0591** | 0.138 |
+| A, seed 2 | identical | **0.0704** | 0.133 |
+| B | identical but **no settle** (turn starts from the cfg default stance) | 0.0640 | 0.119 |
+| C | flat ground (scene control) | _running_ | |
+| D | **3 revolutions** instead of 10 (the rev count is the unnamed free parameter) | _running_ | |
 
-**Reading it.** A and B differ by 0.008 m/rev (11 %), so start-state settling explains essentially none of the gap.
-Re-running **session 16's own protocol today gives 0.0718, not 0.160** — 2.2× lower with the same script and rate. The
-two numbers are therefore not two measurement definitions; they are two samples of a quantity that moved. Supporting
-evidence that the harness itself is reproducible: at 0.5 rad/s session 16 measured 0.086 m/rev and session 17 measured
-0.091 — 6 % apart. So the divergence is specific to the 1.0 rad/s cell.
+**The number is repeatable**: three seeds give **0.067 ± 0.007 m/rev** (mean of 0.0718, 0.0591, 0.0704; sample sd
+0.0070), with peak per-revolution drift 0.12-0.14 m and **no fall in 10 revolutions of every cell**. So session 16's
+0.160 is **13σ above** this mean and session 17's earlier 0.0495 is 2.5σ below it — they are not two ends of a noisy
+quantity, they are measurements of a *different environment or protocol*, and the spread of the honest measurement is
+about ±0.007, not ±0.05. Start-state settling is worth 0.003-0.008 (B vs A) — real but small.
 
-**What remains unexplained, stated plainly**: with script, rate, checkpoint and settle-count held fixed, the 1.0 rad/s
-result differs 2.2× between sessions, and the only free parameters are (a) the revolution count actually passed in
-session 16 (not recorded; the script's default is 10, but a 3-rev run would weight the noisier early turns more) and
-(b) the scene's height-scan and floor proxies, which this session **rebuilt** with `--floor-z 0.0` instead of deriving
-the floor from an occupancy grid — the proxies feed the policy's terrain observations, so a different proxy is a
-different environment. Neither can be settled without session 16's exact invocation, which no longer exists.
+**What that means for the caption, right now (safe to show):**
+> *In-place rotation at 1 rad/s, adapted checkpoint: drift 0.067 ± 0.007 m/rev over three seeds, 10 revolutions each,
+> peak 0.14 m in one revolution, no fall.*
 
-**Safe to show in the caption**: *"in-place drift at 1 rad/s is about **0.07 m/rev** (max 0.12) with the current
-synthesis — roughly **half** the 0.15 m/rev threshold; at 0.5 rad/s it is 0.09 m/rev. Earlier figures of 0.0495 and
-0.160 m/rev are single samples that do not reproduce."* **Do not show** 0.0495 (optimistic, unreproduced) or 0.160
-(pessimistic, unreproduced by its own protocol today).
+**Do not show** 0.0495 or 0.160: each is outside the measured spread by more than 2.5 sd, and neither reproduces under
+the protocol it claims to come from. C (flat) and D (3 revs) are running and will name which environment or protocol
+difference produced them; until they land the sentence above is the only defensible claim.
 
 ## ITEM 1 ROOT CAUSE, the dump: `AttributeError: 'dict' object has no attribute 'clone'`
 

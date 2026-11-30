@@ -300,9 +300,13 @@ namespace with `enable_cameras=True`, the pattern `smoke_policy_path.py` uses) *
 the script reaches scene build. It then spends **more than seven minutes** cooking the floor collider
 (`/World/height_floor/Proxy`, 895,645 vertices / 2,950,056 faces) and never reaches attempt 1 inside the window. That
 mesh is what `build_floor_proxy.py --floor-z 0.0` writes when it is given a floor height instead of an occupancy grid:
-the floor proxy is being built as the whole floor *mesh* rather than a plane. **Next step, in order**: (1) check what
-`build_floor_proxy.py` emits for a `--floor-z` run and give it a low-poly plane path, (2) then the ten attempts plus the
-clip need ~20 minutes of GPU. No success rate, no failure breakdown, no clip — and nothing is claimed as a pass.
+the floor proxy is being built as the whole floor *mesh* rather than a plane. **Fix written and tested (CPU, no VM)**: `build_floor_proxy.py` now takes `--plane`, which writes a **quad at
+`--floor-z`** over the floor's footprint (4 points, 2 triangles) instead of the floor's own triangles, and the meta
+records `"plane": true`. Verified against a real USD stage in this checkout: `triangles_out: 2`, 4 points, faces [3, 3],
+every vertex at z=0.0, footprint covered (padded 2 m). Two tests pin it
+(`common/cerberus_worlds/tests/test_floor_proxy_plane.py`), and the plane is **opt-in** so the tour path, which is proven
+with the mesh, keeps the mesh. **What is left for the next VM**: rebuild the floor proxy with `--plane`, then the ten
+attempts plus the clip need ~20 minutes of GPU. No success rate, no failure breakdown, no clip — and nothing is claimed as a pass.
 
 **Item 3, slow-command cells: not run** in this window; the queue's sweep never got its turn because item 2 consumed it.
 Cells still missing, named: **JEPLO-slow at 0.5, 0.6 and 0.8 m/s straight, and 0.6 m/s with a 0.6 rad/s yaw command**, on

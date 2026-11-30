@@ -34,6 +34,8 @@ POLICIES = ("adapted", "released", "slow", "ppo")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scene", required=True)
+    parser.add_argument("--env", default="scene", choices=("scene", "flat"),
+                        help="flat = the generated terrain with no GRScenes geometry: the scene control for drift")
     parser.add_argument("--start", required=True, help="x,y[,yaw] on open floor")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--policy", default="adapted", choices=POLICIES)
@@ -98,8 +100,15 @@ def main(argv: list[str] | None = None) -> int:
             from scripts.jeplo_nav import jeplo_lidar_sensors
 
             extra = jeplo_lidar_sensors(args.embodiment)
-        env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw0, 0.0)], task=task, seed=args.seed,
-                                        episode_length_s=1200.0, with_cameras=False, extra_sensors=extra)
+        if args.env == "flat":
+            # the same Play task on generated terrain: isolates the house scene (proxies, height scan, contacts) from the
+            # policy. The flat builder takes no spawn pose, so the robot starts at the origin.
+            env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed,
+                                            extra_sensors=extra)
+        else:
+            env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw0, 0.0)], task=task,
+                                            seed=args.seed, episode_length_s=1200.0, with_cameras=False,
+                                            extra_sensors=extra)
         robot = env.unwrapped.scene["robot"]
         if args.policy in ("adapted", "released", "slow"):
             from scripts.jeplo_nav import JeploIsaacBackend

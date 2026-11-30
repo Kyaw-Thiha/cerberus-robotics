@@ -126,7 +126,10 @@ def run(args) -> int:
     slab_centre[2] = table_top - 0.02
     cube_centre = base + 0.50 * fwd
     cube_centre[2] = table_top + 0.02
-    from isaaclab.sim import sim_utils
+    import isaaclab.sim as _sim  # noqa: F401
+    from isaaclab.sim.spawners import (
+        shapes as sim_utils,  # this build has no sim_utils name in isaaclab.sim
+    )
 
     table_cfg = RigidObjectCfg(
         prim_path="/World/envs/env_0/props/table",

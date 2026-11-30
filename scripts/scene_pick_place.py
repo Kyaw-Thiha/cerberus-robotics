@@ -288,7 +288,10 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     from isaaclab.assets import (
         RigidObjectCfg,  # assets, not sim: `from isaaclab.sim import RigidObjectCfg` raises
     )
-    from isaaclab.sim import RigidBodyPropertiesCfg, sim_utils
+    from isaaclab.sim import RigidBodyPropertiesCfg
+    from isaaclab.sim.spawners import (
+        shapes as sim_utils,  # no sim_utils name in this build's isaaclab.sim
+    )
 
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,

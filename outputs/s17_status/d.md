@@ -102,7 +102,7 @@ cell to a crash) and JEPLO-slow cells that s16 never got. **Those cells and the 
 
 ## 6. Cost
 
-**~10.6 USD of 14.** Four VMs, all deleted and verified gone: main3 (00:26Z), main4 (00:37Z, wrong keypair), main6
+**~11.6 USD of 15.6** (Kevin's +4 raise, ledger permitting). Four VMs, all deleted and verified gone: main3 (00:26Z), main4 (00:37Z, wrong keypair), main6
 (03:39Z), main7 (04:21Z, SSH blinded by the IP change), main8 (05:04Z). Wasted on strays and blind running: ~1.5 USD.
 
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
@@ -292,6 +292,24 @@ nested dicts, while `s14_ppo_diag.py` (session-12 code) assumes a flat tensor, a
 helper in `smoke_policy_path`'s record path (which hit the identical error: `'dict' object has no attribute 'detach'`).
 Nothing about the policy is implicated: the 26 s run proved the command arrives as `[0.6, 0, 0]` and tracking is 85 %
 while the floor is free.
+
+## ITEM 2, PICK AND PLACE: not run again — and the blocker is now a two-line app-launch issue, not the physics
+
+Four faults were fixed this session and the script now gets through scene build, object spawn and the policy, but the
+camera path ends every attempt at `ModuleNotFoundError: No module named 'omni.kit.viewport'`. What the runs established:
+
+* `--hud` (the clip path) and `--no-hud` both fail the same way, because the camera rig is created and `rig.update()`,
+  `sim.render()` and `rig.capture()` are called **every step regardless of `--hud`** — so the viewport extension must be
+  present for any run of this script.
+* Setting `enable_cameras=True` on the parsed args and `build_loco_env(with_cameras=True)` is **not sufficient** on this
+  Lab line. The working pattern is the one `smoke_policy_path.py` already uses: build the launcher namespace by hand
+  (`argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True, livestream=0, kit_args="")`) because the
+  parser here has no `--enable_cameras` flag. **That is the next change**, ~2 lines in `scene_pick_place.main`.
+* A run with cameras enabled takes **8-9 minutes** to reach the first attempt on this scene (the 2.95M-face
+  `height_floor` proxy must be cooked by PhysX) versus ~4 minutes without, so the ten attempts plus the clip need about
+  twenty-five minutes of GPU once the launch is fixed.
+
+**Success rate, failure-cause breakdown and clip: none, because zero attempts ran.** Not reported as a pass.
 
 ## ITEM 4, the PPO training-versus-deployment diff table (verified / unverified, row by row)
 

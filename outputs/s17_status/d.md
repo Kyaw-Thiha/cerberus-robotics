@@ -38,8 +38,13 @@ have no numbers yet — that is the honest state.
 --hours 1.6 --key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d --cidr <stable-ipv4>/32`
 → `bash /tmp/c8b.sh` (clone, `.env`, `data/assets` rsync, `s15_vm_bringup.sh`, both proxies, queue) → the queue runs
 `scripts/host/s17d_queue3.sh`, which does pick-place then the JEPLO-slow tour and uploads each result to R2.
-**The refactor first**: put the object's `RigidObjectCfg` into the scene config before `build_loco_env` creates the env
-(or re-initialise the scene after adding it), instead of `RigidObject(cfg)` after 60 settle steps.
+**The refactor is written and unit-tested locally** (needs one VM run to confirm): `build_loco_env` grew an
+`extra_objects` parameter that puts each `RigidObjectCfg` on the scene config *before* `gym.make` (the docstring records
+the PhysX failure it prevents), `scene_pick_place.py` builds the prop config before the env and reads it back as
+`env.unwrapped.scene["object"]`, and the `sim_utils` shim became a module-level helper both paths share.
+`pytest scripts/tests common/cerberus_eval/tests` → **540 passed, 3 skipped, 1 failed**, and that one failure
+(`test_robot_visibility.py::test_policy_holds_the_camera_at_a_doorway_throat`) fails identically on the previous commit,
+so it is pre-existing (session 16's camera-candidate policy), not this change.
 
 ## 3. Scene assets — ANSWERED
 

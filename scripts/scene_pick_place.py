@@ -280,21 +280,10 @@ def main(argv: list[str] | None = None) -> int:
         app.close()
 
 
-def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, height: int,
-        native_rows: list[dict], native_summary: dict) -> int:
-    print("[pp] stage=run_enter", flush=True)
-    import imageio
-    print("[pp] stage=import_imageio ok", flush=True)
-    import torch
-    print("[pp] stage=import_torch ok", flush=True)
-    # This build has no `sim_utils` name in isaaclab.sim (measured 2026-11-30), and the cfg classes are split across
-    # isaaclab.sim and isaaclab.sim.spawners.{shapes,materials}. A tiny shim resolves each name where it lives, so a
-    # missing name is a clear AttributeError at build time rather than an ImportError swallowed by close().
+def _make_sim_utils():
+    """`sim_utils` shim: this build has no such name in isaaclab.sim (measured 2026-11-30), and the cfg classes are
+    split across isaaclab.sim and isaaclab.sim.spawners.{shapes,materials}."""
     import isaaclab.sim as _isaac_sim
-    from isaaclab.assets import (
-        RigidObjectCfg,  # assets, not sim: `from isaaclab.sim import RigidObjectCfg` raises
-    )
-    from isaaclab.sim import RigidBodyPropertiesCfg
     from isaaclab.sim.spawners import materials as _spawn_materials
     from isaaclab.sim.spawners import shapes as _spawn_shapes
 
@@ -308,6 +297,50 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
             if hasattr(_source, _name):
                 setattr(sim_utils, _name, getattr(_source, _name))
                 break
+    return sim_utils
+
+
+
+def _object_params(kind: str):
+    """``(size, mass_kg, friction)`` for the spawned prop."""
+    if kind == "cup":
+        return (0.06, 0.06, 0.09), 0.12, 1.0
+    return (0.05, 0.05, 0.05), 0.06, 1.0
+
+
+def _object_config(args, surface):
+    """The prop's ``RigidObjectCfg``, created BEFORE ``gym.make`` so PhysX builds it with the scene.
+
+    Session 17 D: constructing ``RigidObject(cfg)`` after the sim was running made PhysX refuse the body
+    ("Failed to create rigid body at /World/envs/env_0/props/object"), so the config now goes into the scene config.
+    """
+    from isaaclab.assets import RigidObjectCfg
+    from isaaclab.sim import RigidBodyPropertiesCfg
+
+    sim_utils = _make_sim_utils()
+    size, mass, _friction = _object_params(args.object)
+    spawn = sim_utils.CylinderCfg if args.object == "cup" else sim_utils.CuboidCfg
+    spawn_kwargs = {"radius": 0.03, "height": 0.09} if args.object == "cup" else {"size": size}
+    return RigidObjectCfg(
+        prim_path="/World/envs/env_0/props/object",
+        spawn=spawn(rigid_props=RigidBodyPropertiesCfg(disable_gravity=False),
+                    mass_props=sim_utils.MassPropertiesCfg(mass=mass),
+                    collision_props=sim_utils.CollisionPropertiesCfg(contact_offset=0.005, rest_offset=0.0),
+                    # friction lives on the physics material, not on the visual one: PreviewSurfaceCfg has no
+                    # `friction` in this build (measured 2026-11-30).
+                    visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.25, 0.1)),
+                    **spawn_kwargs),
+        init_state=RigidObjectCfg.InitialStateCfg(pos=(surface.xy[0], surface.xy[1], surface.top_z + 0.05)),
+    )
+
+def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, height: int,
+        native_rows: list[dict], native_summary: dict) -> int:
+    print("[pp] stage=run_enter", flush=True)
+    import imageio
+    print("[pp] stage=import_imageio ok", flush=True)
+    import torch
+    print("[pp] stage=import_torch ok", flush=True)
+    sim_utils = _make_sim_utils()
 
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,
@@ -353,8 +386,11 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     print(f"[pp] stage=start pose={start}", flush=True)
     sx, sy, syaw, sz = (float(v) for v in start.split(","))
     print("[pp] stage=build start", flush=True)
+    # the prop must exist before gym.make: PhysX refuses a rigid body created after the sim is running
+    obj_cfg = None if args.object == "native" else _object_config(args, surface)
     env, _scene = se.build_loco_env(args.scene, [(sx, sy, syaw, sz)], task=se.task_for_embodiment("go2_arx5"),
-                                    num_envs=1, episode_length_s=1800.0, seed=args.seed, with_cameras=False)
+                                    num_envs=1, episode_length_s=1800.0, seed=args.seed, with_cameras=False,
+                                    extra_objects={"object": obj_cfg} if obj_cfg is not None else None)
     print("[pp] stage=build ok", flush=True)
     policy = se.load_policy(env, task=se.task_for_embodiment("go2_arx5"), checkpoint=args.checkpoint)
     hook = se.VelocityCommandHook(env)
@@ -372,29 +408,9 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     fwd = np.array([math.cos(yaw), math.sin(yaw), 0.0])
 
     # ---- the object: a spawned rigid body, or a mesh the house already has
-    from isaaclab.assets import RigidObject
 
-    if args.object == "cup":
-        size, mass, friction = (0.06, 0.06, 0.09), 0.12, 1.0
-        spawn = sim_utils.CylinderCfg
-        spawn_kwargs = {"radius": 0.03, "height": 0.09}
-    else:
-        size, mass, friction = (0.05, 0.05, 0.05), 0.06, 1.0
-        spawn = sim_utils.CuboidCfg
-        spawn_kwargs = {"size": size}
-    obj_cfg = RigidObjectCfg(
-        prim_path="/World/envs/env_0/props/object",
-        spawn=spawn(rigid_props=RigidBodyPropertiesCfg(disable_gravity=False),
-                    mass_props=sim_utils.MassPropertiesCfg(mass=mass),
-                    collision_props=sim_utils.CollisionPropertiesCfg(contact_offset=0.005, rest_offset=0.0),
-                    # friction lives on the physics material (spawn_kwargs' physics_material above), not on the
-                    # visual material: PreviewSurfaceCfg has no `friction` in this build (measured 2026-11-30).
-                    visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.25, 0.1)),
-                    **spawn_kwargs),
-        init_state=RigidObjectCfg.InitialStateCfg(pos=(surface.xy[0], surface.xy[1], surface.top_z + 0.05)),
-    )
-    obj = RigidObject(obj_cfg)
-    env.unwrapped.sim.reset()
+    size, mass, friction = _object_params(args.object)
+    obj = env.unwrapped.scene["object"]   # built with the scene (see _object_config): PhysX refuses a later body
     print(f"[pp] stage=object ok kind={args.object} mass={mass} friction={friction} "
           f"size={size if args.object == 'box' else 'cup 6x9 cm'}", flush=True)
 

@@ -179,8 +179,14 @@ def build_loco_env(
     with_cameras: bool = False,
     camera_resolution: tuple[int, int] | None = None,
     extra_sensors: dict[str, Any] | None = None,
+    extra_objects: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """``gym.make`` the Play task in the scene and teleport every env to its ``(x, y, yaw[, floor_z])`` spawn.
+
+    ``extra_objects`` adds rigid bodies (``RigidObjectCfg`` by name) to the scene **before** ``gym.make``. That ordering
+    is not cosmetic: session 17 D found that constructing ``RigidObject(cfg)`` after the sim is running makes PhysX
+    refuse the body ("Failed to create rigid body at /World/envs/env_0/props/object"), while a config placed on the scene
+    before ``gym.make`` is built with the rest of the scene.
 
     Returns ``(wrapped_env, scene)`` where ``wrapped_env`` is the ``RslRlVecEnvWrapper`` the runner and the policy
     expect (same wrapper ``attack_env.build_attack_env`` uses). Call AFTER AppLauncher has started.
@@ -220,6 +226,9 @@ def build_loco_env(
     for sensor_name, sensor_cfg in (extra_sensors or {}).items():
         # an optional sensor (e.g. the JEPLO LiDAR) must go through the scene manager so its buffers initialise
         setattr(env_cfg.scene, sensor_name, sensor_cfg)
+    for object_name, object_cfg in (extra_objects or {}).items():
+        # rigid bodies must exist BEFORE gym.make; see the docstring for the PhysX failure this prevents
+        setattr(env_cfg.scene, object_name, object_cfg)
     if with_cameras:
         # only the clip/replay step needs a capture-capable visualizer; metric runs must not pay for rendering
         from policy.locomotion.core.script_utils import ensure_capture_visualizer

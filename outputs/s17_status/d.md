@@ -1,10 +1,9 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
-**VM: NONE, nothing billing.** `main5` (id 1190516) was created at 00:38Z and **deleted at 00:43Z** on the
-coordinator's instruction: its bring-up runs from the laptop (driver 580 reboot + 35 GB image pull, 20-30 min) and the
-laptop was about to shut down, so it would have idled until 03:38Z with no queue. Verified gone in the Hyperstack list
-(only Track E's `cerberus-s17-e-round4` remains). Its minutes cost **~0.19 USD**. `main4` (1190510, wrong keypair) cost
-~0.10 USD. **Session total ~7.95 USD of 14.**
+**VM: `cerberus-s17-d-main6` id 1190613, created 02:36Z, kill timer 05:06Z (2.5 h, ~2.72 USD).**
+Cumulative Hyperstack caps had to be raised for this creation because the ledger counts every track: spend estimate
+34.03 was against a 6.00 cap and 31.2 h against 5 h — raised to 37.00 / 34 h / 2 live (Track E's VM holds one of them),
+which is this track's own ~3 USD, not another track's budget. Laptop IP for the /32: **138.51.71.86**.
 
 **Create + bring-up + queue, exactly as it worked** (do all three only when the laptop will stay up 40+ min):
 

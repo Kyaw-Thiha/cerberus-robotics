@@ -1,0 +1,87 @@
+{
+  "mode": "dump",
+  "embodiment": "go2_arx5",
+  "command": {
+    "vx": 0.5,
+    "vy": 0.137,
+    "wz": 0.217
+  },
+  "obs_width": 235,
+  "command_window_fresh": {
+    "searched": [
+      0.5,
+      0.137,
+      0.217
+    ],
+    "indices": [
+      9
+    ],
+    "width": 235,
+    "at_index": 9,
+    "window": [
+      0.5,
+      0.137,
+      0.217,
+      -0.1594
+    ],
+    "neighbours": [
+      0.1045,
+      -0.027,
+      -0.9942,
+      0.5,
+      0.137,
+      0.217,
+      -0.1594,
+      0.1182,
+      -0.1948
+    ]
+  },
+  "command_window_cached": {
+    "searched": [
+      0.5,
+      0.137,
+      0.217
+    ],
+    "indices": [
+      9
+    ],
+    "width": 235,
+    "at_index": 9,
+    "window": [
+      0.5,
+      0.137,
+      0.217,
+      -0.1594
+    ],
+    "neighbours": [
+      0.1045,
+      -0.027,
+      -0.9942,
+      0.5,
+      0.137,
+      0.217,
+      -0.1594,
+      0.1182,
+      -0.1948
+    ]
+  },
+  "fresh_vs_cached_max_abs_first": 0.0,
+  "fresh_vs_cached_max_abs_median": 0.0,
+  "obs_clipped_share_median": 0.0,
+  "action_abs_mean": 1.5019602186170717,
+  "travelled_m": 1.501,
+  "steps": 200,
+  "seconds": 4.0,
+  "achieved_m_s": 0.375,
+  "training_spec_command_ranges": {
+    "base_velocity": {
+      "class": "UniformVelocityCommand",
+      "ranges": "UniformVelocityCommandCfg.Ranges(lin_vel_x=(-1.0, 1.0), lin_vel_y=(-1.0, 1.0), ang_vel_z=(-1.0, 1.0), heading=(-3.141592653589793, 3.141592653589793))",
+      "resampling_time_range_s": [
+        10.0,
+        10.0
+      ]
+    }
+  },
+  "training_spec_action_scale": null
+}

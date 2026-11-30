@@ -752,6 +752,24 @@ never got. Every cell also reports heading-rate jitter from the recorded quatern
 unwrapped so the +-pi seam cannot fake a spike) via `scripts/compare_speed_cells.py`, which is now the analyser for both
 the sweep cells and the tour records.
 
+## Item 1 ACCEPTED: the dump ran and wrote `dump.json` + `dump.npz` (03:05Z)
+
+First successful closed-loop dump in three sessions — the nested-dict flatten fixed the cause. What it says, on the
+deployment path, Go2+ARX5 in the house, command (0.5, 0.137, 0.217):
+
+| check | value | reading |
+|---|---|---|
+| observation width | 235 | matches the training spec |
+| command in the observation (`fresh`) | **[0.5, 0.137, 0.217] at index 9** | searched **by value**, found exactly where the spec puts it |
+| command in the observation (`cached`) | the same, `fresh_vs_cached_max_abs` = **0.0** (first and median) | no stale-command bug; the reset cache is not what the policy sees |
+| observation clipped share (median) | **0.0** | no clipping |
+| travel | **1.501 m in 4.0 s = 0.375 m/s** | 75 % of a 0.5 m/s command over the first four seconds |
+| action abs mean | 1.502 | saturated-ish, i.e. the policy is working hard, not idling |
+
+So the deployment path delivers the command correctly and the policy walks at ~75 % of it. Together with the 26 s
+record (85 % for two seconds, then the wall) the "deployment limited" label has no supporting mechanism left: what the
+earlier numbers measured was the start pose and the harness, not the policy.
+
 ## Item 4 answered: the deployed PPO walks for two seconds and then stands against a wall
 
 The 26 s deployment run at a 0.6 m/s command (unit `final2`, record `s17/d/ppo26.npz`) walked **1.256 m in 26 s =

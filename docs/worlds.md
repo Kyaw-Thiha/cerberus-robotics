@@ -181,6 +181,40 @@ loads on Sim 6.2 in the merged stack. What is still untried is anything that nee
 OmniGibson stays shelved (see "Why this exists" above) and the Lightwheel adapter in the compiler is a documented stub
 that raises with the reason: Lightwheel/RoboCasa kitchens load through `arena_backend` and need no compiled package.
 
+
+### Where the commercial set stands (end of session 17)
+
+Eight commercial scenes are compiled **complete** through Tier 1, and they are the ones a policy would drive: retail
+`MWF4WLIKTIFZIAABAAAAACY8` (the retail floor, 53.5 M triangles), `MVSYCXYKTKJ66AABAAAAAAA8`, `MV4AFHQKTKJZ2AABAAAAADY8`,
+`MVJWVGYKTLDAYAABAAAAAAQ8`; restaurant/canteen `MWF4WLIKTIFZIAABAAAAAEA8`, `MV7J6NIKTKJZ2AABAAAAAAI8`,
+`MV5M25QKTKJZ2AABAAAAAAA8`, `MV5M25QKTKJZ2AABAAAAAAI8`. Their grids show free fractions of 0.31-0.72, largest open areas of
+20-141 m2, aisle p90 of 0.9-1.9 m (all above the 0.604 m hull, so the default planning profile is enough) and 2-9 areas.
+The store is routable at that profile: 4/4 legs with seeded goals, 4/4 with the door templates off, and 4/4 with the
+0.15 m `astar_circle` variant; the earlier "0/4" came from using area centroids as goals, which drop into shelf runs.
+
+Three facts about the dataset that cost real time and belong here rather than only in the compiler doc:
+
+* **A scene needs three trees, not one**: its own folder, the shared `models/` beside it (one `instance.usd` per model
+  hash), and the shared `Materials/` beside it (`<hash>.mdl` + `Textures/`, 8,451 files / 11.9 GB for the commercial
+  release). Because the release nests the last two under `*/`, an extraction that keeps the archive's prefix produces
+  `commercial_scenes/models` and `commercial_scenes/Materials` while the scenes resolve `models/...` and
+  `Materials/...`; the symptom is either a 5,000-entry unresolved-material wall or `inspect` reporting "every mesh prim
+  was classified as a backdrop".
+* **The dataset renders its props as `purpose = guide`** (RTX proxy semantics; the viewport hides them unless it shows
+  guides) and its facade as `default`, which is why the shell renders and the contents do not. The compiler's `materials
+  --to-lit` copies `guide` onto the facades; the default stays `preview` because that is the portable one.
+* **The dataset's geometry is far too heavy for PhysX as-is.** A 13-50 M-triangle commercial scene costs 8+ minutes of
+  `omni.physx.cooking` before the first physics step if the render mesh is handed to the terrain importer, and that is
+  what stopped session 16's store work. The compiler already emits a 316-box `collision_proxy.usd`; the loader now uses
+  it (terrain = the boxes, the detailed scene = a visual layer whose collisions are switched off explicitly). Spawning
+  the visual layer with `collision_props=None` is **not** enough - measured 282 `Cooking::cookConvexMesh` warnings past
+  7 min 55 s with that - which is why `scene_env.author_collision_off` writes `physics:collisionEnabled = false` over
+  the layer's prims.
+
+What is still owed on the GPU side (each needs a box, and the queue for it is `scripts/host/s17e_round5.sh`): the first
+rendered still of a commercial scene, `smoke`'s `lidar_ok` + VRAM numbers on a commercial scene, and a policy tour in the
+store. Everything above about routing, grids and proxies is measured on CPU and does not depend on those.
+
 ## Open items
 
 Answered (2026-10-05):

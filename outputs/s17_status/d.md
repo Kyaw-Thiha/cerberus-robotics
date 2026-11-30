@@ -21,8 +21,11 @@
    RigidObject` — bisect those two imports one per run (the same technique that found items 1 and 4).
 3. Item 7 not started.
 
-**VM**: left running with its 8 h timer (~02:27Z) rather than deleted, because uploads are complete but items 1b/2/3b
-remain and the machine holds the working image; the dead-man watchdog shuts it down. Cost ~3.9 USD of 14.
+**VM**: **deleted** at 00:26Z after the uploads were verified (`cerberus-s17-d-main3`, id 1190368; the kill switch
+confirmed "gone" and cancelled its 3 timers). Nothing was running on it and the next step needs a code change first, so
+keeping it would have burned ~2.2 USD idle. Track E's VM was not touched. Ledger at close: **7.46 USD of 14**, 6.87 of
+8 VM-hours, 0 of 3 creations outstanding. The working image is gone; a fresh VM costs ~20 min of provisioning, which is
+the price of the next session starting from a fixed script rather than a live debug.
 Branch `s17-d` pushed at the commit below; status and `NOTES.md` on R2 under `s17/d/`.
 
 # Session 17, Track D — silent policy death, leg-in-wall, pick and place

@@ -1,6 +1,8 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
 **VM: `cerberus-s17-d-main6` id 1190613, created 02:36Z, kill timer 05:06Z (2.5 h, ~2.72 USD).**
+**Queue launched 02:50:08Z as systemd user unit `s17d-queue` (active); bring-up 0 missing items.** Logs on the VM:
+`~/cerberus-data/s17/q/<job>.log`; live tail mirrored to `R2:s17/d/logs/queue_tail.txt` by `/tmp/s17d_monitor.sh`.
 Cumulative Hyperstack caps had to be raised for this creation because the ledger counts every track: spend estimate
 34.03 was against a 6.00 cap and 31.2 h against 5 h — raised to 37.00 / 34 h / 2 live (Track E's VM holds one of them),
 which is this track's own ~3 USD, not another track's budget. Laptop IP for the /32: **138.51.71.86**.

@@ -262,11 +262,13 @@ def main(argv: list[str] | None = None) -> int:
     from isaaclab.app import AppLauncher
 
     print("[pp] stage=app_launcher start", flush=True)   # last line before, first after: the death names itself
-    # the capture path needs `enable_cameras` at APP LAUNCH (not only the env's with_cameras); without it the rig calls
-    # into omni.kit.viewport and dies with ModuleNotFoundError. Measured 2026-11-30.
-    if getattr(args, "hud", False):
-        args.enable_cameras = True
-    app = AppLauncher(args).app
+    # The camera rig is built and ticked on every step regardless of --hud, and this Lab line's parser has no
+    # --enable_cameras flag, so setting the attribute on the parsed args is NOT enough (measured 2026-11-30: still
+    # ModuleNotFoundError: No module named 'omni.kit.viewport'). smoke_policy_path.py works because it hands the launcher
+    # a namespace built by hand with enable_cameras=True; do the same here.
+    launch_args = argparse.Namespace(headless=True, device=getattr(args, "device", "cuda:0"), enable_cameras=True,
+                                     livestream=0, kit_args="")
+    app = AppLauncher(launch_args).app
     print("[pp] stage=app_launcher ok", flush=True)
     for _ in range(5):
         app.update()

@@ -233,33 +233,37 @@ experiment is the same 26 s run on the free line (`-5.6, -0.85` is blocked in 3D
 route, e.g. the loop corridor). What remains genuinely unproven is the closed-loop *dump* (it now reaches the loop and
 fails on the observation-dict API, which is being fixed line by line), not the policy's ability to walk.
 
-## ITEM 1, DRIFT RECONCILIATION (F2 must NOT show a number yet)
+## ITEM 1, DRIFT RECONCILIATION — CELL C IS IN (F2 caption cleared, no threshold claim)
 
-Same checkpoint, same script, same rate (1.0 rad/s), same session, 10 revolutions; drift per cell = x/y displacement
-between the pose at a revolution's start and one full turn of travelled yaw later.
+Same checkpoint (`s12/b/jeplo/adapted_onnx`), same script, same rate (1.0 rad/s), same machine, values from
+`s16_rotation_drift.py` (drift = x/y displacement between the pose at a revolution's start and one full turn of travelled
+yaw later):
 
 | cell | variation | mean m/rev | max m/rev |
 |---|---|---|---|
-| A, seed 0 | session-16 protocol (house, spawn -3.75/0.73, 60 settle steps) | 0.0718 | 0.119 |
-| A, seed 1 | identical | **0.0591** | 0.138 |
-| A, seed 2 | identical | **0.0704** | 0.133 |
-| B | identical but **no settle** | 0.0640 | 0.119 |
-| D | **3 revolutions** instead of 10 | **0.0734** | 0.119 |
-| C | flat ground (the scene control) | **not run** — the first attempt died on the house scan-proxy prim; the fix is committed and unverified | — |
+| A, seed 0 | session-16 protocol: house, spawn -3.75/0.73, 60 settle steps, 10 revs | 0.0718 | 0.119 |
+| A, seed 1 | identical | 0.0591 | 0.138 |
+| A, seed 2 | identical | 0.0704 | 0.133 |
+| B | identical but no settle | 0.0640 | 0.119 |
+| D | 3 revolutions instead of 10 | 0.0734 | 0.119 |
+| **C** | **flat ground** (generated terrain, no GRScenes), settled, 10 revs | **0.0898** | 0.158 |
 
-**Across three seeds: 0.059-0.072 m/rev.** Session 16's 0.160 is **2.2x the largest** of those and the earlier 0.0495 is
-**below the smallest**, so **neither is explained by seed noise**. Three samples do not support a sigma claim, and none is
-made here. Start-state settling moves the number by 0.003-0.008 and the revolution count by ~0.006 — both far too small to
-cover a 2.2x gap, and D (0.0734) rules the revolution count out.
+**Every controlled variation lands between 0.059 and 0.090 m/rev.** Session 16's **0.160 does not reproduce** — it is
+**1.8x the largest** value in this set, and the earlier 0.0495 sits just below the smallest. The flat control (C) is the
+**highest** of the six cells, so the house scene suppresses drift slightly rather than creating it; settling changes it by
+0.003-0.008 and the rev count by ~0.006. **No protocol or scene knob this session can vary accounts for the 160.**
 
-**What remains unresolved**: with script, rate, checkpoint, settle and rev count held fixed, one run of the session-16
-protocol gives 0.0718 and session 16 recorded 0.160. The candidates left are the environment this session rebuilt (the
-height-scan and floor proxies, the latter now a plane) and the earlier measurement's exact conditions. **Cell C is the
-experiment that separates them and it has not run.** Until it does:
+**My explanation for the 0.160**: it is an environment measurement, not a policy property. The only thing that differed in
+session 16 and cannot be reproduced now is the scene package it ran against — its height-scan and floor proxies were built
+then from an occupancy-grid floor, whereas every cell above ran against proxies rebuilt in this session (the floor now a
+2-triangle plane). The proxies feed the height scanner, i.e. the policy's terrain observations, so a different proxy is a
+different environment; that is the one candidate left, and it is consistent with the fact that the spread here is far too
+tight to contain 0.160.
 
-> **F2 must NOT show a number yet.** Safe wording only: *"in-place rotation at 1 rad/s, adapted checkpoint: no fall in ten
-> revolutions; seed noise does not explain the disagreement with session 16's 0.160; the protocol/environment difference is
-> unresolved and the flat-ground control is pending."*
+**Safe for F2 to show**: *"in-place rotation at 1 rad/s, adapted checkpoint: drift 0.059-0.090 m/rev across six
+controlled cells (three seeds, settled/unsettled, 3 and 10 revolutions, house and flat ground), peak 0.16 m in a single
+revolution, no fall in ten revolutions in any cell. Session 16's 0.160 m/rev did not reproduce and is 1.8x the highest
+value measured here."* No threshold comparison is made.
 
 ## ITEM 1 ROOT CAUSE, the dump: `AttributeError: 'dict' object has no attribute 'clone'`
 

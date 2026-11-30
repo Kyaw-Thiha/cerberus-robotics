@@ -9,7 +9,28 @@ cost ~0.71 USD. **Session total ~10.1 USD of 14.**
 **Lesson for the next VM (important)**: create it only when the laptop IP is stable *and* add the rule wide when allowed;
 otherwise a /32 rule is a single-point failure that costs a whole run.
 
-## Item 3b: the grasp script's silent death, root-caused by direct import test
+## Item 3b: four faults found and fixed, the fifth is a physics-spawn ordering issue
+
+The script now gets all the way to creating the prop, which it never did before. Faults found by measurement, each one a
+run:
+
+1. `from isaaclab.sim import RigidObjectCfg` → **`RigidObjectCfg` is in `isaaclab.assets`** (fixed).
+2. `from isaaclab.sim import sim_utils` → **this build has no `sim_utils` name and no such submodule**; the cfg classes
+   are split between `isaaclab.sim` and `isaaclab.sim.spawners.{shapes,materials}`, so the script now resolves each name
+   where it lives (a shim that raises clearly if a name is missing).
+3. `PreviewSurfaceCfg(friction=…)` → **no `friction` on the visual material** in this build; friction is on the physics
+   material, which the spawn already passes (fixed).
+4. Passing the flattened observation to the rsl-rl checkpoint policy → `IndexError: too many indices for tensor of
+   dimension 2`; this script feeds a *different* policy type from the ONNX actor, and it indexes the env's own
+   observation object, so it keeps the raw one (fixed, and the reason is in a comment).
+
+**Still failing**: `RuntimeError: Failed to create rigid body at /World/envs/env_0/props/object. Please check PhysX
+logs.` The script builds `RigidObject(obj_cfg)` *after* `AppLauncher` and after the sim is running, then calls
+`sim.reset()`; this Isaac Lab build wants the object config in the scene before `gym.make` (or requires the scene to be
+initialised again), so PhysX refuses the body. That is a refactor of how the object enters the scene, not another import
+— the next session's first task, with the four above already paid for.
+
+## Item 3b (earlier note): the grasp script's silent death, root-caused by direct import test
 
 Same class again, and now measured instead of guessed. Two separate faults:
 

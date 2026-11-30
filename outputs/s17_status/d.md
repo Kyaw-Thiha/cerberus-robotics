@@ -606,6 +606,30 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## Item 4 answered: the deployed PPO walks for two seconds and then stands against a wall
+
+The 26 s deployment run at a 0.6 m/s command (unit `final2`, record `s17/d/ppo26.npz`) walked **1.256 m in 26 s =
+0.048 m/s** — i.e. session 12's "1.14 m in 26 s" reproduced. But the per-second profile says what that number means:
+
+| measurement | value |
+|---|---|
+| command the policy actually receives (`obs[9:12]`) | **[0.6, 0.0, 0.0]** — correct, by value |
+| displacement per second, s1..s26 | **0.46, 0.56, 0.23, 0.04, 0.01, 0.03 … 0.00** for the last 20 s |
+| steady speed while moving | **0.509 m/s (85 % of the command)** |
+| net over the whole 26 s | 1.256 m (0.048 m/s) |
+
+**So the deployed PPO is not slow — it walks at 85 % of the commanded speed for about two seconds and then goes
+nowhere.** 1.26 m is the distance from that start pose to the wall it drives into: the same (-3.75, 0.73) start I used
+for the sweep, where the free floor runs out after 1.2 m. Session 12's 1.14 m in 26 s and my own earlier "0.31 m/s over
+4 s" are the same behaviour measured over different windows at a start pose 1.2 m from a wall; both were read as a
+policy limitation. They are a measurement artefact.
+
+Consequence for the label: "PPO baseline, deployment limited" is **not supported** by this evidence — with the command
+arriving correctly and 85 % tracking for the seconds the floor is free, the deployed PPO is fit for use, and the next
+experiment is the same 26 s run on the free line (`-5.6, -0.85` is blocked in 3D; the house needs a genuinely open
+route, e.g. the loop corridor). What remains genuinely unproven is the closed-loop *dump* (it now reaches the loop and
+fails on the observation-dict API, which is being fixed line by line), not the policy's ability to walk.
+
 ## ITEM 1 ROOT CAUSE, the dump: `AttributeError: 'dict' object has no attribute 'clone'`
 
 The dump with a real timeout finally printed its traceback (the guard working):

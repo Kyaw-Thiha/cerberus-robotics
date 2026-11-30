@@ -293,6 +293,27 @@ helper in `smoke_policy_path`'s record path (which hit the identical error: `'di
 Nothing about the policy is implicated: the 26 s run proved the command arrives as `[0.6, 0, 0]` and tracking is 85 %
 while the floor is free.
 
+## ITEM 3 ANSWERED: JEPLO-slow does not walk in the house (six cells, measured)
+
+`scripts/s14_speed_sweep.py` on the house start (-3.75, 0.73), 12 s per cell, seed 0, JEPLO-slow
+(`s14/b/jeplo_slow`), plane floor proxy:
+
+| command vx | yaw cmd | **achieved vx** | error | achieved yaw | yaw error | front/rear |
+|---|---|---|---|---|---|---|
+| 0.5 | 0 | **0.10** | 0.40 | 0.00 | 0.00 | 3.73 |
+| 0.6 | 0 | **0.01** | 0.59 | 0.00 | 0.00 | 1.25 |
+| 0.8 | 0 | **0.05** | 0.75 | 0.25 (drift) | — | 0.77 |
+| 0.5 | 0.6 | **0.05** | 0.45 | 0.28 | 0.32 | 0.90 |
+| 0.6 | 0.6 | **0.02** | 0.58 | 0.24 | 0.36 | 1.17 |
+| 0.8 | 0.6 | **0.05** | 0.75 | 0.19 | 0.41 | 1.10 |
+
+**Reported as measured**: the slow policy achieves 0.01-0.10 m/s against commands of 0.5-0.8 m/s — between 1 % and 20 %
+of the command — and yaw of 0.19-0.28 against a 0.6 rad/s command. Every cell falls short by 0.40-0.75 m/s. That is
+consistent with the capability config's own note ("JEPLO-slow … never run in a house") and it is **not** a scene artefact,
+because the same scene and the same helper give the adapted policy 0.49 m/s for two seconds and 0.573 m/s on flat. **Cells
+still missing: none of the six** (0.5/0.6/0.8 straight and with yaw 0.6 all ran). What is *not* measured is any speed
+above 0.8 m/s for the slow policy, and no flat-ground slow cell exists.
+
 ## Run of 08:13-09:4xZ (main10): the plane floor is validated, and pick-place hangs in its own camera path
 
 **`--plane` floor proxy works on the real scene.** Built in 5.7 s (`{"plane": true, "triangles_out": 2}`) and the env is
@@ -348,7 +369,7 @@ in `systemctl list-timers`), so a suspended laptop could not leave the machine i
 | main8 | 04:34Z | 05:04Z | 30 | 0.54 | four pick-place faults fixed |
 | main9 | 06:42Z | 08:03Z | 81 | 1.47 | drift reconciliation; pick-place blocked at the cook |
 
-**This track: ~12.1 USD of the 18 USD ceiling after Kevin's raise** (the shared ledger reads 45.56 cumulative across all
+**This track: ~13.1 USD of the 18 USD ceiling after Kevin's raise** (main10 added 08:13-09:00 = 47 min, ~0.85 USD) (the shared ledger reads 45.56 cumulative across all
 tracks, which is not this track's spend).
 
 ## ITEM 2, PICK AND PLACE: not run again — and the blocker is now a two-line app-launch issue, not the physics

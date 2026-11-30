@@ -291,9 +291,23 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         RigidObjectCfg,  # assets, not sim: `from isaaclab.sim import RigidObjectCfg` raises
     )
     from isaaclab.sim import RigidBodyPropertiesCfg
-    from isaaclab.sim.spawners import (
-        shapes as sim_utils,  # no sim_utils name in this build's isaaclab.sim
-    )
+    # This build has no `sim_utils` name in isaaclab.sim (measured 2026-11-30), and the cfg classes are split across
+    # isaaclab.sim and isaaclab.sim.spawners.{shapes,materials}. A tiny shim resolves each name where it lives, so a
+    # missing name is a clear AttributeError at build time rather than an ImportError swallowed by close().
+    import isaaclab.sim as _isaac_sim
+    from isaaclab.sim.spawners import materials as _spawn_materials
+    from isaaclab.sim.spawners import shapes as _spawn_shapes
+
+    class _SimUtils:
+        pass
+
+    sim_utils = _SimUtils()
+    for _name in ("CuboidCfg", "CylinderCfg", "MassPropertiesCfg", "CollisionPropertiesCfg", "PreviewSurfaceCfg",
+                  "UsdFileCfg", "RigidBodyPropertiesCfg"):
+        for _source in (_isaac_sim, _spawn_shapes, _spawn_materials):
+            if hasattr(_source, _name):
+                setattr(sim_utils, _name, getattr(_source, _name))
+                break
 
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,

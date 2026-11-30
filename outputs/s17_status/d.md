@@ -293,6 +293,25 @@ helper in `smoke_policy_path`'s record path (which hit the identical error: `'di
 Nothing about the policy is implicated: the 26 s run proved the command arrives as `[0.6, 0, 0]` and tracking is 85 %
 while the floor is free.
 
+## Run of 08:13-09:4xZ (main10): the plane floor is validated, and pick-place hangs in its own camera path
+
+**`--plane` floor proxy works on the real scene.** Built in 5.7 s (`{"plane": true, "triangles_out": 2}`) and the env is
+read as `Read mesh prim: /World/height_floor/Proxy with 4 vertices and 6 faces`, instead of 895,645 / 2,950,056. **Smoke
+passes on that scene**: `SMOKE PASS JEPLO adapted (adapted_onnx): 50 zero-command steps + 200 steps at (0.6, 0.0, 0.0)`.
+So the plane is a valid height-scanner reference and the >7-minute cook is gone.
+
+**Pick-and-place still does not reach attempt 1, and it is now clearly the script, not the scene.** With the plane floor
+in place it gets through app launch and scene build, prints the articulation table and the floor-mesh read, then sits with
+**CPU 0.0 % and 7.5 GB of GPU memory held** — blocked, not computing. The scene itself is fine in the same image and the
+same session (smoke above). What differs is this script's own path: it creates the camera rig and calls
+`rig.update()`, `sim.render()` and `rig.capture()` inside the attempt loop, and the hang lands exactly where that path
+starts. **Next change**: make the rig optional (build it only when a clip is requested, and skip `sim.render()` in the
+metric path), then run the ten attempts without `--hud` first and add the clip second.
+
+**Flat drift control**: first attempt died with `KeyError: Scene entity with key 'jeplo_lidar' not found` because the flat
+env has no `/World/scan_proxy`; the fix (retarget the ray caster at the generated terrain instead of dropping the sensor)
+is committed (`b5cc6f2`) and **unverified**.
+
 ## ITEMS 2 AND 3, and the machine ledger (run of 06:42-08:03Z, main9)
 
 **Item 2, pick and place: still not run, and the blocker moved twice.** In this run the launcher fix (hand the launcher a

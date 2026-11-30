@@ -19,6 +19,31 @@ rig (the metric path builds none now), env cameras (`with_cameras=False` now), a
 image, scene and session builds fine under `smoke_policy_path.py`, so the blocker is this script's own env construction.
 No attempts, no success rate, no failure breakdown, no clip — **not a pass**.
 
+## Item 5, the slow policy's heading-rate jitter (six cells, from the records)
+
+Computed from the six `sweep_slow6` records with `scripts/compare_speed_cells.py` (yaw rate from the recorded root
+quaternion, unwrapped so the +-pi seam cannot fake a spike):
+
+| cell | sweep's own mean m/s | **yaw-rate sd rad/s** | **yaw-rate p99-p1 rad/s** | per-second displacement m |
+|---|---|---|---|---|
+| 0.50, yaw 0 | 0.10 | **0.535** | 3.36 | 0.46 0.48 0.24 0.04 0.01 0.01 0.00 0.00 0.00 0.00 0.00 0.02 |
+| 0.50, yaw 0.6 | 0.05 | **0.503** | 2.54 | 0.15 0.15 0.14 0.15 0.05 0.07 0.03 0.02 0.00 0.07 0.12 0.07 |
+| 0.60, yaw 0 | 0.01 | **0.098** | 0.85 | 0.06 0.00 0.00 … 0.00 |
+| 0.60, yaw 0.6 | 0.02 | **0.496** | 2.57 | 0.09 0.01 0.06 0.01 0.07 0.12 0.12 0.09 0.03 0.05 0.06 0.02 |
+| 0.80, yaw 0 | 0.05 | **1.333** | 8.11 | 0.05 0.14 0.48 0.73 0.14 0.11 0.10 0.13 0.09 0.13 0.08 0.09 |
+| 0.80, yaw 0.6 | 0.05 | **0.571** | 2.75 | 0.10 0.06 0.07 0.11 0.06 0.04 0.14 0.15 0.18 0.06 0.01 0.02 |
+
+**Heading is unstable, not merely slow**: the slow policy's yaw-rate sd is **0.10-1.33 rad/s** and its p99-p1 is
+**0.85-8.11 rad/s**, against **0.11-0.47 rad/s** and 0.71-3.88 for the adapted policy on the same cells (session 17's
+earlier sweep). At 0.80 m/s straight it swings 8 rad/s peak-to-peak — that is a wobble a tour cannot absorb.
+
+**Two numbers, two questions**: the sweep's own `achieved` (0.01-0.10 m/s) is the whole-window mean, while the per-second
+column above shows the same cells starting with one or two fast steps and then stopping. Both are in the record; the
+whole-window number is the one to quote as "it does not walk", the per-second one as "the first step or two are fine".
+
+**The house *route*** (a tour with the slow policy) is still **not run** — these six cells are at the house start pose, not
+on a route, so the item's route half remains open and is named as such.
+
 ## FINAL LISTS
 
 **Verified (measured this session, on hardware)**

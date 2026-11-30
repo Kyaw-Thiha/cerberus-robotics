@@ -65,12 +65,31 @@ if [ "$DRY" -eq 0 ]; then
     if ! nvidia-smi >/dev/null 2>&1; then
         say "driver: dpkg configure + dkms 580 (the pair must go in together: xserver-video needs libnvidia-gl-580)"
         sudo dpkg --configure -a >/dev/null 2>&1
+        sudo apt-get update -qq >/dev/null 2>&1   # round 5 skipped this and the pair never installed
+        sudo apt-get -f install -y >/dev/null 2>&1
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --allow-downgrades --fix-missing \
-            nvidia-driver-580 libnvidia-gl-580 >/dev/null 2>&1
+            libnvidia-gl-580 nvidia-driver-580 >/dev/null 2>&1
         sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --reinstall nvidia-dkms-580 >/dev/null 2>&1
         sudo modprobe nvidia >/dev/null 2>&1
     fi
     say "driver: $(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>&1 | tail -1)"
+    # THE GATE THAT ROUND 5 NEEDED: the image's torch is built for CUDA 13 (driver >= 580). A host on 570 looks fine
+    # (`nvidia-smi` answers) and fails inside the container 20 minutes later with "driver is too old (found 12080)".
+    # 30 seconds here decides it. Also checks the GL library whose absence breaks the container runtime outright
+    # (`nvidia-container-cli: open failed: libnvoptix.so.1`), which is what an interrupted libnvidia-gl-580 install
+    # leaves behind.
+    cuda_ok=0
+    if sudo docker run --rm --gpus all kevinkyawthiha/cerberus-remote-v6:v6-ga \
+         python3 -c 'import torch; torch.zeros(1).cuda(); print("cuda ok")' 2>&1 | grep -q "cuda ok"; then
+        cuda_ok=1
+    fi
+    say "container CUDA gate: $cuda_ok"
+    if [ "$cuda_ok" -ne 1 ]; then
+        say "FATAL: the container cannot use the GPU (driver/CUDA mismatch or a broken GL library)."
+        say "Fix before spending any more: apt-get update; apt-get -f install; apt-get install -y libnvidia-gl-580 nvidia-driver-580;"
+        say "dpkg --configure -a (must report nothing); reboot. Then re-run this script."
+        exit 4
+    fi
     command -v rclone >/dev/null || ( cd /tmp && curl -fsSL https://downloads.rclone.org/rclone-current-linux-amd64.deb -o r.deb \
         && sudo dpkg -i r.deb >/dev/null 2>&1 )
     python3 -c "import pxr, cv2, numpy, yaml" 2>/dev/null || python3 -m pip install -q --user --break-system-packages \

@@ -365,8 +365,10 @@ the floor proxy is being built as the whole floor *mesh* rather than a plane. **
 records `"plane": true`. Verified against a real USD stage in this checkout: `triangles_out: 2`, 4 points, faces [3, 3],
 every vertex at z=0.0, footprint covered (padded 2 m). Two tests pin it
 (`common/cerberus_worlds/tests/test_floor_proxy_plane.py`), and the plane is **opt-in** so the tour path, which is proven
-with the mesh, keeps the mesh. **What is left for the next VM**: rebuild the floor proxy with `--plane`, then the ten
-attempts plus the clip need ~20 minutes of GPU. No success rate, no failure breakdown, no clip — and nothing is claimed as a pass.
+with the mesh, keeps the mesh. **What is left for the next VM** — scripted in `scripts/host/s17d_queue7.sh`, in value order: (1) pick-and-place
+**without** `--hud` (the rig is optional now, so this must reach attempt 1), (2) the same ten attempts **with** `--hud`
+for the clip once (1) proves the scene and policy run, (3) drift cell **C** (flat control, LiDAR retargeted at the
+terrain), (4) drift cell **D** re-run at 10 revs on the plane-floor scene. About 45 minutes of GPU. No success rate, no failure breakdown, no clip — and nothing is claimed as a pass.
 
 **Item 3, slow-command cells: not run** in this window; the queue's sweep never got its turn because item 2 consumed it.
 Cells still missing, named: **JEPLO-slow at 0.5, 0.6 and 0.8 m/s straight, and 0.6 m/s with a 0.6 rad/s yaw command**, on

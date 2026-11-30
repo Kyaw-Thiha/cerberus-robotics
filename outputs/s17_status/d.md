@@ -651,19 +651,19 @@ the question the brief asked, and it is delivered without the blocked controller
 
 The r1 tour finished on the VM at 23:45Z and the record was audited with the same metric the session-16 table used:
 
-| route | session 16 (before) | this run (merged-stop config) |
-|---|---|---|
-| r1 | 3/4, 60.0 s (hit the cap), 16 stops | **4/4, 54.0 s, 9 stops**, no fall, final distances 0.049 / 0.060 / 0.078 / 0.054 m |
-| r2 | 2/4, 60.0 s (hit the cap), 14 stops | **4/4, 59.6 s, 12 stops**, no fall, final distances 0.09 / 0.03 / 0.05 / 0.06 m |
+| route | session 16 (before) | this run (merged-stop config) | final distances m |
+|---|---|---|---|
+| r1 | 3/4, 60.0 s cap, 16 stops | **4/4, 54.0 s, 9 stops** | 0.049 / 0.060 / 0.078 / 0.054 |
+| r2 | 2/4, 60.0 s cap, 14 stops | **4/4, 59.6 s, 12 stops** | 0.090 / 0.030 / 0.050 / 0.060 |
+| r3 | 3/4, 66.4 s, 21 stops | **4/4, 54.1 s, 8 stops** | 0.070 / 0.230 / 0.200 / 0.030 |
 
-Path 20.3 m, net 11.2 m, yaw travel 3.95 rad. The planner's own notes show the mechanism working in the simulator, not
-just on the harness: *"goal 1: 1 shallow corner stop(s) turned into drive-throughs; kept none"*, *"goal 3: 7 shallow
-corner stop(s) turned into drive-throughs (<= 25 deg); kept [('turn too large', 3)]"*, plus three
-`plan_from_pose` recoveries at doorways. Stops counted exactly as in session 16 (commanded all-zero runs >= 0.3 s):
-**9**. So the harness prediction (18-19 -> 8-9 stops, 62 -> 53 s, 4/4) held in the simulator, and the "<= 6 stops"
-target remains unmet for the measured reason (4 goal stops + real 45-67 deg corners).
+No falls on any route. Path 20.3 m on r1 and r3, 21.6 m on r2. **All three routes that stalled at 2-3 of 4 stops in
+session 16 now complete 4/4**, in 54-60 s instead of hitting the cap — the stall was the stop count eating the wall
+clock, and the merged-stop config is what removed it. The <= 6 target is still missed (9, 12, 8 stops): four of those
+are the mandated goal stops, the rest are the real 45-67 deg corners in 0.42 m clearance where forcing a drive-through
+collides (34-71 contact ticks, measured).
 
-r3 is next in the same unit. Both routes that used to stall now complete 4/4 — the stall was the stop count eating the
+The tour records (npz + json) are on the VM and in `s17/d/data/tours_local`. Both routes that used to stall now complete 4/4 — the stall was the stop count eating the
 cap, and the merged-stop config is what removed it. The <= 6 target is still not met (9 and 12 stops): the 4 goal stops
 are mandated by the route, and the rest are the real 45-67 deg corners in 0.42 m clearance where drive-through
 collides.

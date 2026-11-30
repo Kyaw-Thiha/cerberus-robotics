@@ -287,14 +287,14 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     print("[pp] stage=import_imageio ok", flush=True)
     import torch
     print("[pp] stage=import_torch ok", flush=True)
-    from isaaclab.assets import (
-        RigidObjectCfg,  # assets, not sim: `from isaaclab.sim import RigidObjectCfg` raises
-    )
-    from isaaclab.sim import RigidBodyPropertiesCfg
     # This build has no `sim_utils` name in isaaclab.sim (measured 2026-11-30), and the cfg classes are split across
     # isaaclab.sim and isaaclab.sim.spawners.{shapes,materials}. A tiny shim resolves each name where it lives, so a
     # missing name is a clear AttributeError at build time rather than an ImportError swallowed by close().
     import isaaclab.sim as _isaac_sim
+    from isaaclab.assets import (
+        RigidObjectCfg,  # assets, not sim: `from isaaclab.sim import RigidObjectCfg` raises
+    )
+    from isaaclab.sim import RigidBodyPropertiesCfg
     from isaaclab.sim.spawners import materials as _spawn_materials
     from isaaclab.sim.spawners import shapes as _spawn_shapes
 

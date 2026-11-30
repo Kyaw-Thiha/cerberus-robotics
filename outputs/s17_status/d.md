@@ -1,13 +1,26 @@
 # RESUME CHECKLIST (paused 00:44Z, laptop down ~1 h)
 
-**VM: `cerberus-s17-d-main5` id 1190516, ip 38.128.233.107, kill timer 03:38Z** (created 00:38Z with
-`--cidr 138.51.70.73/32`; the key must be `--key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d`). Bring-up chain
-runs on the laptop as `/tmp/s17d_chain.sh` (log `/tmp/chain5.log`): clone `s17-d`, copy `.env`, `s15_vm_bringup.sh`,
-then `systemd-run --user --unit s17d-queue` on the VM running `/tmp/s17d_queue.sh` under `timeout 9000` (ends ~03:05Z,
-30 min before the timer). **Queue log on the VM: `~/cerberus-data/s17/q/<job>.log`; unit state:
-`systemctl --user is-active s17d-queue`.** Queue order: smoke → dump → pick-place 10 + clip → adapted sweep → slow sweep
-→ 10-rev drift → PPO house and flat. Each result uploads to `s17/d/{smoke2,ppo,pickplace,sweep,data,logs}` as it
-finishes. If the pane dies, nothing on the VM stops.
+**VM: NONE, nothing billing.** `main5` (id 1190516) was created at 00:38Z and **deleted at 00:43Z** on the
+coordinator's instruction: its bring-up runs from the laptop (driver 580 reboot + 35 GB image pull, 20-30 min) and the
+laptop was about to shut down, so it would have idled until 03:38Z with no queue. Verified gone in the Hyperstack list
+(only Track E's `cerberus-s17-e-round4` remains). Its minutes cost **~0.19 USD**. `main4` (1190510, wrong keypair) cost
+~0.10 USD. **Session total ~7.95 USD of 14.**
+
+**Create + bring-up + queue, exactly as it worked** (do all three only when the laptop will stay up 40+ min):
+
+1. Create (the `--cidr` is the fix for "could not determine the current public IP"; re-check it with
+   `curl -4 -s https://ifconfig.me` because the address changes):
+   `HYPERSTACK_MAX_HOURS=3 bash scripts/host/hyperstack_up.sh --name cerberus-s17-d-main6 --flavor n3-L40x1-bigroot
+   --hours 3 --key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d --cidr <ipv4>/32`
+2. Bring up, from the laptop: `/tmp/s17d_chain.sh` (log `/tmp/chain5.log`). It waits for the IP in `/tmp/s17d_ip.txt`,
+   clones `s17-d` into `~/cerberus-robotics`, copies `.env`, runs `scripts/host/s15_vm_bringup.sh` (driver 580 + one
+   reboot + the image pull + scene + the three policies from R2), then starts the queue. **The chain must not be
+   interrupted**: it died once at the reboot step and the VM had to be deleted.
+3. The queue is `/tmp/s17d_queue.sh`, copied to the VM as `~/s17d_queue.sh` and run as the systemd user unit
+   `s17d-queue` under `timeout 9000`. Order: smoke → dump → pick-place 10 + clip → adapted sweep → slow sweep → 10-rev
+   drift → PPO house and flat. Uploads as each finishes to `s17/d/{smoke2,ppo,pickplace,sweep,data,logs}`.
+
+Check after launching: `systemctl --user is-active s17d-queue` on the VM and `~/cerberus-data/s17/q/<job>.log`.
 
 **Earlier VM, deleted:** `cerberus-s17-d-main3` (id 1190368) was deleted at 00:26Z; the replacement attempt `main4` (id 1190510)
 was deleted at 00:37Z because it was created with the wrong keypair, and `main5` never got created — the create call

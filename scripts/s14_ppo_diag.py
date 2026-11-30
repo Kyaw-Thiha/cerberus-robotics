@@ -57,6 +57,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def obs_vector(obs):
+    """The frame's observation as one tensor: ``compute()`` returns a GROUP DICT on this stack, not a tensor.
+
+    Session 16's dump died here with ``AttributeError: 'dict' object has no attribute 'clone'`` and, because
+    ``SimulationApp.close()`` exits 0 and swallows the traceback, it looked like "the policy path dies silently at the
+    first step" for two sessions. The guard in ``main`` now prints the traceback; this function removes the cause.
+    """
+    if isinstance(obs, dict):
+        obs = obs.get("policy", next(iter(obs.values())))
+    return obs
+
+
 def find_command_window(vec: np.ndarray, values: tuple[float, float, float], *, tol: float = 5e-3) -> dict:
     """Locate the (vx, vy, wz) triple inside one observation vector by VALUE, and report its context."""
     v = np.asarray(vec, dtype=np.float64).reshape(-1)
@@ -137,8 +149,8 @@ def _run(args, out: Path) -> int:
     start_xy = None
     for step in range(int(args.steps)):
         hook.apply(torch.tensor([[command["vx"], command["vy"], command["wz"]]], device=device))
-        cached = env.get_observations().clone()
-        fresh = se.fresh_observations(env).clone()
+        cached = obs_vector(env.get_observations()).clone()
+        fresh = obs_vector(se.fresh_observations(env)).clone()
         action = policy(cached)
         env.step(action)
         data = robot.data

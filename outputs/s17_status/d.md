@@ -606,6 +606,26 @@ scan (item 3c), the PPO closed-loop dump (item 4), the clean open-line sweep (`s
 rotation cell, and the simulator verification of r1/r2/r3 (item 6) were all queued or in flight. Everything measured
 before 21:57Z was uploaded to R2 `s17/d/` (85 objects) and copied locally to `outputs/scratch/s17d/r2data/`.
 
+## ITEM 1 ROOT CAUSE, the dump: `AttributeError: 'dict' object has no attribute 'clone'`
+
+The dump with a real timeout finally printed its traceback (the guard working):
+
+```
+File "scripts/s14_ppo_diag.py", line 141, in _run
+    fresh = se.fresh_observations(env).clone()
+AttributeError: 'dict' object has no attribute 'clone'
+```
+
+`observation_manager.compute()` returns a **group dict** on this stack, not a tensor, so the dump died on its *first
+observation* — inside the settle loop, i.e. "the policy path dies silently at the first step", exactly as session 16
+described it, with `SimulationApp.close()` swallowing the traceback so nobody saw the one line that said why. Two
+sessions and three job types were lost to a missing `.get("policy")`.
+
+Fixed with `obs_vector()` in `s14_ppo_diag.py` (documented in the function; the guard stays). The dump is re-running
+now (unit `dumpfixed`), and this is the item-1 acceptance job. The same pattern is worth checking in every caller of
+`fresh_observations` before a `.clone()`/tensor op — the sweep and the smoke job pass the dict straight into the policy,
+which accepts it, so only this script had the bug.
+
 ## Item 4: the training-spec vs deployment diff table
 
 | what | training (`obs_spec.json`, shipped with the checkpoint) | deployment (`policy/locomotion/eval/scene_env.py` + `VelocityCommandHook`) | agree? |

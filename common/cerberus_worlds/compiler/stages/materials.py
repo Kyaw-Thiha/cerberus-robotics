@@ -52,6 +52,28 @@ def _run_preview(ctx, usd: Path, light_scale: float) -> dict[str, Any]:
                        f"{proc.stderr[-800:]}")
 
 
+
+def author_collision_off_in_layer(stage: Any, root_path: str) -> int:
+    """Author ``physics:collisionEnabled = false`` on every prim under ``root_path``; returns how many.
+
+    Runs on the wrapper's own layer, so the opinions override the referenced preview without editing the dataset. Pure
+    pxr, covered by a usd-core test. Rationale: PhysX cooks whatever has collision when the prim is created, so a
+    post-spawn attribute write (``scene_env.author_collision_off``) only trims the tail of the cook.
+    """
+    from pxr import Usd, UsdPhysics
+
+    root = stage.GetPrimAtPath(root_path)
+    if not root or not root.IsValid():
+        return 0
+    n = 0
+    for prim in Usd.PrimRange(root):
+        api = UsdPhysics.CollisionAPI.Apply(prim)
+        attr = api.CreateCollisionEnabledAttr()
+        if attr.Get() is not False:
+            attr.Set(False)
+            n += 1
+    return n
+
 def _count_materials(layer: Path) -> dict[str, Any]:
     """What the generated layer actually contains: materials, textured ones, unresolvable texture files.
 
@@ -133,11 +155,18 @@ def run(ctx) -> dict[str, Any]:
     except ValueError:  # different drives on some platforms
         ref = str(preview)
     stage.DefinePrim("/Scene/Preview").GetReferences().AddReference(ref)
+    # COLLISION OFF ON THE VISUAL LAYER, authored INTO the wrapper. Measured session 17 (round 6): doing this after the
+    # spawn in the loader cut PhysX cooking from 282 warnings to 79 but did not remove it, because the cook happens while
+    # the prims are created - the attribute has to be there before the stage is populated. Authoring it as an override
+    # opinion over the reference root keeps the raw dataset file untouched; the prims themselves arrive with the
+    # reference, so the pass runs over the composed stage.
+    collisions_disabled = author_collision_off_in_layer(stage, "/Scene")
     stage.GetRootLayer().customLayerData = {
         "compiler": "scene_compiler/materials",
         "source_preview": ref,
         "source_usd": str(usd),
         "light_scale": light_scale,
+        "collision_disabled_prims": collisions_disabled,
     }
     stage.GetRootLayer().Save()
     del stage
@@ -158,6 +187,7 @@ def run(ctx) -> dict[str, Any]:
         "source_meters_per_unit": mpu,
         "render_layer": out.name,
         "light_scale": light_scale,
+        "collision_disabled_prims": collisions_disabled,
         "counts": counts,
         # the preview script's own accounting (scripts/scene_materials_to_preview.py::build_layer)
         "preview_report": {

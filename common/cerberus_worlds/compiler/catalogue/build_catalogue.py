@@ -36,9 +36,9 @@ CSV_COLUMNS = (
     "collision_boxes", "peak_mib",
     # what a robot can do in it
     "free_fraction", "free_area_m2", "largest_area_m2", "n_areas_ge_5m2", "aisle_p50_m", "aisle_p90_m", "open_span_m",
-    "sightline_max_m", "footprint_feasible_m2", "doors", "passable_doors", "door_provider",
+    "sightline_max_m", "footprint_feasible_m2", "footprint_015_m2", "doors", "passable_doors", "door_provider",
     "materials", "materials_textured", "validate_passes", "tour_reachable", "tour_attempted",
-    "commercial_kind_heuristic", "profile", "profile_hash",
+    "usability", "commercial_kind_heuristic", "profile", "profile_hash",
 )
 
 
@@ -104,11 +104,31 @@ def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
     report = manifest.stages.get("report") or {}
     row = (report.get("detail") or {}).get("catalogue")
     if isinstance(row, dict) and row:
-        return dict(row)
+        # The report's catalogue dict was written by the run that made the package; columns added to the catalogue since
+        # then (the usability label, the two footprint variants) are derived here so an old package still gets them.
+        out = dict(row)
+        checks = manifest.detail("validate", "checks") or {}
+        mats = manifest.detail("materials", "counts") or {}
+        assets_ok = manifest.detail("fetch_check", "assets_present") is not False
+        textured_ok = int(mats.get("materials_with_texture") or 0) > 0 or int(mats.get("materials") or 0) == 0
+        out.setdefault("footprint_feasible_m2", (checks.get("footprint") or {}).get("feasible_area_m2"))
+        out.setdefault("footprint_015_m2", (checks.get("footprint_015") or {}).get("feasible_area_m2"))
+        out.setdefault("validate_passes", manifest.detail("validate", "passes"))
+        out.setdefault("usability", ("full: geometry, physics, proxies and materials"
+                                     if assets_ok and textured_ok else
+                                     "geometry, physics and proxy only" if not assets_ok else
+                                     "geometry, physics and proxies (materials not textured)"))
+        return out
     # no report stage (a run that died early): build what we can from the stages that did run
     occ = manifest.detail("occupancy", "metrics") or {}
     proxies = manifest.result("proxies")
     prox = proxies.detail if proxies is not None else {}
+    assets_ok = manifest.detail("fetch_check", "assets_present") is not False
+    mats = manifest.detail("materials", "counts") or {}
+    textured_ok = int(mats.get("materials_with_texture") or 0) > 0 or int(mats.get("materials") or 0) == 0
+    _assets_ok = manifest.detail("fetch_check", "assets_present") is not False
+    _mats = manifest.detail("materials", "counts") or {}
+    _textured_ok = int(_mats.get("materials_with_texture") or 0) > 0 or int(_mats.get("materials") or 0) == 0
     return {
         "scene_id": manifest.scene.scene_id,
         "source": manifest.scene.source,
@@ -125,6 +145,20 @@ def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
         "largest_area_m2": occ.get("largest_area_m2"),
         "aisle_p50_m": occ.get("aisle_p50_m"),
         "aisle_p90_m": occ.get("aisle_p90_m"),
+        # validate's own footprint measurements: the profile's radius and the 0.15 m inflation variant, side by side
+        # (the second one is reported, never gated - see stages/validate.py SHALLOW_INFLATION_M).
+        "footprint_feasible_m2": ((manifest.detail("validate", "checks") or {}).get("footprint") or {}).get(
+            "feasible_area_m2"),
+        "footprint_015_m2": ((manifest.detail("validate", "checks") or {}).get("footprint_015") or {}).get(
+            "feasible_area_m2"),
+        "validate_passes": manifest.detail("validate", "passes"),
+        # What the package can be used FOR, from the evidence in the package itself. Full needs the material closure to
+        # resolve; a package whose assets are missing still drives geometry, physics and the proxies, which is what the
+        # planning and collision work needs, and saying so is more useful than "partial".
+        "usability": ("full: geometry, physics, proxies and materials"
+                      if _assets_ok and _textured_ok else
+                      "geometry, physics and proxy only" if not _assets_ok else
+                      "geometry, physics and proxies (materials not textured)"),
         "depth_proxy_faces": (prox.get("depth_proxy") or {}).get("faces_out"),
         "report": str(root / REPORT_JSON),
     }

@@ -9,35 +9,34 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | metric | value |
 |---|---|
 | total | 100 |
-| complete | 25 |
-| partial | 75 |
-| failed | 0 |
+| complete | 15 |
+| partial | 82 |
+| failed | 3 |
 | not_compiled | 0 |
 | assets_missing | 81 |
-| homes | 69 |
+| homes | 70 |
 | commercial | 30 |
-| validated | 26 |
+| validated | 16 |
 
 ## Scenes
 
 | scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | aisle p50/p90 | doors (passable) | rooms | tour | status | reason |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| `MV4AFHQKTKZ2AABAAAAADY8_usd` | - | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: scene folder or navigation USD is missing: start_resul |
 | `MV4AFHQKTKJZ2AABAAAAADQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 989 USD asset path(s) do not resolve |
-| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | commercial | retail | raw | open plan | 36728077 | 12304272 | 2000000 | 0.557 | 65.2 | 0.5/1.039 | 2/31 | 2 | 0/1 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | commercial | retail | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | failed | validate: RuntimeError: stage needs `inspect`'s floor_z but inspect di |
 | `MV4AFHQKTKJZ2AABAAAAAEA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1965 USD asset path(s) do not resolve |
 | `MV4AFHQKTKJZ2AABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 2189 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | commercial | restaurant | raw | open plan | 18531035 | 12568380 | 2000000 | 0.315 | 68.1 | 0.5/1.5 | 5/5 | 3 | 0/3 | complete | assets missing: 3869 USD asset path(s) do not resolve |
-| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | commercial | restaurant | raw | open plan | 13132111 | 6233332 | 2000000 | 0.694 | 68.7 | 0.6/1.879 | 10/10 | 4 | 2/3 | complete | assets missing: 596 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | commercial | other | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 796 USD asset path(s) do not resolve |
+| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | commercial | other | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 598 USD asset path(s) do not resolve |
 | `MV5M25QKTKJZ2AABAAAAAAQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 712 USD asset path(s) do not resolve |
 | `MV5M25QKTKJZ2AABAAAAAAY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1259 USD asset path(s) do not resolve |
 | `MV5M25QKTKJZ2AABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1574 USD asset path(s) do not resolve |
 | `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1283 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | commercial | restaurant | raw | open plan | 33447311 | 16000000 | 2000000 | 0.617 | 76.2 | 0.52/1.3 | 7/7 | 5 | 0/4 | complete | assets missing: 1162 USD asset path(s) do not resolve |
-| `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | commercial | retail | raw | open plan | 17948874 | 13241900 | 2000000 | 0.564 | 41.4 | 0.4/0.9 | 1/1 | 2 | 0/1 | complete | assets missing: 1446 USD asset path(s) do not resolve |
+| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | commercial | other | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1164 USD asset path(s) do not resolve |
+| `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | commercial | other | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1448 USD asset path(s) do not resolve |
 | `MVSGSAIKTKJ66AABAAAAADY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 423 USD asset path(s) do not resolve |
 | `MVSGSAIKTKJ66AABAAAAAEA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 623 USD asset path(s) do not resolve |
-| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | commercial | retail | raw | open plan | 23712418 | 8787192 | 2000000 | 0.491 | 20.1 | 0.42/0.9 | 2/5 | 5 | 1/4 | complete | assets missing: 7234 USD asset path(s) do not resolve |
+| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | commercial | other | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1141 USD asset path(s) do not resolve |
 | `MVSYCXYKTKJ66AABAAAAACY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1213 USD asset path(s) do not resolve |
 | `MVSYCXYKTKJ66AABAAAAADA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 414 USD asset path(s) do not resolve |
 | `MVSYCXYKTKJ66AABAAAAADI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1402 USD asset path(s) do not resolve |
@@ -50,12 +49,13 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 371 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 782 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAADY8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 3760 USD asset path(s) do not resolve |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | restaurant | raw | open plan | 27129581 | 16000000 | 2000000 | 0.722 | 141 | 0.5/1.4 | 12/13 | 9 | 2/4 | complete | assets missing: 2119 USD asset path(s) do not resolve |
+| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | commercial | other | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 2121 USD asset path(s) do not resolve |
 | `MWF4WLIKTIFZIAABAAAAAEI8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 350 USD asset path(s) do not resolve |
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | commercial | other | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 358 USD asset path(s) do not resolve |
+| `MV4AFHQKTKZ2AABAAAAADY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | failed | validate: KeyError: 'aisles' |
 | `MV7J6NIKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1107 USD asset path(s) do not resolve |
 | `MV7J6NIKTKJZ2AABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 726 USD asset path(s) do not resolve |
-| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 20754612 | 13040040 | 2000000 | 0.48 | 50.8 | 0.5/1.059 | 1/1 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 20754612 | 8000000 | 2000000 | 0.472 | 50.8 | 0.5/1.039 | 1/1 | 3 | - | failed | validate: RuntimeError: hard checks failed: band geometry misses 4,036 |
 | `MV7J6NIKTKJZ2AABAAAAADY8_usd` | home | - | raw | open plan | 18542954 | 6981708 | 2000000 | 0.406 | 46.5 | 0.4/1.12 | 1/3 | 2 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MV7J6NIKTKJZ2AABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 646 USD asset path(s) do not resolve |
 | `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | home | - | raw | open plan | 15855060 | 10678632 | 2000000 | 0.422 | 67.2 | 0.5/1.299 | 4/4 | 4 | 2/3 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
@@ -68,7 +68,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MVUCSQAKTKJ5EAABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 717 USD asset path(s) do not resolve |
 | `MVUCSQAKTKJ5EAABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 923 USD asset path(s) do not resolve |
 | `MVUCSQAKTKJ5EAABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 608 USD asset path(s) do not resolve |
-| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | home | - | raw | open plan | 12974274 | 8575541 | 2000000 | 0.382 | 51.4 | 0.5/1.298 | 3/8 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | home | - | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | smoke failed: RuntimeError: smoke test failed: {"loaded_ok": true, "st |
 | `MVUCSQAKTKJ5EAABAAAAACQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 761 USD asset path(s) do not resolve |
 | `MVUCSQAKTKJ5EAABAAAAACY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 1757 USD asset path(s) do not resolve |
 | `MVUCSQAKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 724 USD asset path(s) do not resolve |
@@ -103,7 +103,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWAX5JYKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 686 USD asset path(s) do not resolve |
 | `MWAX5JYKTKJZ2AABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 629 USD asset path(s) do not resolve |
 | `MWAX5JYKTKJZ2AABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 791 USD asset path(s) do not resolve |
-| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | - | raw | open plan | 13160776 | 7493915 | 2000000 | 0.342 | 39.8 | 0.5/1.198 | 7/7 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
+| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | - | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | partial | smoke failed: RuntimeError: smoke driver wrote no report (exit 1); log |
 | `MWAX5JYKTKJZ2AABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 759 USD asset path(s) do not resolve |
 | `MWAX5JYKTKJZ2AABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | partial | assets missing: 680 USD asset path(s) do not resolve |
 | `MWAX5JYKTKJZ2AABAAAAACA8_usd` | home | - | raw | open plan | 16671300 | 8712499 | 2000000 | 0.467 | 48.2 | 0.4/1 | 6/6 | 1 | - | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
@@ -130,20 +130,20 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | scene | kind (heuristic) | retail | seating | office | share | aisle p90 (m) | largest area (m2) |
 |---|---|---|---|---|---|---|---|
 | `MV4AFHQKTKJZ2AABAAAAADQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | retail | 4564 | 40 | 9 | 0.989 | 1.039 | 65.2 |
+| `MV4AFHQKTKJZ2AABAAAAADY8_usd` | retail | 4564 | 40 | 9 | 0.989 | - | - |
 | `MV4AFHQKTKJZ2AABAAAAAEA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV4AFHQKTKJZ2AABAAAAAEI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | restaurant | 20 | 437 | 46 | 0.869 | 1.5 | 68.1 |
-| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | restaurant | 31 | 121 | 19 | 0.708 | 1.879 | 68.7 |
+| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
+| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV5M25QKTKJZ2AABAAAAAAQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV5M25QKTKJZ2AABAAAAAAY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV5M25QKTKJZ2AABAAAAAEI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | restaurant | 54 | 898 | 52 | 0.894 | 1.3 | 76.2 |
-| `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | retail | 136 | 114 | 104 | 0.384 | 0.9 | 41.4 |
+| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
+| `MVJWVGYKTLDAYAABAAAAAAQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSGSAIKTKJ66AABAAAAADY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSGSAIKTKJ66AABAAAAAEA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | retail | 2525 | 11 | 12 | 0.991 | 0.9 | 20.1 |
+| `MVSYCXYKTKJ66AABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSYCXYKTKJ66AABAAAAACY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSYCXYKTKJ66AABAAAAADA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MVSYCXYKTKJ66AABAAAAADI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
@@ -156,7 +156,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAADY8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | restaurant | 60 | 1447 | 416 | 0.752 | 1.4 | 141 |
+| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWF4WLIKTIFZIAABAAAAAEI8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | other | 0 | 0 | 0 | 0.0 | - | - |
 
@@ -170,25 +170,21 @@ id prefixes are not layout families, so no prefix needs holding out wholesale.
 
 | scene | triangles | free | largest area (m2) | kind |
 |---|---|---|---|---|
-| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | 12974274 | 0.382 | 51.4 | - |
 | `MVUCSQAKTKJ5EAABAAAAAEI8_usd` | 13732970 | 0.363 | 41.4 | - |
 | `MVUHLWYKTKJ5EAABAAAAACY8_usd` | 14583457 | 0.52 | 49 | - |
-| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | 14925193 | 0.494 | 62.3 | - |
+| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | 14732944 | 0.447 | 55.1 | - |
+| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | 15855060 | 0.422 | 67.2 | - |
 | `MWBGLKQKTKJZ2AABAAAAABY8_usd` | 15969518 | 0.385 | 49.4 | - |
-| `MWAX5JYKTKJZ2AABAAAAACA8_usd` | 16671300 | 0.467 | 48.2 | - |
+| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | 18136990 | 0.424 | 48.7 | - |
 | `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | 18528574 | 0.426 | 46.9 | - |
 | `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | 18890771 | 0.375 | 52.9 | - |
-| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | 20754612 | 0.48 | 50.8 | - |
+| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | 18921272 | 0.489 | 62.5 | - |
 | `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | 35136957 | 0.329 | 50 | - |
 
-**commercial** (5 scenes)
+**commercial** (1 scenes)
 
 | scene | triangles | free | largest area (m2) | kind |
 |---|---|---|---|---|
-| `MV5M25QKTKJZ2AABAAAAAAI8_usd` | 13132111 | 0.694 | 68.7 | restaurant |
-| `MV5M25QKTKJZ2AABAAAAAAA8_usd` | 18531035 | 0.315 | 68.1 | restaurant |
-| `MWF4WLIKTIFZIAABAAAAAEA8_usd` | 27129581 | 0.722 | 141 | restaurant |
-| `MV7J6NIKTKJZ2AABAAAAAAI8_usd` | 33447311 | 0.617 | 76.2 | restaurant |
 | `MWF4WLIKTIFZIAABAAAAACY8_usd` | 53549332 | 0.497 | 149 | retail |
 
 ## How to regenerate

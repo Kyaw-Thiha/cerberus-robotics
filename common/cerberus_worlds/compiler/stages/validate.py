@@ -36,6 +36,7 @@ RECALL_TOLERANCE_CELLS = 1
 #: Free fraction may not grow by more than this when the band replaces the whole scene.
 MAX_FREE_FRACTION_GAIN = 0.02
 #: A scene smaller than this cannot hold a tour worth compiling.
+SHALLOW_INFLATION_M = 0.15
 MIN_WALKABLE_AREA_M2 = 4.0
 
 
@@ -175,9 +176,15 @@ def run(ctx) -> dict[str, Any]:
                            "body_width_m": width, "open_span_m": m["open_span_m"]}
         checks["footprint"] = {"pass": feasible["feasible_area_m2"] >= MIN_WALKABLE_AREA_M2, **feasible,
                               "footprint_m": [length, width]}
+        # A SECOND inflation variant, reported and never gated: a 0.15 m clearance ring instead of the body's
+        # circumscribed radius. It answers "how much of this scene admits a thinner robot / a shallower inflation"
+        # without changing the profile's own verdict (0.25 m is the profile's planning inflation in configs/planning).
+        shallow = footprint_feasible(grid, res, SHALLOW_INFLATION_M)
+        checks["footprint_015"] = {"pass": True, **shallow, "variant": "inflation 0.15 m (reported, not gated)"}
         ctx.log(f"validate: aisles p50/p90 {m['aisle_p50_m']:.2f}/{m['aisle_p90_m']:.2f} m, "
                 f"footprint-feasible {feasible['feasible_area_m2']} m2 "
-                f"({feasible['feasible_share'] * 100:.0f}% of free)")
+                f"({feasible['feasible_share'] * 100:.0f}% of free), at 0.15 m inflation "
+                f"{shallow['feasible_area_m2']} m2 ({shallow['feasible_share'] * 100:.0f}%)")
 
     # ---- doors / rooms / materials (from their stages' own numbers) ------------------------------------
     doors_detail = ctx.detail("doors_rooms", "doors") or {}
@@ -198,6 +205,11 @@ def run(ctx) -> dict[str, Any]:
                            "materials": materials_total, "textured": textured,
                            "missing_texture_paths": mats.get("texture_paths_missing")}
 
+    # Defensive lookups: a `--only validate` re-run (the catalogue rebuild does this) has no upstream stage details and
+    # no products, so a missing check must fail THIS check, not raise and lose every other measurement with it.
+    for _name in ("products", "budgets", "grid", "band_recall", "aisles", "footprint", "footprint_015",
+                  "doors", "rooms", "materials"):
+        checks.setdefault(_name, {"pass": False, "reason": "not measured in this run (validate-only)"})
     hard = {name: checks[name]["pass"] for name in ("products", "budgets", "grid", "band_recall")}
     soft = {name: checks[name]["pass"] for name in ("aisles", "footprint", "doors", "rooms", "materials")}
     ctx.log(f"validate: hard {sum(hard.values())}/{len(hard)} pass, soft {sum(soft.values())}/{len(soft)} pass")

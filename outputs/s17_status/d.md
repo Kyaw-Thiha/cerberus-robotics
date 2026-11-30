@@ -33,7 +33,10 @@ materials}`, now resolved by a shim); `PreviewSurfaceCfg` takes no `friction`; a
 observation, not the flattened tensor. Ten attempts, the success rate, the failure causes and the HUD clip therefore
 have no numbers yet — that is the honest state.
 
-**What one VM run needs** (after the object-in-scene refactor below):
+**What one VM run needs** — the run script is now IN THE REPO (`scripts/host/s17d_queue3.sh`, container paths
+throughout, the slow tour driven by `--capabilities jeplo_slow`, each result uploaded as it finishes) and the prop's
+parameters are pinned by `scripts/tests/test_pick_place_props.py`; the full suite is **543 passed, 3 skipped, 1 failed**
+(the `test_robot_visibility` failure reproduces at the parent commit, so it is session 16's camera-candidate test):
 `HYPERSTACK_MAX_HOURS=1.6 bash scripts/host/hyperstack_up.sh --name cerberus-s17-d-main9 --flavor n3-L40x1-bigroot
 --hours 1.6 --key-name cerberus-s17-d --ssh-key ~/.ssh/cerberus_s17_d --cidr <stable-ipv4>/32`
 → `bash /tmp/c8b.sh` (clone, `.env`, `data/assets` rsync, `s15_vm_bringup.sh`, both proxies, queue) → the queue runs

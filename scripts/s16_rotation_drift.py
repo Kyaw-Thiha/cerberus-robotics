@@ -103,8 +103,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.env == "flat":
             # the same Play task on generated terrain: isolates the house scene (proxies, height scan, contacts) from the
             # policy. The flat builder takes no spawn pose, so the robot starts at the origin.
-            env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed,
-                                            extra_sensors=extra)
+            # the JEPLO LiDAR targets /World/scan_proxy, which only exists in the house; on flat terrain the policy
+            # needs no extra sensor (it consumes proprio history), so the extras are dropped rather than pointing the
+            # ray caster at a prim that is not there (ValueError: Prim at path '/World/scan_proxy' is not valid).
+            env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed)
         else:
             env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw0, 0.0)], task=task,
                                             seed=args.seed, episode_length_s=1200.0, with_cameras=False,

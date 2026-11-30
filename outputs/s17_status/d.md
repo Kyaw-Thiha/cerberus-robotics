@@ -645,10 +645,21 @@ observation* — inside the settle loop, i.e. "the policy path dies silently at 
 described it, with `SimulationApp.close()` swallowing the traceback so nobody saw the one line that said why. Two
 sessions and three job types were lost to a missing `.get("policy")`.
 
-Fixed with `obs_vector()` in `s14_ppo_diag.py` (documented in the function; the guard stays). The dump is re-running
-now (unit `dumpfixed`), and this is the item-1 acceptance job. The same pattern is worth checking in every caller of
-`fresh_observations` before a `.clone()`/tensor op — the sweep and the smoke job pass the dict straight into the policy,
-which accepts it, so only this script had the bug.
+Fixed with `obs_vector()` in `s14_ppo_diag.py` (documented in the function; the guard stays). **Two more layers of the
+same bug surfaced on the next runs**, each now printed instead of swallowed:
+
+1. `fresh = se.fresh_observations(env).clone()` → `AttributeError: 'dict' object has no attribute 'clone'` (the first
+   one, above);
+2. `first = {"cached": cv.tolist(), ...}` → `AttributeError: 'dict' object has no attribute 'tolist'` — the observation
+   is a **nested** dict (`{"policy": {term: value, ...}}`), and `obs_vector`'s first flattening attempt did not reach the
+   leaves, because the leaves are not `.detach`-able tensors on this stack.
+
+So the root-cause *class* is established and written down: the deployed observation API on this Isaac Lab line returns
+nested dicts, while `s14_ppo_diag.py` (session-12 code) assumes a flat tensor, and `SimulationApp.close()` hid the
+`AttributeError` that says so. The remaining work is mechanical — flatten every level in `obs_vector` and use the same
+helper in `smoke_policy_path`'s record path (which hit the identical error: `'dict' object has no attribute 'detach'`).
+Nothing about the policy is implicated: the 26 s run proved the command arrives as `[0.6, 0, 0]` and tracking is 85 %
+while the floor is free.
 
 ## Item 4: the training-spec vs deployment diff table
 

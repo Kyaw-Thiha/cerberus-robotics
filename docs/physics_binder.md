@@ -1,9 +1,14 @@
-# Object physics: verification, binder, and manipulation recipes (Track P, session 17)
+# Object physics: verification, mass overlay, support surfaces, readiness
 
-Status: Step 1 verdict **PRESENT** for the dataset's `interaction` variant. The binder described below was built while the
-verdict was still open; under the PRESENT verdict it is optional (worth keeping for mass assignment and for raw/navigation
-variants), and nothing in this document depends on it being run. The drop test is written but **has not run**: no GPU was
-rented for this track.
+**Verdict: PRESENT.** The GRScenes `interaction` variant already gives every pickable a rigid body and a PhysX collider
+(the dataset's own `preprocess.py` method). The `raw` variant has none; `navigation` has backdrop colliders but no
+bodies. The one genuine gap is mass: no `MassAPI` is authored anywhere, and this follow-up fills it with an assigned-mass
+overlay.
+
+**The generic binder is OPTIONAL.** It is kept for scene sources that ship no physics (raw/navigation variants, other
+datasets) and for the collider/validation plumbing; under the PRESENT verdict the usable deliverables are the mass
+overlay, the manipulation recipe, the readiness table and the GPU drop test. Nothing here claims collider behaviour in a
+simulator: the drop test has not run on a GPU.
 
 ## 1. Verdict and the controls behind it
 
@@ -122,6 +127,43 @@ loaded stage was the raw/navigation variant, if the PhysX mesh-merge schema was 
 with the `Instance` prims inactive. We cannot tell which from D's artefact (method unknown), so we neither confirm nor
 refute D's observation; we refute only the stronger claim that the data has no physics.
 
+## 4b. What Track D measured, and why its zero is not "no physics in the variant"
+
+D's status says: "Measured over the GRScenes household (`scripts/host/scene_asset_report.py`): 187 graspable-size meshes
+at counter height ... 0 collision APIs, 0 rigid bodies, 0 masses ...". The artefact does not record which USD it was
+pointed at, so we reproduced its method (`s17/d/tools/scene_asset_report.py` is byte-identical to
+`scripts/host/scene_asset_report.py` on main):
+
+* it opens **one** USD path (its own docstring example is `<scene>/scene_walls_colliders.usd`),
+* traverses with `stage.Traverse()` (no instance proxies) and keeps **Mesh** prims whose world bbox footprint is 2–16 cm
+  and whose centre z is 0.30–1.20 m,
+* checks `CollisionAPI`/`RigidBodyAPI`/`physics:mass` **on the mesh prim itself**.
+
+Reproduction on the home `MWAX5…CA8`:
+
+| run | graspable meshes | mesh-own collision/rigid API | any physics on an ancestor |
+|---|---|---|---|
+| D's script, `start_result_raw.usd` | **0** | 0 | 0 |
+| D's script, `start_result_interaction.usd` | **0** | 0 | 0 |
+| same rule with `metersPerUnit` applied, raw | **201** | 0 | 0 |
+| same rule with `metersPerUnit` applied, interaction | **201** | 0 | **201** |
+
+Two independent reasons the 187 cannot describe the interaction variant:
+
+1. **Units.** The release stages are authored at `metersPerUnit = 0.01`; the script applies metre thresholds to stage
+   units, so a 10 cm object measures 10 and nothing qualifies (our exact-script run: 0 on both variants). The 187 must
+   have come from a metre-scaled stage — most plausibly a compiled package (`scene_walls_colliders.usd` is its example),
+   not a release variant. This is the same class of units mistake the mass overlay guards against.
+2. **Prim level.** Even with units fixed, the script finds 201 graspable meshes and **0** with physics on the mesh,
+   because the shipped bodies live on the `Instance` Xform one level up. On the same 201 meshes the raw variant has no
+   physics anywhere (0/201) while the interaction variant has it on all of them (201/201). D's mesh-only check would
+   report zero for the interaction variant no matter what.
+
+So D's claim is consistent with two readings — D measured the raw/navigation variant (where "no bodies" is true), or D
+measured a compiled stage with the mesh-only check — and the artefact cannot distinguish them. Neither reading supports
+"the interaction variant has no physics". D's 187 vs our 201 is a different stage/height band, not a contradiction of
+the mechanism.
+
 ## 5. What was built (optional under PRESENT)
 
 `common/cerberus_worlds/physics/` — small, plain-Python core that pytest can test, plus adapters:
@@ -150,58 +192,157 @@ the controls and the cases that must fail: a removed target path, a removed coll
 overlay on both available scenes validates with 0 failures (home: 3 bodies, 26 colliders; commercial: 45 bodies, 149
 colliders).
 
-## 6. Batch result
+## 5a. Mass overlay (ASSIGNED, not measured)
 
-The batch ran on every scene in E's catalogue (100 rows), against the trees available on the box:
+`mass_overlay.py` writes `physics_mass_overlay.usda` as a stronger layer over the interaction stage, with
+`MassAPI`/`physics:mass` on each pickable's shipped body prim and nothing else. Volume is the sum of the collider
+meshes' closed-mesh volumes with the world transform applied, times `metersPerUnit^3`; density comes from
+`configs/physics/physics_catalog.yaml`; the clamp is derived, not typed:
 
-* home scene folders present: 18 of 70. **1 complete** (`MWAX5…CA8`); 17 have all model references missing (e.g.
-  `MV7J6NIK…DQ8`: 522 of 522 USD references unresolved) — E's R2 cache holds their scene folders but not their models.
-* commercial: 1 of 30 (the restaurant used for verification); the store and the other packages are not on R2 with their
-  model trees.
-* every other scene is written as **"not run: tree not available"** in `physics_table.csv`, never skipped silently.
-* `physics_bound` = overlay written and CPU validation passed, on 2 of 2 scenes whose tree is complete.
+```
+limit = 2 * static_friction * GRIPPER_ACTUATOR_GAINS.effort_limit / g / grip_safety_factor
+      = 2 * 0.6 * 50 N / 9.80665 / 2.5 = 2.4473 kg
+```
 
-Per-scene, interactive-object caps from `configs/physics/manipulation.yaml` (collider budget 6,000; 400 targets; bottle
-cap 40, other categories 25) fired on the commercial scene: 56 bottles dropped by the category cap (2,123-listing
-scenes would otherwise author a supermarket). Sizes outside 0.02–0.60 m and targets with more than one shipped body are
-skipped and counted (home: lamp 0.615 m; pot and pan have two shipped bodies — articulated-looking, refused rather than
-guessed).
+The embodiment module carries no payload constant, so the gripper effort (50 N, marked PROVISIONAL upstream) is read
+from `common/cerberus_description/go2_arx5_spec.py`, and the friction (0.6) and safety factor (2.5) are ASSIGNED in
+`configs/physics/manipulation.yaml`. Every row is labelled ASSIGNED.
 
-Manipulation recipe: one produced, `configs/scenes/manip_MWF4WLIKTIFZIAABAAAAAEI8_usd.yaml` (commercial restaurant): a
-support plane inferred from five co-planar bottle bottoms at z = 0.269 m, stand pose 0.45 m from the cluster, five
-pickables within the configured 0.65 m reach. It is explicitly labelled inferred-from-object-bottoms: it is a geometric
-assignment, not an IK solve, and the GPU session must confirm or correct it. The only home with a complete tree has 6
-pickables, of which 3 bind, and no surface with five reachable objects — its recipe is "none" with that reason, which is
-the honest result. **No home can be recommended for the first pick-and-place run from the trees available here**; the
-recommendation would be re-made once E's four home trees are fetched. The commercial restaurant is the only scene with a
-concrete recipe today.
+Home `MWAX5…CA8` (4 of 6 pickables have a single body; pot and pan have two shipped bodies and are skipped, counted):
 
-Arm reach: `configs/physics/manipulation.yaml` carries 0.65 m. It is **assigned**, not measured from the embodiment —
-the employed embodiment module (`common/cerberus_description/go2_arx5_spec.py`) carries joint limits and the TCP offset but
-no reach constant. Treat it as a parameter to re-measure (ARX5 X5 chain) before the GPU run.
+| category | n | lightest kg | median kg | heaviest kg | over clamp |
+|---|---|---|---|---|---|
+| cup | 1 | 1.495 | 1.495 | 1.495 | 0 |
+| keyboard | 1 | 1.445 | 1.445 | 1.445 | 0 |
+| lamp | 1 | 2.447 | 2.447 | 2.447 | **1** (raw 4.396) |
+| mouse | 1 | 0.394 | 0.394 | 0.394 | 0 |
+
+Restaurant `MWF4…AEI8` (101 of 102 pickables; one basket has two bodies and is skipped):
+
+| category | n | lightest kg | median kg | heaviest kg | over clamp |
+|---|---|---|---|---|---|
+| bottle | 96 | 0.003 | 1.008 | 1.222 | 0 |
+| cup | 1 | 0.359 | 0.359 | 0.359 | 0 |
+| keyboard | 2 | 2.447 | 2.447 | 2.447 | **2** (raw 10.50, 26.72) |
+| mouse | 1 | 0.984 | 0.984 | 0.984 | 0 |
+| tray | 1 | 0.596 | 0.596 | 0.596 | 0 |
+
+A 3.1 g bottle is flagged as a data anomaly: its mesh volume is near zero (a cap or a degenerate shell), not a units
+bug — the median bottle at 1.0 kg and `metersPerUnit = 0.01` handled once are the checks that the pipeline is sane.
+Overlays: `s17/p/followup/mass/{home,restaurant}/`.
+
+## 5b. Support surfaces (geometry, not inference)
+
+`support.py` finds every mesh with a substantial upward-facing area (≥35 % of its triangle area), groups by top plane,
+deduplicates, and assigns each pickable whose bottom is within 6 cm of that plane and whose centre lies over it. For the
+restaurant: **101 pickables, 29 candidate surfaces, 3 qualifying** (≥5 reachable from a stand pose at the configured
+0.65 m reach):
+
+| top z m | extent m | on surface | reachable |
+|---|---|---|---|
+| 0.648 | 0.356 × 0.912 | 18 | **10** (chosen) |
+| 0.270 | 0.583 × 0.914 | 18 | 5 |
+| 0.270 | 0.583 × 0.914 | 18 | 5 |
+
+The chosen surface is the shelf/counter top under `…/Instance/Group_default_00/SM_05_component153_0`; stand pose
+`(4.099, −1.490, 0)`, yaw −π/2, 0.45 m from the edge nearest the bottles. `configs/scenes/manip_MWF4WLIKTIFZIAABAAAAAEI8_usd.yaml`
+now records this surface, the stand pose, ten pickables with assigned masses, and an explicit
+`needs_gpu_confirmation` list: the pose is collision-free, PhysX cooks the colliders, and objects settle where the
+recipe says. None of those is claimed here.
+
+## 5c. Readiness table over what is already on R2
+
+`readiness.py` indexes E's cache without downloading it (22,482 keys under `worlds/grscenes/home`), parses each scene
+folder's USD references, resolves them through the scene's `models` symlink, and checks every key against the index.
+Result: **18 home scene folders exist on R2 and all 18 are model-complete** (the earlier "17 incomplete" was our own
+missing symlinks in the first session, not missing bytes). The 30 commercial scenes have no scene folders or models on
+R2 (only `Materials/`) and are listed as "variant not available".
+
+Measured interaction variants (all with 0 unresolved references):
+
+| scene | prims | colliders | bodies | joints | pickables (listed/present/with physics) | articulated (listed/with physics) |
+|---|---|---|---|---|---|---|
+| `MWAX5…CA8` | 17,761 | 622 | 115 | 108 | 6/6/6 | 45/45 |
+| `MVUHLWYK…AAI8` | 16,413 | 670 | 88 | 81 | 4/4/4 | 49/46 |
+| `MVUCSQAK…ACI8` | 11,489 | 536 | 53 | 43 | 8/8/8 | 32/32 |
+| `MVUCSQAK…AEI8` | 12,569 | 623 | 104 | 96 | 4/4/4 | 49/48 |
+| restaurant `MWF4…AEI8` (fetched separately, not in E's cache) | 8,573 | 375 | 129 | 27 | 102/102/102 | 12/12 |
+
+Fetch budget: the three extra homes cost **2.358 GB** of the 3 GB allowance (closures 0.750 + 0.786 + 0.822 GB); the
+other 14 complete homes are written as "not run: readiness fetch stopped at 2.36 GB of the 3 GB budget", never skipped
+silently. Table: `s17/p/followup/readiness/readiness_table.csv`.
+
+## 5d. Drop test (written, not run)
+
+`drop_test.py` takes the interaction stage plus the mass overlay and does two things in one command: (A) settle the
+scene's own placement for 2 s and fail a pickable that falls through (>2 cm), explodes (rise >2 cm or non-finite) or
+drifts (>2 cm); (B) teleport each sampled pickable 0.2 m above where it started, settle 2 s, and require it back within
+2 cm at <0.05 m/s. It writes a pass/fail table and one still image per scene (best effort; the table records whether the
+image exists). Sampling is N per category (configurable). On CPU only `--self-test` was run; it imports, parses
+arguments and builds the object list. The unverified PhysX risk is recorded in the module and here: the shipped
+colliders are `convexDecomposition` + mesh-merge collections on the `Instance` Xform, and the overlay adds `MassAPI` to
+the same prim — whether PhysX cooks them at load, and whether the assigned mass wins over volume-derived density, is
+exactly what experiments A and B test.
+
+## 6. Batch result and its correction
+
+The session-17 batch ran over all 100 catalogue rows but against a local copy in which 17 of the 18 home scene folders
+had no `models`/`Materials` symlink, so their references looked missing. That was our copy, not E's cache: the
+follow-up readiness check (§5c) shows **all 18 home scene folders on R2 are model-complete**. The batch's two bound
+scenes and their validation still stand; its "tree not available" rows for the other homes are superseded by §5c.
+
+Per-scene caps from `configs/physics/manipulation.yaml` (collider budget 6,000; 400 targets; bottle cap 40, other
+categories 25) fired on the restaurant: 56 bottles dropped by the category cap. Sizes outside 0.02–0.60 m and targets
+with more than one shipped body are skipped and counted (home: lamp 0.615 m; pot and pan have two shipped bodies).
+
+The restaurant recipe has been **replaced** by the geometric one (§5b): a real shelf/counter top at 0.648 m with 18
+pickables on it and 10 within reach, no longer an inferred plane at 0.269 m. No home qualifies for a five-pickable
+recipe from the trees measured here (the home has 6 pickables, 4 with a single body), so no home is recommended for the
+first pick-and-place run yet; the restaurant is the only concrete recipe today. Arm reach remains ASSIGNED (0.65 m):
+the embodiment module carries joint limits and the TCP offset but no reach constant.
 
 ## 7. Storage, cost, R2
 
 * Laptop free disk: 94 GB of 452 GB at start and at end (no scene data ever copied to the laptop).
 * Box free disk: 93 GB of 96 GB at provisioning. All scene data deleted with the box.
-* CPU boxes (n1-cpu-xlarge: 16 vCPU, 32 GB RAM, 100 GB disk, no GPU drivers), both deleted and confirmed gone:
-  `cerberus-s17-p-cpu1` 17:17:53Z → 17:41:08Z = **0.39 h, $0.641** (audit, binder, batch, recipes);
-  `cerberus-s17-p-cpu2` 17:47:25Z → 17:49:52Z = **0.041 h, $0.068** (direct model-file survey). Track total
-  **$0.709 of 3 USD**; ledger shared, rows logged.
+* CPU boxes (n1-cpu-xlarge: 16 vCPU, 32 GB RAM, 100 GB disk, no GPU drivers), all deleted and confirmed gone:
+  `cerberus-s17-p-cpu1` 0.39 h $0.641; `cerberus-s17-p-cpu2` 0.041 h $0.068 (session-17 verification);
+  follow-up box `cerberus-s17-p3` 18:11:54Z → 18:24:28Z = **0.214 h, $0.354**. Session-17 track total $0.709;
+  follow-up total **$0.354 of 2 USD**; ledger rows logged (budget line `cerberus-s17-p2` pre-written by the coordinator).
 * R2 (private): `s17/p/audit/` (7 JSON files incl. controls), `s17/p/batch/` (table CSV/MD, overlays, recipe),
-  `s17/p/status/p.md`, `s17/p/docs/physics_binder.md`, `s17/p/audit/models/`. Verified with `rclone check`: 0
-  differences for audit (7 files), models (3 files), batch (5 files), docs (1 file) and status (1 file).
+  `s17/p/status/p.md`, `s17/p/docs/physics_binder.md`, `s17/p/audit/models/`, and the follow-up artefacts under
+  `s17/p/followup/{mass,support,readiness,audit2,d_repro}/`. Verified with `rclone check`: 0 differences for every
+  prefix (audit 10, models 3, batch 5, follow-up mass 4, support 2, readiness 3, audit2 5, d_repro 3, docs 1, status 1).
 
 ## 8. Verified / unverified / not run
 
-Verified (CPU, this session): the audit controls; the direct model survey (32 files, 16 categories, 0 APIs); the six stage measurements and their resolution reports; the
-`Instance`-Xform + mesh-merge authoring on the two scenes; the interactive-object counts; `preprocess.py` existence,
-path, licence and behaviour (read, not run); the binder's 15 tests; overlays and validation on both available scenes;
-the batch table over all 100 catalogue rows with explicit "tree not available" rows.
+**Verified (CPU).**
 
-Unverified: the generic adapter (written, not exercised on a non-GRScenes asset — Step 4 was not reached); whether PhysX cooks the shipped mesh-merge collider correctly at load (the schema is not registered in
-usd-core, so this is a simulator question); the derived mass of the shipped objects (no MassAPI); the arm reach number;
-the inferred support plane and stand pose.
+* Audit controls (positive, negative, referenced-model, removed-model) and every stage's unresolved-reference report.
+* Six release-variant measurements plus four more home interaction variants and the restaurant: primitive/API counts and
+  interactive-object counts (prim, ancestors, descendants).
+* The `Instance`-Xform + `PhysxMeshMergeCollisionAPI` authoring, read from raw `apiSchemas` metadata (usd-core does not
+  register the PhysX schemas).
+* `preprocess.py` path, commit, MIT licence and behaviour (read, not run).
+* Mass overlay on both scenes: MassAPI written on every single-body pickable, masses in the clamp, three objects clamped,
+  units checked with `metersPerUnit = 0.01`.
+* Geometric support search: 29 candidates, 3 qualifying, one chosen, recipe rewritten.
+* Readiness table: 100 rows, 18 home variants on R2, all 18 model-complete, 4 measured from the cache plus the
+  restaurant measured separately; 2.358 GB of the 3 GB readiness budget spent.
+* D's method reproduced and unit-corrected (0 → 201 graspable meshes; 0/201 → 201/201 with ancestor physics).
+* 24 tests pass on usd-core (`python3 -m pytest common/cerberus_worlds/physics/tests -q`), including must-fail cases.
+* Drop test `--self-test`: imports, parses arguments, builds the sampled object list; no Isaac and no GPU.
 
-Not run: the drop test on a GPU; any collider behaviour in the simulator; any grasping. There is no claim in this
-document about how a bound object behaves under physics, only about what is authored and what composes.
+**Unverified.**
+
+* Whether PhysX cooks the shipped `convexDecomposition` + mesh-merge colliders at load, and whether it uses the assigned
+  mass rather than volume-derived density.
+* Whether the chosen stand pose is collision-free and the objects settle where the recipe says.
+* The generic adapter (written, not exercised on a non-GRScenes asset).
+* The arm reach number (0.65 m, assigned).
+
+**Not run.**
+
+* The GPU drop test (both experiments), any simulator collider behaviour, any grasping.
+* The 14 model-complete homes outside the 3 GB readiness budget; the 30 commercial scenes (no scene folders or models
+  on R2); the 52 homes with no scene folder on R2.

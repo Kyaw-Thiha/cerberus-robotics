@@ -181,7 +181,7 @@ publish_packages() {
         fi
         say "publish $id"
         "$PY" -m common.cerberus_worlds.compiler.cli publish "$pkg" --remote "$CR2/s17/e/packages/$id" \
-            --extra --s3-no-check-bucket >>"$OUT/logs/publish_$id.log" 2>&1
+            --extra=--s3-no-check-bucket >>"$OUT/logs/publish_$id.log" 2>&1
         say "publish $id rc=$? -- $(tail -1 "$OUT/logs/publish_$id.log")"
     done
     mark publish_packages

@@ -503,6 +503,15 @@ ASSET_SECTION = """## Assets: the two path errors that made present files look m
   store's **906 unresolved model references** were reported missing with every file present in the archive; the archive's
   member listing proves all 906 exist (four sampled paths opened directly). `move_into_place()` now moves them into the
   category root without overwriting an existing file.
+**Round-10 outcome (2026-12-01, CPU box, honesty note).** The four selected homes and the retail store were fetched and
+compiled **complete on the box** (`completeness.json`: five scenes, `complete: true`, `missing: []`; the store's own
+closure went from 906 unresolved to 0 with 2,506 `instance.usd`). The publish step then failed on an argparse flag
+(`--extra --s3-no-check-bucket` was read as an option, not a value), and the box reached the 4 USD cap and was deleted
+before the fixed command ran, so **those five packages are not on R2**: the rows below show them as "compiled but
+incomplete" (missing `render_layer.usd`) exactly as the bucket holds them. The six complete rows were published and
+post-upload-verified from the laptop. Recompiling and publishing the five is the first task of a follow-up window; it is
+CPU-only and needs the same ~25 GB asset fetch.
+
 * **Cross-check, not taken on trust.** Track P's readiness table (`s17/p/followup/readiness/readiness_table.csv`) says all
   18 home scene folders on R2 are model-complete (0 missing). This track's own check on 9 sampled model keys of the three
   other selected homes returned a non-zero size for each, and the first home resolved end-to-end from R2.

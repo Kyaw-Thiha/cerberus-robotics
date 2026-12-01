@@ -247,20 +247,60 @@ def link_world_points(model: UrdfModel, poses: dict[str, tuple[np.ndarray, np.nd
 
 # ---------------------------------------------------------------- scene triangles ---------------------------------
 
-def wall_mesh_paths(usd_path: str | Path) -> list[str]:
-    """The prims whose triangles count as walls: the same rule the collider author uses (jambs included)."""
+#: mesh-selection rules for :func:`wall_mesh_paths`. ``wall`` is what physics collides; ``visible`` is everything the
+#: renderer draws inside the house (walls, moldings, door jambs, furniture, the room shell), i.e. what a viewer sees.
+#: Comparing one against the other is how a "the leg is inside the wall" frame is separated from a physics failure.
+MESH_RULES = ("wall", "visible")
+
+
+def _is_visible_mesh(path: str, type_name: str, *, active: bool) -> bool:
+    """Every active mesh under the scene's own mesh tree: the drawn geometry, collided or not."""
+    if not active or type_name != "Mesh":
+        return False
+    return "/Meshes/" in path or path.startswith("/Scene/Meshes")
+
+
+def wall_mesh_paths(usd_path: str | Path, rule: str = "wall",
+                    near_xy_radius: tuple[float, float, float] | None = None) -> list[str]:
+    """The prims whose triangles are measured: ``wall`` = the same rule the collider author uses (jambs included),
+    ``visible`` = everything the renderer draws under the scene's mesh tree."""
     from pxr import Usd
 
     from common.cerberus_worlds.wall_structure import is_wall_structure_mesh
 
+    if rule not in MESH_RULES:
+        raise ValueError(f"unknown mesh rule {rule!r}; expected one of {MESH_RULES}")
     stage = Usd.Stage.Open(str(usd_path))
     if not stage:
         raise SystemExit(f"cannot open {usd_path}")
+    if rule == "visible":
+        paths = [str(prim.GetPath()) for prim in stage.Traverse()
+                 if _is_visible_mesh(str(prim.GetPath()), str(prim.GetTypeName()), active=bool(prim.IsActive()))]
+        if near_xy_radius is not None:
+            # the whole visible house is millions of triangles; a window audit only needs what is within reach of
+            # the point (the robot cannot touch a wall 10 m away), so the mesh is cut down before triangulation
+            from pxr import UsdGeom
+
+            x, y, radius = near_xy_radius
+            cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_])
+            keep = []
+            for path in paths:
+                box = cache.ComputeWorldBound(stage.GetPrimAtPath(path)).ComputeAlignedRange()
+                if box.IsEmpty():
+                    continue
+                lo, hi = box.GetMin(), box.GetMax()
+                dx = max(lo[0] - x, 0.0, x - hi[0])
+                dy = max(lo[1] - y, 0.0, y - hi[1])
+                if (dx * dx + dy * dy) ** 0.5 <= radius:
+                    keep.append(path)
+            paths = keep
+        return paths
     return [str(prim.GetPath()) for prim in stage.Traverse()
             if is_wall_structure_mesh(str(prim.GetPath()), str(prim.GetTypeName()), active=bool(prim.IsActive()))]
 
 
-def scene_triangles(usd_path: str | Path, max_triangles: int | None = None
+def scene_triangles(usd_path: str | Path, max_triangles: int | None = None, rule: str = "wall",
+                    near_xy_radius: tuple[float, float, float] | None = None
                     ) -> tuple[np.ndarray, list[str], np.ndarray, np.ndarray]:
     """World-space triangles of the wall/door-structure meshes: (tris (T,3,3), prim paths, per-triangle prim index,
     per-prim world bounds (P,6) as min/max).
@@ -272,7 +312,7 @@ def scene_triangles(usd_path: str | Path, max_triangles: int | None = None
     from pxr import Usd, UsdGeom
 
     stage = Usd.Stage.Open(str(usd_path))
-    paths = wall_mesh_paths(usd_path)
+    paths = wall_mesh_paths(usd_path, rule=rule, near_xy_radius=near_xy_radius)
     tris: list[np.ndarray] = []
     tri_prim: list[int] = []
     bounds: list[list[float]] = []

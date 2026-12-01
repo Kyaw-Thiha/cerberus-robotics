@@ -28,10 +28,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
+
+from common.cerberus_eval.observations import fresh_policy_observation
 
 REPO = Path(__file__).resolve().parents[1]
 for path in (REPO, REPO / "scripts", REPO / "scripts" / "host"):
@@ -82,18 +85,34 @@ def main(argv: list[str] | None = None) -> int:
 
     from isaaclab.app import AppLauncher
 
-    app = AppLauncher(_argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True,
+    # cameras OFF: this job renders nothing, and enable_cameras drags the RTX/MDL material system into the build
+    # (measured session 17: 80 s build without it, 450+ s with it on this scene, 26 GB RSS instead of 7 GB)
+    print("[ppo-diag] stage=app_launcher start", flush=True)
+    app = AppLauncher(_argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
                                           livestream=0, kit_args="")).app
+    print("[ppo-diag] stage=app_launcher ok", flush=True)
+    for _ in range(5):
+        app.update()
+    print("[ppo-diag] stage=app_update ok", flush=True)
     try:
         return _run(args, out)
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 
 
 def _run(args, out: Path) -> int:
+    print("[ppo-diag] stage=run_enter", flush=True)
     import torch
 
     from policy.locomotion.eval import scene_env as se
+    print("[ppo-diag] stage=run_imports ok", flush=True)
     from scripts.host.onnx_policy import OnnxVecPolicy
 
     embodiment = "go2" if args.mode == "dump-go2" else args.embodiment
@@ -111,7 +130,7 @@ def _run(args, out: Path) -> int:
     command = {"vx": float(args.vx), "vy": float(args.vy), "wz": float(args.wz)}
     for _ in range(20):  # settle with a zero command, like the tour does
         hook.apply(torch.zeros((1, 3), device=device))
-        env.step(policy(se.fresh_observations(env)))
+        env.step(policy(fresh_policy_observation(env)))
 
     rows: dict[str, list] = {k: [] for k in (
         "t", "cached_cmd_window", "fresh_cmd_window", "action", "joint_pos_target", "joint_pos", "root_pos",
@@ -120,8 +139,8 @@ def _run(args, out: Path) -> int:
     start_xy = None
     for step in range(int(args.steps)):
         hook.apply(torch.tensor([[command["vx"], command["vy"], command["wz"]]], device=device))
-        cached = env.get_observations().clone()
-        fresh = se.fresh_observations(env).clone()
+        cached = fresh_policy_observation(env).clone()
+        fresh = fresh_policy_observation(env).clone()
         action = policy(cached)
         env.step(action)
         data = robot.data
@@ -167,7 +186,7 @@ def _run(args, out: Path) -> int:
         "mode": args.mode,
         "embodiment": embodiment,
         "command": command,
-        "obs_width": int(len(first["fresh"])),
+        "obs_width": len(first["fresh"]),
         "command_window_fresh": search,
         "command_window_cached": search_cached,
         "fresh_vs_cached_max_abs_first": float(np.abs(np.asarray(first["fresh"]) - np.asarray(first["cached"])).max())

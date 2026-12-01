@@ -43,6 +43,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--floor-z", type=float, default=None,
                         help="main floor height in the scene frame, metres (default: the occupancy grid's)")
     parser.add_argument("--max-height", type=float, default=0.25, help="metres above the floor still counted as floor")
+    parser.add_argument("--plane", action="store_true",
+                        help="write a flat quad at --floor-z instead of the floor's own triangles: 2 triangles instead of "
+                             "millions, and the height scanner only needs a reference height")
     parser.add_argument("--budget_s", type=float, default=DEFAULT_BUDGET_S)
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--dry-run", dest="dry_run", action="store_true")
@@ -97,7 +100,7 @@ def main(argv: list[str] | None = None) -> int:
             pass
     try:
         meta = build_floor_proxy(source, proxy, floor_z=float(floor_z), max_height_m=float(args.max_height),
-                                 budget_s=args.budget_s)
+                                 budget_s=args.budget_s, plane=bool(args.plane))
     except Exception as e:  # noqa: BLE001
         traceback.print_exc()
         print(f"[build_floor_proxy] ERROR: {type(e).__name__}: {e}", file=sys.stderr)

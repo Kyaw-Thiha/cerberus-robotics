@@ -34,6 +34,8 @@ POLICIES = ("adapted", "released", "slow", "ppo")
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--scene", required=True)
+    parser.add_argument("--env", default="scene", choices=("scene", "flat"),
+                        help="flat = the generated terrain with no GRScenes geometry: the scene control for drift")
     parser.add_argument("--start", required=True, help="x,y[,yaw] on open floor")
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--policy", default="adapted", choices=POLICIES)
@@ -81,7 +83,9 @@ def main(argv: list[str] | None = None) -> int:
 
     from isaaclab.app import AppLauncher
 
-    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True,
+    # cameras OFF: a physics-only cell renders nothing, and enable_cameras makes the build load the scene's MDL
+    # materials (measured session 17: ~80 s without, 450+ s with; 26 GB RSS instead of 7 GB)
+    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
                                          livestream=0, kit_args="")).app
     try:
         import torch
@@ -96,8 +100,25 @@ def main(argv: list[str] | None = None) -> int:
             from scripts.jeplo_nav import jeplo_lidar_sensors
 
             extra = jeplo_lidar_sensors(args.embodiment)
-        env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw0, 0.0)], task=task, seed=args.seed,
-                                        episode_length_s=1200.0, with_cameras=False, extra_sensors=extra)
+        if args.env == "flat":
+            # the same Play task on generated terrain: isolates the house scene (proxies, height scan, contacts) from the
+            # policy. The flat builder takes no spawn pose, so the robot starts at the origin.
+            # The JEPLO backend looks `jeplo_lidar` up by name, so the sensor must exist; on flat terrain there is no
+            # /World/scan_proxy, so the ray caster is retargeted at the generated terrain instead of dropped (dropping it
+            # raises KeyError: Scene entity with key 'jeplo_lidar' not found, measured 2026-11-30).
+            flat_extra = {}
+            if args.policy in ("adapted", "released", "slow"):
+                from scripts.jeplo_nav import jeplo_lidar_sensors
+
+                # The Play task's generated terrain lives at /World/terrain/terrain in Isaac Lab; /World/ground... does
+                # not exist in this build (measured 2026-11-30). The ray caster must target a real mesh prim.
+                flat_extra = jeplo_lidar_sensors(args.embodiment, mesh_prim_path="/World/ground")  # the flat env height scanner targets /World/ground (probed)
+            env, _scene = se.build_flat_env(task=task, num_envs=1, episode_length_s=1200.0, seed=args.seed,
+                                            extra_sensors=flat_extra)
+        else:
+            env, _scene = se.build_loco_env(args.scene, [(parts[0], parts[1], yaw0, 0.0)], task=task,
+                                            seed=args.seed, episode_length_s=1200.0, with_cameras=False,
+                                            extra_sensors=extra)
         robot = env.unwrapped.scene["robot"]
         if args.policy in ("adapted", "released", "slow"):
             from scripts.jeplo_nav import JeploIsaacBackend
@@ -170,6 +191,13 @@ def main(argv: list[str] | None = None) -> int:
         (out / f"rotation_{args.policy}.json").write_text(json.dumps(summary, indent=2) + "\n")
         env.close()
         return 0
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

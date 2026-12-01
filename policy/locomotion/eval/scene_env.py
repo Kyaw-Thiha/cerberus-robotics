@@ -179,8 +179,14 @@ def build_loco_env(
     with_cameras: bool = False,
     camera_resolution: tuple[int, int] | None = None,
     extra_sensors: dict[str, Any] | None = None,
+    extra_objects: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """``gym.make`` the Play task in the scene and teleport every env to its ``(x, y, yaw[, floor_z])`` spawn.
+
+    ``extra_objects`` adds rigid bodies (``RigidObjectCfg`` by name) to the scene **before** ``gym.make``. That ordering
+    is not cosmetic: session 17 D found that constructing ``RigidObject(cfg)`` after the sim is running makes PhysX
+    refuse the body ("Failed to create rigid body at /World/envs/env_0/props/object"), while a config placed on the scene
+    before ``gym.make`` is built with the rest of the scene.
 
     Returns ``(wrapped_env, scene)`` where ``wrapped_env`` is the ``RslRlVecEnvWrapper`` the runner and the policy
     expect (same wrapper ``attack_env.build_attack_env`` uses). Call AFTER AppLauncher has started.
@@ -220,6 +226,9 @@ def build_loco_env(
     for sensor_name, sensor_cfg in (extra_sensors or {}).items():
         # an optional sensor (e.g. the JEPLO LiDAR) must go through the scene manager so its buffers initialise
         setattr(env_cfg.scene, sensor_name, sensor_cfg)
+    for object_name, object_cfg in (extra_objects or {}).items():
+        # rigid bodies must exist BEFORE gym.make; see the docstring for the PhysX failure this prevents
+        setattr(env_cfg.scene, object_name, object_cfg)
     if with_cameras:
         # only the clip/replay step needs a capture-capable visualizer; metric runs must not pay for rendering
         from policy.locomotion.core.script_utils import ensure_capture_visualizer
@@ -254,6 +263,49 @@ def build_loco_env(
     write_timings(timings_path, timings)
     print("[scene_env] build timings: " + json.dumps({k: round(v, 2) for k, v in timings.items()}), flush=True)
     return env, scene
+
+
+def build_flat_env(
+    *,
+    task: str = LOCO_TASK,
+    num_envs: int = 1,
+    episode_length_s: float = 600.0,
+    seed: int = 0,
+    extra_sensors: dict[str, Any] | None = None,
+) -> tuple[Any, dict[str, Any]]:
+    """The same Play task on its own generated flat terrain: the reference run with no GRScenes geometry.
+
+    Session 17 needed a control for two questions at once: does a policy track a commanded speed when the house is
+    not in the way (the scene's friction, height scan and contact geometry all change the answer), and does the
+    deployed pipeline agree with the training environment (item 4)? This builds the task exactly as
+    :func:`build_loco_env` does minus ``apply_loco_scene`` - the stock terrain generator, the stock height scanner and
+    the same deterministic command buffer - so the only difference from the house run is the world.
+
+    Call AFTER AppLauncher has started. Returns ``(wrapped_env, {"scene_id": "flat", "usd_path": None})``.
+    """
+    import importlib
+
+    import gymnasium as gym
+    import isaaclab_tasks  # noqa: F401  (registers the tasks)
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    importlib.import_module("policy.locomotion")
+    from common.cerberus_compat.cfg_registry import load_env_cfg
+
+    env_cfg = load_env_cfg(task)
+    if os.environ.get("CERBERUS_DISABLE_FABRIC") == "1" and hasattr(env_cfg, "sim"):
+        env_cfg.sim.use_fabric = False
+    env_cfg.scene.num_envs = int(num_envs)
+    env_cfg.episode_length_s = float(episode_length_s)
+    env_cfg.seed = int(seed)
+    apply_deterministic_commands(env_cfg)
+    for sensor_name, sensor_cfg in (extra_sensors or {}).items():
+        setattr(env_cfg.scene, sensor_name, sensor_cfg)
+    raw_env = gym.make(task, cfg=env_cfg)
+    env = RslRlVecEnvWrapper(raw_env, clip_actions=None)
+    env.reset()
+    print("[scene_env] build timings: flat terrain (no scene USD), stock height scanner", flush=True)
+    return env, {"scene_id": "flat", "usd_path": None, "variant": "flat"}
 
 
 def reset_envs_to(env: Any, poses: Sequence[Sequence[float]]) -> Any:

@@ -181,7 +181,13 @@ def launch_once(command: list[str], *, env: dict, attempt_log: Path, window_s: f
                 rc = proc.wait()  # started: no watchdog from here on
                 return Attempt(True, rc, clock() - started_at, last_line(text), signature)
             if rc is not None:
-                return Attempt(False, rc, elapsed, last_line(text), crash_signature(text))
+                # rc == 0 is a job that finished its work, whether or not this stack ever printed the startup
+                # marker: measured on the session-17 image, neither the schema smoke job nor a full scene build
+                # prints "Simulation App Startup Complete", so treating exit 0 as a launch failure relaunched a
+                # healthy job up to the cap and then reported 75 (session 17, item 1). A non-zero exit is still a
+                # launch failure worth retrying.
+                started = rc == 0
+                return Attempt(started, rc, elapsed, last_line(text), crash_signature(text))
             window = classify_window(elapsed_s=elapsed, silent_s=clock() - last_growth, cpu_pct=cpu_pct,
                                      gpu_idle=gpu_idle, max_wait_s=window_s,
                                      liveness_s=min(LIVENESS_S, window_s))
@@ -204,6 +210,13 @@ def run(command: list[str], *, max_launches: int | None = None, window_s: float 
     window_s = STARTUP_WINDOW_S if window_s is None else window_s
     env = os.environ.copy() if env is None else env
     env["PYTHONUNBUFFERED"] = "1"
+    # Single-threaded BLAS by default: Kit's platform-info plugin forks while OpenBLAS's atfork handler would tear down
+    # a thread pool that does not exist in the child, which is the pre-startup segfault (exit 139) this session chased.
+    # Measured A/B on the scene host, 6 launches per arm, same command, interleaved: 2 crashes with the default thread
+    # pools, 0 with these set. n=6 does not prove it, so the variables are a default that costs nothing and can be
+    # overridden from the environment.
+    for var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
+        env.setdefault(var, "1")
     info = None
     try:
         from driver_gate import append_probe_row, collect_host_info

@@ -48,6 +48,13 @@ out of those considered.
 fetch reported one unresolved texture, `./Materials/Textures/eyes03A.jpg`, which is not a USD reference and does not
 affect composition; the stage's 348 USD references all resolve.)
 
+Model files opened directly (no scene composition), 32 files from 16 categories — pickable `cup/bottle/bowl/box/
+keyboard/mouse/lamp/tray/book/basket` (two each) and articulated `pot/pan/oven/microwave/faucet/refrigerator` (two
+each): **0 CollisionAPI, 0 RigidBodyAPI, 0 MassAPI in every file**; joints (1–10) only in articulated models; 8–141
+prims per file; `metersPerUnit` 0.01; every file's references resolve (0 unresolved). So physics is authored by
+`preprocess.py` at the scene level and is **not** inside the model USDs — which is exactly why opening a model directly
+(or a scene whose references that model failed to load into) shows nothing.
+
 Interactive objects, checked on the prim, its ancestors and all its descendants (physics sits on the `Instance` child,
 not on the listed root):
 
@@ -177,15 +184,17 @@ no reach constant. Treat it as a parameter to re-measure (ARX5 X5 chain) before 
 
 * Laptop free disk: 94 GB of 452 GB at start and at end (no scene data ever copied to the laptop).
 * Box free disk: 93 GB of 96 GB at provisioning. All scene data deleted with the box.
-* CPU box `cerberus-s17-p-cpu1` (n1-cpu-xlarge: 16 vCPU, 32 GB RAM, 100 GB disk, no GPU drivers): created
-  17:17:53Z, deleted 17:41:08Z = **0.39 h**, **$0.641** at $1.6551/h. Track cap 3 USD; ledger shared, row logged.
+* CPU boxes (n1-cpu-xlarge: 16 vCPU, 32 GB RAM, 100 GB disk, no GPU drivers), both deleted and confirmed gone:
+  `cerberus-s17-p-cpu1` 17:17:53Z → 17:41:08Z = **0.39 h, $0.641** (audit, binder, batch, recipes);
+  `cerberus-s17-p-cpu2` 17:47:25Z → 17:49:52Z = **0.041 h, $0.068** (direct model-file survey). Track total
+  **$0.709 of 3 USD**; ledger shared, rows logged.
 * R2 (private): `s17/p/audit/` (7 JSON files incl. controls), `s17/p/batch/` (table CSV/MD, overlays, recipe),
-  `s17/p/status/p.md`, `s17/p/docs/physics_binder.md`. Verified with `rclone check`: 0 differences, 7 matching files
-  (audit) and 0 differences (batch).
+  `s17/p/status/p.md`, `s17/p/docs/physics_binder.md`, `s17/p/audit/models/`. Verified with `rclone check`: 0
+  differences for audit (7 files), models (3 files), batch (5 files), docs (1 file) and status (1 file).
 
 ## 8. Verified / unverified / not run
 
-Verified (CPU, this session): the audit controls; the six stage measurements and their resolution reports; the
+Verified (CPU, this session): the audit controls; the direct model survey (32 files, 16 categories, 0 APIs); the six stage measurements and their resolution reports; the
 `Instance`-Xform + mesh-merge authoring on the two scenes; the interactive-object counts; `preprocess.py` existence,
 path, licence and behaviour (read, not run); the binder's 15 tests; overlays and validation on both available scenes;
 the batch table over all 100 catalogue rows with explicit "tree not available" rows.

@@ -23,7 +23,10 @@ cd "$REPO" || exit 1
 export CERBERUS_ON_POD=1
 export CERBERUS_SCENES_DIR="$DATA/scenes"
 say() { echo "[r10 $(date -u +%FT%TZ)] $*"; }
-step() { [[ -f "$OUT/steps/$1.done" ]] && { say "step $1 already done"; return 1; }; }
+step() {  # 0 = run it, 1 = already done
+    if [[ -f "$OUT/steps/$1.done" ]]; then say "step $1 already done"; return 1; fi
+    return 0
+}
 mark() { touch "$OUT/steps/$1.done"; }
 
 r2env() {
@@ -172,6 +175,10 @@ publish_packages() {
         local pkg
         pkg="$(ls -d "$COMPILED"/grscenes/"$id"/*/ 2>/dev/null | head -1)"
         [[ -n "$pkg" ]] || { say "no package dir for $id; not published"; continue; }
+        if ! "$PY" -c "import sys; from common.cerberus_worlds.compiler.types import CompiledScene as C; p=C.open(sys.argv[1]); print(','.join(p.missing_files) or 'complete'); sys.exit(0 if p.complete else 1)" "$pkg" >/dev/null; then
+            say "publish $id: package incomplete, not published"
+            continue
+        fi
         say "publish $id"
         "$PY" -m common.cerberus_worlds.compiler.cli publish "$pkg" --remote "$CR2/s17/e/packages/$id" \
             --extra --s3-no-check-bucket >>"$OUT/logs/publish_$id.log" 2>&1

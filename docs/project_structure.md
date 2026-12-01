@@ -115,10 +115,24 @@ cerberus/
 │   │   ├── registry.py                # get_backend(): explicit arg > WORLD_BACKEND env > error,
 │   │   │                                 # no silent default; lazy "module:Class" registration
 │   │   ├── admission.py               # scene admission manifest (pass/fail + validated spawn poses)
+│   │   ├── worlds.py                  # world-spec loader (configs/worlds/*.yaml)
+│   │   ├── wall_structure.py          # wall / door structure extracted from a USD stage
+│   │   ├── obstacle_course.py         # obstacle-course spec, builder and evaluator
+│   │   ├── scene_geometry.py          # geometry helpers (floor-mesh scan, plane floor proxy)
+│   │   ├── configs/worlds/            # world specs (e.g. commercial_shop.yaml)
 │   │   ├── arena_assets/              # out-of-tree Arena embodiments/backgrounds + scene discovery
-│   │   └── backends/                    # never imported outside registry
-│   │       ├── arena_backend.py         # Isaac Lab Arena (Lightwheel kitchens etc.)
-│   │       └── plain_usd_backend.py     # generic USD scenes (GRScenes-100), configurable preprocess
+│   │   ├── backends/                    # never imported outside registry
+│   │   │   ├── arena_backend.py         # Isaac Lab Arena (Lightwheel kitchens etc.)
+│   │   │   └── plain_usd_backend.py     # generic USD scenes (GRScenes-100), configurable preprocess
+│   │   └── tests/                       # spec, obstacle-course, floor-proxy and AST-scan tests
+│   │
+│   ├── cerberus_eval/               # rendered/logged-run evaluation helpers (pure python + numpy/ffmpeg)
+│   │   ├── robot_identity.py / robot_visibility.py / robot_mask.py  # hard-gate checks on a rendered clip
+│   │   ├── link_penetration.py / scene_assertions.py  # per-link wall penetration audit + scene assertions
+│   │   ├── camera_rig.py / cutaway.py # capture rig and cutaway camera
+│   │   ├── observations.py            # dict-observation flattening for policy envs
+│   │   ├── nav_loop.py / nav_metrics.py / scripted_path.py  # nav loop, metrics, scripted paths
+│   │   └── video_clips.py / atomic_io.py / kinematics.py
 │   │
 │   ├── cerberus_policies/           # policy-backend abstraction (B1/B2/B3) — see docs/interfaces.md
 │   │   ├── base.py                    # PolicyBackend ABC + Boundary/Role enums + command-dict checks
@@ -147,22 +161,33 @@ cerberus/
 │       ├── ground_truth/              # sim ground-truth pose/sensor bridge (zmq IPC to the Sim interpreter)
 │       └── eval/                      # mission-bag scoring with evo, remote eval drivers
 │
-├── planning/                        # no package.xml yet (pure python; H4 adds real implementations)
+├── planning/                        # no package.xml yet (pure python)
 │   ├── occupancy.py                   # scene USD -> ground-truth occupancy grid (+ inflation), config in config/
 │   ├── sources.py                     # PoseSource / MapSource seams (ground truth now, SLAM in H4c)
 │   ├── sampling.py                    # seeded reachable start-goal pairs on the inflated grid
-│   ├── kinematic_sim.py               # closed-loop unicycle test: A* + pure pursuit (upper bound)
+│   ├── footprint.py                   # footprint geometry shared by planners and the local follower
+│   ├── props.py                       # scene prop placement, driven by the scene + config
+│   ├── zones.py                       # named room/zone geometry on the grid
+│   ├── skills.py                      # discrete skills used by the mission/tour layer
+│   ├── tour.py / sim_tour.py           # house-tour route and the simulator tour driver (policy in the loop)
+│   ├── kinematic_sim.py / kinematic_mission.py  # closed-loop unicycle tests: A* + pure pursuit (upper bound)
 │   ├── viz.py                         # grid / path PNGs
 │   ├── config/occupancy.yaml          # every occupancy parameter (band, radius, resolution)
-│   ├── interfaces/                  # S16: types, protocols, capabilities, registry (name -> backend), doors, map sources
-│   ├── global_planner/              # S16: backends chosen by name (lattice_hull, astar_se2_simple, astar_circle baseline)
+│   ├── interfaces/                    # types, protocols, capabilities, registry (name -> backend), doors, map sources
+│   ├── global_planner/                # backends chosen by name (lattice_hull, astar_se2_simple, astar_circle baseline)
 │   │   ├── core/astar.py              # S8-15 circle A* (OccupancyGrid-bound; kept)
-│   │   └── core/lattice_hull.py ...   # footprint-aware state lattice; node.py = thin ROS2 node
-│   ├── local_planner/               # S16: follower + command shaper + stuck recovery; node.py = thin ROS2 node
-│   │   └── core/pure_pursuit.py       # implemented: pose+path -> (vx, vy, wz) via CommandRateLimiter
-│   ├── task_orchestrator/           # S16: ordered-step state machine (core/state_machine.py); node.py = action client
-│   ├── eval/planner_comparison.py   # S16: harness comparison table (HARNESS, NOT SIMULATOR)
-│   └── tests/{contract,harness}/    # S16: contract suite every backend must pass; sim-free kinematic harness
+│   │   ├── core/lattice_hull.py ...   # footprint-aware state lattice; node.py = thin ROS2 node
+│   │   ├── core/route_stops.py        # tour stop merging (shallow corners are drive-throughs)
+│   │   └── core/{door_templates,footprints,primitives,algorithms}.py
+│   ├── local_planner/                 # follower + command shaper + stuck recovery; node.py = thin ROS2 node
+│   │   ├── core/pure_pursuit.py       # pose+path -> (vx, vy, wz) via CommandRateLimiter
+│   │   └── core/{follower,chain,hull_path,command_shaper,stuck_recovery,speed_cap,...}.py
+│   ├── task_orchestrator/             # ordered-step state machine (core/state_machine.py, core/mission.py);
+│   │   │                                # node.py = action client
+│   │   └── core/tests/                 # state-machine / mission tests
+│   ├── launch/planning.launch.py      # ROS2 launch for the planner, local planner and orchestrator nodes
+│   ├── eval/                          # harness comparison table (HARNESS, NOT SIMULATOR) + planner/sim metrics
+│   └── tests/                         # contract + harness suites, plus tests/{contract,harness}/ and data/
 │
 ├── policy/
 │   ├── locomotion/                  # Phase 0 (+ Phase 1 velocity-command composition)
@@ -221,6 +246,11 @@ cerberus/
 │   ├── convert_go2_arx5_urdf_to_usd.py # UrdfConverter -> flattened USD + checks (pod)
 │   ├── compare_go2_urdf_to_usd.py      # URDF vs USD mass/CoM/inertia/limits (offline)
 │   ├── preflight_local.sh              # local checks before paying for a GPU host
+│   ├── run_tour.py                     # planner/tour entry point (harness and simulator)
+│   ├── scenario drivers                # house_tour.py, jeplo_nav.py, scene_*.py, s14/s16/s17 run scripts
+│   ├── showcase/                       # film pipeline package: engine/ (cards, beats, strips, ffmpeg,
+│   │                                      # QA) + cerberus/ (readers, copy/style/claims) + demo/ + tests/;
+│   │                                      # see scripts/showcase/README.md and docs/showcase.md
 │   ├── host/                           # provider-neutral host tooling (docs/host_contract.md)
 │   │   ├── host_doctor.py              # PASS/FAIL per contract item, fix hints, JSON report
 │   │   ├── driver_gate.py|.sh, driver_allowlist.json  # reject drivers that crash Isaac Sim 6
@@ -231,8 +261,16 @@ cerberus/
 │   │   ├── run_session.sh              # stand/demo/smoke/nav/replay, judged by artifacts
 │   │   ├── run_stack_check.sh, run_scene_admission.sh, run_scene_eval.sh, run_slam_eval.sh
 │   │   ├── hyperstack_{up,down,kill,status,ssh}.sh  # caps, kill switch, ownership guard
+│   │   ├── scene tooling               # catalogue/check/extract/crop/screen scene scripts
+│   │   ├── add_physics_to_scene.py     # collider/mass/friction/joint authoring for scene props
+│   │   ├── scene_asset_report.py, scene_prims_near.py  # inspect what a scene actually contains
+│   │   ├── s16b_queue.sh, s17d_queue*.sh, s17b_*.py  # per-session detached job queues and film builds (record)
 │   │   └── tests/                      # colocated tests (mocked system output only)
 │   └── tests/                          # colocated tests for the other scripts
+├── configs/                          # stack config kept out of component packages
+│   ├── capabilities/                  # planning capability configs: jeplo, jeplo_adapted, jeplo_slow, ppo
+│   ├── planning/default.yaml          # planning stack defaults (backend choice, door fallback)
+│   └── films/                         # showcase film plan, copy and style
 ├── data/                             # gitignored — demos, trajectories, scenes, reports
 ├── outputs/                          # gitignored — checkpoints, logs, videos, wandb runs
 └── README.md

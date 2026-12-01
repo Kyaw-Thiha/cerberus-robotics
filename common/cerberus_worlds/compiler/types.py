@@ -282,6 +282,9 @@ class Manifest:
     tier: int = 1
     stages: dict[str, dict[str, Any]] = field(default_factory=dict)
     environment: dict[str, Any] = field(default_factory=dict)
+    # Two separate questions, never one: did the compile run (pipeline), and is the package loadable (files).
+    compile_ran: bool | None = None
+    package_complete: bool | None = None
 
     # -- stage bookkeeping ---------------------------------------------------------------------------------
     def record(self, result: StageResult) -> None:
@@ -379,6 +382,8 @@ class Manifest:
             "source_usd": self.source_usd,
             "tier": self.tier,
             "status": self.status,
+            "compile_ran": self.compile_ran,
+            "package_complete": self.package_complete,
             "started_utc": self.started_utc,
             "finished_utc": self.finished_utc,
             "stages": self.stages,
@@ -406,6 +411,8 @@ class Manifest:
             tier=int(data.get("tier", 1)),
             stages=dict(data.get("stages") or {}),
             environment=dict(data.get("environment") or {}),
+            compile_ran=data.get("compile_ran"),
+            package_complete=data.get("package_complete"),
         )
 
 

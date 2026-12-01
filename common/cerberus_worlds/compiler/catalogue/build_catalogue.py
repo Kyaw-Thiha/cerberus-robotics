@@ -26,7 +26,7 @@ from typing import Any
 from common.cerberus_worlds.compiler.types import MANIFEST, REPORT_JSON, Manifest, compiled_root, repo_root, scenes_root
 
 CSV_COLUMNS = (
-    "scene_id", "source", "category", "status", "reason", "missing_files", "assets_present", "tier",
+    "scene_id", "source", "category", "status", "reason", "missing_files", "compile_ran", "assets_present", "tier",
     # what the scene IS
     "usd_variant", "usd_variants_present", "interaction_layer", "articulated_parts", "pickable_objects",
     "layout_type", "rooms", "rooms_fragmented", "door_width_min_m", "door_width_p50_m", "door_width_max_m",
@@ -318,6 +318,7 @@ def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -
             _pkg = _CS(root=manifest_path.parent, manifest=manifest.to_dict())
             row["status"] = _pkg.status
             row["missing_files"] = _pkg.missing_files
+            row["compile_ran"] = manifest.compile_ran
             row["reason"] = (f"incomplete package: missing {', '.join(_pkg.missing_files)}"
                              if _pkg.missing_files else manifest.first_note())
             # the classifier needs the keyword counts, which live in the inspect stage
@@ -427,6 +428,33 @@ def _summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+# Written by hand once, kept by the generator: a measurement that no catalogue column carries but that decides whether a
+# manipulation path is possible (session 17, 2026-12-01, usd-core on the shipped bytes).
+PHYSICS_SECTION = """## Physics of the USD variants (measured, CPU)
+
+`UsdPhysics.CollisionAPI` / `UsdPhysics.RigidBodyAPI` counted over every prim of each variant, then checked against the
+prims the scene's own `interactive_obj_list.json` names. One home (`MWAX5JYKTKJZ2AABAAAAACA8`, 51 interactive paths) and
+the retail store (`MWF4WLIKTIFZIAABAAAAACY8`, 2,146: 23 articulated + 2,123 pickable).
+
+| scene | variant | prims | CollisionAPI | RigidBodyAPI | listed present | of those with physics | bottle (present / with physics) |
+|---|---|---|---|---|---|---|---|
+| home | raw | 685 | 0 | 0 | 51/51 | 0 | 0 / 0 |
+| home | navigation | 680 | 0 | 0 | 51/51 | 0 | 0 / 0 |
+| home | interaction | 687 | 0 | 0 | 51/51 | 0 | 0 / 0 |
+| store | raw | 45,570 | 0 | 0 | 2,146/2,146 | 0 | 2,113 / 0 |
+| store | navigation | 45,569 | 4,700 | 0 | 2,146/2,146 | 2 | 2,113 / 0 |
+| store | interaction | 45,574 | 4,702 | 3 | 2,146/2,146 | 2 | 2,113 / 0 |
+
+The home has no physics in any variant. The store's later variants add ~4,700 colliders on backdrop geometry, but **0 of
+its 2,113 bottle instances carry physics** and only 3 prims in the whole interaction stage have a rigid body. So the
+release's interaction layer is not a manipulation-ready scene: colliders and bodies on the pickables would have to be
+authored by us. The dataset's `preprocess.py` is the tool that would do that; it is **not in either release archive**
+(0 `.py` members) and not in this repo, so it could not be read here, and our docs record it as pinned to Isaac Sim 4.2
+against our 6.2 stack.
+
+"""
+
+
 def write_doc(rows: list[dict[str, Any]], path: Path) -> Path:
     summary = _summary(rows)
     split = propose_split(rows)
@@ -446,6 +474,7 @@ def write_doc(rows: list[dict[str, Any]], path: Path) -> Path:
         lines.append(f"| {key} | {value} |")
     lines += [
         "",
+        PHYSICS_SECTION,
         "## Scenes",
         "",
         "| scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | "

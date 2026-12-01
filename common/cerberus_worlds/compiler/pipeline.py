@@ -343,7 +343,16 @@ def run_scene(
     # missing file is logged as an error a reader cannot miss.
     from common.cerberus_worlds.compiler.types import CompiledScene
 
-    missing = CompiledScene(root=pkg, manifest=manifest.to_dict()).missing_files
+    package = CompiledScene(root=pkg, manifest=manifest.to_dict())
+    missing = package.missing_files
+    # TWO different questions, kept apart in the manifest: did the compile run to the end (stage table), and is the
+    # package on disk something the loader will accept (files). Session 17 conflated them and shipped 15 packages that
+    # were "complete" by the stage table and unusable by the loader.
+    manifest.compile_ran = not any(
+        str((manifest.stages.get(n) or {}).get("status")) in ("skipped", "failed")
+        for n in ("fetch_check", "inspect", "materials", "band_geometry", "proxies", "occupancy", "doors_rooms",
+                  "validate"))
+    manifest.package_complete = not missing
     if missing:
         manifest.stages.setdefault("report", {}).setdefault("detail", {})["package_incomplete"] = missing
         ctx.log(f"package {pkg} -> {manifest.status}; INCOMPLETE: missing {', '.join(missing)} "

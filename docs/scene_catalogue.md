@@ -18,6 +18,29 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | commercial | 30 |
 | validated | 22 |
 
+## Physics of the USD variants (measured, CPU)
+
+`UsdPhysics.CollisionAPI` / `UsdPhysics.RigidBodyAPI` counted over every prim of each variant, then checked against the
+prims the scene's own `interactive_obj_list.json` names. One home (`MWAX5JYKTKJZ2AABAAAAACA8`, 51 interactive paths) and
+the retail store (`MWF4WLIKTIFZIAABAAAAACY8`, 2,146: 23 articulated + 2,123 pickable).
+
+| scene | variant | prims | CollisionAPI | RigidBodyAPI | listed present | of those with physics | bottle (present / with physics) |
+|---|---|---|---|---|---|---|---|
+| home | raw | 685 | 0 | 0 | 51/51 | 0 | 0 / 0 |
+| home | navigation | 680 | 0 | 0 | 51/51 | 0 | 0 / 0 |
+| home | interaction | 687 | 0 | 0 | 51/51 | 0 | 0 / 0 |
+| store | raw | 45,570 | 0 | 0 | 2,146/2,146 | 0 | 2,113 / 0 |
+| store | navigation | 45,569 | 4,700 | 0 | 2,146/2,146 | 2 | 2,113 / 0 |
+| store | interaction | 45,574 | 4,702 | 3 | 2,146/2,146 | 2 | 2,113 / 0 |
+
+The home has no physics in any variant. The store's later variants add ~4,700 colliders on backdrop geometry, but **0 of
+its 2,113 bottle instances carry physics** and only 3 prims in the whole interaction stage have a rigid body. So the
+release's interaction layer is not a manipulation-ready scene: colliders and bodies on the pickables would have to be
+authored by us. The dataset's `preprocess.py` is the tool that would do that; it is **not in either release archive**
+(0 `.py` members) and not in this repo, so it could not be read here, and our docs record it as pinned to Isaac Sim 4.2
+against our 6.2 stack.
+
+
 ## Scenes
 
 | scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | aisle p50/p90 | doors (passable) | rooms | tour | status | reason |
@@ -44,7 +67,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MWF4WLIKTIFZIAABAAAAACA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAACI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAACQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWF4WLIKTIFZIAABAAAAACY8_usd` | commercial | retail | navigation | open plan | 53549332 | 16000000 | 2000000 | 0.497 | 149 | 0.6/1.2 | 3/3 | 6 | 0/4 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWF4WLIKTIFZIAABAAAAACY8_usd` | commercial | retail | navigation | open plan | 53549332 | 16000000 | 2000000 | 0.497 | 149 | 0.6/1.2 | 3/3 | 6 | 0/4 | incomplete | incomplete package: missing render_layer.usd |
 | `MWF4WLIKTIFZIAABAAAAADA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -56,11 +79,11 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MV7J6NIKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MV7J6NIKTKJZ2AABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 20754612 | 8000000 | 2000000 | 0.472 | 50.8 | 0.5/1.039 | 1/1 | 3 | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MV7J6NIKTKJZ2AABAAAAADY8_usd` | home | - | raw | open plan | 18542954 | 6981708 | 2000000 | 0.406 | 46.5 | 0.4/1.12 | 1/3 | 2 | 0/2 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MV7J6NIKTKJZ2AABAAAAADY8_usd` | home | - | raw | open plan | 18542954 | 6981708 | 2000000 | 0.406 | 46.5 | 0.4/1.12 | 1/3 | 2 | 0/2 | incomplete | incomplete package: missing render_layer.usd |
 | `MV7J6NIKTKJZ2AABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | home | - | raw | open plan | 15855060 | 10678632 | 2000000 | 0.422 | 67.2 | 0.5/1.299 | 4/4 | 4 | 2/3 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | home | - | navigation | open plan | 15855060 | 10678632 | 2000000 | 0.422 | 67.2 | 0.5/1.299 | 4/4 | 4 | 2/3 | incomplete | incomplete package: missing render_layer.usd |
 | `MVUCSQAKTKJ5EAABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | home | - | raw | open plan | 18890771 | 10711351 | 2000000 | 0.375 | 52.9 | 0.4/1.1 | 3/13 | 4 | 0/3 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | home | - | raw | open plan | 18890771 | 10711351 | 2000000 | 0.375 | 52.9 | 0.4/1.1 | 3/13 | 4 | 0/3 | incomplete | incomplete package: missing render_layer.usd |
 | `MVUCSQAKTKJ5EAABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -73,15 +96,15 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MVUCSQAKTKJ5EAABAAAAACY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | home | - | raw | open plan | 35136957 | 9097917 | 2000000 | 0.329 | 50 | 0.439/1.1 | 2/2 | 3 | 2/2 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | home | - | raw | open plan | 14925193 | 8257554 | 2000000 | 0.494 | 62.3 | 0.5/1.238 | 1/1 | 5 | 0/4 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | home | - | navigation | open plan | 35136957 | 9097917 | 2000000 | 0.329 | 50 | 0.439/1.1 | 2/2 | 3 | 2/2 | incomplete | incomplete package: missing render_layer.usd |
+| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | home | - | raw | open plan | 14925193 | 8257554 | 2000000 | 0.494 | 62.3 | 0.5/1.238 | 1/1 | 5 | 0/4 | incomplete | incomplete package: missing render_layer.usd |
 | `MVUCSQAKTKJ5EAABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAAEI8_usd` | home | - | raw | open plan | 13732970 | 10708528 | 2000000 | 0.363 | 41.4 | 0.42/1.039 | 3/7 | 2 | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHL5YKTKJ5EAABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHL5YKTKJ5EAABAAAAAAI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHL5YKTKJ5EAABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUHLWYKTKJ5EAABAAAAAAI8_usd` | home | - | raw | open plan | 14433854 | 8597219 | 2000000 | 0.33 | 40.4 | 0.4/1.159 | 2/5 | 2 | 0/1 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MVUHLWYKTKJ5EAABAAAAAAI8_usd` | home | - | raw | open plan | 14433854 | 8597219 | 2000000 | 0.33 | 40.4 | 0.4/1.159 | 2/5 | 2 | 0/1 | incomplete | incomplete package: missing render_layer.usd |
 | `MVUHLWYKTKJ5EAABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -91,7 +114,7 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MVUHLWYKTKJ5EAABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAACI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAACQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUHLWYKTKJ5EAABAAAAACY8_usd` | home | - | raw | open plan | 14583457 | 9620387 | 2000000 | 0.52 | 49 | 0.5/1.239 | 4/8 | 3 | 0/3 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MVUHLWYKTKJ5EAABAAAAACY8_usd` | home | - | raw | open plan | 14583457 | 9620387 | 2000000 | 0.52 | 49 | 0.5/1.239 | 4/8 | 3 | 0/3 | incomplete | incomplete package: missing render_layer.usd |
 | `MVUHLWYKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAADQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -99,28 +122,28 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | `MVUHLWYKTKJ5EAABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAAEI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | home | - | raw | open plan | 14732944 | 8325396 | 2000000 | 0.447 | 55.1 | 0.5/1.2 | 2/2 | 3 | 0/2 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | home | - | raw | open plan | 14732944 | 8325396 | 2000000 | 0.447 | 55.1 | 0.5/1.2 | 2/2 | 3 | 0/2 | incomplete | incomplete package: missing render_layer.usd |
 | `MWAX5JYKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | - | raw | mixed | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWAX5JYKTKJZ2AABAAAAACA8_usd` | home | - | raw | open plan | 16671300 | 8712499 | 2000000 | 0.467 | 48.2 | 0.4/1 | 6/6 | 1 | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWAX5JYKTKJZ2AABAAAAACA8_usd` | home | - | navigation | open plan | 16671300 | 8712499 | 2000000 | 0.467 | 48.2 | 0.4/1 | 6/6 | 1 | - | incomplete | incomplete package: missing render_layer.usd |
 | `MWAX5JYKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 18921272 | 8451578 | 2000000 | 0.489 | 62.5 | 0.5/1.2 | 1/2 | 2 | 1/1 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | home | - | raw | open plan | 18921272 | 8451578 | 2000000 | 0.489 | 62.5 | 0.5/1.2 | 1/2 | 2 | 1/1 | incomplete | incomplete package: missing render_layer.usd |
 | `MWAX5JYKTKJZ2AABAAAAADY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | home | - | raw | open plan | 18528574 | 10646988 | 2000000 | 0.426 | 46.9 | 0.5/1.079 | 1/1 | 2 | 0/2 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | home | - | raw | open plan | 18528574 | 10646988 | 2000000 | 0.426 | 46.9 | 0.5/1.079 | 1/1 | 2 | 0/2 | incomplete | incomplete package: missing render_layer.usd |
 | `MWAX5JYKTKJZ2AABAAAAAEI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWBGLKQKTKJZ2AABAAAAAAA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWBGLKQKTKJZ2AABAAAAAAI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | open plan | 18136990 | 7797705 | 2000000 | 0.424 | 48.7 | 0.4/0.939 | 3/4 | 4 | 1/3 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | open plan | 18136990 | 7797705 | 2000000 | 0.424 | 48.7 | 0.4/0.939 | 3/4 | 4 | 1/3 | incomplete | incomplete package: missing render_layer.usd |
 | `MWBGLKQKTKJZ2AABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWBGLKQKTKJZ2AABAAAAABA8_usd` | home | - | raw | open plan | 21056444 | 13449779 | 2000000 | 0.412 | 55.2 | 0.5/1.2 | 3/3 | 5 | 0/4 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWBGLKQKTKJZ2AABAAAAABA8_usd` | home | - | navigation | open plan | 21056444 | 13449779 | 2000000 | 0.412 | 55.2 | 0.5/1.2 | 3/3 | 5 | 0/4 | incomplete | incomplete package: missing render_layer.usd |
 | `MWBGLKQKTKJZ2AABAAAAABI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWBGLKQKTKJZ2AABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWBGLKQKTKJZ2AABAAAAABY8_usd` | home | - | raw | open plan | 15969518 | 10534532 | 2000000 | 0.385 | 49.4 | 0.42/1 | 6/6 | 2 | 0/1 | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
+| `MWBGLKQKTKJZ2AABAAAAABY8_usd` | home | - | raw | open plan | 15969518 | 10534532 | 2000000 | 0.385 | 49.4 | 0.42/1 | 6/6 | 2 | 0/1 | incomplete | incomplete package: missing render_layer.usd |
 | `MWBGLKQKTKJZ2AABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 
 ## Commercial classification (HEURISTIC)

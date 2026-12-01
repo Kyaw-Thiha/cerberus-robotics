@@ -118,7 +118,27 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--scenes-root", default=None)
 
     sub.add_parser("stages", help="print the stage order")
+    pb = sub.add_parser("publish", help="upload a package to object storage and VERIFY the copy (run before deleting a VM)")
+    pb.add_argument("package", help="compiled package directory")
+    pb.add_argument("--remote", required=True, help="rclone remote path, e.g. r2:bucket/s17/e/packages/<scene>")
+    pb.add_argument("--rclone", default="rclone")
+    pb.add_argument("--extra", action="append", default=[], help="extra rclone flag, e.g. --extra --s3-no-check-bucket")
     return ap
+
+
+def cmd_publish(args) -> int:
+    """Upload every file the loader opens, then verify the uploaded copy with the loader's own completeness check."""
+    from common.cerberus_worlds.compiler.publish import publish
+
+    result = publish(args.package, args.remote, rclone=args.rclone, extra=tuple(args.extra))
+    for name in result["uploaded_missing"]:
+        print(f"not uploaded (missing locally): {name}", file=sys.stderr)
+    missing = result["missing_after_upload"]
+    if missing:
+        print(f"VERIFY FAILED: the uploaded copy is missing {', '.join(missing)} - do NOT delete the machine", file=sys.stderr)
+        return 3
+    print(f"published and verified: {args.remote}")
+    return 0
 
 
 def cmd_compile(args) -> int:
@@ -228,7 +248,7 @@ def cmd_stages(_args) -> int:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     handlers = {"compile": cmd_compile, "compile-all": cmd_compile_all, "catalogue": cmd_catalogue,
-                "status": cmd_status, "list": cmd_list, "stages": cmd_stages}
+                "status": cmd_status, "list": cmd_list, "stages": cmd_stages, "publish": cmd_publish}
     return handlers[args.command](args)
 
 

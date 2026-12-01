@@ -37,9 +37,30 @@ LIDAR_MIN_HIT_FRACTION = 0.20   # a proxy with nothing in it returns max range e
 LIDAR_MAX_HIT_FRACTION = 1.00
 
 
+def guard_package(package, scene: str | None, where: str) -> None:
+    """Refuse to smoke the wrong scene or an incomplete package, before any Isaac app launches.
+
+    Pure (no isaaclab), so a CPU test covers it. Both refusals are cheap and both have bitten: a queue smoke-testing a
+    scene whose package belonged to another scene, and a package whose stages stopped early (no collision proxy) being
+    driven as if it were complete.
+    """
+    if scene:
+        wanted = str(scene).split(":", 1)[-1]
+        have = str(package.scene_id).split(":", 1)[-1]
+        if wanted != have:
+            raise SystemExit(f"--scene {scene} does not match the package's scene {package.scene_id} "
+                             f"({where}); refusing to smoke the wrong scene")
+    missing = package.missing_files
+    if missing:
+        raise SystemExit(f"{where} is incomplete (missing {', '.join(missing)}); "
+                         f"`compile` exits 3 on this, so recompile the scene")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--package", required=True, help="compiled package directory (contains manifest.json)")
+    p.add_argument("--scene", default=None,
+                   help="optional scene id to cross-check against the package (grscenes:<folder>); a mismatch is an error")
     p.add_argument("--out", required=True, help="where to write smoke.json")
     p.add_argument("--steps", type=int, default=200, help="physics steps to stand and settle")
     p.add_argument("--embodiment", default="go2_arx5", choices=["go2", "go2_arx5"])
@@ -102,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     from common.cerberus_worlds.compiler.types import LIGHTING, OCCUPANCY_META, CompiledScene
 
     package = CompiledScene.open(args.package)
+    guard_package(package, args.scene, args.package)
     meta = package.read_yaml(OCCUPANCY_META)
     if not meta:
         raise SystemExit(f"{args.package} has no {OCCUPANCY_META}: run the occupancy stage first")

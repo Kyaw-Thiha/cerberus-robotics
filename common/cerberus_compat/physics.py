@@ -65,3 +65,41 @@ def resolve_physics_preset(sim_cfg: Any) -> dict:
     preset_container = type(physics).__name__
     sim_cfg.physics = default
     return {"resolved": True, "preset_container": preset_container, "physics": type(default).__name__}
+
+
+PHYSX_TYPE_MARKERS = ("Physx", "PhysX")
+"""Substrings of a concrete PhysX config class name. `PhysxCfg`, `PhysxAutoCfg` and the OVPhysX variant match;
+`NewtonCfg` / `MjWarp*` do not."""
+
+
+def assert_physx(sim_cfg: Any, *, resolve: bool = True, quiet: bool = False) -> dict[str, Any]:
+    """Print and assert that ``sim_cfg`` will run on PhysX, returning what was seen.
+
+    Arena ``release/0.4.0`` may leave a physics *preset container* on the cfg (``physics.default``) or pick
+    Newton outright; both would silently change dynamics relative to every Cerberus measurement so far
+    (docs/arena_integration_log.md, "The frozen policy tilts on Lab 3.0 mystery: solved, it was Newton").
+    ``resolve=True`` collapses a preset container to the concrete config ``SimulationContext`` demands, which
+    is also what makes the check meaningful.
+
+    Raises ``RuntimeError`` when the backend is not PhysX. Pure python: no isaaclab import.
+    """
+    info: dict[str, Any] = {"requested": "physx"}
+    if resolve:
+        info.update(resolve_physics_preset(sim_cfg))
+    physics = getattr(sim_cfg, "physics", None)
+    backend = type(physics).__name__ if physics is not None else None
+    info["backend"] = backend
+    info["use_newton_actuators"] = getattr(sim_cfg, "use_newton_actuators", None)
+    ok = bool(backend) and any(marker in str(backend) for marker in PHYSX_TYPE_MARKERS)
+    info["ok"] = ok
+    if not quiet:
+        print(
+            f"[physics] backend={backend} use_newton_actuators={info['use_newton_actuators']} "
+            f"preset={info.get('preset_container')} ok={ok}",
+            flush=True,
+        )
+    if not ok:
+        raise RuntimeError(
+            f"physics backend is {backend!r}, not PhysX; refusing to run (Arena can default to Newton)"
+        )
+    return info

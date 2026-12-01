@@ -149,6 +149,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--close_pause_steps", type=int, default=PickPlaceConfig.close_pause_steps)
     p.add_argument("--open_pause_steps", type=int, default=PickPlaceConfig.open_pause_steps)
     p.add_argument("--max_phase_steps", type=int, default=PickPlaceConfig.max_phase_steps)
+    # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
+    # AppLauncher(enable_cameras=True), which costs VRAM and slows the loop.
+    p.add_argument("--capture-dir", type=str, default="", help="write one MP4 per attempt here (empty: no capture)")
+    p.add_argument("--capture-attempts", type=int, default=5, help="first N attempts to film")
+    p.add_argument("--capture-every", type=int, default=3, help="capture one frame every N control steps")
+    p.add_argument("--capture-fps", type=int, default=10, help="playback fps of the MP4")
 
     p = sub.add_parser("annotate", help="add datagen_info and subtask signals to recorded demos")
     _add_common(p, "annotate")
@@ -246,6 +252,10 @@ def env_cli_args(opts: emb.KitchenOptions) -> list[str]:
         opts.kitchen_scene,
         "--pick_object",
         opts.pick_object,
+        "--pick_kind",
+        opts.pick_kind,
+        "--pick_box_size_m",
+        repr(float(opts.pick_box_size_m)),
         "--robot_xy",
         *[repr(float(v)) for v in opts.robot_xy],
         "--riser_height_m",
@@ -626,6 +636,8 @@ def _launch_app(args: argparse.Namespace):
     app_args.headless = bool(args.headless)
     if hasattr(app_args, "device"):
         app_args.device = args.device
+    # Rendering is off unless asked for; CameraRig.capture() returns empty frames without it.
+    app_args.enable_cameras = bool(getattr(args, "capture_dir", "")) or bool(getattr(app_args, "enable_cameras", False))
     return AppLauncher(app_args).app
 
 
@@ -800,7 +812,7 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
     name, cfg, env_kwargs = _compose_env(args, mimic=mimic)
     stage("make_env")
     env = (gym.make(name, cfg=cfg) if mimic else gym.make(name, cfg=cfg, **env_kwargs)).unwrapped
-    metrics.update(env_kind=args.env_kind, num_envs=env.num_envs, env_class=type(env).__name__, pick_name=opts.pick_object)
+    metrics.update(env_kind=args.env_kind, num_envs=env.num_envs, env_class=type(env).__name__, pick_name=emb.pick_entity_name(opts))
 
     stage("reset")
     obs, _ = reset_all(env)
@@ -839,7 +851,7 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
     metrics["gripper_pos"] = [float(v) for v in obs["policy"]["gripper_pos"][0].tolist()]
     geometry = plan["environment"]["geometry"]
     top = float(geometry["support_top_z"])
-    pick_pos = _env_positions(env, opts.pick_object)
+    pick_pos = _env_positions(env, emb.pick_entity_name(opts))
     plate_pos = _env_positions(env, emb.PLATE_NAME)
     metrics["pick_pos"], metrics["plate_pos"] = pick_pos, plate_pos
     metrics["pick_dz_to_support"] = pick_pos[2] - top
@@ -859,6 +871,71 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
 # ---------------------------------------------------------------------------------------------------------
 # record
 # ---------------------------------------------------------------------------------------------------------
+def _make_capture_rig(env, opts) -> tuple[object | None, str | None]:
+    """A fixed close-up camera on the workspace, or (None, reason).
+
+    Uses the repo's proven CameraRig (house_tour / jeplo_nav / scene_pick_place all capture with it on this
+    image). A capture failure must never fail an attempt, so every caller treats (None, reason) as "no video".
+    """
+    try:
+        import numpy as np
+
+        import common.cerberus_eval.camera_rig as cr
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        robot = env.scene["robot"]
+        base = as_tensor(robot.data.root_pos_w)[0].detach().cpu().numpy()
+        obj = as_tensor(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0].detach().cpu().numpy()
+        fwd = obj - base
+        fwd[2] = 0.0
+        norm = float(np.linalg.norm(fwd))
+        if norm < 1e-6:
+            return None, "robot and object coincide"
+        fwd = fwd / norm
+        side = np.array([-fwd[1], fwd[0], 0.0])
+        eye = base + 0.55 * fwd + 0.60 * side + np.array([0.0, 0.0, 0.80])
+        yaw = float(np.arctan2(obj[1] - eye[1], obj[0] - eye[0]))
+        spec = cr.CameraSpec("work", "overview", (1280, 720), hfov_deg=60.0,
+                             world_pose=(float(eye[0]), float(eye[1]), float(eye[2]), yaw, 26.0))
+        rig = cr.CameraRig(robot_prim_path="/World/envs/env_0/Robot", specs=[spec])
+        return rig, None
+    except BaseException as exc:  # noqa: BLE001 - video is evidence, never a gate
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+class _AttemptVideo:
+    """Streams captured frames of one attempt to an MP4; close() is the only thing that must not be skipped."""
+
+    def __init__(self, path: Path, fps: int):
+        self.path = path
+        self.fps = fps
+        self.frames = 0
+        self.error: str | None = None
+        self._writer = None
+
+    def add(self, frame) -> None:
+        try:
+            import imageio.v2 as imageio
+
+            if getattr(frame, "ndim", 0) != 3 or getattr(frame, "size", 0) == 0:
+                return
+            if self._writer is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._writer = imageio.get_writer(str(self.path), fps=self.fps, macro_block_size=1,
+                                                  quality=6, ffmpeg_log_level="error")
+            self._writer.append_data(frame)
+            self.frames += 1
+        except BaseException as exc:  # noqa: BLE001
+            self.error = f"{type(exc).__name__}: {exc}"
+
+    def close(self) -> None:
+        if self._writer is not None:
+            try:
+                self._writer.close()
+            except BaseException as exc:  # noqa: BLE001
+                self.error = self.error or f"close: {type(exc).__name__}: {exc}"
+
+
 def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path: Path) -> None:
     import gymnasium as gym
     import torch
@@ -896,6 +973,13 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
 
     progress["stage"] = "make_env"
     env = gym.make(name, cfg=env_cfg).unwrapped
+    captures: dict[int, dict] = {}
+    rig, rig_error = (None, None)
+    if args.capture_dir:
+        rig, rig_error = _make_capture_rig(env, opts)
+        report["metrics"]["capture_rig_error"] = rig_error
+        print(f"[INFO] capture rig: {'ok' if rig is not None else 'FAILED: ' + str(rig_error)}", flush=True)
+    videos: dict[int, _AttemptVideo] = {}
     machine = ScriptedPickPlace(pick_place_config(args))
     pitch = torch.tensor([math.radians(args.grasp_pitch_deg)], dtype=torch.float32, device=env.device)
     pitch_axis = torch.tensor([[0.0, 1.0, 0.0]], device=env.device)
@@ -915,8 +999,8 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         obs = reset_env()
         for _ in range(args.pre_settle_steps):  # let the object settle on the riser before planning
             obs, *_ = env.step(hold)
-        pick = _env_positions(env, opts.pick_object)
-        pick_yaw = _yaw_from_quaternion(math_utils, env.scene[opts.pick_object].data.root_quat_w)
+        pick = _env_positions(env, emb.pick_entity_name(opts))
+        pick_yaw = _yaw_from_quaternion(math_utils, env.scene[emb.pick_entity_name(opts)].data.root_quat_w)
         grasp_yaw = pick_yaw + math.radians(args.grasp_yaw_deg)
         q_yaw = math_utils.quat_from_angle_axis(grasp_yaw, yaw_axis)  # world-Z yaw = object yaw + offset
         plate = _env_positions(env, emb.PLATE_NAME)
@@ -952,6 +1036,17 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 break
             action = torch.tensor([act.as_list()], dtype=torch.float32, device=env.device)
             obs, _, terminated, truncated, _ = env.step(action)
+            if rig is not None and index < args.capture_attempts and step % max(1, args.capture_every) == 0:
+                video = videos.get(index)
+                if video is None:
+                    video = videos[index] = _AttemptVideo(
+                        Path(args.capture_dir) / f"attempt_{index:02d}.mp4", args.capture_fps
+                    )
+                try:
+                    env.sim.render()
+                    video.add(rig.capture("work"))
+                except BaseException as exc:  # noqa: BLE001 - never turn a rendering problem into a failed attempt
+                    video.error = video.error or f"capture: {type(exc).__name__}: {exc}"
             if bool(terminated[0]) or bool(truncated[0]):  # e.g. the object fell off the riser
                 record["status"] = "env_terminated"
                 break
@@ -969,13 +1064,17 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 if settle > args.settle_steps:
                     record["status"] = "done_without_success"
                     break
+        if index in videos:
+            videos[index].close()
+            captures[index] = {"path": str(videos[index].path), "frames": videos[index].frames,
+                               "fps": args.capture_fps, "error": videos[index].error}
         record["steps"], record["phase"] = step, machine.phase.value
         if record["status"] in ("script_failed", "done_without_success"):
             record["diagnostics"] = _failure_diagnostics(
                 obs=obs,
                 target_pos=terminal_target,
                 rot_error=terminal_rot_error,
-                pick_pose=_env_pose(env, opts.pick_object),
+                pick_pose=_env_pose(env, emb.pick_entity_name(opts)),
                 phase=terminal_phase or machine.phase.value,
                 joint_state=_arm_joint_state(env),
             )
@@ -1008,6 +1107,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     for a in attempts:
         statuses[a["status"]] = statuses.get(a["status"], 0) + 1
     report["metrics"].update(attempt_status_counts=statuses, hdf5=hdf5, output=str(output))
+    if args.capture_dir:
+        report["metrics"]["captures"] = captures
+        report["metrics"]["captures_used"] = len(captures)
     reasons = evaluate_record(args.num_demos, progress["recorded"], hdf5, error)
     report["passed"] = not reasons
     report["failure_reasons"] = reasons

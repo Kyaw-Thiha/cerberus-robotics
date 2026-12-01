@@ -177,6 +177,22 @@ def test_pick_object_choices_are_lightwheel_sdk_objects():
         )  # Arena Nucleus object, not Lightwheel SDK
 
 
+def test_pick_box_kind_is_a_procedural_cube_with_its_own_key():
+    """W2b's object was too wide for the jaw; the box kind must be a cube, addressable by one name everywhere."""
+    opts = emb.KitchenOptions(pick_kind=emb.PICK_KIND_BOX, pick_box_size_m=0.05)
+    assert emb.validate_options(opts) == []
+    assert emb.pick_entity_name(opts) == emb.PICK_BOX_NAME
+    assert emb.kitchen_geometry(opts)["pick_object_footprint"] == (0.05, 0.05)
+    # the SDK kind still validates the registry name and keeps the object's own key
+    assert emb.validate_options(emb.KitchenOptions()) == []
+    assert emb.pick_entity_name(emb.KitchenOptions(pick_object="jug")) == "jug"
+    # a box wider than the jaw is refused
+    assert emb.validate_options(emb.KitchenOptions(pick_kind=emb.PICK_KIND_BOX, pick_box_size_m=0.09))
+    # CLI round-trip
+    parsed = emb.options_from_namespace(_parse("--pick_kind", "box", "--pick_box_size_m", "0.04"))
+    assert parsed.pick_kind == "box" and parsed.pick_box_size_m == 0.04
+
+
 def test_validate_options_and_warnings():
     assert emb.validate_options(emb.KitchenOptions()) == []
     assert emb.option_warnings(emb.KitchenOptions()) == []

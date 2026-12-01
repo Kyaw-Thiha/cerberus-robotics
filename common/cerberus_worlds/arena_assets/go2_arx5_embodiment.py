@@ -142,6 +142,14 @@ DEFAULT_KITCHEN_REF = "lightwheel:1:1"  # the pair whose anonymous Lightwheel SD
 # every other registered object loads from Arena's Nucleus/S3 path instead.
 LIGHTWHEEL_SDK_OBJECTS = ("sweet_potato", "broccoli", "jug", "beer_bottle")
 DEFAULT_PICK_OBJECT = "sweet_potato"
+# `sdk` keeps the W2b object (a Lightwheel registry asset, unmeasured geometry); `box` is a procedural cube,
+# the object W2a proved graspable (W2b: 0/55 attempts on a 125 x 52.7 mm sweet potato against an 88 mm jaw).
+PICK_KIND_SDK = "sdk"
+PICK_KIND_BOX = "box"
+PICK_KINDS = (PICK_KIND_SDK, PICK_KIND_BOX)
+DEFAULT_PICK_KIND = PICK_KIND_SDK
+PICK_BOX_NAME = "pick_box"
+DEFAULT_PICK_BOX_SIZE_M = 0.05
 # UNVERIFIED guess: floor point in the kitchen frame in front of the counter wall (viewer cameras of the Lightwheel
 # kitchens look from y=-5.5 towards y=-1.4 at x=2.75); robot faces +x with identity yaw (see FRAME CAVEAT above).
 DEFAULT_ROBOT_XY = (1.5, -2.6)
@@ -175,6 +183,8 @@ class KitchenOptions:
 
     kitchen_scene: str = DEFAULT_KITCHEN_REF
     pick_object: str = DEFAULT_PICK_OBJECT
+    pick_kind: str = DEFAULT_PICK_KIND
+    pick_box_size_m: float = DEFAULT_PICK_BOX_SIZE_M
     robot_xy: tuple[float, float] = DEFAULT_ROBOT_XY
     riser_height_m: float = layout.TABLE_TOP_Z
     object_height_m: float = DEFAULT_OBJECT_HEIGHT_M
@@ -202,6 +212,19 @@ def add_environment_cli_args(parser: argparse.ArgumentParser) -> None:
         default=d.pick_object,
         choices=LIGHTWHEEL_SDK_OBJECTS,
         help="Arena registry object fetched through the Lightwheel SDK",
+    )
+    group.add_argument(
+        "--pick_kind",
+        type=str,
+        choices=PICK_KINDS,
+        default=d.pick_kind,
+        help="sdk: the Lightwheel registry object in --pick_object; box: a procedural cube (--pick_box_size_m)",
+    )
+    group.add_argument(
+        "--pick_box_size_m",
+        type=float,
+        default=d.pick_box_size_m,
+        help="edge length of the procedural pick cube (box kind); must fit the 0.088 m jaw opening",
     )
     group.add_argument(
         "--robot_xy",
@@ -245,6 +268,8 @@ def options_from_namespace(ns: Any) -> KitchenOptions:
     return KitchenOptions(
         kitchen_scene=str(get("kitchen_scene", d.kitchen_scene)),
         pick_object=str(get("pick_object", d.pick_object)),
+        pick_kind=str(get("pick_kind", d.pick_kind)),
+        pick_box_size_m=float(get("pick_box_size_m", d.pick_box_size_m)),
         robot_xy=tuple(float(v) for v in get("robot_xy", d.robot_xy)),  # type: ignore[arg-type]
         riser_height_m=float(get("riser_height_m", d.riser_height_m)),
         object_height_m=float(get("object_height_m", d.object_height_m)),
@@ -257,10 +282,14 @@ def options_from_namespace(ns: Any) -> KitchenOptions:
 def validate_options(opts: KitchenOptions) -> list[str]:
     """Hard problems (the env cannot be built or cannot work)."""
     problems = []
-    if opts.pick_object not in LIGHTWHEEL_SDK_OBJECTS:
+    if opts.pick_kind not in PICK_KINDS:
+        problems.append(f"pick_kind {opts.pick_kind!r} is not one of {list(PICK_KINDS)}")
+    if opts.pick_kind == PICK_KIND_SDK and opts.pick_object not in LIGHTWHEEL_SDK_OBJECTS:
         problems.append(
             f"pick_object {opts.pick_object!r} is not one of {list(LIGHTWHEEL_SDK_OBJECTS)}"
         )
+    if opts.pick_kind == PICK_KIND_BOX and not 0.015 <= opts.pick_box_size_m <= 0.07:
+        problems.append("pick_box_size_m must be in [0.015, 0.07] (the open gripper is 0.088 m wide)")
     if opts.riser_height_m < 0:
         problems.append("riser_height_m must be >= 0")
     if not 0.01 <= opts.object_height_m <= 0.08:
@@ -289,6 +318,11 @@ def option_warnings(opts: KitchenOptions) -> list[str]:
     return warnings
 
 
+def pick_entity_name(opts: KitchenOptions) -> str:
+    """Scene-entity key of the pick object for these options (what `env.scene[...]` and Mimic address)."""
+    return PICK_BOX_NAME if opts.pick_kind == PICK_KIND_BOX else opts.pick_object
+
+
 def kitchen_geometry(opts: KitchenOptions) -> dict[str, Any]:
     """Poses of everything we place, in the kitchen (= env-local) frame. Pure python.
 
@@ -306,7 +340,11 @@ def kitchen_geometry(opts: KitchenOptions) -> dict[str, Any]:
         "pick_range_min": (x0 + PICK_X_RANGE[0], y0 + PICK_Y_RANGE[0], pick_z),
         "pick_range_max": (x0 + PICK_X_RANGE[1], y0 + PICK_Y_RANGE[1], pick_z),
         "pick_yaw_range": PICK_YAW_RANGE,
-        "pick_object_footprint": DEFAULT_PICK_FOOTPRINT_M,
+        "pick_object_footprint": (
+            (opts.pick_box_size_m, opts.pick_box_size_m)
+            if opts.pick_kind == PICK_KIND_BOX
+            else DEFAULT_PICK_FOOTPRINT_M
+        ),
         "plate_size": (
             opts.plate_size_m[0],
             opts.plate_size_m[1],
@@ -753,10 +791,20 @@ def _build_arena_classes() -> dict[str, type]:
             )
 
     def set_control_rate(env_cfg: Any) -> Any:
-        """``env_cfg_callback``: the W2a control rate (Arena's default is 15 Hz)."""
+        """``env_cfg_callback``: the W2a control rate (Arena's default is 15 Hz) and the PhysX backend.
+
+        The physics pin/assert lives here rather than in a script so that EVERY path gets it, including the
+        ``generate_dataset.py`` subprocess, which builds its env through Lab's external-environment callback and
+        never runs our code in-process. Arena 0.4.0 can leave a preset container on ``sim.physics`` or default an
+        environment to Newton; either would change the dynamics under a controller tuned on PhysX.
+        """
+        from common.cerberus_compat.physics import assert_physx, pin_physx
+
         env_cfg.sim.dt = SIM_DT
         env_cfg.decimation = DECIMATION
         env_cfg.sim.render_interval = RENDER_INTERVAL
+        pin_physx(env_cfg.sim)
+        assert_physx(env_cfg.sim)
         return env_cfg
 
     class Go2Arx5KitchenPickAndPlaceEnvironment(ExampleEnvironmentBase):
@@ -786,7 +834,18 @@ def _build_arena_classes() -> dict[str, type]:
                 a for a in scene.assets.values() if isinstance(a, Background)
             )
 
-            pick = self.asset_registry.get_asset_by_name(opts.pick_object)()
+            if opts.pick_kind == PICK_KIND_BOX:
+                pick = ProceduralBoxObject(
+                    PICK_BOX_NAME,
+                    size=(opts.pick_box_size_m,) * 3,
+                    rigid=True,
+                    kinematic=False,
+                    mass_kg=0.2,
+                    color=(0.75, 0.35, 0.20),
+                    friction=1.0,
+                )
+            else:
+                pick = self.asset_registry.get_asset_by_name(opts.pick_object)()
             pick.set_initial_pose(
                 PoseRange(
                     position_xyz_min=geometry["pick_range_min"],

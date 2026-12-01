@@ -137,6 +137,12 @@ def cmd_compile(args) -> int:
             print(f"  {name:<15s} {data.get('status')!s:<15s} {data.get('seconds', 0):>8.1f} s "
                   f"{data.get('peak_mib', 0):>8.0f} MiB  {str(data.get('error') or '')[:80]}")
         print(f"  package: {pkg}")
+    from common.cerberus_worlds.compiler.types import CompiledScene
+
+    pkg_obj = CompiledScene(root=package_dir_for(scene, profile, args.compiled), manifest=manifest.to_dict())
+    if pkg_obj.missing_files:
+        # An incomplete package is not a success: the loader refuses it by design, so a queue must see a non-zero exit.
+        return 3
     if manifest.detail("fetch_check", "assets_present") is False:
         # A "partial" package whose assets are missing must not look like success to a script: the exit code is the
         # only signal a queue can read. --allow-unresolved-assets is the deliberate override and keeps exit 0.

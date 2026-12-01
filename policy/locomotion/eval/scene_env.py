@@ -123,10 +123,19 @@ def loco_scene_paths(scene: dict[str, Any], *, scan_proxy: str | Path | None = N
         render_layer = Path(compiled.render_layer) if compiled.render_layer else None
         proxy = Path(scan_proxy) if scan_proxy is not None else Path(compiled.lidar_proxy)
         floor = Path(compiled.floor_proxy)
-        if not collision.is_file():
-            raise FileNotFoundError(f"compiled package collision proxy {collision} is missing; recompile the scene")
-        if render_layer is not None and not render_layer.is_file():
-            raise FileNotFoundError(f"compiled package render layer {render_layer} is missing; recompile the scene")
+        # One definition of completeness lives in compiler.types (REQUIRED_FILES / CompiledScene.complete); the loader
+        # names every missing file at once instead of dying on the first one.
+        missing = []
+        try:
+            missing = list(compiled.missing_files)
+        except AttributeError:  # a dict-shaped package or an older object: fall back to the two files it must have
+            missing = [n for n, f in (("collision_proxy.usd", collision), ("render_layer.usd", render_layer))
+                       if f is not None and not f.is_file()]
+        if missing:
+            where = getattr(compiled, "root", None) or getattr(compiled, "collision_proxy", "")
+            raise FileNotFoundError(
+                f"compiled package {Path(where).name if where else '?'} is incomplete: missing {', '.join(missing)} "
+                f"(recompile the scene; `compile` exits 3 on this)")
     else:
         collision = usd
         render_layer = None

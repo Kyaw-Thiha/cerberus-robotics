@@ -336,6 +336,18 @@ def run_scene(
     finally:
         ctx._guard = None
     manifest.record(result)
+
+    # THE COMPLETENESS GATE. A stage table can look fine while the package holds none of the files the loader opens: that
+    # is exactly what happened when ``fetch_check`` stopped the pipeline and the report still wrote a package that a queue
+    # accepted (session 17, D's GPU check). So the status is decided from the FILES, not from the stage table, and a
+    # missing file is logged as an error a reader cannot miss.
+    from common.cerberus_worlds.compiler.types import CompiledScene
+
+    missing = CompiledScene(root=pkg, manifest=manifest.to_dict()).missing_files
+    if missing:
+        manifest.stages.setdefault("report", {}).setdefault("detail", {})["package_incomplete"] = missing
+        ctx.log(f"package {pkg} -> {manifest.status}; INCOMPLETE: missing {', '.join(missing)} "
+                f"(the loader will refuse this package)")
     manifest.finished_utc = utc_now()
     _write_manifest(pkg, manifest)
     ctx.log(f"package {pkg} -> {manifest.status}")

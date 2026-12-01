@@ -103,7 +103,7 @@ def test_a_package_missing_its_collider_is_refused_not_silently_raw(tmp_path: Pa
         lidar_proxy=scene / "scan_proxy.usd",
         floor_proxy=scene / "height_floor.usd",
     )
-    with pytest.raises(FileNotFoundError, match="collision proxy"):
+    with pytest.raises(FileNotFoundError, match="collision_proxy"):
         loco_scene_paths({"scene_id": "grscenes:MV1_usd", "usd_path": str(scene / "start_result_navigation.usd")},
                          compiled=compiled)
 

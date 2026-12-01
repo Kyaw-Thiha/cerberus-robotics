@@ -201,6 +201,46 @@ Two consequences worth keeping:
   `UsdFileCfg(collision_props=None)` is not enough: measured on `MV5M25QKTKJZ2AABAAAAAAI8` (13.1 M triangles), 282
   `Cooking::cookConvexMesh` warnings and 7 min 55 s of `omni.physx.cooking` before any frame.
 
+## What "complete" means, in one place
+
+`common/cerberus_worlds/compiler/types.py` owns the definition:
+
+```python
+REQUIRED_FILES = ("render_layer.usd", "collision_proxy.usd", "lidar_proxy.usd",
+                  "floor_proxy.usd", "occupancy.npz", "doors.yaml", "rooms.yaml")
+CompiledScene.complete      # every file above exists and is non-empty
+CompiledScene.missing_files # exactly which ones are not, for the message
+CompiledScene.status        # the manifest's stage status, downgraded to "incomplete" when a file is missing
+CompiledScene.usable        # stage status ok AND complete
+```
+
+Everything reads that one definition: the CLI exits **3** on an incomplete package, the catalogue writes `status:
+incomplete` with the missing files in `reason`, and `scene_env.loco_scene_paths` raises naming every missing file at once.
+
+Why it had to be a *file* check: a package whose stages stop at `fetch_check` still writes a manifest and a report, so a
+stage table can read "ok" while the package holds none of the artefacts the loader opens. That is exactly how a package
+with no `collision_proxy.usd` reached a GPU session (session 17, round D's check) and why the loader's guard - which was
+right - failed instead of the compiler.
+
+## The GPU validation run (prepared, one command)
+
+`scripts/host/s17e_gpu_validate.sh` is the single command for the next GPU session. It spends nothing until its
+**precondition** passes, which is CPU-only: for each requested scene it opens the package and drops it unless
+`CompiledScene.complete`, printing the missing files (`exit 4` if none survive).
+
+Then, per scene:
+
+| step | what it measures | pass |
+|---|---|---|
+| still with the shipped proxies (`purpose=guide`) | loader loads, `first_frame_s` = t0 -> first `[stills] <camera> frame` line | a PNG exists; mean luminance 60-240; grey-pixel share < 25 % |
+| `compiler_smoke.py --scene <id>` | `lidar_ok`, `lidar_hits`, peak VRAM | `lidar_ok: true`, hits >= 1,300 of 1,500 |
+| still with the proxies forced `purpose=default` | the A/B for camera visibility | its grey share is measurably **higher** than the guide still's - i.e. the proxy is drawn when nothing hides it, which is what proves the guide run was hiding it |
+
+The run writes one JSON line per scene (`~/s17e_gpu_validate.json`) with both stills' statistics and the smoke numbers, so a
+reader can see the A/B rather than take a verdict on trust. Exit codes: 0 all passed, 4 precondition, 5 CUDA gate, 6 a
+scene failed. The script was dry-run in this session against the local packages: the precondition passed one scene and
+dropped another with `missing render_layer.usd, collision_proxy.usd, lidar_proxy.usd, floor_proxy.usd`.
+
 ## Spawn/render traps found on the VM (each cost a debugging round)
 
 * **Asset placement.** GRScenes resolves per-instance materials as `<dataset>/<category>/Materials/<hash>.mdl`, so a

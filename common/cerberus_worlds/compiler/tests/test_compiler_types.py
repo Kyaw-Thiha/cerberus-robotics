@@ -9,6 +9,7 @@ import yaml
 
 from common.cerberus_worlds.compiler import COMPILER_VERSION
 from common.cerberus_worlds.compiler.types import (
+    REQUIRED_FILES,
     REQUIRED_TIER1,
     STATUS_BUDGET,
     STATUS_OK,
@@ -121,14 +122,37 @@ def test_compiled_scene_exposes_product_paths_and_refuses_a_non_package(tmp_path
         m.record(StageResult(name, STATUS_OK))
     m.save(tmp_path / "manifest.json")
     (tmp_path / "occupancy.npz").write_bytes(b"grid")
+    # A "complete" stage table is NOT enough any more: `usable` is a file check, because a package whose stages stopped
+    # early still writes a manifest and a report (the round-D GPU check). So write the loader's files here.
+    for name in REQUIRED_FILES:
+        (tmp_path / name).write_bytes(b"x")
     package = CompiledScene.open(tmp_path)
     assert package.scene_id == "grscenes:S1_usd"
     assert package.status == "complete"
+    assert package.complete
     assert package.usable
     assert package.lidar_proxy == tmp_path / "lidar_proxy.usd"
     assert package.stage_detail("inspect", "triangles") is None
     with pytest.raises(FileNotFoundError):
         CompiledScene.open(tmp_path / "nope")
+
+
+def test_a_package_missing_a_loader_file_is_not_usable(tmp_path):
+    """The regression that reached a GPU session: complete status, no collision proxy."""
+    m = _manifest()
+    for name in REQUIRED_TIER1:
+        m.record(StageResult(name, STATUS_OK))
+    m.save(tmp_path / "manifest.json")
+    for name in REQUIRED_FILES:
+        (tmp_path / name).write_bytes(b"x")
+    (tmp_path / "collision_proxy.usd").unlink()
+    package = CompiledScene.open(tmp_path)
+    # the stage table still says complete; the FILE-based status is what the repo must read
+    assert package.manifest["status"] == "complete"
+    assert package.status == "incomplete"
+    assert not package.complete
+    assert not package.usable
+    assert package.missing_files == ["collision_proxy.usd"]
 
 
 def test_compiled_scene_is_not_usable_without_a_grid(tmp_path):

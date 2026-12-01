@@ -26,7 +26,7 @@ from typing import Any
 from common.cerberus_worlds.compiler.types import MANIFEST, REPORT_JSON, Manifest, compiled_root, repo_root, scenes_root
 
 CSV_COLUMNS = (
-    "scene_id", "source", "category", "status", "reason", "assets_present", "tier",
+    "scene_id", "source", "category", "status", "reason", "missing_files", "assets_present", "tier",
     # what the scene IS
     "usd_variant", "usd_variants_present", "interaction_layer", "articulated_parts", "pickable_objects",
     "layout_type", "rooms", "rooms_fragmented", "door_width_min_m", "door_width_p50_m", "door_width_max_m",
@@ -101,12 +101,26 @@ NOT_COMPILED = "not compiled"
 
 def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
     """One catalogue row from a manifest (falls back to the stage details when there is no report.json)."""
+    from common.cerberus_worlds.compiler.types import CompiledScene
+
+    # The status and the "why" come from the FILES: a package whose stages stopped early still has a manifest and a
+    # report, and the catalogue must not call it complete when the loader would refuse it.
+    package = CompiledScene(root=root, manifest=manifest.to_dict())
+    missing = package.missing_files
+    file_status = package.status
     report = manifest.stages.get("report") or {}
     row = (report.get("detail") or {}).get("catalogue")
     if isinstance(row, dict) and row:
+        row = dict(row)
+        if missing:
+            row["reason"] = f"incomplete package: missing {', '.join(missing)}" + (
+                f" ({row['reason']})" if row.get("reason") else "")
         # The report's catalogue dict was written by the run that made the package; columns added to the catalogue since
-        # then (the usability label, the two footprint variants) are derived here so an old package still gets them.
+        # then (the usability label, the two footprint variants, the file-based status) are derived here so an old package
+        # still gets them.
         out = dict(row)
+        out["status"] = file_status
+        out["missing_files"] = missing
         checks = manifest.detail("validate", "checks") or {}
         mats = manifest.detail("materials", "counts") or {}
         assets_ok = manifest.detail("fetch_check", "assets_present") is not False
@@ -136,7 +150,8 @@ def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
         "profile": manifest.profile_name,
         "profile_hash": manifest.profile_hash,
         "tier": manifest.tier,
-        "status": manifest.status,
+        "status": file_status,
+        "missing_files": missing,
         "reason": manifest.blocking_failure(),
         "assets_present": manifest.detail("fetch_check", "assets_present"),
         "triangles": manifest.detail("inspect", "triangles"),
@@ -294,11 +309,17 @@ def collect(compiled: Path | None = None, scenes_root_dir: Path | None = None) -
                 continue
             row = _row_from_manifest(manifest, manifest_path.parent)
             row.setdefault("manifest_path", str(manifest_path))
-            # Status and reason are recomputed from the MANIFEST, never trusted from the report's cached row: the status
-            # is a property of the stages present, and a report written by an older compiler version would otherwise
-            # pin a wrong verdict into the catalogue forever.
-            row["status"] = manifest.status
-            row["reason"] = manifest.first_note()
+            # Status and reason are recomputed from the FILES (CompiledScene.status downgrades a stage-derived "complete"
+            # to "incomplete" when a loader file is missing), never trusted from the report's cached row: the status is a
+            # property of the package on disk, and a report written by an older compiler version would otherwise pin a
+            # wrong verdict into the catalogue forever.
+            from common.cerberus_worlds.compiler.types import CompiledScene as _CS
+
+            _pkg = _CS(root=manifest_path.parent, manifest=manifest.to_dict())
+            row["status"] = _pkg.status
+            row["missing_files"] = _pkg.missing_files
+            row["reason"] = (f"incomplete package: missing {', '.join(_pkg.missing_files)}"
+                             if _pkg.missing_files else manifest.first_note())
             # the classifier needs the keyword counts, which live in the inspect stage
             hits = manifest.detail("inspect", "keyword_hits") or {}
             row["_keyword_hits"] = hits

@@ -21,6 +21,19 @@ LIDAR_PROXY = "lidar_proxy.usd"
 FLOOR_PROXY = "floor_proxy.usd"
 BAND_MESH = "band_mesh.usd"
 OCCUPANCY_NPZ = "occupancy.npz"
+# THE definition of a complete package: exactly the files the loader opens, in one place, so the compiler's status, the
+# CLI's exit code, the catalogue and ``scene_env.loco_scene_paths`` can never disagree again. Session 17 round D's check
+# exposed the gap: a package whose stages all stopped at ``fetch_check`` reported ``report ok`` and the queue accepted it,
+# because nothing checked the files the loader needs.
+REQUIRED_FILES = (
+    "render_layer.usd",
+    "collision_proxy.usd",
+    "lidar_proxy.usd",
+    "floor_proxy.usd",
+    "occupancy.npz",
+    "doors.yaml",
+    "rooms.yaml",
+)
 OCCUPANCY_META = "occupancy.meta.yaml"
 DOORS = "doors.yaml"
 ROOMS = "rooms.yaml"
@@ -449,12 +462,41 @@ class CompiledScene:
 
     @property
     def status(self) -> str:
-        return str(self.manifest.get("status", ""))
+        """The manifest's stage-derived status, downgraded to ``incomplete`` when loader files are missing.
+
+        This is the ONE status the CLI, the catalogue and the loader should read: a package whose stages stopped early
+        still writes a manifest and a report, and calling that "complete" is what let an artefact-less package reach a GPU
+        session (session 17, round D's check).
+        """
+        base = str(self.manifest.get("status", ""))
+        return "incomplete" if self.missing_files else base
+
+    @property
+    def missing_files(self) -> list[str]:
+        """The REQUIRED_FILES this package lacks or holds empty. Empty list means the package is complete."""
+        out: list[str] = []
+        for name in REQUIRED_FILES:
+            path = self.path(name)
+            try:
+                if not path.is_file() or path.stat().st_size == 0:
+                    out.append(name)
+            except OSError:
+                out.append(name)
+        return out
+
+    @property
+    def complete(self) -> bool:
+        """True only when every file the loader opens exists and is non-empty.
+
+        This is deliberately a FILE check and not a status string: a package whose stages stopped early still gets a
+        manifest and a report, and that is how a "compiling ok" package with no collision proxy reached a GPU session.
+        """
+        return not self.missing_files
 
     @property
     def usable(self) -> bool:
-        """False when a blocking stage failed: a caller must not drive a package that failed validate."""
-        return self.status in ("complete", "partial") and self.occupancy_npz.is_file()
+        """False when a blocking stage failed OR the package is missing loader files."""
+        return self.status in ("complete", "partial") and self.complete
 
     # -- files ---------------------------------------------------------------------------------------------
     def path(self, name: str) -> Path:

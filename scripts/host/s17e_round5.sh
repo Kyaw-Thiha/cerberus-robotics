@@ -117,7 +117,16 @@ if [ "$DRY" -eq 0 ]; then
     python3 scripts/host/grscenes_list_and_extract.py --category commercial --extract-missing-assets \
         --dest "$C" --ids-file "$HOME/round5_scenes.txt" >/dev/null 2>&1
     [ -d "$C/commercial_scenes/models" ] && mv "$C/commercial_scenes/models" "$C/models" 2>/dev/null
-    for d in "$C"/scenes/*/; do ln -sfn ../../models "$d/models"; ln -sfn ../../Materials "$d/Materials"; done
+    # Nullglob, and only real directories: with no match the glob above stayed literal and `ln -sfn ../../models
+    # .../*//models` created a symlink whose NAME was "*" (D's log: two ln warnings). Same fix everywhere this idiom
+    # appears in this script.
+    shopt -s nullglob
+    for d in "$C"/scenes/*/; do
+        [ -d "$d" ] || continue
+        ln -sfn ../../models "$d/models"
+        ln -sfn ../../Materials "$d/Materials"
+    done
+    shopt -u nullglob
     say "assets: $(du -sh "$C/models" "$C/scenes" 2>/dev/null | tr '\n' ' ')"
 fi
 up_log

@@ -545,3 +545,116 @@ commands are steps 5–6 of `spike_w2_commands.sh`.
 - The draft environment YAML against Arena's pydantic schema.
 - Any LeRobot conversion of a Mimic HDF5 (neither Arena's nor LeIsaac's converter was executed).
 - Interpretation of the Arena `main` migration (env factory) — read, not run.
+
+---
+
+# Part 2 — the W2 spike on Option B (2026-12-01, GPU session)
+
+Job: `cerberus-de-coord/briefs/job-q2.md`. Cap 7.00 USD / 5.5 box hours (ledger line `cerberus-s17-q`).
+Box: `cerberus-s17-q` id 1193761, `n3-L40x1-bigroot` (L40 48 GB), driver **580.196.11**, image
+`cerberus-remote-v6:v6-ga`, CANADA-1, SSH restricted to the laptop's /32 at creation.
+
+## What was pinned
+
+- Arena checked out to `release/0.4.0` = **`880f5c1fe92c0ee0177d9fe05fa334ef4ee41704`** inside the image's
+  editable install (re-pinned **inside every step**: each step is a fresh `--rm` container, so a checkout does not
+  survive one step to the next — found by the `env` step reporting the image's build-time SHA `276d973`).
+- Isaac Lab `e3f7d9ff` (= v3.0.0 GA; `git -C /workspace/isaaclab rev-parse HEAD`), Isaac Sim 6.2.0 container.
+- Installed versions on the box: `isaaclab 28.0.0`, `isaaclab_mimic 2.0.12`, `isaaclab_arena 0.3.0` (0.4.0 branch's
+  version string is not bumped), `lightwheel-sdk 1.0.3`, `torch 2.11.0+cu130`, `rsl-rl-lib 5.5.1`, **`lerobot` absent**.
+  Image digest `sha256:da1dc4cf73cb1955f062921d35147bf8fc7519d8c7bca26dbde790a16367b19c`.
+
+## Per-step results
+
+| # | step | result |
+|---|---|---|
+| 1 | stack check | **PASS** after the per-step Arena re-pin (first attempt failed on the stale SHA, which is the finding above) |
+| 2 | Arena pin | **PASS** — `import isaaclab_arena, isaaclab_arena.environments.isaaclab_interop` succeeds on 0.4.0 |
+| 3 | kitchens | **PASS** — three kitchens fetched from `https://api-dev.lightwheel.net` and cached on the box: `scene.usd` **19,184,431 / 55,187,130 / 27,069,299 B** (identical to the off-pod measurement in part 1), SDK cache **425,771,729 B** |
+| 4 | control env (committed `go2` embodiment, kitchen 1:1) | **PASS** — 4 envs × 100 steps, **93.0 ms/step** (p95 95.0), GPU physics confirmed, `PhysxCfg`, base z steady 0.399 → 0.419 m |
+| 5 | draft embodiment smoke | **NOT COMPLETED** — `smoke_gpu_not_run.py` hung in `AppLauncher` with `enable_cameras=True` for >15 min (report left at `running`, all checks false); killed to protect the budget. The same container without cameras starts Kit in ~90 s, so the draft file remains **unexercised** |
+| 6 | seed demos | **FAIL: 0 successes in 14 attempts** (plus 2 traced attempts). Every attempt is `done_without_success`: the waypoint machine runs all phases and ends, the success predicate (object on the destination) never fires |
+| 7 | annotate / generate / LeRobot | **NOT RUN** — the brief stops steps 8-10 when step 7 has no success |
+
+## Why step 7 failed — two hypotheses, with evidence
+
+The recorder logs every attempt (`status`, `phase`, `steps`, `failure_reason`, and a `diagnostics` block with the
+eef target, the rotation error, the pick object's pose and the arm joint state), and a per-step trace was added for
+the last runs (`--trace`: phase, finger positions, pick-object z/xy, eef z, success per step).
+
+**H1 — the grasp closes above the object; the fingers squeeze past it. (Supported.)**
+
+- IK tracking is *not* the problem: at the end of an attempt the eef is **1.06 cm** and **0.05 rad** from its target.
+- Fingers: open 0.0440 m → **stall at 0.0226–0.0250 m** during `close` (contact) → then continue to **0.0000 m** during
+  `lift` (contact lost) → stay closed through `above_place`, `descend_place`, `open`.
+- The pick object (Arena `dex_cube`) moves at most **+7 mm in z** (0.3240 → 0.3310 max) and is back at **0.3240 m** by
+  the end of `lift`; horizontal position unchanged. It was nudged, not grasped, and never left the riser.
+- The success term is `object_on_destination` (contact sensor), so with the cube still on the riser it can never fire.
+- Test of the height hypothesis: a re-run with `--pick_center_dz 0.025` (TCP 2.5 cm lower) was attempted **twice and
+  never got past Kit startup** (see "Kit startup is flaky" below), so **H1 is untested at the run level**; the
+  finger/object trace above is the evidence it rests on.
+
+**H2 — the closing axis is wrong for the object's yaw. (Not supported yet, not excluded.)**
+
+- The recorded grasp yaw is object yaw + 90° (`grasp_yaw_deg 90`). A `dex_cube` is square, so a yaw error alone would
+  not stop a 5 cm cube being caught by an 8.8 cm opening; the observed finger stall is consistent with contacting the
+  cube's *top face* rather than its sides, which is H1 again.
+- The evidence that would separate them is a side-on view; video capture was never obtained (see below).
+
+**Two further failures that are stack-level, not controller-level, and their evidence:**
+
+- Arena 0.4.0 imports `isaaclab_arena_curobo` unconditionally from `arena_env_builder.py:25`, and that module imports
+  `curobo` at module level. The image was built against Arena `276d973` (no cuRobo), and the box has no `nvcc`
+  (`which nvcc` empty), so the real package (Arena pins `NVlabs/curobo @ 78fd485f` as a git dependency) cannot be
+  built here. `pip install nvidia-curobo` from PyPI yields a **1.0 kB placeholder** (checked). A labelled
+  **import-only stub** was placed in the mounted data dir (`/workspace/cerberus-data/pylibs/curobo`, every symbol
+  raises `NotImplementedError`) so Arena's import succeeds; nothing that needs real IK reachability can run.
+- **Video capture never worked on this box.** With `enable_cameras=True` the RTX renderer fails with
+  `VkResult: ERROR_OUT_OF_DEVICE_MEMORY` (18:41, `omni.rtx` "Pooled Buffer Memory" rule) and the draft smoke hung
+  instead. Capture was therefore dropped (`CAPTURE=0`) to spend the budget on the pick itself. **No attempt videos
+  exist** — the brief's "videos of at least five attempts" is not met, and the reason is recorded here.
+
+## SkillGen with cuRobo (brief's fallback (a)): NOT RUN, and why
+
+SkillGen needs cuRobo's `InverseKinematics`, which needs the real package (H above). Without `nvcc` on the box, the
+only route is a 2–3 GB CUDA toolkit install plus a source build (~20–40 min of the remaining budget) and it would not
+change the grasp result: SkillGen *consumes* annotated human segments and replans *between* them; it does not create
+the first grasp, which is exactly what failed. Documented in `docs/source/features/imitation-learning/skillgen.rst`
+(Lab v3.0.0) and left unrun rather than half-built.
+
+## Track D's controller as a seed source (brief's fallback (b)): NOT RUN
+
+`scripts/scene_pick_place.py` on `main` is a **joint-position** waypoint controller (pure-python `ArmModel` FK +
+`differential_ik`, ten phases, criteria "lifts ≥ 0.05 m, lands within 0.05 m"), which is a genuinely different
+control path from the differential-IK action term this spike used and is the right next test. It targets a
+`plain_usd` GRScenes scene, not the Arena kitchen env, so it needs a port (env composition + surface discovery) that
+did not fit the remaining budget. Track D's own caveat stands: **no measured pick success rate** — its ten attempts
+never ran (the "hang" was a Warp CUDA kernel JIT compile).
+
+## Kit startup is flaky on this box
+
+Five launches of `scripts/arena_mimic_go2_arx5.py` (the script this spike uses for smoke and record) segfaulted in
+`omniCoreStart`/`carb` within 1.2–18 s: 18:53, 18:59, 21:23 (twice, for the `--pick_center_dz` test) and the trace
+run's predecessor. Each left a crash dump under `/isaac-sim/kit/data/Kit/IsaacLab/3.0/*.dmp.zip` and a report stuck
+at `stage: "start"`. Successful launches on the same box and image: 18:33 (control), 21:03 (smoke), 21:05 (record).
+The first crash we saw (18:22) shared the signature with `libomni.platforminfo.plugin.so` and carb version skew
+(`carb::ujitso::IFactory v0.3 against v0.2`); clearing the host-mounted Kit/shader caches once did not remove it, and
+it is intermittent rather than deterministic, so **about half of our launches died at startup**. That is a box/image
+problem, not an Arena one (Arena runs, when Kit starts), and it is one reason the remaining budget went into retries.
+
+## What did work, worth keeping
+
+- **Arena 0.4.0 runs on Sim 6.2 / Lab v3.0.0 GA** with only the cuRobo import stub: the kitchen scene builds and steps,
+  the committed Go2 embodiment passes, and the pick-and-place env composes and runs 14 attempts end to end.
+- **Only Floorplan/kitchen and `dex_cube` assets were needed**; both fetched anonymously through the SDK.
+- **`--pick_kind arena`** lets the env use an Arena library object (contact sensor included). The procedural box path
+  (`--pick_kind box`) cannot host the success check's ContactSensor on Lab 3.0: `RigidBodyPropertiesCfg` has no
+  `activate_contact_sensors` field there (verified by listing the dataclass fields on the box).
+
+## LeRobot (brief item 5): not reached
+
+Arena 0.4.0's converter writes **v2.1** (`isaaclab_arena_gr00t/embodiments/g1/info.json:2`); the LeRobot we will train
+with (0.7.1) is **v3.0** and raises `BackwardCompatibilityError` on v2.1 (`src/lerobot/datasets/utils.py:398-410`).
+Conversion is therefore required: `lerobot/scripts/convert_dataset_v21_to_v30.py`, or our own v3 writer
+(`docs/arena_spike/lerobot_check.py`, HDF5 half verified locally on a synthetic Mimic file, write half needs
+`lerobot` installed). **Not tested on real generated demos, because step 7 produced none.**

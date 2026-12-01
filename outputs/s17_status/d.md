@@ -1,3 +1,15 @@
+## What the Warp finding changes for the next run (committed, unverified)
+
+Because the block is a **JIT compile**, it should happen once per image, not once per job. The container runner now
+persists it: `$DATA/cache/warp` is mounted at `/root/.cache/warp` with `WARP_CACHE_PATH` set (`25007d9`). Any future box
+that keeps `~/cerberus-data` across jobs pays the compile once; a fresh box still pays it on the first build, which is why
+the earlier 300-2100 s timeouts were consumed by it and looked like a deadlock.
+
+**The two open items remain open, and deliberately so.** Ten pick-and-place attempts plus the HUD clip need about 25
+minutes of GPU after a 14-minute bring-up and the first-build compile; the remaining budget (~0.45 USD at the 15.5 stop)
+does not cover that, and shortening the attempts to fit would misreport the item. They stay in the not-run list until a
+box with a real budget runs `scripts/host/s17d_queue7.sh` (or the same command with `--hud`).
+
 # THE ANSWER: it was never a deadlock — it is a Warp CUDA kernel compile inside the event manager
 
 One GPU session (`main13`, 07:41-08:06Z), one job, as instructed: build the same pick-and-place environment twice, with

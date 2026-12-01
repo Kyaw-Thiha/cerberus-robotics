@@ -115,6 +115,24 @@ process.
 
 ## FINAL LISTS
 
+**Session 17 D, after the last GPU job (main13).** Verified / unverified / not run, and the ledger.
+
+*Verified this session*: the pick-place build block is a Warp CUDA kernel compile inside `set_masses_indexed` during
+`load_managers` (faulthandler stack), and both the minimal and house builds complete; drift across six controlled cells
+(0.059-0.090 m/rev, flat control 0.0898, session 16's 0.160 not reproduced); JEPLO-slow six cells with heading-rate jitter;
+the plane floor proxy; the dump's observation and command checks; PPO house-vs-flat (1.245 vs 10.70 m); the diff table's
+verified rows; E's loader check (compiler emits a package with no collision proxy; the loader's guard fires).
+*Unverified*: whether the 169 MB scan proxy adds minutes of PhysX cook on top of the Warp compile; `b7f72bb` as a loader
+fix; the four diff-table rows marked unverified.
+*Not run*: the ten pick-and-place attempts, success rate, failure breakdown, HUD clip; the optional PPO clip; the corner
+diagnosis.
+
+**Ledger**: `main13` created 07:41Z, deleted 08:05:59Z, **25 min = 0.45 USD**, verified gone; both timers armed; this
+track **~15.05 USD of the 16 cap**, inside the 15.5 stop. Commits after `178dced`: `ee9ee2d` (probe + queue) and
+`26279f1` (this result).
+
+
+
 **Verified (measured this session, on hardware)**
 - Drift across six controlled cells: house seeds 0.0718 / 0.0591 / 0.0704, no-settle 0.0640, 3 revs 0.0734, flat **0.0898**
   m/rev at 1 rad/s; peak 0.119-0.158 per revolution; no fall in ten revolutions in any cell.

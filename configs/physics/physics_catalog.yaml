@@ -1,0 +1,32 @@
+# Physics material catalogue: density, friction, restitution and a collider hint per category.
+#
+# These numbers are ASSIGNED, not measured. Nobody weighed these objects; the density is a class default chosen so a
+# cup does not come out at 40 kg and a 5 cm bottle does not come out at 10 g. Every table and doc that uses them says
+# so. Replace with real measurements when the dataset provides them.
+schema_version: 1
+
+defaults:
+  density_kg_m3: 400
+  static_friction: 0.6
+  dynamic_friction: 0.5
+  restitution: 0.05
+  collider_hint: null          # null = decide from bbox fill (common/cerberus_worlds/physics/core/shapes.py)
+
+categories:
+  # kitchen / tabletop
+  bottle:   {density_kg_m3: 200, static_friction: 0.4, dynamic_friction: 0.35, restitution: 0.05, collider_hint: convexDecomposition}
+  cup:      {density_kg_m3: 1200, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  bowl:     {density_kg_m3: 1200, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  plate:    {density_kg_m3: 1500, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  pot:      {density_kg_m3: 800, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  pan:      {density_kg_m3: 800, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  tray:     {density_kg_m3: 500, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  basket:   {density_kg_m3: 150, static_friction: 0.5, dynamic_friction: 0.4, restitution: 0.05, collider_hint: convexDecomposition}
+  # desk / electronics
+  keyboard: {density_kg_m3: 300, static_friction: 0.6, dynamic_friction: 0.5, restitution: 0.05, collider_hint: box}
+  mouse:    {density_kg_m3: 600, static_friction: 0.6, dynamic_friction: 0.5, restitution: 0.05, collider_hint: convexHull}
+  lamp:     {density_kg_m3: 200, static_friction: 0.6, dynamic_friction: 0.5, restitution: 0.05, collider_hint: convexHull}
+  # generic
+  box:      {density_kg_m3: 300, static_friction: 0.6, dynamic_friction: 0.5, restitution: 0.05, collider_hint: box}
+  can:      {density_kg_m3: 400, static_friction: 0.4, dynamic_friction: 0.35, restitution: 0.05, collider_hint: convexDecomposition}
+  fruit:    {density_kg_m3: 800, static_friction: 0.7, dynamic_friction: 0.6, restitution: 0.1, collider_hint: convexHull}

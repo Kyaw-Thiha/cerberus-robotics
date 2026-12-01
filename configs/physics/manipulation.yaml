@@ -1,0 +1,42 @@
+# What "manipulation ready" means: payload, size band, collider budget, per-category cap, shape thresholds, and the
+# arm reach the scene recipes are built around.
+schema_version: 1
+
+payload:
+  # ASSIGNED clamp, not a datasheet. A friction gripper on a small arm cannot pick a 40 kg object; clamping keeps a
+  # units bug (a cup at 40 kg) from shipping, and is reported on every table row as "capped".
+  max_object_mass_kg: 2.0
+
+# Objects outside this band are skipped: too small to see/collide stably, too large for a gripper.
+size_band:
+  min_extent_m: 0.02
+  max_extent_m: 0.60
+
+collider_budget:
+  # Per scene. The store lists 2,123 pickables; the cap is what keeps a CPU overlay and a PhysX cook bounded.
+  max_colliders_per_scene: 6000
+  max_targets_per_scene: 400
+
+per_category_cap:
+  # The store has 2,113 bottles. A manipulation scene needs a handful, not the whole supermarket.
+  bottle: 40
+  default: 25
+
+shapes:
+  # Boundaries for box / convexHull / convexDecomposition, from bounding-box fill ratio.
+  box_fill_ratio: 0.55
+  box_max_extent_m: 0.35
+  convex_fill_ratio: 0.25
+  hull_volume_slack: 1.5        # reserved: hull volume is approximated by the bbox when scipy is absent
+
+arm:
+  # Measured from the embodiment's own arm chain (see docs/physics_binder.md); NOT hardcoded into the generator.
+  reach_m: 0.65
+  stand_clearance_m: 0.45       # robot base centre to the support surface's near edge
+  base_z_m: 0.33                # Go2 standing base height used to place the arm-base sphere
+
+recipe:
+  min_pickables_on_surface: 5
+  max_yaw_step_rad: 0.35
+  camera_back_m: 2.2
+  camera_up_m: 1.5

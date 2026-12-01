@@ -1,0 +1,83 @@
+schema_version: 1
+scene_id: MWF4WLIKTIFZIAABAAAAAEI8_usd
+variant: interaction
+scene_usd: scenes/MWF4WLIKTIFZIAABAAAAAEI8_usd/start_result_interaction.usd  # relative to the commercial GRScenes tree root
+physics_overlay: s17/p/batch/overlays/MWF4WLIKTIFZIAABAAAAAEI8_usd/physics_overlay.usda  # private R2
+robot: go2_arx5_fixed_base_ok
+arm_reach_m: 0.65
+support:
+  prim_path: inferred:plane_at_z
+  inferred_from_object_bottoms: true
+  top_z_m: 0.269
+  area_m2: 0.15
+  why: horizontal surface with 5 reachable pickable(s) (>= 5); chosen by reachable
+    count, then area
+stand:
+  position:
+  - 3.136
+  - -2.446
+  - 0.0
+  yaw_rad: 1.5708
+  clearance_m: 0.45
+  faces: support centre
+camera:
+  back_m: 2.2
+  up_m: 1.5
+  position:
+  - 3.136
+  - -4.646
+  - 1.5
+  look_at:
+  - 3.685
+  - -2.446
+  - 0.269
+pickables:
+- prim_path: /Root/Meshes/Furnitures/bottle/model_3337a13f139ed250a0a9c07ce15ce6bd_0
+  body_path: /Root/Meshes/Furnitures/bottle/model_3337a13f139ed250a0a9c07ce15ce6bd_0/Instance
+  category: bottle
+  mass_kg: 1.020078
+  centre:
+  - 3.627
+  - -2.403
+  - 0.344
+  reach_distance_m: 0.493
+- prim_path: /Root/Meshes/Furnitures/bottle/model_1b2288e55a02b787656ccf1cecdf2525_0
+  body_path: /Root/Meshes/Furnitures/bottle/model_1b2288e55a02b787656ccf1cecdf2525_0/Instance
+  category: bottle
+  mass_kg: 1.022348
+  centre:
+  - 3.627
+  - -2.332
+  - 0.344
+  reach_distance_m: 0.504
+- prim_path: /Root/Meshes/Furnitures/bottle/model_2e544c656f9a010185fdb0530cfc243c_0
+  body_path: /Root/Meshes/Furnitures/bottle/model_2e544c656f9a010185fdb0530cfc243c_0/Instance
+  category: bottle
+  mass_kg: 1.024581
+  centre:
+  - 3.627
+  - -2.263
+  - 0.344
+  reach_distance_m: 0.524
+- prim_path: /Root/Meshes/Furnitures/bottle/model_426b5bbd167464d931cc281bd99389f6_0
+  body_path: /Root/Meshes/Furnitures/bottle/model_426b5bbd167464d931cc281bd99389f6_0/Instance
+  category: bottle
+  mass_kg: 1.219951
+  centre:
+  - 3.621
+  - -2.801
+  - 0.315
+  reach_distance_m: 0.601
+- prim_path: /Root/Meshes/Furnitures/bottle/model_19293ab5f240c4eb62f5a4291a2c32b4_0
+  body_path: /Root/Meshes/Furnitures/bottle/model_19293ab5f240c4eb62f5a4291a2c32b4_0/Instance
+  category: bottle
+  mass_kg: 1.189317
+  centre:
+  - 3.621
+  - -2.09
+  - 0.315
+  reach_distance_m: 0.601
+notes:
+- Masses are ASSIGNED (category density x mesh volume), not measured.
+- The stand pose is geometric (no IK solve); confirm or correct it in the GPU session.
+- Arm reach comes from configs/physics/manipulation.yaml, not from this file.

@@ -190,7 +190,7 @@ Verified (CPU, this session): the audit controls; the six stage measurements and
 path, licence and behaviour (read, not run); the binder's 15 tests; overlays and validation on both available scenes;
 the batch table over all 100 catalogue rows with explicit "tree not available" rows.
 
-Unverified: whether PhysX cooks the shipped mesh-merge collider correctly at load (the schema is not registered in
+Unverified: the generic adapter (written, not exercised on a non-GRScenes asset — Step 4 was not reached); whether PhysX cooks the shipped mesh-merge collider correctly at load (the schema is not registered in
 usd-core, so this is a simulator question); the derived mass of the shipped objects (no MassAPI); the arm reach number;
 the inferred support plane and stand pose.
 

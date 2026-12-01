@@ -5,6 +5,11 @@ persists it: `$DATA/cache/warp` is mounted at `/root/.cache/warp` with `WARP_CAC
 that keeps `~/cerberus-data` across jobs pays the compile once; a fresh box still pays it on the first build, which is why
 the earlier 300-2100 s timeouts were consumed by it and looked like a deadlock.
 
+**Handed over as one command**: `scripts/host/s17d_queue8.sh` (`98e5dce`) pre-builds both proxies, runs the ten attempts
+with `--hud --clip-attempt 1`, uploads the out-dir and the log, and prints the success/failure table via
+`scripts/summarize_pickplace.py`. Budget to plan with: bring-up 14 min + first-build compile 3-8 min + attempts 10-12 min
+≈ 30 min of GPU.
+
 **The two open items remain open, and deliberately so.** Ten pick-and-place attempts plus the HUD clip need about 25
 minutes of GPU after a 14-minute bring-up and the first-build compile; the remaining budget (~0.45 USD at the 15.5 stop)
 does not cover that, and shortening the attempts to fit would misreport the item. They stay in the not-run list until a

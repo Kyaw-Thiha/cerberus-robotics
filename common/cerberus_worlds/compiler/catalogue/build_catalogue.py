@@ -503,14 +503,15 @@ ASSET_SECTION = """## Assets: the two path errors that made present files look m
   store's **906 unresolved model references** were reported missing with every file present in the archive; the archive's
   member listing proves all 906 exist (four sampled paths opened directly). `move_into_place()` now moves them into the
   category root without overwriting an existing file.
-**Round-10 outcome (2026-12-01, CPU box, honesty note).** The four selected homes and the retail store were fetched and
-compiled **complete on the box** (`completeness.json`: five scenes, `complete: true`, `missing: []`; the store's own
-closure went from 906 unresolved to 0 with 2,506 `instance.usd`). The publish step then failed on an argparse flag
-(`--extra --s3-no-check-bucket` was read as an option, not a value), and the box reached the 4 USD cap and was deleted
-before the fixed command ran, so **those five packages are not on R2**: the rows below show them as "compiled but
-incomplete" (missing `render_layer.usd`) exactly as the bucket holds them. The six complete rows were published and
-post-upload-verified from the laptop. Recompiling and publishing the five is the first task of a follow-up window; it is
-CPU-only and needs the same ~25 GB asset fetch.
+**Round-11 outcome (2026-12-01, CPU box, published per scene).** The four selected homes and the retail store were
+fetched and compiled **complete**, and each one was published **from the box the moment its compile reported complete**,
+then verified twice: `publish.py` downloaded the uploaded copy and ran the loader's own `CompiledScene.complete`, and
+`rclone check --one-way` compared the nine published files (7 loader files + manifest + report) against the bucket -
+**9 matching files per scene, 0 differences**. `completeness.json` on the box: 5/5 `complete: true, missing: []`. The
+store's closure went from 906 unresolved to 0 (2,506 `instance.usd`), and its materials stage reported 21,256 materials,
+12,990 textured, **0 missing texture files**. Rows below are the bucket's measured state: **11 complete - 4 homes, 4
+office, 2 restaurant, 1 retail**; the other 88 are compiled-but-incomplete (they were compiled on earlier VMs and their
+`render_layer.usd` never left the machine, or their assets are not fetched).
 
 * **Cross-check, not taken on trust.** Track P's readiness table (`s17/p/followup/readiness/readiness_table.csv`) says all
   18 home scene folders on R2 are model-complete (0 missing). This track's own check on 9 sampled model keys of the three

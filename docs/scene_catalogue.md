@@ -9,31 +9,33 @@ Do not edit by hand: re-run the command. Every number below was measured by the 
 | metric | value |
 |---|---|
 | total | 99 |
-| complete | 6 |
+| complete | 11 |
 | partial | 0 |
 | failed | 0 |
 | not_compiled | 0 |
-| assets_missing | 79 |
+| assets_missing | 78 |
 | homes | 69 |
 | commercial | 30 |
-| validated | 22 |
+| validated | 25 |
 
 ## Four statuses (what each package really is)
 
 | status | scenes | what it means |
 |---|---|---|
-| complete | 6 | all seven loader files present and non-empty |
+| complete | 11 | all seven loader files present and non-empty |
 | not fetched | 0 | scene folder and/or shared assets never fetched: nothing to compile |
 | fetched but compile failed | 0 | assets present, a blocking stage failed |
-| compiled but incomplete | 93 | compile ran but the package is missing loader files, or a stage did not run |
+| compiled but incomplete | 88 | compile ran but the package is missing loader files, or a stage did not run |
 
 ## Complete scenes by type
 
 | type | complete |
 |---|---|
+| home | 4 |
 | office | 4 |
 | restaurant | 2 |
-| **total** | **6** |
+| retail | 1 |
+| **total** | **11** |
 
 ## Physics of the USD variants (measured, CPU)
 
@@ -71,14 +73,15 @@ against our 6.2 stack.
   store's **906 unresolved model references** were reported missing with every file present in the archive; the archive's
   member listing proves all 906 exist (four sampled paths opened directly). `move_into_place()` now moves them into the
   category root without overwriting an existing file.
-**Round-10 outcome (2026-12-01, CPU box, honesty note).** The four selected homes and the retail store were fetched and
-compiled **complete on the box** (`completeness.json`: five scenes, `complete: true`, `missing: []`; the store's own
-closure went from 906 unresolved to 0 with 2,506 `instance.usd`). The publish step then failed on an argparse flag
-(`--extra --s3-no-check-bucket` was read as an option, not a value), and the box reached the 4 USD cap and was deleted
-before the fixed command ran, so **those five packages are not on R2**: the rows below show them as "compiled but
-incomplete" (missing `render_layer.usd`) exactly as the bucket holds them. The six complete rows were published and
-post-upload-verified from the laptop. Recompiling and publishing the five is the first task of a follow-up window; it is
-CPU-only and needs the same ~25 GB asset fetch.
+**Round-11 outcome (2026-12-01, CPU box, published per scene).** The four selected homes and the retail store were
+fetched and compiled **complete**, and each one was published **from the box the moment its compile reported complete**,
+then verified twice: `publish.py` downloaded the uploaded copy and ran the loader's own `CompiledScene.complete`, and
+`rclone check --one-way` compared the nine published files (7 loader files + manifest + report) against the bucket -
+**9 matching files per scene, 0 differences**. `completeness.json` on the box: 5/5 `complete: true, missing: []`. The
+store's closure went from 906 unresolved to 0 (2,506 `instance.usd`), and its materials stage reported 21,256 materials,
+12,990 textured, **0 missing texture files**. Rows below are the bucket's measured state: **11 complete - 4 homes, 4
+office, 2 restaurant, 1 retail**; the other 88 are compiled-but-incomplete (they were compiled on earlier VMs and their
+`render_layer.usd` never left the machine, or their assets are not fetched).
 
 * **Cross-check, not taken on trust.** Track P's readiness table (`s17/p/followup/readiness/readiness_table.csv`) says all
   18 home scene folders on R2 are model-complete (0 missing). This track's own check on 9 sampled model keys of the three
@@ -111,7 +114,7 @@ CPU-only and needs the same ~25 GB asset fetch.
 | `MWF4WLIKTIFZIAABAAAAACA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAACI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAACQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWF4WLIKTIFZIAABAAAAACY8_usd` | commercial | retail | navigation | open plan | 53549332 | 16000000 | 2000000 | 0.497 | 149 | 0.6/1.2 | 3/3 | 6 | 0/4 | incomplete | incomplete package: missing render_layer.usd |
+| `MWF4WLIKTIFZIAABAAAAACY8_usd` | commercial | retail | navigation | open plan | 53549332 | 16000000 | 2000000 | 0.497 | 149 | 0.6/1.2 | 3/3 | 6 | 0/4 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MWF4WLIKTIFZIAABAAAAADA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAADI8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWF4WLIKTIFZIAABAAAAADQ8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -121,7 +124,7 @@ CPU-only and needs the same ~25 GB asset fetch.
 | `MWHLEPQKTIFZIAABAAAAAAA8_usd` | commercial | other | navigation | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MV7J6NIKTKJZ2AABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MV7J6NIKTKJZ2AABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | - | navigation | open plan | 20754612 | 8000000 | 2000000 | 0.472 | 50.8 | 0.5/1.039 | 1/1 | 3 | - | incomplete | incomplete package: missing render_layer.usd |
+| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | home | - | navigation | open plan | 20754612 | 13040040 | 2000000 | 0.48 | 50.8 | 0.5/1.059 | 1/1 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MV7J6NIKTKJZ2AABAAAAADY8_usd` | home | - | raw | open plan | 18542954 | 6981708 | 2000000 | 0.406 | 46.5 | 0.4/1.12 | 1/3 | 2 | 0/2 | incomplete | incomplete package: missing render_layer.usd |
 | `MV7J6NIKTKJZ2AABAAAAAEA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | home | - | navigation | open plan | 15855060 | 10678632 | 2000000 | 0.422 | 67.2 | 0.5/1.299 | 4/4 | 4 | 2/3 | incomplete | incomplete package: missing render_layer.usd |
@@ -134,7 +137,7 @@ CPU-only and needs the same ~25 GB asset fetch.
 | `MVUCSQAKTKJ5EAABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | home | - | navigation | mixed | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd |
+| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | home | - | navigation | open plan | 12974274 | 8575541 | 2000000 | 0.382 | 51.4 | 0.5/1.298 | 3/8 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MVUCSQAKTKJ5EAABAAAAACQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAACY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUCSQAKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -157,7 +160,7 @@ CPU-only and needs the same ~25 GB asset fetch.
 | `MVUHLWYKTKJ5EAABAAAAACA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAACI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAACQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MVUHLWYKTKJ5EAABAAAAACY8_usd` | home | - | navigation | open plan | 14583457 | 9620387 | 2000000 | 0.52 | 49 | 0.5/1.239 | 4/8 | 3 | 0/3 | incomplete | incomplete package: missing render_layer.usd |
+| `MVUHLWYKTKJ5EAABAAAAACY8_usd` | home | - | navigation | open plan | 14583457 | 9620387 | 2000000 | 0.52 | 49 | 0.5/1.239 | 4/8 | 3 | 0/3 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MVUHLWYKTKJ5EAABAAAAADA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAADI8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MVUHLWYKTKJ5EAABAAAAADQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
@@ -169,7 +172,7 @@ CPU-only and needs the same ~25 GB asset fetch.
 | `MWAX5JYKTKJZ2AABAAAAAAQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAAAY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAABA8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
-| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | - | navigation | mixed | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd |
+| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | home | - | navigation | open plan | 13160776 | 7493915 | 2000000 | 0.342 | 39.8 | 0.5/1.198 | 7/7 | 3 | 0/2 | complete | lighting skipped: tier 1: needs the Isaac app (tier 2) |
 | `MWAX5JYKTKJZ2AABAAAAABQ8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAABY8_usd` | home | - | raw | - | - | - | - | - | - | -/- | -/- | - | - | incomplete | incomplete package: missing render_layer.usd, collision_proxy.usd, lid |
 | `MWAX5JYKTKJZ2AABAAAAACA8_usd` | home | - | navigation | open plan | 16671300 | 8712499 | 2000000 | 0.467 | 48.2 | 0.4/1 | 6/6 | 1 | - | incomplete | incomplete package: missing render_layer.usd |
@@ -236,15 +239,15 @@ id prefixes are not layout families, so no prefix needs holding out wholesale.
 
 | scene | triangles | free | largest area (m2) | kind |
 |---|---|---|---|---|
+| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | 12974274 | 0.382 | 51.4 | - |
 | `MVUCSQAKTKJ5EAABAAAAAEI8_usd` | 13732970 | 0.363 | 41.4 | - |
 | `MVUHLWYKTKJ5EAABAAAAACY8_usd` | 14583457 | 0.52 | 49 | - |
-| `MWAX5JYKTKJZ2AABAAAAAAI8_usd` | 14732944 | 0.447 | 55.1 | - |
-| `MV7J6NIKTKJZ2AABAAAAAEI8_usd` | 15855060 | 0.422 | 67.2 | - |
+| `MVUCSQAKTKJ5EAABAAAAADY8_usd` | 14925193 | 0.494 | 62.3 | - |
+| `MWBGLKQKTKJZ2AABAAAAABY8_usd` | 15969518 | 0.385 | 49.4 | - |
 | `MWAX5JYKTKJZ2AABAAAAACA8_usd` | 16671300 | 0.467 | 48.2 | - |
-| `MWBGLKQKTKJZ2AABAAAAAAQ8_usd` | 18136990 | 0.424 | 48.7 | - |
-| `MV7J6NIKTKJZ2AABAAAAADY8_usd` | 18542954 | 0.406 | 46.5 | - |
-| `MWAX5JYKTKJZ2AABAAAAADQ8_usd` | 18921272 | 0.489 | 62.5 | - |
-| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | 20754612 | 0.472 | 50.8 | - |
+| `MWAX5JYKTKJZ2AABAAAAAEA8_usd` | 18528574 | 0.426 | 46.9 | - |
+| `MVUCSQAKTKJ5EAABAAAAAAI8_usd` | 18890771 | 0.375 | 52.9 | - |
+| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | 20754612 | 0.48 | 50.8 | - |
 | `MVUCSQAKTKJ5EAABAAAAADQ8_usd` | 35136957 | 0.329 | 50 | - |
 
 **commercial** (5 scenes)

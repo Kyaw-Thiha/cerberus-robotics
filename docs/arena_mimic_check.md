@@ -594,7 +594,23 @@ the last runs (`--trace`: phase, finger positions, pick-object z/xy, eef z, succ
   never got past Kit startup** (see "Kit startup is flaky" below), so **H1 is untested at the run level**; the
   finger/object trace above is the evidence it rests on.
 
-**H2 — the closing axis is wrong for the object's yaw. (Not supported yet, not excluded.)**
+**The four grasp configurations tested, and what each shows** (all `dex_cube`, 2 attempts each, per-step trace):
+
+| configuration | fingers in `close` | fingers in `lift` | pick-object z | reading |
+|---|---|---|---|---|
+| default (TCP at the object root, yaw offset 90°) | 0.0394 → **0.0280** (contact) | → 0.0001 | 0.3240 → **0.3310** → 0.3240 | touches and nudges +7 mm, slides off |
+| `--pick_center_dz 0.025` (TCP 2.5 cm higher) | 0.0268 → **0.0007** (no contact) | 0.0000 | 0.3240 | target above the object, closes on air |
+| `--pick_center_dz -0.02` (2 cm lower) | **never closed**; `descend_pick` ran 410 steps | – | 0.3240 | target **not reachable**: descent stalls (the W2b "descend_pick timeout" signature) |
+| `--riser_height_m 0.25` (object 5 cm lower) | 0.0395 → 0.0287 (contact) | → 0.0001 | 0.2740 constant | same contact-without-grip |
+| `--grasp_yaw_deg 0` (finger axis rotated 90°) | (same shape) | 0.0223 → 0.0001 | 0.3240 constant | yaw is not the fix |
+
+The reachable band is narrow (the +2.5 cm target is reachable, the −2 cm one is not), inside which the fingers touch
+the cube and then close past it in every variant. That places the defect in **object-relative grasp geometry** — the
+`eef_link` frame the IK commands is 0.145 m out from `link6` (spec), and the pads sit behind it, so a TCP-at-root
+target puts the pads above the cube. Calibrating the TCP→pad offset (or commanding the pad centre) is the next test,
+not a change of stack.
+
+**H2 — the closing axis is wrong for the object's yaw. (Refuted for 0° and 90°.)**
 
 - The recorded grasp yaw is object yaw + 90° (`grasp_yaw_deg 90`). A `dex_cube` is square, so a yaw error alone would
   not stop a 5 cm cube being caught by an 8.8 cm opening; the observed finger stall is consistent with contacting the

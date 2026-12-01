@@ -1,3 +1,45 @@
+# THE ANSWER: it was never a deadlock — it is a Warp CUDA kernel compile inside the event manager
+
+One GPU session (`main13`, 07:41-08:06Z), one job, as instructed: build the same pick-and-place environment twice, with
+`faulthandler.dump_traceback_later(120, repeat=True)` and a 300 s hard kill per build
+(`scripts/host/pp_build_probe.py`, `scripts/host/s17d_pphunt.sh`).
+
+| build | scene | result |
+|---|---|---|
+| **(a) minimal** | generated terrain + one 5 cm cube, same task cfg, same call path | **BUILD OK** |
+| **(b) house** | GRScenes house, same cfg, same object, same arguments | **BUILD OK** (after >2 min, see below) |
+
+**Both builds succeed**, so this is not a scene problem and not a manipulation-code failure. The 120 s faulthandler dump
+from (b) names the exact frame while it is "stuck":
+
+```
+Thread 0x000077c7d6f75780 (most recent call first):
+  warp/_src/build.py line 118 in build_cuda
+  warp/_src/context.py line 4559 in _compile
+  warp/_src/context.py line 4733 in load
+  warp/_src/context.py line 11292 in launch
+  isaaclab/assets/articulation/ordering_kernels.py line 1023 in write_2d_user_to_backend
+  isaaclab/assets/articulation/ordering_kernels.py line 1258 in write_float_user_to_backend
+  isaaclab_physx/assets/articulation/articulation.py line 2457 in set_masses_indexed
+  isaaclab/envs/mdp/events.py line 322 in __call__
+  isaaclab/managers/event_manager.py line 283 in apply
+  isaaclab/envs/manager_based_rl_env.py line 134 in load_managers
+```
+
+**Read it as**: during `load_managers`, the mass-randomisation event calls `set_masses_indexed`, which JIT-compiles a Warp
+CUDA kernel (`build_cuda` → nvrtc). That compile is minutes long on a cold cache and the Python thread sits at **CPU
+0.0 % with the GPU context held** — exactly the signature I recorded on four previous boxes and misread as a hang. It
+finishes; nothing is deadlocked. No manipulation code needs changing, and nothing in GRScenes is at fault.
+
+**Caveat, stated because it bounds the claim**: this box had the **plane** floor proxy and a **641-byte (empty)
+scan proxy**, because the scene's real scan proxy was not rebuilt here. So (b) exercised the whole code path but did not
+cook the 169 MB scan mesh. Whether that mesh adds minutes of PhysX cook on top of the Warp compile is **not measured**;
+what *is* measured is that the block is a compile, not a deadlock.
+
+**Job 3, the ten attempts: NOT RUN.** With both builds proven I started the attempts (`--no-hud --surface-xy …`), but that
+run stalled at `app_launcher start` for 4.5 minutes with CPU 0.0 % — a different symptom from the build — and the 0.75 h
+machine timer expired. No success rate, no failure breakdown, no clip. Not a pass, and not a fail of the code either.
+
 ## FINAL RUN (main11, 19:23-20:11Z): job 1 and job 2 done, job 3 blocked
 
 **Job 1 — drift cell C, DONE**: flat ground, `0.0898 m/rev` mean (max 0.158), which is the **highest** of the six

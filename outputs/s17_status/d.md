@@ -1,3 +1,62 @@
+## What the Warp finding changes for the next run (committed, unverified)
+
+Because the block is a **JIT compile**, it should happen once per image, not once per job. The container runner now
+persists it: `$DATA/cache/warp` is mounted at `/root/.cache/warp` with `WARP_CACHE_PATH` set (`25007d9`). Any future box
+that keeps `~/cerberus-data` across jobs pays the compile once; a fresh box still pays it on the first build, which is why
+the earlier 300-2100 s timeouts were consumed by it and looked like a deadlock.
+
+**Handed over as one command**: `scripts/host/s17d_queue8.sh` (`98e5dce`) pre-builds both proxies, runs the ten attempts
+with `--hud --clip-attempt 1`, uploads the out-dir and the log, and prints the success/failure table via
+`scripts/summarize_pickplace.py`. Budget to plan with: bring-up 14 min + first-build compile 3-8 min + attempts 10-12 min
+≈ 30 min of GPU.
+
+**The two open items remain open, and deliberately so.** Ten pick-and-place attempts plus the HUD clip need about 25
+minutes of GPU after a 14-minute bring-up and the first-build compile; the remaining budget (~0.45 USD at the 15.5 stop)
+does not cover that, and shortening the attempts to fit would misreport the item. They stay in the not-run list until a
+box with a real budget runs `scripts/host/s17d_queue7.sh` (or the same command with `--hud`).
+
+# THE ANSWER: it was never a deadlock — it is a Warp CUDA kernel compile inside the event manager
+
+One GPU session (`main13`, 07:41-08:06Z), one job, as instructed: build the same pick-and-place environment twice, with
+`faulthandler.dump_traceback_later(120, repeat=True)` and a 300 s hard kill per build
+(`scripts/host/pp_build_probe.py`, `scripts/host/s17d_pphunt.sh`).
+
+| build | scene | result |
+|---|---|---|
+| **(a) minimal** | generated terrain + one 5 cm cube, same task cfg, same call path | **BUILD OK** |
+| **(b) house** | GRScenes house, same cfg, same object, same arguments | **BUILD OK** (after >2 min, see below) |
+
+**Both builds succeed**, so this is not a scene problem and not a manipulation-code failure. The 120 s faulthandler dump
+from (b) names the exact frame while it is "stuck":
+
+```
+Thread 0x000077c7d6f75780 (most recent call first):
+  warp/_src/build.py line 118 in build_cuda
+  warp/_src/context.py line 4559 in _compile
+  warp/_src/context.py line 4733 in load
+  warp/_src/context.py line 11292 in launch
+  isaaclab/assets/articulation/ordering_kernels.py line 1023 in write_2d_user_to_backend
+  isaaclab/assets/articulation/ordering_kernels.py line 1258 in write_float_user_to_backend
+  isaaclab_physx/assets/articulation/articulation.py line 2457 in set_masses_indexed
+  isaaclab/envs/mdp/events.py line 322 in __call__
+  isaaclab/managers/event_manager.py line 283 in apply
+  isaaclab/envs/manager_based_rl_env.py line 134 in load_managers
+```
+
+**Read it as**: during `load_managers`, the mass-randomisation event calls `set_masses_indexed`, which JIT-compiles a Warp
+CUDA kernel (`build_cuda` → nvrtc). That compile is minutes long on a cold cache and the Python thread sits at **CPU
+0.0 % with the GPU context held** — exactly the signature I recorded on four previous boxes and misread as a hang. It
+finishes; nothing is deadlocked. No manipulation code needs changing, and nothing in GRScenes is at fault.
+
+**Caveat, stated because it bounds the claim**: this box had the **plane** floor proxy and a **641-byte (empty)
+scan proxy**, because the scene's real scan proxy was not rebuilt here. So (b) exercised the whole code path but did not
+cook the 169 MB scan mesh. Whether that mesh adds minutes of PhysX cook on top of the Warp compile is **not measured**;
+what *is* measured is that the block is a compile, not a deadlock.
+
+**Job 3, the ten attempts: NOT RUN.** With both builds proven I started the attempts (`--no-hud --surface-xy …`), but that
+run stalled at `app_launcher start` for 4.5 minutes with CPU 0.0 % — a different symptom from the build — and the 0.75 h
+machine timer expired. No success rate, no failure breakdown, no clip. Not a pass, and not a fail of the code either.
+
 ## FINAL RUN (main11, 19:23-20:11Z): job 1 and job 2 done, job 3 blocked
 
 **Job 1 — drift cell C, DONE**: flat ground, `0.0898 m/rev` mean (max 0.158), which is the **highest** of the six
@@ -72,6 +131,24 @@ process.
 **Job 3 remains NOT RUN**: no attempts, no success rate, no failure breakdown, no clip. Not a pass.
 
 ## FINAL LISTS
+
+**Session 17 D, after the last GPU job (main13).** Verified / unverified / not run, and the ledger.
+
+*Verified this session*: the pick-place build block is a Warp CUDA kernel compile inside `set_masses_indexed` during
+`load_managers` (faulthandler stack), and both the minimal and house builds complete; drift across six controlled cells
+(0.059-0.090 m/rev, flat control 0.0898, session 16's 0.160 not reproduced); JEPLO-slow six cells with heading-rate jitter;
+the plane floor proxy; the dump's observation and command checks; PPO house-vs-flat (1.245 vs 10.70 m); the diff table's
+verified rows; E's loader check (compiler emits a package with no collision proxy; the loader's guard fires).
+*Unverified*: whether the 169 MB scan proxy adds minutes of PhysX cook on top of the Warp compile; `b7f72bb` as a loader
+fix; the four diff-table rows marked unverified.
+*Not run*: the ten pick-and-place attempts, success rate, failure breakdown, HUD clip; the optional PPO clip; the corner
+diagnosis.
+
+**Ledger**: `main13` created 07:41Z, deleted 08:05:59Z, **25 min = 0.45 USD**, verified gone; both timers armed; this
+track **~15.05 USD of the 16 cap**, inside the 15.5 stop. Commits after `178dced`: `ee9ee2d` (probe + queue) and
+`26279f1` (this result).
+
+
 
 **Verified (measured this session, on hardware)**
 - Drift across six controlled cells: house seeds 0.0718 / 0.0591 / 0.0704, no-settle 0.0640, 3 revs 0.0734, flat **0.0898**

@@ -272,6 +272,7 @@ def build_flat_env(
     episode_length_s: float = 600.0,
     seed: int = 0,
     extra_sensors: dict[str, Any] | None = None,
+    extra_objects: dict[str, Any] | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """The same Play task on its own generated flat terrain: the reference run with no GRScenes geometry.
 
@@ -301,6 +302,9 @@ def build_flat_env(
     apply_deterministic_commands(env_cfg)
     for sensor_name, sensor_cfg in (extra_sensors or {}).items():
         setattr(env_cfg.scene, sensor_name, sensor_cfg)
+    for object_name, object_cfg in (extra_objects or {}).items():
+        # rigid bodies must exist BEFORE gym.make, exactly as in build_loco_env
+        setattr(env_cfg.scene, object_name, object_cfg)
     raw_env = gym.make(task, cfg=env_cfg)
     env = RslRlVecEnvWrapper(raw_env, clip_actions=None)
     env.reset()

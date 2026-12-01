@@ -188,6 +188,16 @@ in all 3,499 model folders took that count from 19,167 to **0** in one step (mea
 assets_present: True`), after which the scene compiled on CPU in 2 min 30 s with `validate` 4/4 hard, 5/5 soft, peak
 4,735 MiB - the same numbers the VM produced in round 2 (free 0.5574, 65.2 m², aisles 1.04 m).
 
+**A fifth rule: make keys relative to the root you actually pass, and never trust rclone's exit code.** Measured in
+session 17: a per-scene fetch listed `models/<kind>/<hash>/instance.usd` and applied it to a source root that already
+ended in `.../home/models`, so the key became `.../home/models/models/...`; rclone matched **zero files and exited 0**,
+and the next compile called the scene "assets missing" with every byte present in the bucket. `scripts/host/
+fetch_scene_assets_r2.py` fixes this with `relative_key(path, root)` (a root ending in `models` strips that component),
+prints the `instance.usd` count after each pass, and re-reads the closure until it has no *new* key to ask for. The same
+class of bug sits one level up: the release wraps everything in `<category>_scenes/`, so `--extract-missing-assets` used
+to leave files at `<root>/commercial_scenes/models/...` while the closure looked at `<root>/models/...`;
+`grscenes_list_and_extract.move_into_place()` now moves them into the category root without overwriting anything.
+
 Two consequences worth keeping:
 
 * The adjacency rule applies at **two depths**: `<category>/models` and `<category>/Materials` beside `scenes/`, and a

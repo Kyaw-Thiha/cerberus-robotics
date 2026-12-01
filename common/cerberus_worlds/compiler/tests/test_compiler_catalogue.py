@@ -12,6 +12,8 @@ from common.cerberus_worlds.compiler.catalogue.build_catalogue import (
     build,
     classify_commercial,
     collect,
+    complete_by_type,
+    four_status,
     propose_split,
 )
 from common.cerberus_worlds.compiler.pipeline import run_scene
@@ -135,3 +137,28 @@ def test_summary_counts_failed_and_assets_missing(tmp_path):
                 csv_path=tmp_path / "c.csv", doc_path=tmp_path / "d.md")
     assert out["summary"]["assets_missing"] == 1
     assert out["summary"]["complete"] == 1
+
+
+def test_four_status_labels_come_from_the_package_status():
+    rows = [
+        {"status": "complete"},
+        {"status": "failed"},
+        {"status": "incomplete"},
+        {"status": NOT_COMPILED},
+        {"status": "partial"},
+    ]
+    assert [four_status(r) for r in rows] == [
+        "complete", "fetched but compile failed", "compiled but incomplete", "not fetched", "compiled but incomplete"]
+
+
+def test_complete_by_type_splits_homes_and_commercial_kinds():
+    rows = [
+        {"status": "complete", "category": "home"},
+        {"status": "complete", "category": "home"},
+        {"status": "complete", "category": "commercial", "commercial_kind_heuristic": "retail"},
+        {"status": "complete", "category": "commercial", "commercial_kind_heuristic": "office"},
+        {"status": "complete", "category": "commercial", "commercial_kind_heuristic": None},
+        {"status": "incomplete", "category": "home"},
+    ]
+    assert complete_by_type(rows) == {
+        "commercial (unclassified)": 1, "home": 2, "office": 1, "retail": 1}

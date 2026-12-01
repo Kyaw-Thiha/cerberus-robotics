@@ -98,6 +98,41 @@ def _distinctness_note(row: dict[str, Any], hits: dict[str, int]) -> str:
 #: Status used for a scene that exists on disk but was never compiled.
 NOT_COMPILED = "not compiled"
 
+#: The four statuses Kevin's brief asks the catalogue to distinguish, derived from the package files (never invented).
+FOUR_STATUSES = ("complete", "not fetched", "fetched but compile failed", "compiled but incomplete")
+FOUR_STATUS_MEANING = {
+    "complete": "all seven loader files present and non-empty",
+    "not fetched": "scene folder and/or shared assets never fetched: nothing to compile",
+    "fetched but compile failed": "assets present, a blocking stage failed",
+    "compiled but incomplete": "compile ran but the package is missing loader files, or a stage did not run",
+}
+
+
+def four_status(row: dict[str, Any]) -> str:
+    """Map a row's stage/file status onto the four labels, in the order complete > failed > incomplete > not fetched."""
+    status = str(row.get("status") or "")
+    if status == "complete":
+        return "complete"
+    if status in ("failed", "budget-exceeded"):
+        return "fetched but compile failed"
+    if status in (NOT_COMPILED, ""):
+        return "not fetched"
+    return "compiled but incomplete"
+
+
+def complete_by_type(rows: list[dict[str, Any]]) -> dict[str, int]:
+    """Complete scenes per type: ``home`` (the household set) and the commercial kind (retail / restaurant / office)."""
+    out: dict[str, int] = {}
+    for row in rows:
+        if four_status(row) != "complete":
+            continue
+        if row.get("category") == "home":
+            kind = "home"
+        else:
+            kind = str(row.get("commercial_kind_heuristic") or "commercial (unclassified)")
+        out[kind] = out.get(kind, 0) + 1
+    return dict(sorted(out.items()))
+
 
 def _row_from_manifest(manifest: Manifest, root: Path) -> dict[str, Any]:
     """One catalogue row from a manifest (falls back to the stage details when there is no report.json)."""
@@ -455,6 +490,26 @@ against our 6.2 stack.
 """
 
 
+ASSET_SECTION = """## Assets: the two path errors that made present files look missing (measured)
+
+* **The doubled prefix.** A per-scene fetch built a file list whose entries began `models/...` and applied it to a source
+  root that already ended in `.../home/models`, so every key became `.../home/models/models/...`; rclone matched zero
+  files and **exited 0**. `scripts/host/fetch_scene_assets_r2.py` now makes every key relative to the root actually
+  passed (`relative_key`), verifies the `instance.usd` count after each pass, and keeps asking only for keys it has not
+  asked for (the unresolved count can rise first, as a newly fetched model reveals its own material modules).
+  Proof on the film home `MV7J6NIKTKJZ2AABAAAAADQ8_usd`: **522 unresolved -> 0, 522 `instance.usd` on disk**.
+* **The archive wrapper.** The release wraps everything in one folder (`home_scenes/`, `commercial_scenes/`), and the
+  asset extraction wrote to `<root>/<wrapper>/models/...` while the USD closure looks for `<root>/models/...`. The retail
+  store's **906 unresolved model references** were reported missing with every file present in the archive; the archive's
+  member listing proves all 906 exist (four sampled paths opened directly). `move_into_place()` now moves them into the
+  category root without overwriting an existing file.
+* **Cross-check, not taken on trust.** Track P's readiness table (`s17/p/followup/readiness/readiness_table.csv`) says all
+  18 home scene folders on R2 are model-complete (0 missing). This track's own check on 9 sampled model keys of the three
+  other selected homes returned a non-zero size for each, and the first home resolved end-to-end from R2.
+
+"""
+
+
 def write_doc(rows: list[dict[str, Any]], path: Path) -> Path:
     summary = _summary(rows)
     split = propose_split(rows)
@@ -472,9 +527,23 @@ def write_doc(rows: list[dict[str, Any]], path: Path) -> Path:
     ]
     for key, value in summary.items():
         lines.append(f"| {key} | {value} |")
+    four = {label: 0 for label in FOUR_STATUSES}
+    for row in rows:
+        four[four_status(row)] += 1
+    lines += ["", "## Four statuses (what each package really is)", "",
+              "| status | scenes | what it means |", "|---|---|---|"]
+    for label in FOUR_STATUSES:
+        lines.append(f"| {label} | {four[label]} | {FOUR_STATUS_MEANING[label]} |")
+    by_type = complete_by_type(rows)
+    lines += ["", "## Complete scenes by type", "",
+              "| type | complete |", "|---|---|"]
+    for kind, n in by_type.items():
+        lines.append(f"| {kind} | {n} |")
+    lines.append(f"| **total** | **{sum(by_type.values())}** |")
     lines += [
         "",
         PHYSICS_SECTION,
+        ASSET_SECTION,
         "## Scenes",
         "",
         "| scene | category | kind | variant | layout | triangles | band faces | proxy faces | free | largest area | "

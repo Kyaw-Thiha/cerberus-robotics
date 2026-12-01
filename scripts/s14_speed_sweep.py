@@ -26,7 +26,10 @@ from pathlib import Path
 
 import numpy as np
 
+from common.cerberus_eval.observations import fresh_policy_observation
+
 REPO = Path(__file__).resolve().parents[1]
+THRASH_F_LO_HZ = 8.0  # session 16 reported 8 Hz band power; keep the number comparable
 for path in (REPO, REPO / "scripts", REPO / "scripts" / "host"):
     if str(path) not in sys.path:
         sys.path.insert(0, str(path))
@@ -65,7 +68,8 @@ def _metrics(arrays: dict, *, fs: float, speed: float, yaw_rate: float = 0.0) ->
     names = [str(n) for n in arrays["joint_names"]]
     front, rear = front_rear_columns(names)
     vel = np.asarray(arrays["joint_vel"], dtype=np.float64)
-    power = np.array([band_power(vel[:, j], fs) for j in range(vel.shape[1])])
+    # band power above 4 Hz: the "thrash" band the session-16 report compared (below that is gait, not shake)
+    power = np.array([band_power(vel[:, j], fs, THRASH_F_LO_HZ) for j in range(vel.shape[1])])
     front_p = float(power[list(front)].mean())
     rear_p = float(power[list(rear)].mean())
     roll, pitch = euler_from_quat_xyzw(np.asarray(arrays["root_quat_xyzw"], dtype=np.float64))
@@ -106,7 +110,7 @@ def _record(env, backend, *, speed: float, seconds: float, settle_steps: int, mo
     for _ in range(settle_steps):
         backend.step([zero])
 
-    steps = int(round(seconds / 0.02))
+    steps = round(seconds / 0.02)
     rows = {k: [] for k in ("t", "joint_vel", "root_quat_xyzw", "cmd", "root_pos", "root_lin_vel_b")}
     current = 0.0
     fallen = False
@@ -149,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
 
     from isaaclab.app import AppLauncher
 
-    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=True,
+    # cameras OFF: a physics-only cell renders nothing, and enable_cameras makes the build load the scene's MDL
+    # materials (measured session 17: ~80 s without, 450+ s with; 26 GB RSS instead of 7 GB)
+    app = AppLauncher(argparse.Namespace(headless=True, device="cuda:0", enable_cameras=False,
                                          livestream=0, kit_args="")).app
     try:
         from policy.locomotion.eval import scene_env as se
@@ -198,7 +204,7 @@ def main(argv: list[str] | None = None) -> int:
                         cmd = commands[0]
                         self.hook.apply(torch.tensor([[float(cmd["vx"]), float(cmd["vy"]), float(cmd["wz"])]],
                                                      device=self.env.unwrapped.device))
-                        self.env.step(self.policy(se.fresh_observations(self.env)))
+                        self.env.step(self.policy(fresh_policy_observation(self.env)))
 
                     def falls(self):
                         data = self.env.unwrapped.scene["robot"].data
@@ -224,6 +230,13 @@ def main(argv: list[str] | None = None) -> int:
             env.close()
         (out / "sweep.json").write_text(json.dumps(summary, indent=2) + "\n")
         return 0
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

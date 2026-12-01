@@ -180,6 +180,24 @@ colliders)
     $P scripts/host/collider_audit.py --scene-usd "$SCENE_DIR/scene_walls_colliders.usd" \
         --json "$OUT/collider_audit.json" || { say "collider inventory failed"; exit 1; }
     ;;
+smokepath)
+    # session 17 item 1: the first job on every VM. Loads the deployment env, loads each policy path and steps it,
+    # printing one flushed line per stage with wall clock, RSS and GPU memory, and writing smoke.json. A host that
+    # cannot do this cannot do anything else either, and a stage line says which one died.
+    dir="$OUT/smoke"; mkdir -p "$dir"
+    for spec in "adapted:$JEPLO_ADAPTED" "ppo:$PPO_ONNX" "flat:$JEPLO_ADAPTED"; do
+        policy="${spec%%:*}"; models="${spec#*:}"
+        args=(--scene "$SCENE" --start="$START,0" --out-dir "$dir/$policy")
+        case "$policy" in
+            adapted) args+=(--policy adapted --models "$models") ;;
+            ppo) args+=(--policy ppo --policy-onnx "$models") ;;
+            flat) args+=(--policy adapted --models "$models" --env flat) ;;
+        esac
+        $P scripts/smoke_policy_path.py "${args[@]}" || { say "smoke_policy_path $policy FAILED"; exit 1; }
+    done
+    [[ -s "$dir/adapted/smoke.json" && -s "$dir/ppo/smoke.json" && -s "$dir/flat/smoke.json" ]] || {
+        say "smoke: an expected smoke.json is missing"; exit 1; }
+    ;;
 probe)
     say "Kit launch probe (no env)"
     $P scripts/host/kit_min_probe.py --seconds 6 || { say "PROBE FAILED: Kit did not launch"; exit 1; }

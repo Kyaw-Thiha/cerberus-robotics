@@ -146,6 +146,13 @@ def main(argv: list[str] | None = None) -> int:
         env.close()
         bad = summary["ejection_suspected"] or summary["tunnelled"] or summary["fell"]
         return 0 if not bad else 1
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

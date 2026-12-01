@@ -132,6 +132,13 @@ def main(argv: list[str] | None = None) -> int:
                       f"{result['arm_mass_total']:.3f} kg ({result['mode']})", flush=True)
         (out / "floor_runs.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
         return 0
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

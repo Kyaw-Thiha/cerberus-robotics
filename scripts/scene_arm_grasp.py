@@ -68,6 +68,13 @@ def main(argv=None) -> int:
         app.update()
     try:
         return run(args)
+    except Exception:  # noqa: BLE001 - SimulationApp.close() exits 0 and eats the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 
@@ -75,8 +82,11 @@ def main(argv=None) -> int:
 def run(args) -> int:
     import imageio
     import torch
-    from isaaclab.assets import RigidObject
-    from isaaclab.sim import RigidBodyPropertiesCfg, RigidObjectCfg
+    from isaaclab.assets import (
+        RigidObject,
+        RigidObjectCfg,  # assets, not sim (ImportError was hidden by close())
+    )
+    from isaaclab.sim import RigidBodyPropertiesCfg
 
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,
@@ -116,7 +126,10 @@ def run(args) -> int:
     slab_centre[2] = table_top - 0.02
     cube_centre = base + 0.50 * fwd
     cube_centre[2] = table_top + 0.02
-    from isaaclab.sim import sim_utils
+    import isaaclab.sim as _sim  # noqa: F401
+    from isaaclab.sim.spawners import (
+        shapes as sim_utils,  # this build has no sim_utils name in isaaclab.sim
+    )
 
     table_cfg = RigidObjectCfg(
         prim_path="/World/envs/env_0/props/table",

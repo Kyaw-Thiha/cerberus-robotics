@@ -1,0 +1,114 @@
+[19:46:37] round5 start: scenes=MV5M25QKTKJZ2AABAAAAAAI8_usd,MWF4WLIKTIFZIAABAAAAACY8_usd minutes=12 packages=s17/e/data/compiled_scene_packages_r3.tar.gz dry=0
+[19:46:37] driver: 580.196.11
+[19:46:40] container CUDA gate: 1
+[19:46:46] python deps: ok
+[19:46:46] docker image: 1
+[19:46:47] log uploaded
+[19:49:58] materials: 12G
+ln: failed to create symbolic link '/home/ubuntu/cerberus-data/scenes/grscenes/commercial/scenes/*//models': No such file or directory
+ln: failed to create symbolic link '/home/ubuntu/cerberus-data/scenes/grscenes/commercial/scenes/*//Materials': No such file or directory
+[19:49:58] assets: 
+[19:49:59] log uploaded
+[19:49:59] SKIP compile MV5M25QKTKJZ2AABAAAAAAI8_usd: 518 s left, needs 600
+[19:49:59] SKIP compile MWF4WLIKTIFZIAABAAAAACY8_usd: 518 s left, needs 600
+[19:49:59] round5 done at 19:49, 518 s left
+[19:49:59] log uploaded
+[19:49:59] exit at 19:49, 518 s left
+[19:50:00] log uploaded
+[19:57:01] round5 start: scenes=MV5M25QKTKJZ2AABAAAAAAI8_usd,MWF4WLIKTIFZIAABAAAAACY8_usd minutes=40 packages=s17/e/data/compiled_scene_packages_r3.tar.gz dry=0
+[19:57:01] driver: 580.196.11
+[19:57:04] container CUDA gate: 1
+[19:57:04] python deps: ok
+[19:57:04] docker image: 1
+[19:57:05] log uploaded
+[19:57:05] materials: 12G
+ln: failed to create symbolic link '/home/ubuntu/cerberus-data/scenes/grscenes/commercial/scenes/*//models': No such file or directory
+ln: failed to create symbolic link '/home/ubuntu/cerberus-data/scenes/grscenes/commercial/scenes/*//Materials': No such file or directory
+[19:57:05] assets: 
+[19:57:06] log uploaded
+[19:57:06] === MV5M25QKTKJZ2AABAAAAAAI8_usd compile
+/usr/bin/python3: Error while finding module specification for 'common.cerberus_worlds.compiler.cli' (ModuleNotFoundError: No module named 'common.cerberus_worlds.compiler')
+[19:57:06] MV5M25QKTKJZ2AABAAAAAAI8_usd: no package, skipping
+[19:57:06] === MWF4WLIKTIFZIAABAAAAACY8_usd compile
+/usr/bin/python3: Error while finding module specification for 'common.cerberus_worlds.compiler.cli' (ModuleNotFoundError: No module named 'common.cerberus_worlds.compiler')
+[19:57:06] MWF4WLIKTIFZIAABAAAAACY8_usd: no package, skipping
+[19:57:06] round5 done at 19:57, 2395 s left
+[19:57:06] log uploaded
+[19:57:06] exit at 19:57, 2395 s left
+[19:57:07] log uploaded
+[19:59:25] round5 start: scenes=MV5M25QKTKJZ2AABAAAAAAI8_usd,MWF4WLIKTIFZIAABAAAAACY8_usd minutes=35 packages=s17/e/data/compiled_scene_packages_r3.tar.gz dry=0
+[19:59:26] driver: 580.196.11
+[19:59:29] container CUDA gate: 1
+[19:59:29] python deps: ok
+[19:59:29] docker image: 1
+[19:59:29] WARNING: robot asset missing at /home/ubuntu/cerberus-e/data/assets (rsync it from the laptop)
+[19:59:30] log uploaded
+[19:59:30] materials: 12G
+[20:04:29] assets: 2.6G	/home/ubuntu/cerberus-data/scenes/grscenes/commercial/models 13M	/home/ubuntu/cerberus-data/scenes/grscenes/commercial/scenes 
+[20:04:30] log uploaded
+[20:04:30] === MV5M25QKTKJZ2AABAAAAAAI8_usd compile
+  smoke           skipped              0.0 s        0 MiB  
+  tour_candidates skipped              0.0 s        0 MiB  
+  report          ok                   0.0 s      272 MiB  
+  package: /home/ubuntu/cerberus-data/s17e5/compiled/grscenes/MV5M25QKTKJZ2AABAAAAAAI8_usd/b017ec80ffb474f0
+[20:04:32] uploaded r5/report_MV5M25QKTKJZ2AABAAAAAAI8_usd.json
+[20:04:32] === MV5M25QKTKJZ2AABAAAAAAI8_usd still (loader: physics = collision_proxy, visual layer collisions OFF)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/cerberus/policy/locomotion/eval/scene_env.py", line 127, in loco_scene_paths
+    raise FileNotFoundError(f"compiled package collision proxy {collision} is missing; recompile the scene")
+FileNotFoundError: compiled package collision proxy /workspace/cerberus-data/s17e5/compiled/grscenes/MV5M25QKTKJZ2AABAAAAAAI8_usd/b017ec80ffb474f0/collision_proxy.usd is missing; recompile the scene
+There was an error running python
+[ERROR] Command failed with code 1: "/workspace/isaaclab/_isaac_sim/python.sh scripts/scene_stills.py --scene grscenes:MV5M25QKTKJZ2AABAAAAAAI8_usd --compiled-dir /workspace/cerberus-data/s17e5/compiled --checkpoint policy/locomotion/checkpoints/jeplo_slow_16698.pt --spawn=-6.38,-0.76,0.0 --views 2 --steps 20 --resolution 960x540 --out-dir=/workspace/stills_MV5M25QKTKJZ2AABAAAAAAI8_usd"
+[INFO] Using Python: "/workspace/isaaclab/_isaac_sim/python.sh"
+There was an error running python
+[20:05:02] MV5M25QKTKJZ2AABAAAAAAI8_usd still took 30 s; pngs: 0
+[20:05:02] nothing to upload for r5/stills_MV5M25QKTKJZ2AABAAAAAAI8_usd
+[20:05:02] log uploaded
+[20:05:02] === MV5M25QKTKJZ2AABAAAAAAI8_usd smoke (--out: round 4 forgot it)
+                         [--embodiment {go2,go2_arx5}]
+                         [--video-resolution VIDEO_RESOLUTION] [--still STILL]
+                         [--probe-steps PROBE_STEPS] [--invisible-first]
+                         [--no-render] [--scan-proxy SCAN_PROXY] [--headless]
+                         [--device DEVICE] [--enable_cameras]
+compiler_smoke.py: error: unrecognized arguments: --scene grscenes:MV5M25QKTKJZ2AABAAAAAAI8_usd
+There was an error running python
+[INFO] Using Python: "/workspace/isaaclab/_isaac_sim/python.sh"
+[ERROR] Command failed with code 1: "/workspace/isaaclab/_isaac_sim/python.sh scripts/host/compiler_smoke.py --package b017ec80ffb474f0 --scene grscenes:MV5M25QKTKJZ2AABAAAAAAI8_usd --out /workspace/smoke_MV5M25QKTKJZ2AABAAAAAAI8_usd.json"
+There was an error running python
+[20:05:03] nothing to upload for r5/smoke_MV5M25QKTKJZ2AABAAAAAAI8_usd.json
+[20:05:04] log uploaded
+[20:05:04] === MWF4WLIKTIFZIAABAAAAACY8_usd compile
+  smoke           skipped              0.0 s        0 MiB  
+  tour_candidates skipped              0.0 s        0 MiB  
+  report          ok                   0.0 s      663 MiB  
+  package: /home/ubuntu/cerberus-data/s17e5/compiled/grscenes/MWF4WLIKTIFZIAABAAAAACY8_usd/b017ec80ffb474f0
+[20:05:11] uploaded r5/report_MWF4WLIKTIFZIAABAAAAACY8_usd.json
+[20:05:11] === MWF4WLIKTIFZIAABAAAAACY8_usd still (loader: physics = collision_proxy, visual layer collisions OFF)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/cerberus/policy/locomotion/eval/scene_env.py", line 127, in loco_scene_paths
+    raise FileNotFoundError(f"compiled package collision proxy {collision} is missing; recompile the scene")
+FileNotFoundError: compiled package collision proxy /workspace/cerberus-data/s17e5/compiled/grscenes/MWF4WLIKTIFZIAABAAAAACY8_usd/b017ec80ffb474f0/collision_proxy.usd is missing; recompile the scene
+There was an error running python
+[ERROR] Command failed with code 1: "/workspace/isaaclab/_isaac_sim/python.sh scripts/scene_stills.py --scene grscenes:MWF4WLIKTIFZIAABAAAAACY8_usd --compiled-dir /workspace/cerberus-data/s17e5/compiled --checkpoint policy/locomotion/checkpoints/jeplo_slow_16698.pt --spawn=-6.38,-0.76,0.0 --views 2 --steps 20 --resolution 960x540 --out-dir=/workspace/stills_MWF4WLIKTIFZIAABAAAAACY8_usd"
+[INFO] Using Python: "/workspace/isaaclab/_isaac_sim/python.sh"
+There was an error running python
+[20:05:41] MWF4WLIKTIFZIAABAAAAACY8_usd still took 30 s; pngs: 0
+[20:05:41] nothing to upload for r5/stills_MWF4WLIKTIFZIAABAAAAACY8_usd
+[20:05:42] log uploaded
+[20:05:42] === MWF4WLIKTIFZIAABAAAAACY8_usd smoke (--out: round 4 forgot it)
+                         [--embodiment {go2,go2_arx5}]
+                         [--video-resolution VIDEO_RESOLUTION] [--still STILL]
+                         [--probe-steps PROBE_STEPS] [--invisible-first]
+                         [--no-render] [--scan-proxy SCAN_PROXY] [--headless]
+                         [--device DEVICE] [--enable_cameras]
+compiler_smoke.py: error: unrecognized arguments: --scene grscenes:MWF4WLIKTIFZIAABAAAAACY8_usd
+There was an error running python
+[INFO] Using Python: "/workspace/isaaclab/_isaac_sim/python.sh"
+[ERROR] Command failed with code 1: "/workspace/isaaclab/_isaac_sim/python.sh scripts/host/compiler_smoke.py --package b017ec80ffb474f0 --scene grscenes:MWF4WLIKTIFZIAABAAAAACY8_usd --out /workspace/smoke_MWF4WLIKTIFZIAABAAAAACY8_usd.json"
+There was an error running python
+[20:05:42] nothing to upload for r5/smoke_MWF4WLIKTIFZIAABAAAAACY8_usd.json
+[20:05:43] log uploaded
+[20:05:43] round5 done at 20:05, 1722 s left
+[20:05:44] log uploaded
+[20:05:44] exit at 20:05, 1721 s left
+[20:05:44] log uploaded

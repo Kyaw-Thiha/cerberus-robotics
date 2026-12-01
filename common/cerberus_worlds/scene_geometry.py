@@ -389,8 +389,16 @@ def floor_proxy_path(scene_usd: str | Path) -> Path:
 
 
 def build_floor_proxy(source: str | Path, out: str | Path, *, floor_z: float,
-                      max_height_m: float = 0.25, budget_s: float = 1800.0) -> dict[str, Any]:
-    """Gather the scene's triangles, keep only the floor, write the height-scanner proxy + sidecar."""
+                      max_height_m: float = 0.25, budget_s: float = 1800.0,
+                      plane: bool = False) -> dict[str, Any]:
+    """Gather the scene's triangles, keep only the floor, write the height-scanner proxy + sidecar.
+
+    ``plane=True`` writes a flat quad at ``floor_z`` covering the floor's footprint instead of the floor's own triangles.
+    The height scanner only needs a reference height, and a plane is what training used ("stock height scanner" on flat
+    ground), but the extracted floor mesh here is 2,950,056 triangles for the household scene — PhysX needs more than
+    seven minutes to cook that collider before a job can start its first step (session 17 D, measured). The plane is
+    opt-in so the tour path, which is proven with the mesh, keeps the mesh.
+    """
     import json
     import time as _time
 
@@ -409,11 +417,23 @@ def build_floor_proxy(source: str | Path, out: str | Path, *, floor_z: float,
     points, triangles = gather_world_triangles(stage, "/", frozenset(), budget_s, stats)
     points = points.astype(np.float64) * mpu
     fp, ff = filter_floor_triangles(points, triangles, floor_z=floor_z, max_height_m=max_height_m)
+    if plane:
+        # a quad at floor_z over the floor's footprint: 4 points, 2 triangles, nothing for PhysX to cook
+        src = fp if len(fp) else points
+        if not len(src):
+            raise RuntimeError("no points to size the floor plane from")
+        lo, hi = np.min(src, axis=0), np.max(src, axis=0)
+        pad = 2.0
+        x0, y0, x1, y1 = float(lo[0]) - pad, float(lo[1]) - pad, float(hi[0]) + pad, float(hi[1]) + pad
+        z = float(floor_z)
+        fp = np.array([[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]], dtype=np.float64)
+        ff = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int64)
     write_triangle_mesh_usd(fp, ff, out, meters_per_unit=1.0, root_prim=HEIGHT_FLOOR_ROOT_PRIM,
                             mesh_prim=HEIGHT_FLOOR_MESH_PRIM)
     meta = {"schema_version": HEIGHT_FLOOR_SCHEMA_VERSION, "source": str(source),
             "source_mtime_ns": source.stat().st_mtime_ns, "floor_z": float(floor_z),
             "max_height_m": float(max_height_m), "triangles_in": len(triangles), "triangles_out": len(ff),
+            "plane": bool(plane),
             "build_s": round(_time.perf_counter() - t0, 1), **stats}
     out.with_name("height_floor.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
     return meta

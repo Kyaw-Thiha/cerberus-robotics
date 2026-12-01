@@ -94,3 +94,29 @@ def test_count_instance_usd(tmp_path):
         p.parent.mkdir(parents=True)
         p.write_text("x")
     assert fetch.count_instance_usd(tmp_path / "models") == 2
+
+
+def test_move_into_place_undoes_the_archive_wrapper(tmp_path):
+    """A fetched model must end at <dest>/models/..., not <dest>/commercial_scenes/models/... (the store's 906)."""
+    import importlib.util as _ilu
+    spec = _ilu.spec_from_file_location("grscenes_list", HERE.parent / "host" / "grscenes_list_and_extract.py")
+    gl = _ilu.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(gl)
+
+    dest = tmp_path / "commercial"
+    wrapped = dest / "commercial_scenes" / "models" / "object" / "cup" / "abc"
+    wrapped.mkdir(parents=True)
+    (wrapped / "instance.usd").write_text("x")
+    (dest / "commercial_scenes" / "Materials").mkdir(parents=True)
+    (dest / "commercial_scenes" / "Materials" / "DayMaterial.mdl").write_text("x")
+    # an existing model at the correct place must not be overwritten
+    existing = dest / "models" / "object" / "cup" / "abc" / "instance.usd"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("original")
+
+    moved = gl.move_into_place(dest)
+    assert moved == 1  # the Materials file; the model already existed at the destination
+    assert existing.read_text() == "original"
+    assert (dest / "Materials" / "DayMaterial.mdl").is_file()
+    # a duplicate left under the wrapper is kept, not deleted: the move only fills gaps

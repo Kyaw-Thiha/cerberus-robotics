@@ -83,6 +83,44 @@ def by_name_for(archive):
     return {m.name: m for m in archive.members()}
 
 
+#: Top-level names of the category root that are NOT the archive's wrapper folder.
+CATEGORY_DIRS = ("models", "Materials", "scenes", "fetch")
+
+
+def move_into_place(dest: Path) -> int:
+    """Move ``<dest>/<archive top>/{models,Materials}`` to ``<dest>/{models,Materials}``; returns files moved.
+
+    The archive wraps everything in ONE top folder (``home_scenes/``, ``commercial_scenes/``). The scene-folder path
+    already moves ``scenes/``; the shared assets need the same move, or a fetched model lands at
+    ``commercial_scenes/models/x/instance.usd`` while the USD closure looks for ``models/x/instance.usd``. Measured in
+    session 17: the retail store's 906 model references were reported "missing" with every file present on disk,
+    under the wrapper folder, which is the same class of path error as the ``models/models`` double prefix.
+    """
+    moved = 0
+    if not dest.is_dir():
+        return 0
+    for top in [p for p in dest.iterdir() if p.is_dir() and p.name not in CATEGORY_DIRS]:
+        for child in [c for c in top.iterdir() if c.is_dir() and c.name in ("models", "Materials")]:
+            target = dest / child.name
+            for src in sorted(child.rglob("*")):
+                if not src.is_file():
+                    continue
+                out = target / src.relative_to(child)
+                if out.exists():
+                    continue
+                out.parent.mkdir(parents=True, exist_ok=True)
+                src.rename(out)
+                moved += 1
+            for folder in sorted(child.rglob("*"), reverse=True):
+                if folder.is_dir() and not any(folder.iterdir()):
+                    folder.rmdir()
+            if not any(child.iterdir()):
+                child.rmdir()
+        if not any(top.iterdir()):
+            top.rmdir()
+    return moved
+
+
 def _extract_missing_assets(archive, wanted: list[str], dest: Path, by_name: dict, args) -> int:
     """Fetch the shared files each scene's closure names but does not resolve.
 
@@ -119,6 +157,10 @@ def _extract_missing_assets(archive, wanted: list[str], dest: Path, by_name: dic
               file=sys.stderr)
         total_bytes += archive.extract(members, dest)
         total_files += len(members)
+        moved = move_into_place(dest)
+        if moved:
+            print(f"[grscenes] moved {moved} extracted file(s) out of the archive wrapper into the category root",
+                  file=sys.stderr)
     print(f"[grscenes] extracted {total_files} shared file(s), {total_bytes / 1e6:.1f} MB", file=sys.stderr)
     return 0
 

@@ -1,0 +1,129 @@
+# Session 17 track F2, recut5 (30 November): footage plan.
+#
+# Every window here contains no window listed in flags.json (R2 s17/d/flags.json, 13 windows over six s16
+# clips); the flagged spans are excluded from the clips and from the contact-sheet review. Every window passed
+# the door-clean and contact review at 0.25 s and the robot-visibility gate.
+#
+#   panels: lidar | minimap | map | footprint | gait | slam
+#   beats:  jeplo | planning | execution | slam
+chapters:
+- stem: 01_living_room_lidar
+  room: living_room
+  route: tour_s16_r2
+  start: 22.9
+  duration: 8.0
+  panel: lidar
+  films:
+  - short
+  - extended
+  door_clean: 'yes'
+  note: corridor walk; the glass door at 31.3 s caps the clean length at 8 s; no flags.json window in it
+- stem: 02_west_room_minimap
+  room: west_room
+  route: tour_s16_r2
+  start: 2.5
+  duration: 9.7
+  panel: minimap
+  films:
+  - short
+  - extended
+  door_clean: 'yes'
+  note: bedroom and the widest doorway; camera loses the robot at 12.28 s so the window stops at 12.20
+- stem: 03_kitchen_map
+  room: kitchen
+  route: tour_s16
+  start: 5.44
+  duration: 15.0
+  panel: map
+  beat: jeplo
+  films:
+  - short
+  door_clean: 'yes'
+  note: bathroom corner and kitchen; the s16 flags are at 3.8/4.8 and 41.2-44.0 s, outside the window
+- stem: 04_corridor_slam
+  room: corridor
+  route: tour_loop
+  start: 42.0
+  duration: 16.0
+  panel: slam
+  beat: slam
+  films:
+  - short
+  - extended
+  door_clean: 'yes'
+  note: KISS-ICP map to the end of the SLAM recording; the loop flags are at 3.8/4.8 s, outside
+- stem: 05_dining_room_footprint
+  room: dining_room
+  route: tour_loop
+  start: 28.0
+  duration: 8.9
+  panel: footprint
+  films:
+  - short
+  - extended
+  door_clean: 'yes'
+  note: corridor past the shoe cabinet; the both-ends window 28.0-42.0 fails the visibility gate (robot out of frame
+    at 36.96-38.0 and 38.84-40.36), so the window stops at 36.9; no beat, which needs 15 s and no dining window
+    that long is clean under the flags exclusion
+- stem: 06_east_hall_gait
+  room: east_hall
+  route: tour_s16_r3
+  start: 56.82
+  duration: 4.28
+  panel: gait
+  films:
+  - short
+  - extended
+  door_clean: 'yes'
+  note: office walk; the r3 flags at 53.34-55.62 s are excluded, which removes everything longer than 4.28 s
+- stem: 07_kitchen_map_long
+  room: kitchen
+  route: tour_s16
+  start: 5.44
+  duration: 17.16
+  panel: map
+  beat: jeplo
+  films:
+  - extended
+  door_clean: 'yes'
+  note: kitchen through its doorway and along the corridor; stops at 22.6 s where the camera loses the robot
+comparison:
+  left_route: s10_released
+  right_route: tour_s16_r2
+  short:
+    left:
+      start: 33.25
+      duration: 8.0
+    right:
+      start: 11.4
+      duration: 8.0
+  extended:
+    left:
+      start: 30.5
+      duration: 11.0
+    right:
+      start: 11.4
+      duration: 11.0
+  left_note: 'released checkpoint at the bedroom doorway: it wedges on the door frame and works through it'
+  right_note: 'fine-tuned policy: in-place turn then walk, same room'
+  gates_note: released side may fail the contact intent by design; it passes identity, assembly, robot fully visible,
+    exposure and black frames
+films:
+  short:
+    order:
+    - 01_living_room_lidar
+    - 02_west_room_minimap
+    - 03_kitchen_map
+    - 04_corridor_slam
+    - 05_dining_room_footprint
+    - 06_east_hall_gait
+  extended:
+    order:
+    - 01_living_room_lidar
+    - 02_west_room_minimap
+    - 07_kitchen_map_long
+    - 04_corridor_slam
+    - 05_dining_room_footprint
+    - 06_east_hall_gait
+title:
+  hero: _clips/title_hero.mp4

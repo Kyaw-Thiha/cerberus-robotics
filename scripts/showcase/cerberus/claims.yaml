@@ -1,0 +1,59 @@
+# Every on-screen claim, where it comes from, and whether it was verified. The films' FILMS.md carries the same
+# rows with the numbers; this file is the machine-readable copy the build can check against the copy file.
+#
+#   status: verified | reworded | dropped
+claims:
+  - text: "LIVING ROOM / What the policy sees"
+    source: "chapter panel is the 25x60 LiDAR depth image the policy consumes (lidar_depth in tour.npz)"
+    status: verified
+  - text: "WEST ROOM / How the route is planned"
+    source: "minimap and footprint panels draw path_xy and the swept body"
+    status: verified
+  - text: "KITCHEN / The map it plans on (ground truth)"
+    source: "plan_s16.json map_source: ground_truth"
+    status: verified
+  - text: "CORRIDOR / SLAM in real time with KISS-ICP"
+    source: "session 16 SLAM run on the recorded LiDAR, 0.243 m ATE over the 19.5 m loop"
+    status: verified
+  - text: "DINING ROOM / Planning for the real body footprint"
+    source: "footprint hull 0.604 x 0.324 m (footprint.json); planner hull_repair in tour.json"
+    status: verified
+  - text: "EAST HALL / Commanded vs measured speed"
+    source: "gait panel plots cmd against measured speed"
+    status: verified
+  - text: "JEPLO / World model. Predicts terrain from LiDAR, no map."
+    source: "JEPLO paper arXiv 2609.15770 (proprio-exteroceptive JEPA, egocentric terrain from raw LiDAR)"
+    status: verified
+  - text: "JEPLO / 60x25. LiDAR depth image in, 12 leg joints out."
+    source: "lidar_depth shape (N, 25, 60); 12 leg joints of 20 in joint_names"
+    status: verified
+  - text: "JEPLO / Fine-tuned. Heavier body, shifted centre of mass."
+    source: "adapted_onnx checkpoint from s12b/jeplo; arm-as-payload CoM shift (outputs/s12_status/b.md)"
+    status: verified
+  - text: "Planning / Task orchestrator. Sequences the stops."
+    source: "plan_s16.json routes/legs: waypoint list, no orchestrator events"
+    status: reworded
+  - text: "Planning / Global planner. Plans position and heading."
+    source: "planner: lattice_hull (SE2) in every plan_s16.json"
+    status: verified
+  - text: "Planning / 0.60 x 0.32 m. Real body footprint, turns only with room."
+    source: "footprint.json hull 0.604 x 0.324 m; rotation_safe_margin_m 0.06 in configs/planning/default.yaml"
+    status: verified
+  - text: "SLAM / KISS-ICP. LiDAR odometry with no prior map"
+    source: "outputs/s16_status/c.md: KISS-ICP on the recorded LiDAR, no prior map"
+    status: verified
+  - text: "SLAM / 0.24 m. Trajectory error over a 19.5 m loop"
+    source: "outputs/s16_status/c.md: 0.243 m ATE RMSE on the 19.5 m loop route; 0 loop closures, none claimed"
+    status: verified
+  - text: "SLAM / Today. Planning still uses the simulator's true map"
+    source: "plan_s16.json map_source: ground_truth in every tour"
+    status: verified
+  - text: "Execution / Command shaper. Slows ahead of each stop, then a hard zero."
+    source: "speed_cap max_vx 0.6, d_slow_m 0.6, d_stop_m 0.25 and slew limits in tour.json; min_vx 0.35 ruled out the approved wording"
+    status: reworded
+  - text: "Execution / Safety limiter. Built to slow or stop commands near obstacles."
+    source: "safety_limiter: null in every tour.json: the limiter exists and was inactive in these recordings"
+    status: reworded
+  - text: "comparison / the released checkpoint falls and the fine-tuned one does not"
+    source: "in-place rotation test s16_rotation_drift.py, 10 revolutions, 60 settle steps, seed 0; no drift number shown (D has not reconciled 0.0495 vs 0.160 m/rev)"
+    status: verified

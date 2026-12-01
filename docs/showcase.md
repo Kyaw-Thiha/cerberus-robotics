@@ -4,6 +4,22 @@ Everything the owner watches is in one flat folder, `outputs/videos/2026-11-24/`
 `showcase/2026-11-24/`. `00_cerberus_showcase.mp4` (79 s, 1920x1080, H.264, silent) is the film; the teaser and GIF
 are 60 s / 10 s cuts.
 
+## How the films are built
+
+The film pipeline is a package: **`scripts/showcase/`** (see `scripts/showcase/README.md`). `engine/` is the film engine
+(cards, beats, strip, ffmpeg assembly, QA checks) and knows nothing about Cerberus; `cerberus/readers.py` turns the
+footage plan, the recorded renders and the tour logs into one bundle, and holds the copy, style and claims configs.
+
+```bash
+PYTHONPATH=scripts python3 -m showcase.cli build --plan configs/films/film_plan_s17b.yaml \
+    --data <recordings> --out outputs/videos/<date>_s17_recutN
+PYTHONPATH=scripts python3 -m showcase.cli check --out outputs/videos/<date>_s17_recutN
+```
+
+The session-17 build scripts (`scripts/host/s17b_*.py`) and the session 14-17 film scripts
+(`scripts/host/s14_films.py` ... `s17_films.py`) are kept as the record of how each cut was made; new work goes through
+the package. The per-cut delivery reports are the `FILMS.md` next to each film folder.
+
 ## What is real, ground truth, sensed or scripted
 
 - **Render** — an RTX frame of the GRScenes home in Isaac Sim.

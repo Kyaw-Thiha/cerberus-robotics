@@ -251,6 +251,10 @@ Rules that keep this working without `__init__.py` files or a plugin:
   `prepend` import mode keys modules by basename, so two `test_algorithms.py`
   files collide. This is why the per-package ones are named
   `test_<package>_algorithms.py`.
+- **`scripts/showcase/`** is the film pipeline as a package (`engine/` = film engine, `cerberus/` = log
+  reader + copy/style/claims, `demo/`, `tests/`); the session-17 `scripts/host/s17b_*.py` scripts are the record of how
+  the recut2-recut5 films were made.
+
 - **`pytest.ini` sets `pythonpath = . scripts scripts/host`**, so `from common.x import y`
   (repo root) and `import build_lidar_proxy` (bare script imports) both resolve
   regardless of the current directory.

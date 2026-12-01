@@ -169,8 +169,13 @@ def _draw_footprint_trail(draw, poses: np.ndarray, index: int, length_m: float, 
 
 
 def render_gait_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height: int,
-                      caption: str = "Gait telemetry: commanded vs measured speed, foot contact") -> Image.Image:
-    """Commanded speed against the measured one, and the four foot-contact timelines, up to ``index``."""
+                      caption: str = "Gait telemetry: commanded vs measured speed, foot contact",
+                      window_s: float = 0.0) -> Image.Image:
+    """Commanded speed against the measured one, and the four foot-contact timelines, up to ``index``.
+
+    ``window_s`` > 0 plots only the last that many seconds (the full tour squashed into 900 px is a wall of spikes):
+    the film chapters are 8-25 s windows and a rolling trace of the same length reads as a speed profile.
+    """
     W, H = width, height
     img = Image.new("RGB", (W, H), (24, 26, 30))
     draw = ImageDraw.Draw(img)
@@ -179,26 +184,30 @@ def render_gait_frame(log: np.lib.npyio.NpzFile, index: int, width: int, height:
     cmd = np.asarray(log["cmd"], dtype=np.float64)
     n = min(index + 1, len(poses))
     draw.text((20, 18), caption, font=_font(22), fill=(235, 235, 235))
-    top, plot_h = 110, int(H * 0.38)
+    top, plot_h = 110, int(H * 0.46)
+    i0 = 0
+    if window_s > 0 and n > 1:
+        i0 = int(np.searchsorted(t[:n], float(t[n - 1]) - float(window_s), side="left"))
     draw.rectangle([60, top, W - 40, top + plot_h], outline=(90, 90, 96))
     if n > 1:
         dt = np.diff(t[:n])
         step = np.linalg.norm(np.diff(poses[:n, :2], axis=0), axis=1)
         measured = step / np.maximum(dt, 1e-6)
         commanded = np.hypot(cmd[:n - 1, 0], cmd[:n - 1, 1])
-        vmax = max(1.0, float(np.max(measured)), float(np.max(commanded)))
-        span = max(float(t[n - 1] - t[0]), 1e-6)
+        lo = min(i0, len(measured) - 1)
+        vmax = max(1.0, float(np.max(measured[lo:])), float(np.max(commanded[lo:])))
+        span = max(float(t[n - 1] - t[lo]), 1e-6)
 
         def px(i, v):
-            return 60 + (float(t[i] - t[0]) / span) * (W - 100), top + plot_h - (float(v) / vmax) * (plot_h - 10)
+            return 60 + (float(t[i] - t[lo]) / span) * (W - 100), top + plot_h - (float(v) / vmax) * (plot_h - 10)
 
-        draw.line([px(0, commanded[0]), px(len(commanded) - 1, commanded[-1])], fill=(0, 0, 0))
-        for i in range(len(commanded) - 1):
+        for i in range(lo, len(commanded) - 1):
             draw.line([px(i, commanded[i]), px(i + 1, commanded[i + 1])], fill=(120, 180, 250), width=2)
+        for i in range(lo, len(measured) - 1):
             draw.line([px(i, measured[i]), px(i + 1, measured[i + 1])], fill=(250, 170, 70), width=2)
         draw.text((70, top + 6), "commanded (blue) / measured (orange)", font=_font(18), fill=(225, 225, 225))
         draw.text((70, top + plot_h - 26), f"{vmax:.2f} m/s", font=_font(18), fill=(200, 200, 200))
-        err = float(np.median(np.abs(commanded - measured)))
+        err = float(np.median(np.abs(commanded[lo:] - measured[lo:])))
         draw.text((70, top + plot_h + 14), f"median tracking error {err:.2f} m/s over {span:.1f} s",
                   font=_font(20), fill=(235, 235, 235))
     contact = log["foot_contact"] if "foot_contact" in log.files else None
@@ -409,14 +418,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", required=True)
     parser.add_argument("--frames-dir", default=None, help="keep PNG frames here (default: a temp dir)")
     parser.add_argument("--rooms", default=None, help="rooms.json: draw each room name at its stop")
+    parser.add_argument("--gait-window", type=float, default=0.0,
+                        help="gait panel: plot only the last N seconds (0 = the whole log)")
+    parser.add_argument("--start", type=float, default=None,
+                        help="seconds into the log to start (default: the log's first timestamp)")
+    parser.add_argument("--duration", type=float, default=None,
+                        help="seconds of panel to write (default: to the end of the log)")
     args = parser.parse_args(argv)
 
     log = np.load(args.log, allow_pickle=True)
     rooms = json.loads(Path(args.rooms).read_text()) if args.rooms else None
     steps = len(log["pose_xyzw"])
     times = np.asarray(log["t"], dtype=float)
-    duration = float(times[-1] - times[0])
-    frames = max(1, round(duration * args.fps) + 1)
+    t0 = float(times[0]) if args.start is None else max(float(times[0]), float(args.start))
+    t_end = float(times[-1]) if args.duration is None else min(float(times[-1]), t0 + float(args.duration))
+    frames = max(1, round((t_end - t0) * args.fps) + 1)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     import tempfile
@@ -424,21 +440,24 @@ def main(argv: list[str] | None = None) -> int:
     frame_dir = Path(args.frames_dir) if args.frames_dir else Path(tempfile.gettempdir()) / f"panel_{out.stem}_frames"
     frame_dir.mkdir(parents=True, exist_ok=True)
     for k in range(frames):
-        t = times[0] + k / args.fps
+        t = t0 + k / args.fps
         index = max(0, min(int(np.searchsorted(times, t, side="right") - 1), steps - 1))
         if args.panel in ("map", "footprint", "minimap"):
             fp = None
             if args.footprint:
                 fp = tuple(float(v) for v in str(args.footprint).split(","))
             zones = _door_zones(args.door_zones)
-            caption = {"map": "Occupancy grid (ground truth, planner input)",
-                       "footprint": "Planner footprint: map, plan, swept rectangle, door zones",
-                       "minimap": "Minimap and travelled trail (ground-truth map)"}[args.panel]
+            caption = args.caption or {"map": "Occupancy grid (ground truth, planner input)",
+                                       "footprint": "Planner footprint: map, plan, swept rectangle, door zones",
+                                       "minimap": "Minimap and travelled trail (ground-truth map)"}[args.panel]
             image = render_map_frame(log, index, args.width, args.height, rooms=rooms, caption=caption,
                                      footprint=(fp if args.panel == "footprint" else None),
                                      door_zones=(zones if args.panel == "footprint" else None))
         elif args.panel == "gait":
-            image = render_gait_frame(log, index, args.width, args.height)
+            image = render_gait_frame(log, index, args.width, args.height,
+                                      caption=args.caption or
+                                      "Gait telemetry: commanded vs measured speed, foot contact",
+                                      window_s=args.gait_window)
         else:
             image = render_lidar_panel(log, index, index, args.width, args.height,
                                        args.caption or "LiDAR depth as JEPLO sees it (sensed, 25x60, 0-2 m)")

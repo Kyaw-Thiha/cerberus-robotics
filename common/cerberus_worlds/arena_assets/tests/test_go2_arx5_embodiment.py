@@ -169,12 +169,15 @@ def test_cli_defaults_equal_dataclass_defaults():
     )  # missing attributes: defaults
 
 
-def test_pick_object_choices_are_lightwheel_sdk_objects():
+def test_pick_object_registry_name_is_validated_by_kind():
+    """pick_kind decides which registry the name is checked against (argparse cannot: two registries share the flag)."""
     assert emb.DEFAULT_PICK_OBJECT in emb.LIGHTWHEEL_SDK_OBJECTS
-    with pytest.raises(SystemExit):
-        _parse(
-            "--pick_object", "cracker_box"
-        )  # Arena Nucleus object, not Lightwheel SDK
+    # sdk kind: a name outside the Lightwheel SDK list is refused by validate_options
+    assert emb.validate_options(emb.KitchenOptions(pick_object="cracker_box"))
+    # arena kind: the same name is a valid Arena library object
+    assert emb.validate_options(emb.KitchenOptions(pick_kind="arena", pick_object="cracker_box")) == []
+    # argparse accepts it either way, so the external-environment CLI path works for both registries
+    assert _parse("--pick_object", "dex_cube").pick_object == "dex_cube"
 
 
 def test_pick_box_kind_is_a_procedural_cube_with_its_own_key():

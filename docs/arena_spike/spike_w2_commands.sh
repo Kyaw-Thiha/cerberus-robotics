@@ -26,20 +26,55 @@ LW_ENDPOINT="${LW_ENDPOINT:-https://api-dev.lightwheel.net}"   # what Arena's ow
 KITCHEN_CACHE="${KITCHEN_CACHE:-/root/.cache/lightwheel_sdk}"
 ISAACLAB="${ISAACLAB:-/workspace/isaaclab}"
 PY="$ISAACLAB/isaaclab.sh -p"
+# Arena 0.4.0's builder imports isaaclab_arena_curobo at module level, which imports `curobo`. The image was built
+# against Arena 276d973 (no cuRobo); this box has no nvcc to build the real one, so a labelled import-only stub in
+# the mounted data dir satisfies the import and raises on any use. Prepended, so it never shadows anything else.
+PYLIBS="${PYLIBS:-/workspace/cerberus-data/pylibs}"
+[[ -d "$PYLIBS" ]] && export PYTHONPATH="$PYLIBS${PYTHONPATH:+:$PYTHONPATH}"
 mkdir -p "$OUT" 2>/dev/null || true
 cd "$REPO" || { echo "no repo at $REPO" >&2; exit 2; }
 
 say() { echo "[q2 $(date -u +%H:%M:%S)] $*"; }
+
+_rclone_ready=0
+ensure_rclone() {
+  # vm_container.sh forwards only a fixed -e list, so the R2 variables cannot come from the host shell:
+  # read them from the mounted repo .env here. Values are exported, never printed.
+  (( _rclone_ready )) && return 0
+  _rclone_ready=1
+  if [[ -z "${RCLONE_CONFIG_CR2_ACCESS_KEY_ID:-}" && -r /workspace/cerberus/.env ]]; then
+    set -a; . /workspace/cerberus/.env >/dev/null 2>&1; set +a
+    export RCLONE_CONFIG_CR2_TYPE=s3 RCLONE_CONFIG_CR2_PROVIDER=Cloudflare \
+           RCLONE_CONFIG_CR2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" \
+           RCLONE_CONFIG_CR2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
+           RCLONE_CONFIG_CR2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    R2_REMOTE="CR2:${R2_BUCKET:-}"
+  fi
+}
+
 push() {  # upload one report/log as soon as the step finishes
   local f="$1"
   [[ -e "$f" ]] || return 0
-  rclone copy "$f" "${R2_REMOTE:?R2_REMOTE unset}/s17/q/$2/" --s3-no-check-bucket -q || say "rclone failed for $f"
+  ensure_rclone
+  [[ -n "${R2_REMOTE:-}" ]] || { say "R2_REMOTE unset: not uploading $f"; return 0; }
+  rclone copy "$f" "${R2_REMOTE}/s17/q/$2/" --s3-no-check-bucket -q || say "rclone failed for $f"
+}
+
+pin_arena() {
+  # Every step runs in a fresh --rm container, so the Arena checkout has to be re-pinned per step. The image
+  # carries the repo (installed editable), so this is a shallow fetch + checkout: ~10 s, no build.
+  if ! grep -q "$ARENA_SHA_EXPECTED" <(git -C "$ARENA_DIR" rev-parse HEAD 2>/dev/null); then
+    git -C "$ARENA_DIR" fetch -q --depth 1 origin "refs/heads/$ARENA_REF:refs/remotes/origin/$ARENA_REF" 2>/dev/null \
+      || git -C "$ARENA_DIR" fetch -q --depth 1 origin "$ARENA_REF"
+    git -C "$ARENA_DIR" checkout -q --detach "origin/$ARENA_REF" || git -C "$ARENA_DIR" checkout -q --detach FETCH_HEAD
+  fi
+  git -C "$ARENA_DIR" rev-parse HEAD
 }
 
 # ---------------------------------------------------------------------------------------------------------
 step_env() {
   say "0. stack: what is actually installed"
-  git -C "$ARENA_DIR" rev-parse HEAD | tee "$OUT/arena_sha.txt"
+  pin_arena | tee "$OUT/arena_sha.txt"
   git -C "$ISAACLAB" rev-parse HEAD | tee "$OUT/lab_sha.txt"
   git -C "$ARENA_DIR" ls-tree HEAD submodules/IsaacLab | tee "$OUT/arena_lab_pin.txt"
   $PY - <<'PY' | tee "$OUT/versions.txt"
@@ -57,11 +92,7 @@ PY
 
 step_arena() {
   say "1. pin Arena to $ARENA_REF"
-  if ! grep -q "$ARENA_SHA_EXPECTED" <(git -C "$ARENA_DIR" rev-parse HEAD); then
-    git -C "$ARENA_DIR" fetch --depth 1 origin "refs/heads/$ARENA_REF:refs/remotes/origin/$ARENA_REF" &&
-      git -C "$ARENA_DIR" checkout -q --detach "origin/$ARENA_REF"
-  fi
-  git -C "$ARENA_DIR" rev-parse HEAD | tee "$OUT/arena_sha.txt"
+  pin_arena | tee "$OUT/arena_sha.txt"
   # Arena is installed editable; a checkout in place changes the code. If an import now fails on a missing
   # dependency (0.4.0 bundles cuRobo), rebuild with ARENA_REF=release/0.4.0 TAG=v6-ga-arena040.
   $PY -c "import isaaclab_arena, isaaclab_arena.environments.isaaclab_interop; print('arena imports OK')" \
@@ -71,6 +102,10 @@ step_arena() {
 
 step_kitchen() {
   say "2. three kitchens: cache first, dev endpoint, sizes"
+  # The SDK caches under $HOME/.cache/lightwheel_sdk, and the container is --rm: without this the 400 MB
+  # re-downloads on every step. The data dir is a host mount, so the cache survives.
+  export HOME="/workspace/cerberus-data/home"
+  mkdir -p "$HOME/.cache"
   export LW_API_ENDPOINT="$LW_ENDPOINT"
   if ! curl -4 -s -o /dev/null -w '%{http_code}' --max-time 20 "$LW_ENDPOINT/" | grep -qE '^[0-9]'; then
     say "WARNING: $LW_ENDPOINT unreachable from here"
@@ -82,7 +117,7 @@ want = [(1, 1, "one_wall_coastal"), (7, 10, "u_shaped_with_island_farmhouse2"), 
 out = {}
 for lid, sid, tag in want:
     path = floorplan_loader.get_usd(scene="robocasakitchen", layout_id=lid, style_id=sid, backend="robocasa")[0]
-    out[tag] = {"layout_id": lid, "style_id": sid, "scene_usd": path, "bytes": os.path.getsize(path)}
+    out[tag] = {"layout_id": lid, "style_id": sid, "scene_usd": str(path), "bytes": os.path.getsize(path)}
     print(tag, out[tag]["bytes"], flush=True)
 print(json.dumps(out, indent=2))
 print("cache_bytes", sum(os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(os.path.expanduser("~/.cache/lightwheel_sdk")) for f in fs))
@@ -91,6 +126,7 @@ PY
 }
 
 step_control() {
+  pin_arena >/dev/null
   say "3. control: committed go2 embodiment, kitchen 1:1, PhysX asserted"
   $PY scripts/arena_spike_go2.py --backend arena --scene lightwheel:1:1 --embodiment go2 \
     --num_envs 4 --steps 100 --headless --report "$OUT/control_go2_kitchen.json" 2>&1 | tail -30
@@ -98,6 +134,7 @@ step_control() {
 }
 
 step_draft() {
+  pin_arena >/dev/null
   say "4. draft embodiment: import, build, step, render one frame, Mimic annotation preconditions"
   $PY docs/arena_spike/smoke_gpu_not_run.py --report "$OUT/draft_smoke.json" --kitchen lightwheel:1:1 \
     --num_envs 1 --steps 50 2>&1 | tail -40
@@ -106,15 +143,23 @@ step_draft() {
 
 step_record() {
   # KIND=box (default) is the procedural cube W2a proved graspable; KIND=sdk repeats W2b's Lightwheel object.
+  pin_arena >/dev/null
   local KIND="${PICK_KIND:-box}" SZ="${PICK_BOX_SIZE_M:-0.05}"
+  # CAPTURE=0 drops the camera: on this box enable_cameras=True dies with RTX VkResult ERROR_OUT_OF_DEVICE_MEMORY
+  # (2026-12-01 18:41), and a seed demo does not need pixels. Attempts are logged either way.
+  local CAP=()
+  if [[ "${CAPTURE:-1}" == "1" ]]; then
+    CAP=(--capture-dir "/workspace/cerberus-data/s17/q/videos/attempts_${KIND}" --capture-attempts 5 --capture-every 5)
+  fi
   say "5. SEED DEMOS (time-boxed): scripted pick-and-place, pick_kind=$KIND, every attempt logged, first 5 filmed"
   local t0; t0=$(date +%s)
   # 60-minute box. A slow first build is the Warp kernel JIT compile, not a hang (session 17 D measured it).
-  timeout --signal=KILL 3600 $PY scripts/arena_mimic_go2_arx5.py record \
-    --num_demos 10 --max_attempts 40 --headless --seed 1 \
-    --pick_kind "$KIND" --pick_box_size_m "$SZ" --object_height_m "$SZ" \
+  timeout --signal=KILL "${RECORD_TIMEOUT:-3600}" $PY scripts/arena_mimic_go2_arx5.py record \
+    --num_demos "${NUM_DEMOS:-10}" --max_attempts "${MAX_ATTEMPTS:-40}" \
+    --max_episode_steps "${MAX_EPISODE_STEPS:-600}" --headless --seed 1 \
+    --pick_kind "$KIND" --pick_box_size_m "$SZ" --object_height_m "$SZ" --pick_object "${PICK_OBJECT:-sweet_potato}" \
     --output "/workspace/cerberus-data/s17/q/demos/s17q_kitchen_${KIND}_scripted.hdf5" \
-    --capture-dir "/workspace/cerberus-data/s17/q/videos/attempts_${KIND}" --capture-attempts 5 --capture-every 5 \
+    "${CAP[@]}" --trace "/workspace/cerberus-data/s17/q/trace_${KIND}.jsonl" --trace-attempts 2 \
     --report "$OUT/record_${KIND}.json" 2>&1 | tee "$OUT/record_${KIND}.log" | tail -40
   local rc=$? elapsed=$(( $(date +%s) - t0 ))
   say "record kind=$KIND rc=$rc elapsed=${elapsed}s"

@@ -26,7 +26,7 @@ run_container() {  # run one spike step inside the image
          RCLONE_CONFIG_CR2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
   export R2_REMOTE="CR2:${R2_BUCKET}"
   timeout --signal=KILL "${STEP_TIMEOUT:-5400}" "${CONTAINER[@]}" \
-    "export R2_REMOTE='$R2_REMOTE' PICK_KIND='${PICK_KIND:-box}' PICK_BOX_SIZE_M='${PICK_BOX_SIZE_M:-0.05}' \
+    "export R2_REMOTE='$R2_REMOTE' PICK_KIND='${PICK_KIND:-box}' PICK_BOX_SIZE_M='${PICK_BOX_SIZE_M:-0.05}' PICK_OBJECT='${PICK_OBJECT:-sweet_potato}' CAPTURE='${CAPTURE:-1}' \
        RCLONE_CONFIG_CR2_TYPE RCLONE_CONFIG_CR2_PROVIDER \
        RCLONE_CONFIG_CR2_ACCESS_KEY_ID RCLONE_CONFIG_CR2_SECRET_ACCESS_KEY RCLONE_CONFIG_CR2_ENDPOINT \
        LW_API_ENDPOINT='${LW_API_ENDPOINT:-https://api-dev.lightwheel.net}'; \

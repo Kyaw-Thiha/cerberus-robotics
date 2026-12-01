@@ -155,6 +155,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--capture-attempts", type=int, default=5, help="first N attempts to film")
     p.add_argument("--capture-every", type=int, default=3, help="capture one frame every N control steps")
     p.add_argument("--capture-fps", type=int, default=10, help="playback fps of the MP4")
+    p.add_argument(
+        "--trace",
+        type=str,
+        default="",
+        help="write a per-step JSONL (phase, fingers, pick-object z, eef z, success) for the first --trace-attempts",
+    )
+    p.add_argument("--trace-attempts", type=int, default=2)
 
     p = sub.add_parser("annotate", help="add datagen_info and subtask signals to recorded demos")
     _add_common(p, "annotate")
@@ -1021,6 +1028,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         }
         success_steps = settle = step = 0
         terminal_target = terminal_phase = terminal_rot_error = None
+        trace_rows: list[dict] = []
         for step in range(1, args.max_episode_steps + 1):
             pol = obs["policy"]
             eef = tuple(pol["eef_pos"][0].tolist())
@@ -1050,7 +1058,23 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
             if bool(terminated[0]) or bool(truncated[0]):  # e.g. the object fell off the riser
                 record["status"] = "env_terminated"
                 break
-            success_steps = success_steps + 1 if bool(success_term.func(env, **success_term.params)[0]) else 0
+            succeeded = bool(success_term.func(env, **success_term.params)[0])
+            if args.trace and index < args.trace_attempts:
+                # evidence for "why no grasp": finger travel, the object's height, and the TCP height per step
+                from common.cerberus_compat.isaac_data import as_tensor as _t
+
+                _robot = env.scene[emb.ROBOT_SCENE_KEY]
+                _gids, _ = _robot.find_joints(list(emb.GRIPPER_JOINT_NAMES), preserve_order=True)
+                _f = _t(_robot.data.joint_pos)[0, _gids].tolist()
+                trace_rows.append({
+                    "step": step, "phase": machine.phase.value,
+                    "finger_m": [round(float(v), 5) for v in _f],
+                    "eef_z": round(float(pol["eef_pos"][0][2]), 4),
+                    "pick_z": round(float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]), 4),
+                    "pick_xy": [round(float(v), 4) for v in _t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2]],
+                    "success": succeeded,
+                })
+            success_steps = success_steps + 1 if succeeded else 0
             if success_steps >= args.num_success_steps:
                 env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
                 env.recorder_manager.set_success_to_episodes(
@@ -1068,6 +1092,12 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
             videos[index].close()
             captures[index] = {"path": str(videos[index].path), "frames": videos[index].frames,
                                "fps": args.capture_fps, "error": videos[index].error}
+        if trace_rows:
+            tp = Path(args.trace)
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            with tp.open("a", encoding="utf-8") as fh:
+                for row in trace_rows:
+                    fh.write(json.dumps({"attempt": index, **row}) + "\n")
         record["steps"], record["phase"] = step, machine.phase.value
         if record["status"] in ("script_failed", "done_without_success"):
             record["diagnostics"] = _failure_diagnostics(

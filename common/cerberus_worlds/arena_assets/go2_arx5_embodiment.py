@@ -146,7 +146,8 @@ DEFAULT_PICK_OBJECT = "sweet_potato"
 # the object W2a proved graspable (W2b: 0/55 attempts on a 125 x 52.7 mm sweet potato against an 88 mm jaw).
 PICK_KIND_SDK = "sdk"
 PICK_KIND_BOX = "box"
-PICK_KINDS = (PICK_KIND_SDK, PICK_KIND_BOX)
+PICK_KIND_ARENA = "arena"
+PICK_KINDS = (PICK_KIND_SDK, PICK_KIND_BOX, PICK_KIND_ARENA)
 DEFAULT_PICK_KIND = PICK_KIND_SDK
 PICK_BOX_NAME = "pick_box"
 DEFAULT_PICK_BOX_SIZE_M = 0.05
@@ -210,8 +211,7 @@ def add_environment_cli_args(parser: argparse.ArgumentParser) -> None:
         "--pick_object",
         type=str,
         default=d.pick_object,
-        choices=LIGHTWHEEL_SDK_OBJECTS,
-        help="Arena registry object fetched through the Lightwheel SDK",
+        help="Arena registry object: a Lightwheel SDK name (pick_kind sdk) or a library name (pick_kind arena)",
     )
     group.add_argument(
         "--pick_kind",
@@ -288,6 +288,8 @@ def validate_options(opts: KitchenOptions) -> list[str]:
         problems.append(
             f"pick_object {opts.pick_object!r} is not one of {list(LIGHTWHEEL_SDK_OBJECTS)}"
         )
+    if opts.pick_kind == PICK_KIND_ARENA and not opts.pick_object:
+        problems.append("pick_kind 'arena' needs a registry name in --pick_object (e.g. dex_cube)")
     if opts.pick_kind == PICK_KIND_BOX and not 0.015 <= opts.pick_box_size_m <= 0.07:
         problems.append("pick_box_size_m must be in [0.015, 0.07] (the open gripper is 0.088 m wide)")
     if opts.riser_height_m < 0:
@@ -747,6 +749,9 @@ def _build_arena_classes() -> dict[str, type]:
         def _spawn(self, rigid: bool) -> Any:
             kwargs: dict[str, Any] = {}
             if rigid:
+                # NOTE: Lab 3.0's RigidBodyPropertiesCfg has no activate_contact_sensors (checked on the pod,
+                # 2026-12-01), so a procedural cube cannot host the ContactSensor the pick-and-place success check
+                # uses. Use --pick_kind arena with a library object for contact-based tasks.
                 kwargs["rigid_props"] = sim_utils.RigidBodyPropertiesCfg(
                     kinematic_enabled=self.kinematic
                 )

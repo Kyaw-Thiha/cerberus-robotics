@@ -88,17 +88,18 @@ def mode_cube(log: Logger, out: Path) -> int:
     stage = omni.usd.get_context().get_stage()
     log(f"opened; physics scenes: {[str(p.GetPath()) for p in stage.Traverse() if p.IsA(__import__('pxr').UsdPhysics.Scene)]}")
 
-    timeline = omni.timeline.get_timeline_interface()
-    timeline.play()
-    import omni.kit.app
+    # The tensor view binds only inside a running Isaac Lab simulation context (measured: outside it, PhysX has no
+    # attached stage id; with SimulationContext+reset the view is created, and the "numpy" frontend is refused because
+    # the app runs a GPU pipeline, so the torch frontend is used).
+    from isaaclab.sim import SimulationCfg, SimulationContext
 
-    app = omni.kit.app.get_app()
-    for _ in range(10):
-        app.update()
+    sim = SimulationContext(SimulationCfg(dt=1.0 / 60.0))
+    sim.reset()
+    log("Isaac Lab SimulationContext created and reset")
     # The tensor view binds to a *running* PhysX simulation. Playing the Kit timeline is not enough in a bare app
     # (measured: create_simulation_view raised until the simulation interface was started explicitly).
     try:
-        import omni.physx
+        import omni.physx  # noqa: PLC0415
 
         omni.physx.get_physx_interface().start_simulation()
         log("omni.physx start_simulation()")
@@ -110,7 +111,7 @@ def mode_cube(log: Logger, out: Path) -> int:
 
     from omni.physics.tensors import create_simulation_view
 
-    view = create_simulation_view("numpy")
+    view = create_simulation_view("torch")
     body = view.create_rigid_body_view("/World/cube")
     log(f"rigid body view on /World/cube: count={body.count}")
 
@@ -120,7 +121,7 @@ def mode_cube(log: Logger, out: Path) -> int:
     dt = 1.0 / 60.0
     frames = int(round(0.3 / dt))
     for _ in range(frames):
-        app.update()
+        sim.step()
     z1 = float(body.get_transforms()[0][2])
     elapsed = frames * dt
     dropped = z0 - z1
@@ -182,7 +183,7 @@ def mode_bodies(log: Logger, out: Path, stage_path: str, pattern: str) -> int:
 
     from omni.physics.tensors import create_simulation_view
 
-    view = create_simulation_view("numpy")
+    view = create_simulation_view("torch")
     log(f"simulation view created: {type(view).__name__}")
     body = view.create_rigid_body_view(pattern)
     log(f"rigid body view '{pattern}': count={body.count}")

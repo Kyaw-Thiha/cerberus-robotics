@@ -384,6 +384,39 @@ they stall **~5 mm per side short of the faces** (or on the 5 mm pad bodies), an
 then drives them through that gap with almost no resistance. The close is a plausible grip *attempt*; what fails is
 that the pads never establish the load path — the cube is left on the table untouched.
 
+### q5 session — the close-hold test and control (a) both say: it is not our asset
+
+Box `cerberus-s17-q5-gpu` (1194716, created 08:20:45Z, deleted 09:02:33Z, **0.70 h = 0.76 USD**), same recipe (dpkg
+`-r --force-depends` for persistenced, forced purge of 570, 580 + extra, reboot, poweroff **re-armed after reboot**
+09:29:13Z, torch gate `CUDA True`, wrapper smoke test `1`), `LW_API_ENDPOINT=api-dev` from the start.
+
+**(1) Close held for 200 frames instead of 40 — `trace_q5_hold.jsonl`, 4 attempts, all `done_without_success`:**
+
+| attempt | close travel | velocity at end | applied force at end | cube z at end of close |
+|---|---|---|---|---|
+| 0 | 0.0394 → 0.0260 | **0.0 mm/s** | **−31.6 / −27.8 N** | 0.3240 |
+| 1 | 0.0393 → 0.0006 | 0.0 | −0.7 / −2.7 N | 0.3314 |
+| 2 | 0.0394 → 0.0271 | 0.0 | −32.9 / −28.9 N | 0.3240 |
+| 3 | 0.0394 → 0.0274 | 0.0 | −33.3 / −29.3 N | 0.3240 |
+
+So three of four closes now end in a **genuine stall** (velocity exactly 0, ~30 N of force applied, well under the
+50 N cap) — the timing reading was right that the 40-frame window ended early, but lengthening it does not produce a
+hold: the lift still leaves the cube at 0.324, and the one attempt that closed all the way (attempt 1, no contact) is
+the one with near-zero force. The stall is real and the load path is still not established: 30 N pressing at
+0.026–0.027 m of finger travel does not correspond to a 4 cm cube between the bodies with the pad faces 12.4 mm
+inboard — the pads are almost certainly pressing the counter/edge, not the cube faces.
+
+**(2) Control (a) — Arena's own Franka IK, same kitchen, same cube, same servo controller, 10 attempts:
+`successes: 0`, every attempt `max_steps`.** That is the decisive control: the failure is **not specific to the
+go2_arx5 asset**. The same controller code and the same `dex_cube` in the same Lightwheel kitchen cannot pick with
+Arena's own robot either.
+
+**(3) A placement-check line worth following next: control (a) logged
+`[placement] Validated 50 candidate layout(s); passed per check: on_relation=0/50`** — the `on` relation passes for
+**zero** of the 50 candidate layouts, while the other checks pass 46–50/50. The object placement the env accepts may
+never satisfy the stack relation, which is also the success term. That is the next CPU-side thing to read: if the
+placement is invalid, no grasp can make the success term fire.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

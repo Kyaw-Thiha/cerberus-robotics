@@ -463,6 +463,41 @@ rebuild (stated as feasible below, not started).
 `311d0f0f`. All three are addressable artifacts (a PyPI rc wheel, two git commits), so the stack can be rebuilt; the
 cost is one image build and push (~40–60 min) plus one validation run on a box (~1 h, ≈1.1 USD). Not started.
 
+### q7: Lab tree diff (CPU) and the hold A/B — one number, one failed override, and the diff that matters
+
+**Diff `bb0c8e1b9` (W2a) → `e3f7d9ff` (GA), paths that govern a grasp:**
+
+- **`source/isaaclab/isaaclab/sim/simulation_cfg.py`: `use_newton_actuators` default flipped `False` → `True`.** On the
+  GA tree the actuator execution path is Newton by default; W2a ran the old path. Our q6/qa logs already print
+  `use_newton_actuators=True`, so every failing run in this job used Newton actuators.
+- **`source/isaaclab_assets/isaaclab_assets/robots/franka.py`**: `FRANKA_PANDA_CFG` now gives the hand
+  `ImplicitActuatorCfg(stiffness=None, damping=None)` (drive taken from the USD) and adds a
+  `panda_finger2_passive` group with `stiffness=0.0, damping=0.0`; the legacy cfg keeps `stiffness=2e3, damping=1e2`
+  on `panda_finger_joint.*`. `joint_pos_env_cfg.py` moved from `RigidBodyPropertiesCfg` to `PhysxRigidBodyCfg` with
+  the same numbers, so the **cube** props (friction, offsets, iterations 16/1) are unchanged.
+- **`scripts/environments/state_machine/lift_cube_sm.py`**: timings unchanged between the two commits — REST 0.2 s,
+  APPROACH_ABOVE 0.5, APPROACH 0.6, **GRASP_OBJECT 0.3 s**, LIFT 1.0. A 0.3 s grasp wait before the lift is short.
+- No contact/solver default changes in `sim/` beyond the drive-API plumbing, and the changelog has no contact/solver
+  notes.
+
+**Caveat on the env:** the lift env is `IsaacContrib-Lift-Cube-Franka-IK-Abs` (contrib). The stock (non-contrib)
+`Isaac-Lift-Cube-Franka-IK-Abs` is not what `lift_cube_sm.py` builds on this tree — the script hard-codes the contrib
+task — so the q6 number is a *contrib-task* number. Whether the stock task behaves differently was not measured.
+
+**A/B run:** one container, Lab's own lift, 3 runs per config, 300 steps, per-frame log of finger positions, applied
+force, cube z and eef z, with the first frame where the cube stops following the eef recorded:
+
+- **baseline: holds 1 / 3** (so on this stack Lab's own scripted Franka *does* hold sometimes — q6's 0/1 was a
+  single run, and "rises then loses" is not every-run behaviour);
+- `no_newton` (`sim.use_newton_actuators=False`), `grasp_wait_1s` and `solver_iter` **did not run**: the hydra
+  override `sim.use_newton_actuators=False` was rejected at parse time, the script aborted on the second config, and
+  the failure handler overwrote the report, so only the baseline line survives (in the log, `CR2:s17/q/box-q7`).
+  The override has to be applied to the parsed cfg object rather than through hydra (or as `+sim....`) next time.
+
+That is where the session ended: 1/3 baseline, three knobs unrun, and the `use_newton_actuators` default flip as the
+leading stack-level suspect (it is exactly the difference between the W2a tree that produced 10/10, 7/7, 20/20 and the
+GA tree where nothing holds reliably).
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

@@ -583,6 +583,29 @@ stack. The discriminating control is the same task on the W2a pins (Sim rc.26, L
 cube stops falling and the hold improves there, the regression is in the GA stack; if not, it is our asset/scene. The
 finger-drive test would only touch our gripper, and Lab's Franka (different drive) failing too makes it the weaker bet.
 
+### Session plan for your decision (nothing started)
+
+**Where the evidence points:** the Go2 grasp is real (both fingers, ~30 N, gap = a 5.2 cm cube) and the lift leaves
+it behind; Lab's own demo loses its cube to a 0.021 m fall by step 5 in 9/10 runs, so it cannot adjudicate grip at
+all. The one control that separates "GA stack regressed" from "our scene/asset" is the same task on the W2a pins.
+
+**Option A — W2a rebuild (recommended by the logs).**
+- Stage 1, image: base the remote image on `isaacsim 6.1.0-rc.26`, Lab `bb0c8e1b9`, Arena `311d0f0f`; build on one
+  L40 box (~45–60 min including the pip/apt layers), push to Docker Hub. Box ≈0.9 h ≈ **1.0 USD**.
+- Stage 2, validation: on a second short box (~50 min ≈ **0.55 USD**), run the same three checks headless — Lab's own
+  lift 10 runs, our Go2 baseline 10 attempts, control (a) Franka 10 attempts — and compare the cube's fall and the
+  held counts with today's numbers.
+- Total ≈ **1.6 h box / 1.8 USD**, plus one image push (no extra cost). It answers the stack question outright.
+
+**Option B — finger-drive test on the current stack (weaker).**
+- One box, ~45 min ≈ **0.5 USD**: ARX5 gripper stiffness/damping/effort sweep (5e3/1e2/50 → 2e4/5e2/120) and a pad
+  friction A/B (patched hulls with no material → explicit 1.5), Go2 baseline 10 attempts each, per-frame log.
+- It can only change our gripper; Lab's Franka with a different drive fails the same way, so a positive result would
+  be a local patch, not an explanation.
+
+**Costs at the current ledger (9.50 USD / 8.0 h, used ≈7.62 USD / 7.14 h):** A fits inside the remaining
+0.86 h only if the line is raised again (needs ~1.6 h); B fits within it. Say which, and whether to raise the line.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

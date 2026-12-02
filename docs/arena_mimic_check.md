@@ -784,7 +784,7 @@ geometry is added. Result on the box: colliders on `link1..link8` (1 each on the
 |---|---|---|---|---|
 | Q part 2 (2026-12-01) | shipped, no arm colliders | 16 | 0 successes | fingers 0.044→0.023→0.000, cube moves ≤ 7 mm, `descend_pick` times out or closes on air |
 | this session, control (c) | shipped, no arm colliders | stack check only | — | — |
-| this session, control (c2) | **patched, convex-hull colliders**, TCP offset reverted to 0 | 10 | **0 successes** | `descend_pick` now **completes** (45 frames, eef 0.327), fingers stall at 0.0273 on contact, cube rises **+6.5 mm**, then the fingers close to 0.000 and it drops |
+| this session, control (c2), **patched asset** | convex-hull colliders added after conversion, TCP offset 0 | 10 | **0 successes** | `descend_pick` now **completes** (45 frames, eef 0.327), fingers stall at 0.0273 on contact, cube rises **+6.5 mm**, then the fingers close to 0.000 and it drops |
 
 So the collider defect is real and fixed: before, the gripper could not touch anything and the descent stalled; after,
 the robot reaches, touches and nudges the cube. The remaining failure is the **second** defect: with the TCP at the
@@ -798,6 +798,23 @@ IK moved but the observation did not, so the controller was chasing a target it 
 constant to `(0, 0, 0)` with the measurement kept in the spec comment and in a test; the frame convention
 (offset in which frame, and whether the ee_frame target offset is applied to the source or target) must be verified
 before it is used again.
+
+### The controller-level offset, both signs (labelled "patched asset", not "fixed conversion")
+
+All these runs use the **patched asset** (colliders added after conversion from the URDF's own meshes); the
+composition is unchanged and the joints are still addressed by name. `--grasp_forward_offset_m` shifts every target
+along the robot→object direction, which moves the pad plane without touching the frames:
+
+| offset | attempts | result | trace |
+|---|---|---|---|
+| 0 (pads 6.36 cm beyond the TCP) | 10 | 0 successes | contact, cube +6.5 mm, then closes past it |
+| +0.0636 (targets 6.36 cm nearer the robot) | 6 | 0 successes | `close` goes 0.0268 → 0.0000 with **no stall**: the pads close in front of the cube |
+| −0.0636 (targets 6.36 cm further out) | — | **never started** | Kit startup crash again (128 `crashreporter` lines); not retried, see below |
+
+Read together with the zero case, the two signs bracket the cube: with the TCP at the object root the pads are past
+it, with the target pulled back they are in front of it. That says the pad offset is between the two and needs a
+**measured pad-face position in the grasp pose**, not a single default-pose measurement plus a sign guess. That is
+the next test, and it is a calibration, not a redesign.
 
 ## Videos: not obtained (third failure mode recorded)
 

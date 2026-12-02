@@ -242,8 +242,8 @@ data.** The script is committed and `--dry-run`-clean for the next session.
 
 ### Spend, amended session
 
-Q3 total: part 1 + part 2 **3.17 USD / 2.92 h**, plus this box **0.63 h = 0.68 USD** → **≈3.85 USD / 3.55 h** of the
-7.5 USD / 6.0 h ledger line. `list-vms` after teardown: only Track V's `cerberus-s17-v6-gpu`; `cerberus-s17-q3b-gpu`
+Q3 total: part 1 + part 2 **3.17 USD / 2.92 h**, the riser box **0.63 h = 0.68 USD**, the q4 box **0.77 h =
+0.84 USD** → **≈4.69 USD / 4.32 h** of the 7.5 USD / 6.0 h ledger line; ~2.8 USD / 1.7 h remain. `list-vms` after teardown: only Track V's `cerberus-s17-v6-gpu`; `cerberus-s17-q3b-gpu`
 (1194604) confirmed gone.
 
 ### Why dz=-0.069 plateaus: CPU work, no box — the plateau is contact, not reach

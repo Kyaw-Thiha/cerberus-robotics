@@ -1,0 +1,61 @@
+# What "manipulation ready" means: payload, size band, collider budget, per-category cap, shape thresholds, and the
+# arm reach the scene recipes are built around.
+schema_version: 1
+
+payload:
+  # The clamp is derived at run time from the embodiment and this config, not typed in:
+  #   limit = 2 * static_friction * GRIPPER_ACTUATOR_GAINS.effort_limit / g / grip_safety_factor
+  # The embodiment module carries no payload constant (only a PROVISIONAL 50 N gripper effort), so the friction and
+  # safety factor are ASSIGNED here. mass_overlay.py reports both the derivation and the resulting number.
+  grip_safety_factor: 2.5
+  max_object_mass_kg: 2.0      # fallback only, if the embodiment module cannot be imported
+
+# Objects outside this band are skipped: too small to see/collide stably, too large for a gripper.
+size_band:
+  min_extent_m: 0.02
+  max_extent_m: 0.60
+
+collider_budget:
+  # Per scene. The store lists 2,123 pickables; the cap is what keeps a CPU overlay and a PhysX cook bounded.
+  max_colliders_per_scene: 6000
+  max_targets_per_scene: 400
+
+per_category_cap:
+  # The store has 2,113 bottles. A manipulation scene needs a handful, not the whole supermarket.
+  bottle: 40
+  default: 25
+
+shapes:
+  # Boundaries for box / convexHull / convexDecomposition, from bounding-box fill ratio.
+  box_fill_ratio: 0.55
+  box_max_extent_m: 0.35
+  convex_fill_ratio: 0.25
+  hull_volume_slack: 1.5        # reserved: hull volume is approximated by the bbox when scipy is absent
+
+arm:
+  # Measured from the embodiment's own arm chain (see docs/physics_binder.md); NOT hardcoded into the generator.
+  reach_m: 0.65
+  stand_clearance_m: 0.45       # robot base centre to the support surface's near edge
+  base_z_m: 0.33                # Go2 standing base height used to place the arm-base sphere
+
+recipe:
+  min_pickables_on_surface: 5
+  max_yaw_step_rad: 0.35
+  camera_back_m: 2.2
+  camera_up_m: 1.5
+
+drop_test:
+  # GPU-only experiment; read by common/cerberus_worlds/physics/drop_test.py.
+  samples_per_category: 1
+  settle_s: 2.0
+  drop_height_m: 0.20
+  rest_tol_m: 0.02
+  speed_tol_m_s: 0.05
+
+support:
+  # Geometric top-surface detection for recipes. A tabletop board is one large up face among a few small sides, so
+  # the threshold is well below 0.5; a wall's up-facing area is only its cap and falls far below this.
+  min_upward_fraction: 0.35
+  min_area_m2: 0.10
+  max_area_m2: 4.00
+  near_radius_m: 1.50

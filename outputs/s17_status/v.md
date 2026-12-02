@@ -354,12 +354,14 @@ budget is running with the result recorded below.
 (`s17/v/proof/proof.json`). The earlier 22.6 % figure was my formula missing the v0 term; it is superseded, not
 explained away.
 
-**The restaurant's bodies — counted, and they are not simulated.** After the cook:
+**The restaurant's bodies — counted; the tensor view returned none, cause not established.** After the cook:
 `USD_COUNTS rigid_plain=129 rigid_with_instance_proxies=129 instance_proxy_bodies=0 collision=375` — 129 prims carry
 `RigidBodyAPI`, **none of them is an instance proxy**, and 375 carry `CollisionAPI`. `create_rigid_body_view` then
-returns a `RigidBodyView` whose backing tensor is `None` (`AttributeError: 'NoneType' object has no attribute 'count'`),
-i.e. **PhysX exposes zero rigid bodies** for this stage. So the drop test cannot be run on the shipped interaction
-variant through this loader path, and the numbers are a property of the loader path, not of the objects.
+logged `Pattern '/Root/Meshes/Furnitures/*/*' did not match any rigid bodies` and returned a view whose backing tensor is
+`None`. That pattern is **one path level too shallow** — the bodies sit on `…/*/*/Instance` — so this is
+**"tensor view returned no bodies with pattern `/Root/Meshes/Furnitures/*/*`; cause not established"**, not evidence
+about whether PhysX parsed the bodies. The corrected patterns (`/Root/Meshes/**/Instance`, and one explicit body path)
+were queued behind the required `lidar_ok` runs and only ran if that budget survived.
 
 **The cook is the loader-relevant cost.** Cooking the 375 convex decompositions produced **914+ `omni.physx.cooking`
 warnings still running at 193 s** and outlasted a 240 s container budget; a 560 s budget let the view be created only

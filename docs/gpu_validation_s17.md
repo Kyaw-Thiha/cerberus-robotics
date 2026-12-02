@@ -86,8 +86,9 @@ state source is USD. That is a harness change, not a parameter.
 `nvidia-persistenced` → install the `nvidia-driver-580` metapackage + `libnvidia-extra-580` → `ldconfig` → **reboot**),
 containers see the L40 (`GATE_TRUE NVIDIA L40`), the cube free-fall proof passes at **0.31 % error** against
 `(-v0)t + ½gt²` over 0.30 s, and the restaurant stage reports **129 `RigidBodyAPI` prims (0 instance proxies) and 375
-`CollisionAPI` prims** in USD while `create_rigid_body_view` returns a view with a `None` backend — **PhysX registers no
-rigid bodies for the shipped stage**. Cooking those 375 convex decompositions takes **more than 200 s** before the first
+`CollisionAPI` prims** in USD while `create_rigid_body_view` logs *"Pattern '/Root/Meshes/Furnitures/\*/\*' did not
+match any rigid bodies"* — a pattern one level too shallow for bodies that sit on `…/*/*/Instance`, so the tensor view's
+empty result is **not** evidence that PhysX failed to parse them; the corrected-pattern test is the next step. Cooking those 375 convex decompositions takes **more than 200 s** before the first
 simulated frame (the compiled package reaches a first frame in 62 s with its box proxy). The drop test therefore has no
 subject on the shipped variant: it is a loader-path result, not an object-behaviour result.
 

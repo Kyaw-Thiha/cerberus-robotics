@@ -82,6 +82,15 @@ What would make it a measurement: drive the bodies through Isaac Lab's own physi
 overlay as a spawnable layer) and read poses from it, apply the stage's `metersPerUnit`, and refuse to report a row whose
 state source is USD. That is a harness change, not a parameter.
 
+**Fourth box: the harness was proved, and the bodies were counted.** With the working recipe (purge 570 including
+`nvidia-persistenced` → install the `nvidia-driver-580` metapackage + `libnvidia-extra-580` → `ldconfig` → **reboot**),
+containers see the L40 (`GATE_TRUE NVIDIA L40`), the cube free-fall proof passes at **0.31 % error** against
+`(-v0)t + ½gt²` over 0.30 s, and the restaurant stage reports **129 `RigidBodyAPI` prims (0 instance proxies) and 375
+`CollisionAPI` prims** in USD while `create_rigid_body_view` returns a view with a `None` backend — **PhysX registers no
+rigid bodies for the shipped stage**. Cooking those 375 convex decompositions takes **more than 200 s** before the first
+simulated frame (the compiled package reaches a first frame in 62 s with its box proxy). The drop test therefore has no
+subject on the shipped variant: it is a loader-path result, not an object-behaviour result.
+
 **Second session, five backends.** The harness was rebuilt to read PhysX directly and the search ended at an API wall
 that is worth recording, because it is where a re-run should start:
 

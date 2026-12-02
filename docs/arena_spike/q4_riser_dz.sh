@@ -20,10 +20,13 @@ inner() {
       > "$DATA/record_q4_$1.log" 2>&1
     echo "cond $1 exit $?"
   }
-  run z0574 0.574
+  run base                # (1) dz=-0.069 at the counter height: commanded-vs-achieved + joint limits
+  run z0424 0.424         # (2) same correction with the object 10 cm higher
+  run z0574 0.574         # (2) and 25 cm higher
 }
 if [ "$MODE" = "--dry-run" ]; then
-  echo "docker run --rm --gpus all -v $BOX:/workspace/cerberus -v $HOME/cerberus-data:/workspace/cerberus-data $IMG bash -c 'run base; run z0424 0.424; run z0574 0.574 (dz=$DZ, 4 attempts each)'"
+  echo "docker run --rm --gpus all --ipc=host --entrypoint bash -v $BOX:/workspace/cerberus \\"
+  echo "  -v ${DATA%/s17/q}:/workspace/cerberus-data $IMG -lc '<inner: base, z0424 0.424, z0574 0.574; dz=$DZ; 4 attempts each>'"
   exit 0
 fi
 docker run --rm --gpus all --ipc=host --entrypoint bash -v "$BOX":"/workspace/cerberus" -v "$HOME/cerberus-data":"/workspace/cerberus-data" \

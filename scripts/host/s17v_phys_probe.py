@@ -229,7 +229,8 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
     if rb is None:
         log(f"NO BODIES: create_rigid_body_view({pattern}) returned None")
         return 5
-    count = rb.count()
+    raw_count = rb.count
+    count = raw_count() if callable(raw_count) else raw_count
     log(f"rigid body view {pattern}: count={count}")
     transforms = rb.get_transforms()
     velocities = rb.get_velocities()

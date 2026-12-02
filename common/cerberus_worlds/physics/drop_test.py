@@ -103,11 +103,16 @@ def object_list(args: argparse.Namespace) -> list[dict]:
             )
     elif args.interactive:
         data = json.loads(Path(args.interactive).read_text(encoding="utf-8"))
-        for path in sorted(data.get("pickable", [])):
+        skipped = []
+    for path in sorted(data.get("pickable", [])):
+            body = _body_path_from_scene(args.scene, path)
+            if body is None:
+                skipped.append(path)
+                continue
             rows.append(
                 {
                     "prim_path": path,
-                    "body_path": _body_path_from_scene(args.scene, path),
+                    "body_path": body,
                     "category": category_from_path(path),
                     "mass_kg": None,
                     "support_z": None,
@@ -153,6 +158,9 @@ def _body_path_from_scene(scene: str, target: str) -> str:
             ]
             if len(bodies) == 1:
                 return str(bodies[0].GetPath())
+            # more than one body (pot and pan ship two each): the recipe's own rule is to skip and count it, not to
+            # guess which body the pickable is.
+            return None
     except Exception:  # noqa: BLE001 - self-test must not need pxr
         pass
     return target
@@ -189,6 +197,7 @@ def run_self_test(args: argparse.Namespace) -> int:
     for obj in objects:
         print(f"{obj['category']:<12} {obj['prim_path']} -> body {obj['body_path']}")
     print(f"self-test: {len(objects)} object(s) in {len(categories)} categor(ies): {categories}")
+    skipped = getattr(object_list, "last_skipped", None)
     print("scene and overlay present" if Path(args.scene).is_file() and Path(args.overlay).is_file()
           else "scene or overlay MISSING")
     return 0 if objects and Path(args.scene).is_file() and Path(args.overlay).is_file() else 2

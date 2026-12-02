@@ -758,6 +758,36 @@ are staged. After the build: Kit-start smoke with a marker payload → versions 
 commit files) → parse smoke per config → Lab lift 10 runs → Franka (a) 10 → Go2 10. Build cap 40 min (else stop and
 report), Kit-smoke cap 10 min to name a cause (else stop, save logs, delete the box).
 
+### q11: the W2a image builds and Kit starts; our code has three more version gaps — stopped per the rule
+
+Build **29m39s** (12:54:54 → 13:24:33), image 56.8 GB, disk 83 → 15 GB free during, 30 GB after prune. **Kit-start
+smoke passed** on the W2a image (`KIT_SMOKE_OK True`, driver 570.195.03), `isaaclab 16.4.0` installed.
+
+Then every python step died, each time for a *named* reason in our own code:
+
+1. **`ImportError: cannot import name 'IsaacLabArenaManagerBasedRLMimicEnv'`** — that class exists only on the GA
+   Arena line; W2a's `311d0f0f` has only `IsaacLabArenaManagerBasedRLEnv`. Fixed: the embodiment tries the Mimic class
+   and falls back to the RL env, recording which base it used.
+2. **`backend=None, not PhysX`** — pre-GA `SimulationCfg` has no physics container and no Newton concept. Fixed: a
+   missing container with `use_newton_actuators` not True is recorded as `implicit-physx` and accepted; the guard still
+   refuses Newton.
+3. **`'ArticulationView' has no attribute 'get_net_contact_forces'`** — my new loud contact readout used a GA-only
+   PhysX API. Now gated: with `CERBERUS_REQUIRE_CONTACT=1` it aborts loudly (the q10 lesson), otherwise it prints one
+   `[WARN] contact readout unavailable on this Lab: …` line and the run continues.
+
+A fourth blocker remains and is **not** a five-minute fix: at `bb0c8e1b9` Lab's `lift_cube_sm.py` calls
+`args_cli = parser.parse_args()` **and constructs its own `AppLauncher` at module import time**, so our instrumented
+harness cannot import its state machine on that tree (it launches a second app / aborts before our handler). The next
+session must **vendor the state machine** (copy `PickAndLiftSm`/`PickSmWaitTime` into our spike script) instead of
+importing Lab's file.
+
+Per your stop rule I did not spend the window on that: the Kit smoke passed, the failures are named, the logs are
+saved (`CR2:s17/q/box-q11`: build log, kit smoke, versions, pilot, lab_lift, franka, go2), and the box is deleted.
+
+Box `cerberus-s17-q11-w2a` (1195097, **L40 spot** 0.966 USD/h) created 12:52Z, poweroff armed after the box came up
+(`q11-deadman` 14:20:44Z, verified in `list-timers`), deleted **13:49:24Z** (0.95 h ≈ **0.92 USD**).
+Q total ≈ 9.82 USD / 9.38 h of 11.00 USD / 10.25 h.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

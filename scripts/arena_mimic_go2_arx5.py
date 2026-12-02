@@ -1236,6 +1236,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 except Exception:  # noqa: BLE001
                     pass
                 # pad-cube contact, not joint effort: the net contact force on each finger body and on the cube.
+                _require_contact = os.environ.get("CERBERUS_REQUIRE_CONTACT", "").lower() in ("1", "on", "true")
                 try:
                     _cf = _t(_robot.root_physx_view.get_net_contact_forces())[0]
                     _close_extra["finger_contact_force_n"] = [

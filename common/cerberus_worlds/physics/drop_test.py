@@ -60,6 +60,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--recipe", default=None, help="manip_<scene>.yaml; restricts to its pickables")
     parser.add_argument("--out", required=True)
     parser.add_argument("--samples-per-category", type=int, default=int(cfg.get("samples_per_category", 1)))
+    parser.add_argument("--backend", choices=("lab", "usd"), default="lab",
+                        help="lab = Isaac Lab RigidObject view; usd = PhysX write-back into USD (see _enable_usd_writeback)")
     parser.add_argument("--extra-prim", action="append", default=None,
                         help="pickable prim path to include even if sampling would not pick it (repeatable; used for "
                              "the mass anomalies: a 3.1 g bottle, keyboards clamped from 10.5 and 26.7 kg, a 4.4 kg lamp)")
@@ -357,13 +359,88 @@ class _LabBody:
             return None
 
 
+def enable_usd_writeback() -> dict:
+    """Ask PhysX to write poses AND velocities back into USD, so a USD reader sees the simulation.
+
+    Measured session 17: without these settings the USD transform of a simulated body never changes and the velocity
+    attribute stays unauthored, which is what produced a table of exact zeros. With them, ``UsdGeom`` transforms and
+    ``UsdPhysics`` velocities are the simulator's own output.
+    """
+    report = {}
+    try:
+        import carb.settings
+
+        settings = carb.settings.get_settings()
+        for key, label in (("/persistent/physics/updateToUsd", "updateToUsd"),
+                           ("/persistent/physics/updateVelocitiesToUsd", "updateVelocitiesToUsd")):
+            try:
+                settings.set(key, True)
+                report[label] = settings.get(key)
+            except Exception as exc:  # noqa: BLE001
+                report[label] = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:  # noqa: BLE001
+        report["error"] = f"{type(exc).__name__}: {exc}"
+    return report
+
+
+class _UsdBody:
+    """Rigid body read through USD while PhysX writes its state back (see :func:`enable_usd_writeback`)."""
+
+    def __init__(self, stage, path: str, meters_per_unit: float) -> None:
+        self.path = path
+        self.prim = stage.GetPrimAtPath(path)
+        self.mpu = float(meters_per_unit)
+        self.error = None if (self.prim and self.prim.IsValid()) else "prim not found"
+
+    @property
+    def measured(self) -> bool:
+        return bool(self.prim and self.prim.IsValid())
+
+    @property
+    def source(self) -> str:
+        return "usd+physx_writeback" if self.measured else "none"
+
+    def z(self) -> float | None:
+        if not self.measured:
+            return None
+        from pxr import UsdGeom
+
+        return to_metres(float(UsdGeom.Xformable(self.prim).ComputeLocalToWorldTransform(0).ExtractTranslation()[2]),
+                         self.mpu)
+
+    def speed(self) -> float | None:
+        if not self.measured:
+            return None
+        try:
+            from pxr import UsdPhysics
+
+            velocity = UsdPhysics.RigidBodyAPI(self.prim).GetVelocityAttr().Get()
+            if velocity is None:
+                return None
+            return float(velocity.GetLength()) if hasattr(velocity, "GetLength") else max(abs(float(v)) for v in velocity)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def teleport(self, z: float) -> float | None:
+        if not self.measured:
+            return None
+        from pxr import Gf, UsdGeom
+
+        xformable = UsdGeom.Xformable(self.prim)
+        parent = self.prim.GetParent()
+        parent_world = UsdGeom.Xformable(parent).ComputeLocalToWorldTransform(0) if parent else Gf.Matrix4d(1.0)
+        current = xformable.ComputeLocalToWorldTransform(0).ExtractTranslation()
+        target = Gf.Matrix4d(1.0).SetTranslateOnly(Gf.Vec3d(current[0], current[1], float(z) / self.mpu))
+        xformable.MakeMatrixXform().Set(target * parent_world.GetInverse())
+        return self.z()
+
+
 def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
     import time
 
     app = launch_app(args.headless)
     try:
         import omni.usd
-        from isaaclab.sim import SimulationCfg, SimulationContext
 
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
@@ -375,21 +452,48 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         open_s = time.monotonic() - open_t0
         mpu = float(stage.GetMetadata("metersPerUnit") or 1.0)
 
-        # the simulation context owns the step: after reset() the stage's rigid bodies are in the physics view
-        sim = SimulationContext(SimulationCfg(dt=PHYSICS_DT, device=args.device))
-        sim.reset()
         objects = object_list(args)
-        bodies = {obj["prim_path"]: _LabBody(obj["body_path"]) for obj in objects}
-        # Isaac Lab initialises an asset's data buffers on reset, so the scene is reset once more after the assets exist
-        sim.reset()
-        for body in bodies.values():
-            body.bind()
-        measured = sum(1 for body in bodies.values() if body.measured)
+        writeback = {}
+        if args.backend == "usd":
+            # PhysX writes poses and velocities into USD; the step is the Kit timeline
+            import omni.timeline
+
+            writeback = enable_usd_writeback()
+            bodies = {obj["prim_path"]: _UsdBody(stage, obj["body_path"], mpu) for obj in objects}
+            measured = sum(1 for body in bodies.values() if body.measured)
+            timeline = omni.timeline.get_timeline_interface()
+
+            def step():
+                app.update()
+
+            def pause():
+                timeline.pause()
+
+            timeline.play()
+        else:
+            from isaaclab.sim import SimulationCfg, SimulationContext
+
+            # the simulation context owns the step: after reset() the stage's rigid bodies are in the physics view
+            sim = SimulationContext(SimulationCfg(dt=PHYSICS_DT, device=args.device))
+            sim.reset()
+            bodies = {obj["prim_path"]: _LabBody(obj["body_path"]) for obj in objects}
+            # Isaac Lab initialises an asset's data buffers on reset, so the scene is reset once more after the assets exist
+            sim.reset()
+            for body in bodies.values():
+                body.bind()
+            measured = sum(1 for body in bodies.values() if body.measured)
+
+            def step():
+                sim.step()
+
+            def pause():
+                return None
+
         print(f"[drop] stage open {open_s:.1f} s (metersPerUnit {mpu}); simulator state on {measured}/{len(objects)} bodies",
               flush=True)
 
         step_t0 = time.monotonic()
-        sim.step()
+        step()
         first_step_s = time.monotonic() - step_t0
         print(f"[drop] first physics step {first_step_s:.1f} s (PhysX cooks the colliders here)", flush=True)
 
@@ -407,7 +511,8 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
 
         print(f"[drop] A: settling {args.settle} s ...", flush=True)
         for _ in range(max(1, int(args.settle / PHYSICS_DT))):
-            sim.step()
+            step()
+        pause()
         rows = []
         for obj in objects:
             handle = bodies[obj["prim_path"]]
@@ -432,7 +537,7 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
             target = z0 + args.height
             handle.teleport(target)
             for _ in range(max(1, int(args.settle / PHYSICS_DT))):
-                sim.step()
+                step()
             after, z1, speed = handle.z(), handle.z(), handle.speed()
             took = teleport_ok(after, target, args.rest_tol)
             ok, signal = row_verdict("drop", z0, z1, speed, args.rest_tol, args.speed_tol, teleported=took)
@@ -459,7 +564,8 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
 
         (out / "drop_test.json").write_text(json.dumps({
             "rows": rows, "image": str(image) if image else None, "has_run_on_gpu": True,
-            "meters_per_unit": mpu, "backend": "isaaclab.SimulationContext+RigidObject",
+            "meters_per_unit": mpu, "backend": ("isaaclab.SimulationContext+RigidObject" if args.backend == "lab"
+                                               else "usd+physx_writeback"), "writeback": writeback,
             "timing": {"open_s": round(open_s, 2), "first_step_s": round(first_step_s, 2),
                        "steps_per_phase": max(1, int(args.settle / PHYSICS_DT)), "dt": PHYSICS_DT},
             "state_sources": sorted({b.source for b in bodies.values()}),

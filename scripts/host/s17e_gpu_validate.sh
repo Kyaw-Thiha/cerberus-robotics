@@ -85,8 +85,10 @@ container() { sudo env CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" bas
 # Every Kit start goes through the supervisor: a 120 s start window, at most 3 launches, and a crash bundle per failed
 # launch. Kit's startup segfault (exit 139) was measured on this box ("terminating this process with exit code 139" at
 # ~18 s), so a launch failure must not be read as "the scene does not load".
-kit() { python3 "$REPO/scripts/host/s17v_kit_run.py" --log "$LOG" --append --crash-dir "$HOME/s17v/crash/$s" \
-          --startup-window "${CERBERUS_STARTUP_WINDOW_S:-120}" --attempts 3 -- container "$1"; }
+kit() { sudo env CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" \
+          python3 "$REPO/scripts/host/s17v_kit_run.py" --log "$LOG" --append --crash-dir "$HOME/s17v/crash/$s" \
+          --startup-window "${CERBERUS_STARTUP_WINDOW_S:-120}" --attempts 3 -- \
+          bash "$REPO/scripts/host/vm_container.sh" "$1"; }
 
 for s in ${CANDIDATES//,/ }; do
     [ "$(left)" -lt 600 ] && { say "skip $s: $(left) s left"; continue; }

@@ -143,9 +143,21 @@ def run_one(sm_mod, no_newton: bool, runs: int, steps: int) -> dict:
 
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
-    spec = importlib.util.spec_from_file_location("lab_lift_sm", SM_PATH)
-    sm_mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(sm_mod)
+    # Lab's lift_cube_sm.py on the W2a tree parses argv AND builds its own AppLauncher at module level, so it
+    # cannot be imported as a module there. Execute only the part above that statement: imports + the state
+    # machine classes (PickAndLiftSm, PickSmWaitTime), none of the app bootstrap.
+    src = Path(SM_PATH).read_text()
+    cut = src.find("args_cli = parser.parse_args()")
+    if cut == -1:
+        spec = importlib.util.spec_from_file_location("lab_lift_sm", SM_PATH)
+        sm_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sm_mod)
+    else:
+        import types
+
+        sm_mod = types.ModuleType("lab_lift_sm_vendored")
+        sm_mod.__file__ = SM_PATH
+        exec(compile(src[:cut], SM_PATH, "exec"), sm_mod.__dict__)  # noqa: S102 - vendoring Lab's own file
     if ARGS.pilot:
         name = ARGS.configs.split(",")[0]
         env_cfg, env = build(name == "no_newton")

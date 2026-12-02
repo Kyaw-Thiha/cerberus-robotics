@@ -788,6 +788,33 @@ Box `cerberus-s17-q11-w2a` (1195097, **L40 spot** 0.966 USD/h) created 12:52Z, p
 (`q11-deadman` 14:20:44Z, verified in `list-timers`), deleted **13:49:24Z** (0.95 h ≈ **0.92 USD**).
 Q total ≈ 9.82 USD / 9.38 h of 11.00 USD / 10.25 h.
 
+### THREAD 1 (CPU): what the W2a tree actually lacks, and the two prep items
+
+**(i) API audit against the old trees.** Checked out Lab `bb0c8e1b9` (source-only, 40 MB sparse) and Arena
+`311d0f0f`, then AST-checked every `isaaclab*` / `isaaclab_arena*` import our W2a path touches
+(`go2_arx5_embodiment.py`, `physics.py`, `usd_checks.py`, `arena_mimic_go2_arx5.py`, `control_a_franka.py`,
+`q8_hold_ab.py`, `kit_launch.py`) against module and symbol tables built from both trees (1111 Lab modules, 458 Arena
+modules). Result after correcting the package roots:
+
+| file:line | symbol | old tree | verdict |
+|---|---|---|---|
+| `go2_arx5_embodiment.py:695` | `IsaacLabArenaManagerBasedRLMimicEnv` | absent (only `IsaacLabArenaManagerBasedRLEnv`) | **real gap** — already fixed with the runtime fallback |
+| `go2_arx5_embodiment.py:581` | `isaaclab_arena_environments.example_environment_base.ExampleEnvironmentBase` | present (sibling package, not in my first sparse set) | false alarm |
+| `arena_mimic_go2_arx5.py:1059` | `isaaclab.utils.math` | present (module, not a symbol) | false alarm |
+
+So there is **exactly one** genuine W2a API gap on this path, and it is the one already fixed. The q11 failures were
+that gap, the physics-container assumption (fixed: `implicit-physx`), and the GA-only contact API (gated).
+
+**(ii) State machine vendored.** `q8_hold_ab.py` no longer imports Lab's `lift_cube_sm.py` as a module; it executes the
+file's source **truncated at `args_cli = parser.parse_args()`**, so only the imports and the state-machine classes
+(`PickAndLiftSm`, `PickSmWaitTime`) are loaded and Lab's module-level `AppLauncher` never runs. Falls back to a normal
+import when the marker is absent (the GA tree).
+
+**(iii) The W2a image is not worth pushing.** The build log carries no `docker history` sizes, but the recorded image
+is **56.8 GB on disk** (the `isaac-sim:6.1.0` base is the bulk; our layers are the pip installs of Lab, Arena and the
+pixi env). Pushing ~57 GB from a rented box is a 30–45 min upload at the same bandwidth that took 30 min to build, so
+it buys nothing over rebuilding — and the image died with the box, which I accept as the cost.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

@@ -257,8 +257,11 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
     before = rb.get_transforms().clone()
     target = before.clone()
     target[:, 2] += float(height) / mpu        # metres -> stage units
-    rb.set_transforms(target)
-    rb.set_velocities(velocities * 0)
+    import torch
+
+    indices = torch.arange(target.shape[0], device=target.device)
+    rb.set_transforms(target, indices)
+    rb.set_velocities(velocities * 0, indices)
     for _ in range(steps):
         sim.step()
     after = rb.get_transforms()

@@ -32,7 +32,11 @@ import sys
 import time
 from pathlib import Path
 
-MARKER = "Simulation App Startup Complete"
+# Kit's own marker, and the line Isaac Lab's AppLauncher prints instead of it on this image (measured: the log ends at
+# "[ISAACLAB] KitLauncher initialization complete" and the still then renders; waiting only for Kit's string retried a
+# launch that had already succeeded).
+MARKERS = ("Simulation App Startup Complete", "KitLauncher initialization complete")
+MARKER = MARKERS[0]
 EXIT_NO_START = 75
 
 
@@ -45,7 +49,7 @@ def _capture_bundle(dest: Path, log_text: str, attempt: int, rc: int | None, sig
     (out / "log_tail.txt").write_text(tail + "\n", encoding="utf-8", errors="replace")
     (out / "exit.txt").write_text(
         f"attempt: {attempt}\nexit_code: {rc}\nsignal: {sig}\nelapsed_s: {elapsed:.1f}\n"
-        f"startup_marker_seen: {MARKER in log_text}\n",
+        f"startup_marker_seen: {any(marker in log_text for marker in MARKERS)}\n",
         encoding="utf-8",
     )
     probes = {
@@ -114,7 +118,7 @@ def run_once(cmd: list[str], log_path: Path, startup_window: float, poll_s: floa
             text = text_so_far()
             if rc is not None:
                 break
-            if not seen_marker and MARKER in text:
+            if not seen_marker and any(marker in text for marker in MARKERS):
                 seen_marker = True
             if not seen_marker and time.monotonic() - started >= startup_window:
                 _kill_group(proc)
@@ -162,10 +166,11 @@ def main(argv: list[str] | None = None) -> int:
     for attempt in range(1, args.attempts + 1):
         print(f"[s17v-kit] attempt {attempt}/{args.attempts}: {' '.join(cmd[:3])} ...", flush=True)
         rc, sig, elapsed, text = run_once(cmd, log_path, args.startup_window, append=args.append)
-        if MARKER in text and rc == 0:
+        started_ok = any(marker in text for marker in MARKERS)
+        if started_ok and rc == 0:
             print(f"[s17v-kit] started and finished cleanly in {elapsed:.1f} s (attempt {attempt})", flush=True)
             return 0
-        if MARKER in text:
+        if started_ok:
             print(f"[s17v-kit] started, then exited {rc} after {elapsed:.1f} s (not a launch failure)", flush=True)
             return rc if rc is not None and rc > 0 else 1
         bundle = _capture_bundle(crash_dir, text, attempt, rc, sig, elapsed)

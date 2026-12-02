@@ -82,6 +82,26 @@ What would make it a measurement: drive the bodies through Isaac Lab's own physi
 overlay as a spawnable layer) and read poses from it, apply the stage's `metersPerUnit`, and refuse to report a row whose
 state source is USD. That is a harness change, not a parameter.
 
+**Second session, five backends.** The harness was rebuilt to read PhysX directly and the search ended at an API wall
+that is worth recording, because it is where a re-run should start:
+
+| backend | measured outcome |
+|---|---|
+| `isaacsim.core.prims.RigidPrim` | module does not exist on this image, even after `isaacsim.core.prims` is enabled |
+| `omni.isaac.core.prims` | same: `ModuleNotFoundError` |
+| `omni.physics.tensors.create_simulation_view("numpy")` | `Failed to get a valid attached USD stage id from PhysX simulation` — the stage is opened after the app starts, and the wrapper has no `UsdPhysics.Scene` (`existing physics scenes: []`) |
+| `isaaclab.assets.RigidObject(spawn=None)` | constructs; `.data` needs a second `sim.reset()`; then PhysX refuses the body: `Failed to create rigid body at /Root/Meshes/Furnitures/cup/..._0/Instance` |
+| PhysX → USD write-back (`--backend usd`) | same silent exit; with file logging in place the run ends before a row |
+
+Every run now writes `progress.txt`, `error.txt` and (once rows exist) `drop_test.txt/json` into the mounted output
+directory and flushes after each line — the fix the coordinator asked for, and the only reason the last three failures
+are diagnosis rather than guesswork. The evidence is in `s17/v/drop_evidence/`.
+
+What would make it work: open the interaction USD as the app's **startup** stage (so PhysX attaches and the tensor view
+gets a stage id), or let an `InteractiveScene` own the pickable bodies instead of binding a view to bodies the dataset
+authored. Units (`metersPerUnit 0.01`), the multi-body skip rule, teleport verification and the refusal to print
+USD-only numbers are already in the harness.
+
 The restaurant run never got that far: the **interaction variant fails to load on this box**. Three launches under the
 supervisor: attempt 1 SIGKILLed at the 120 s window after Kit crashed at 264 ms (crash dump written), attempt 2 exited 1
 after 16 s ("There was an error running python"), attempt 3 SIGKILLed at the 120 s window. The bundle for each is in

@@ -312,10 +312,12 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         bodies = {obj["prim_path"]: _SimBody(stage, obj["body_path"]) for obj in objects}
         # PhysX cooks a scene's colliders on the first step, not at open. Time the first step separately: on a scene
         # whose collision mesh is the render geometry this is the 8-minute number session 17 measured.
+        print(f"[drop] stage open ({len(objects)} objects); first physics step ...", flush=True)
         timeline.play()
         step_t0 = time.monotonic()
         app.update()
         first_step_s = time.monotonic() - step_t0
+        print(f"[drop] first step done in {first_step_s:.1f} s", flush=True)
         cook_s = time.monotonic() - open_t0
         timeline.pause()
 
@@ -326,6 +328,7 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
                 init_z[obj["prim_path"]] = handle.z()
 
         # A. settle as placed
+        print(f"[drop] A: settling {args.settle} s ...", flush=True)
         timeline.play()
         for _ in range(max(1, int(args.settle / PHYSICS_DT))):
             app.update()
@@ -352,8 +355,10 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
                 "signal": "fell_through" if moved_down else ("rose" if rose else "rest"),
             })
 
+        print(f"[drop] A done: {sum(r['pass'] for r in rows)}/{len(rows)} rest", flush=True)
         # B. drop each sampled object from --height above its start
-        for obj in objects:
+        for index, obj in enumerate(objects, 1):
+            print(f"[drop] B {index}/{len(objects)}: {obj['category']} {obj['prim_path'].split('/')[-1]}", flush=True)
             handle = bodies[obj["prim_path"]]
             z0 = init_z.get(obj["prim_path"])
             if z0 is None:

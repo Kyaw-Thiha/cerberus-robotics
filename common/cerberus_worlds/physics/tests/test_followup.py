@@ -209,3 +209,22 @@ def test_drop_sampling_is_per_category(tmp_path: Path):
     objects = drop_test.object_list(args)
     assert len(objects) == 2
     assert {obj["category"] for obj in objects} == {"bottle"}
+
+
+def test_drop_extra_prim_is_forced_even_when_sampling_skips_it(tmp_path: Path):
+    """The mass anomalies (a 3.1 g bottle, clamped keyboards) must be measurable even if sampling would skip them.
+
+    Track V needs the simulator's behaviour for exactly those objects, so ``--extra-prim`` has to add them without
+    duplicating an object that sampling already took.
+    """
+    scene, interactive = _scene_with_table_and_bottles(tmp_path, count=4)
+    listed = sorted(json.loads(interactive.read_text(encoding="utf-8"))["pickable"])
+    forced = listed[-1]
+    args = SimpleNamespace(recipe=None, interactive=str(interactive), scene=str(scene), samples_per_category=1,
+                           height=0.2, settle=2.0, rest_tol=0.02, speed_tol=0.05, out=str(tmp_path),
+                           extra_prim=[forced, listed[-1]])
+    objects = drop_test.object_list(args)
+    paths = [obj["prim_path"] for obj in objects]
+    assert len(paths) == len(set(paths)), "a forced prim must not be added twice"
+    assert forced in paths
+    assert len(objects) == 2, "one sampled bottle plus the forced one"

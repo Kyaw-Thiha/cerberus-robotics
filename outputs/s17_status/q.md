@@ -950,6 +950,26 @@ the laptop **after every step** (smoke, baseline, friction, probe), so a reclaim
 Attempts inside one step still share a process (separate containers per attempt would triple the env-build cost, which
 0.8 h cannot pay), and that residual risk is stated rather than hidden.
 
+### The final session cannot start: Hyperstack refuses on credit
+
+Preflight finished and is pushed (`94eb243`), then box creation failed twice:
+
+```
+[hyperstack 21:26:31] creating cerberus-s17-q14-gpu (n3-L40x1-bigroot, $1.086559/h, SSH from 138.51.78.123/32)
+hyperstack_api: HTTP 405: {"status": false, "message": "Not enough credit to run VMs for sufficient time",
+                           "error_reason": "not_allowed"}
+```
+
+and again with the cheaper `n3-L40x1` at 0.4 h. The account's own figure is **140.64 USD / 127.84 h used**, i.e. the
+balance no longer covers even a 0.4 h on-demand box. Nothing was created, nothing is running (`list-vms` empty), and I
+am not starting anything else.
+
+What that leaves: the CPU preflight in the previous section is complete — the attribute checker (with its negative
+control), `activate_contact_sensors=True` on the robot, the sensor-body print at startup, the real `_trace_row` writer
+exercised by a fake-env test, and the per-step upload runner (`docs/arena_spike/q14_final.sh`). The moment the account
+has credit, one on-demand box runs `q14_final.sh` and answers the two questions the coordinator wants: do the pads
+straddle the cube, and is there contact force on it during the lift.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

@@ -346,3 +346,26 @@ instance_proxy_bodies=0 collision=375`). PhysX then spends **more than 200 s coo
 375 colliders (914+ `omni.physx.cooking.plugin` lines, still running at 193 s) — the same phenomenon Session 16 measured
 as 7:55 on a 13 M-triangle scene, here on 5.85 M triangles. A 240 s container budget cut the run off mid-cook; a 560 s
 budget is running with the result recorded below.
+
+### Box 4 results (measured; all four boxes now deleted)
+
+**Harness proof — PASS, tight.** `--mode cube`, measured state at view creation `z=0.9944 m, v=-0.3270 m/s`, then over
+0.30 s the cube fell **0.5411 m** against **0.5394 m** from `(-v0)t + ½gt²` — **0.31 % error at a 5 % tolerance**
+(`s17/v/proof/proof.json`). The earlier 22.6 % figure was my formula missing the v0 term; it is superseded, not
+explained away.
+
+**The restaurant's bodies — counted, and they are not simulated.** After the cook:
+`USD_COUNTS rigid_plain=129 rigid_with_instance_proxies=129 instance_proxy_bodies=0 collision=375` — 129 prims carry
+`RigidBodyAPI`, **none of them is an instance proxy**, and 375 carry `CollisionAPI`. `create_rigid_body_view` then
+returns a `RigidBodyView` whose backing tensor is `None` (`AttributeError: 'NoneType' object has no attribute 'count'`),
+i.e. **PhysX exposes zero rigid bodies** for this stage. So the drop test cannot be run on the shipped interaction
+variant through this loader path, and the numbers are a property of the loader path, not of the objects.
+
+**The cook is the loader-relevant cost.** Cooking the 375 convex decompositions produced **914+ `omni.physx.cooking`
+warnings still running at 193 s** and outlasted a 240 s container budget; a 560 s budget let the view be created only
+after the cook. For contrast, the same scene's *compiled* package reaches a first frame in **62 s** with the box proxy as
+terrain. The interactive stage therefore costs **>200 s before the first simulated frame**, which is the number a loader
+change has to beat.
+
+Final track spend: box 1 1.10 + box 2 0.88 + box 3 0.35 + box 4 0.66 = **2.99 USD / 2.76 h** of the 3.6 USD / 3.5 h cap
+(teardown threshold 4.2 USD not reached). All four boxes deleted and confirmed gone; only Track Q's box remains.

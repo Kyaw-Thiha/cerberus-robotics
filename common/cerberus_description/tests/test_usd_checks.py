@@ -100,20 +100,20 @@ def test_shipped_asset_is_documented_broken():
     assert any("no collider" in f for f in result["failures"])
     # and the independent second defect: the TCP prim sits 6.4 cm ahead of the pad mid-point
     assert result["grasp"]["tcp_to_pad_mid_m"] == pytest.approx(
-        abs(spec.TCP_TO_PAD_MID_OFFSET_XYZ_M[0]), abs=spec.TCP_TO_PAD_MID_TOLERANCE_M
+        MEASURED_TCP_TO_PAD_MID_M, abs=spec.TCP_TO_PAD_MID_TOLERANCE_M
     )
 
 
-def test_tcp_offset_constant_matches_the_measured_asset():
-    """The embodiment commands `eef_link + offset`; the offset must equal the measured pad mid-point."""
-    assert len(spec.TCP_TO_PAD_MID_OFFSET_XYZ_M) == 3
-    dx, dy, dz = spec.TCP_TO_PAD_MID_OFFSET_XYZ_M
-    # the pads differ only in Y (the finger axis), so the offset must be along X with no Y component
-    assert abs(dy) < 1e-3
-    assert dx < 0, "the pads are behind the TCP prim, so the offset is negative in +X"
-    # the correction is exactly the defect this fix exists for: the uncorrected TCP was beyond the 6 cm limit
-    # (see usd_checks.TCP_TO_PAD_MID_MAX_M), so the offset must be at least that far
-    assert abs(dx) > usd_checks.TCP_TO_PAD_MID_MAX_M
+MEASURED_TCP_TO_PAD_MID_M = 0.06363  # box run, 2026-12-02: usd_checks.grasp_geometry on the shipped asset
+
+
+def test_tcp_offset_constant_is_zero_until_the_frame_convention_is_verified():
+    """The measured pad offset is 6.4 cm, but applying it to the IK body_offset alone left the controller 6.1 cm
+    short of every target (the ee_frame observation did not shift with it). The constant is (0,0,0) until the
+    convention is verified; the measurement lives in the test and in the spec comment, not in the applied value.
+    """
+    assert spec.TCP_TO_PAD_MID_OFFSET_XYZ_M == (0.0, 0.0, 0.0)
+    assert MEASURED_TCP_TO_PAD_MID_M > usd_checks.TCP_TO_PAD_MID_MAX_M  # the defect this must eventually correct
 
 
 def test_finger_limits_are_the_ones_the_gripper_action_assumes():

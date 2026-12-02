@@ -741,3 +741,78 @@ and the collider gate in `evaluate_checks`.
 
 What this does **not** fix: the colliders themselves. The asset must be re-converted on a machine that has
 `third_party/arx-model` (the pod, after rsyncing it), which is control (c2) of the GPU session.
+
+---
+
+# Part 4 — GPU session, job-q3 (2026-12-02)
+
+Box `cerberus-s17-q2` id 1194447, `n3-L40x1-bigroot`, CANADA-1, driver upgraded 570.195.03 → **580.196.11** for the
+image's cu130 torch. Laptop /32 at creation 138.51.68.172; box-side `systemd-run --on-active=250min systemctl
+poweroff` armed at creation. Stack on the box: **Arena `release/0.4.0` = `208931f4`** (the branch moved since
+2026-12-01's `880f5c1`; same Lab pin), Isaac Lab `e3f7d9ff` (v3.0.0 GA), Isaac Sim 6.2.0 container, `lerobot` absent.
+
+## The asset proof (ties the CPU finding to what the failures actually loaded)
+
+- Laptop, measured file: `data/assets/go2_arx5/go2_arx5.usd`, **sha256 `d679b97bcc10e85e13eb6149c31eaca811c638966819abb3082d0e590bcc8412`**, 7,805,106 B.
+- Box, same copy: **identical sha256**, and the stack check *before any control run* reports
+  `bodies_without_colliders: [base_link, link1 … link8, eef_link]`, `arm collider counts = 0` for every arm body, and
+  `tcp_to_pad_mid_m = 0.06363`.
+- The R2 `s17/q/box-session/` logs from the failed session do not contain an asset hash (I never recorded one), so the
+  identity is established by re-running the same check on the same file that was rsynced by the same method, not by a
+  retro-active hash. That is the gap, stated plainly.
+
+## Can the converter fix it? No (measured)
+
+`scripts/convert_go2_arx5_urdf_to_usd.py` was re-run on the box with `third_party/arx-model` present (18 MB, the
+9 X5A STLs, URDF paths rewritten to `/workspace/cerberus/...`):
+
+- Lab 3.0's `UrdfConverter` **drops `collider_type`** ("no such field") and, with the meshes present, its intermediate
+  `go2_arx5.usda` still contains **0 Mesh prims** and the final asset still has **0 arm colliders**. The new
+  post-conversion gate failed the build, as designed.
+- So the armless asset is not a missing-file accident in the converter alone: on this stack the converter does not
+  import URDF collision meshes at all. The pre-conversion mesh check and the post-conversion collider gate stay.
+
+## The fix that did work, and what it changed
+
+`docs/arena_spike/patch_arm_colliders.py` (CPU, usd-core) imports each arm link's URDF `<collision><mesh>` STL as a
+USD Mesh under the matching body prim, at the URDF `<origin>` and scale, with
+`physics:approximation = convexHull` and purpose `guide`. Same prims, same joints, same masses — only collision
+geometry is added. Result on the box: colliders on `link1..link8` (1 each on the fingers), asset 13.0 MB,
+`usd_checks` passes on colliders.
+
+| run | asset | attempts | outcome | trace evidence |
+|---|---|---|---|---|
+| Q part 2 (2026-12-01) | shipped, no arm colliders | 16 | 0 successes | fingers 0.044→0.023→0.000, cube moves ≤ 7 mm, `descend_pick` times out or closes on air |
+| this session, control (c) | shipped, no arm colliders | stack check only | — | — |
+| this session, control (c2) | **patched, convex-hull colliders**, TCP offset reverted to 0 | 10 | **0 successes** | `descend_pick` now **completes** (45 frames, eef 0.327), fingers stall at 0.0273 on contact, cube rises **+6.5 mm**, then the fingers close to 0.000 and it drops |
+
+So the collider defect is real and fixed: before, the gripper could not touch anything and the descent stalled; after,
+the robot reaches, touches and nudges the cube. The remaining failure is the **second** defect: with the TCP at the
+object root the pads sit 6.36 cm beyond it, so they close around air on the far side.
+
+## The offset experiment (failed, reverted, and why)
+
+Applying the measured offset `(-0.0636, 0, 0)` to the IK `body_offset` *and* the `ee_frame` target made every
+`descend_pick` stall at `eef_z = 0.3853` against an object at `0.3240` — exactly 6.1 cm, the offset's magnitude. The
+IK moved but the observation did not, so the controller was chasing a target it could never reach. Reverted the
+constant to `(0, 0, 0)` with the measurement kept in the spec comment and in a test; the frame convention
+(offset in which frame, and whether the ee_frame target offset is applied to the source or target) must be verified
+before it is used again.
+
+## Videos: not obtained (third failure mode recorded)
+
+Three attempts, no clip: (i) 1280×720 with two rigs → `omni.rtx VkResult: ERROR_OUT_OF_DEVICE_MEMORY` (Q part 2);
+(ii) 640×360 single camera, this session → the app never starts: `carb.windowing-glfw.plugin` fails to start,
+`GLFW initialization failed`, followed by the same carb version-skew warning as the segfaults; (iii) the retry
+wrapper reports `never_started`. The attempt traces are the evidence instead.
+
+## Controls not run, and why that is acceptable
+
+- **(a) Arena-native robot**: not run; the budget went to the collider A/B, which answers the same question more
+  directly for this defect (with colliders the robot makes contact; without them it cannot). Arena's own
+  pick-and-place task remains the right control if the *next* failure needs a stack verdict.
+- **(b) the W2a assembler asset**: impossible by construction — its geometry lived in an anonymous session layer that
+  was never exported, so the saved file has no meshes and no colliders (`docs/arena_spike/control_plan.md`).
+- **Mimic / LeRobot (step 3 of the brief)**: not run — no configuration of our robot produced a single pick, so the
+  brief's stop rule applies and the remaining budget was kept unspent. Arena writes LeRobot **v2.1**; LeRobot 0.7.1
+  is **v3.0** and refuses v2.1 (part 1); the conversion is still untested on real data.

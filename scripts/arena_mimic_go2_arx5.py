@@ -146,6 +146,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hover_height", type=float, default=layout.HOVER_HEIGHT)
     p.add_argument("--grasp_z_offset", type=float, default=0.0, help="TCP height above the object root at grasp (m)")
     p.add_argument("--pick_center_dz", type=float, default=0.0, help="object root -> grasp centre z offset (m); tune")
+    p.add_argument(
+        "--grasp_forward_offset_m",
+        type=float,
+        default=0.0,
+        help=(
+            "shift every target back along the robot->object direction by this many metres. The pads sit 0.0636 m "
+            "beyond the eef_link prim (measured, usd_checks.grasp_geometry), so a TCP-at-object grasp closes past the "
+            "object; 0.0636 puts the pads on it without touching the frames."
+        ),
+    )
     p.add_argument("--close_pause_steps", type=int, default=PickPlaceConfig.close_pause_steps)
     p.add_argument("--open_pause_steps", type=int, default=PickPlaceConfig.open_pause_steps)
     p.add_argument("--max_phase_steps", type=int, default=PickPlaceConfig.max_phase_steps)
@@ -1011,10 +1021,19 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         grasp_yaw = pick_yaw + math.radians(args.grasp_yaw_deg)
         q_yaw = math_utils.quat_from_angle_axis(grasp_yaw, yaw_axis)  # world-Z yaw = object yaw + offset
         plate = _env_positions(env, emb.PLATE_NAME)
-        pick_pos = (pick[0], pick[1], pick[2] + args.pick_center_dz)
-        machine.reset(
-            pick_pos=pick_pos, place_pos=emb.place_reference_pos(plate, opts.plate_thickness_m, opts.object_height_m)
-        )
+        pick_pos = [pick[0], pick[1], pick[2] + args.pick_center_dz]
+        place_pos = list(emb.place_reference_pos(plate, opts.plate_thickness_m, opts.object_height_m))
+        fwd = args.grasp_forward_offset_m
+        if fwd:
+            # unit vector from the robot base to the object, in the env frame; both targets move back along it
+            base_xy = (emb.DEFAULT_ROBOT_XY[0], emb.DEFAULT_ROBOT_XY[1])
+            dx, dy = pick_pos[0] - base_xy[0], pick_pos[1] - base_xy[1]
+            norm = (dx * dx + dy * dy) ** 0.5 or 1.0
+            ux, uy = dx / norm, dy / norm
+            pick_pos = [pick_pos[0] - fwd * ux, pick_pos[1] - fwd * uy, pick_pos[2]]
+            place_pos = [place_pos[0] - fwd * ux, place_pos[1] - fwd * uy, place_pos[2]]
+        pick_pos = tuple(pick_pos)
+        machine.reset(pick_pos=pick_pos, place_pos=tuple(place_pos))
         q_des = _compose_grasp_orientation(math_utils, q_yaw, q_pitch, obs["policy"]["eef_quat"])
         pick_yaw_deg = math.degrees(float(pick_yaw[0].item()))
         record = {

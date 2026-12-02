@@ -190,7 +190,12 @@ GO2_ARX5_BASE_PRIM_REL_PATH = "Geometry/base"
 # puts the pads 6.4 cm BEHIND the object and they close on air. This offset moves both the commanded frame (IK
 # body_offset) and the observed frame (the ee_frame transformer) onto the pad mid-point, so the controller, the
 # recorder and Mimic all share one grasp point.
-TCP_TO_PAD_MID_OFFSET_XYZ_M: tuple[float, float, float] = (-0.0636, 0.0, -0.0002)
+# MEASURED: the TCP prim is 0.0636 m beyond the pad mid-point at the default pose (usd_checks.grasp_geometry).
+# APPLIED AS ZERO until the frame convention is verified: applying it to the IK body_offset while the ee_frame
+# observation did not shift the same way left the controller 6.1 cm short of every target (2026-12-02, box run:
+# descend_pick stalls at eef_z 0.3853 with the object at 0.3240, exactly the offset's magnitude). The number stays
+# here as the calibration constant for the next attempt; the *collider* fix is what this session can test cleanly.
+TCP_TO_PAD_MID_OFFSET_XYZ_M: tuple[float, float, float] = (0.0, 0.0, 0.0)
 TCP_TO_PAD_MID_TOLERANCE_M = 0.008
 """How close the offset must be to the measured value before it counts as the same point (metres)."""
 

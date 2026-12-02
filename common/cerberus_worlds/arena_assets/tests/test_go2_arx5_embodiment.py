@@ -40,7 +40,7 @@ def test_arm_action_spec_matches_spec():
     # the IK target is the pad mid-point, not the eef_link prim (measured offset, see go2_arx5_spec)
     from common.cerberus_description.go2_arx5_spec import TCP_TO_PAD_MID_OFFSET_XYZ_M
 
-    assert spec["body_offset_xyz"] == TCP_TO_PAD_MID_OFFSET_XYZ_M
+    assert spec["body_offset_xyz"] == TCP_TO_PAD_MID_OFFSET_XYZ_M  # (0,0,0) until the frame convention is verified
     assert "body_offset" not in spec  # built into OffsetCfg in make_arm_action_cfg (no isaaclab import here)
     assert spec["asset_name"] == "robot"
     assert spec["controller"] == {

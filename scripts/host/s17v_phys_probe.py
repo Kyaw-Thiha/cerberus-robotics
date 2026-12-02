@@ -130,7 +130,8 @@ def mode_cube(log: Logger, out: Path) -> int:
     elapsed = frames * dt
     dropped = z0 - z1
     # from the state the view reported, not from a nominal drop: the cube is already moving when the view is created
-    expected = -(v0 * elapsed) - 0.5 * G * elapsed ** 2
+    # drop is positive downward; v0 is negative while falling, so -v0*t adds to the 0.5*g*t^2 term
+    expected = (-v0) * elapsed + 0.5 * G * elapsed ** 2
     rel = abs(dropped - expected) / abs(expected) if expected else float("inf")
     ok = rel < 0.05
     log(f"after {frames} frames ({elapsed:.2f} s): z={z1:.4f}, dropped={dropped:.4f} m, "

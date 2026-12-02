@@ -26,7 +26,7 @@ inner() {
 }
 if [ "$MODE" = "--dry-run" ]; then
   echo "docker run --rm --gpus all --ipc=host --entrypoint bash -v $BOX:/workspace/cerberus \\"
-  echo "  -v ${DATA%/s17/q}:/workspace/cerberus-data $IMG -lc '<inner: base, z0424 0.424, z0574 0.574; dz=$DZ; 4 attempts each>'"
+  echo "  -v $HOME/cerberus-data:/workspace/cerberus-data $IMG -lc '<inner: base, z0424 0.424, z0574 0.574; dz=$DZ; 4 attempts each>'"
   exit 0
 fi
 docker run --rm --gpus all --ipc=host --entrypoint bash -v "$BOX":"/workspace/cerberus" -v "$HOME/cerberus-data":"/workspace/cerberus-data" \

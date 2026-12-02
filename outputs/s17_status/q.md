@@ -243,8 +243,8 @@ data.** The script is committed and `--dry-run`-clean for the next session.
 ### Spend, amended session
 
 Q3 total: part 1 + part 2 **3.17 USD / 2.92 h**, the riser box **0.63 h = 0.68 USD**, the q4 box **0.77 h =
-0.84 USD**, the q5 box **0.70 h = 0.76 USD**, the q6 box **0.42 h = 0.46 USD** → **≈5.91 USD / 5.44 h** of the
-9.00 USD / 7.5 h ledger line; ~3.1 USD / 2.1 h remain. `list-vms` returns no VMs. Every box was deleted after use and confirmed absent in `list-vms` (VMs: none). `list-vms` after teardown: only Track V's `cerberus-s17-v6-gpu`; `cerberus-s17-q3b-gpu`
+0.84 USD**, the q5 box **0.70 h = 0.76 USD**, the q6 box **0.42 h = 0.46 USD**, the q7 box **0.83 h = 0.90 USD** → **≈6.81 USD / 6.27 h** of the
+9.00 USD / 7.5 h ledger line; ~2.2 USD / 1.2 h remain. `list-vms` returns no VMs. Every box was deleted after use and confirmed absent in `list-vms` (VMs: none). `list-vms` after teardown: only Track V's `cerberus-s17-v6-gpu`; `cerberus-s17-q3b-gpu`
 (1194604) confirmed gone.
 
 ### Why dz=-0.069 plateaus: CPU work, no box — the plateau is contact, not reach
@@ -493,6 +493,9 @@ force, cube z and eef z, with the first frame where the cube stops following the
   override `sim.use_newton_actuators=False` was rejected at parse time, the script aborted on the second config, and
   the failure handler overwrote the report, so only the baseline line survives (in the log, `CR2:s17/q/box-q7`).
   The override has to be applied to the parsed cfg object rather than through hydra (or as `+sim....`) next time.
+  **The q7 raw log was not uploaded before teardown** (`CR2:s17/q/box-q7` does not exist — the upload step ran after
+  the kill); the 1/3 baseline and the hydra error above come from reads of the live box, and the per-frame hold log
+  is lost with it.
 
 That is where the session ended: 1/3 baseline, three knobs unrun, and the `use_newton_actuators` default flip as the
 leading stack-level suspect (it is exactly the difference between the W2a tree that produced 10/10, 7/7, 20/20 and the

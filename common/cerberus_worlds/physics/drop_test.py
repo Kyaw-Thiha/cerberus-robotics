@@ -155,6 +155,29 @@ def _body_path_from_scene(scene: str, target: str) -> str:
 
 
 def run_self_test(args: argparse.Namespace) -> int:
+    """CPU only: object list plus the pure rules the GPU path feeds."""
+    failures = 0
+    # units: the first run reported 98.05 for a 0.98 m height because the stage is centimetres
+    assert abs(to_metres(98.053, 0.01) - 0.98053) < 1e-9
+    checks = [
+        (("settle", 1.0, 0.999, 0.0, 0.02, 0.05, None), (True, "rest")),
+        (("settle", 1.0, 0.95, 0.0, 0.02, 0.05, None), (False, "fell_through")),
+        (("settle", 1.0, 1.05, 0.0, 0.02, 0.05, None), (False, "rose")),
+        (("settle", 1.0, 1.0, 0.4, 0.02, 0.05, None), (False, "drifting")),
+        (("drop", 1.0, 1.0, 0.0, 0.02, 0.05, False), (False, "teleport_did_not_take")),
+        (("drop", 1.0, 1.0, 0.0, 0.02, 0.05, True), (True, "restored")),
+        (("drop", 1.0, 1.2, 0.0, 0.02, 0.05, True), (False, "did_not_return")),
+    ]
+    for call, expected in checks:
+        got = row_verdict(*call)
+        if got != expected:
+            print(f"self-test FAILED row_verdict{call}: {got} != {expected}")
+            failures += 1
+    if not teleport_ok(1.20, 1.20, 0.02) or teleport_ok(1.35, 1.20, 0.02) or teleport_ok(None, 1.2, 0.02):
+        print("self-test FAILED teleport_ok")
+        failures += 1
+    print(f"self-test rules: {len(checks)} verdict cases, teleport_ok checks, "
+          f"units 98.053 cm -> {to_metres(98.053, 0.01)} m ({'PASS' if failures == 0 else 'FAIL'})")
     objects = object_list(args)
     categories: dict[str, int] = {}
     for obj in objects:
@@ -176,160 +199,240 @@ def _wrapper(scene: str, overlay: str, path: Path) -> Path:
     return path
 
 
-def _set_body_world_height(body, height_m: float) -> None:
-    """Teleport a body by writing its local transform (works whether the sim uses USD or a physics view)."""
-    from pxr import Gf, UsdGeom
-
-    xformable = UsdGeom.Xformable(body)
-    parent = body.GetParent()
-    parent_world = UsdGeom.Xformable(parent).ComputeLocalToWorldTransform(0) if parent else Gf.Matrix4d(1.0)
-    world = xformable.ComputeLocalToWorldTransform(0)
-    current = world.ExtractTranslation()
-    target = Gf.Matrix4d(1.0).SetTranslateOnly(Gf.Vec3d(current[0], current[1], float(height_m)))
-    local = target * parent_world.GetInverse()
-    op = xformable.MakeMatrixXform()
-    op.Set(local)
+# ---------------------------------------------------------------------------------------------------------------
+# Pure rules (tested on the CPU; the GPU path only feeds them numbers)
+# ---------------------------------------------------------------------------------------------------------------
 
 
-def _world_z(body) -> float:
-    from pxr import UsdGeom
+def to_metres(value: float | None, meters_per_unit: float) -> float | None:
+    """Convert a stage-unit height to metres.
 
-    return float(UsdGeom.Xformable(body).ComputeLocalToWorldTransform(0).ExtractTranslation()[2])
+    GRScenes stages are authored at ``metersPerUnit = 0.01``. A reader that takes raw USD transforms therefore reports
+    centimetres: the first run of this test printed start heights of 81-110, which are 0.81-1.10 m. PhysX poses need no
+    conversion (the simulator works in metres), USD poses do.
+    """
+    return None if value is None else float(value) * float(meters_per_unit)
+
+
+def teleport_ok(after_z: float | None, target_z: float, tol_m: float) -> bool:
+    """Did the body actually move to ``target_z``? A USD xform write on a simulated body does not."""
+    return after_z is not None and abs(float(after_z) - float(target_z)) <= float(tol_m)
+
+
+def row_verdict(phase: str, start_z: float | None, final_z: float | None, speed: float | None,
+                rest_tol_m: float, speed_tol_m_s: float, teleported: bool | None = None) -> tuple[bool, str]:
+    """(pass, signal) for one measured object.
+
+    * settle: pass when the object stayed where the scene placed it (no fall-through, no rise) and is at rest when the
+      simulator reports a speed. A missing speed is a missing measurement, not a zero.
+    * drop: pass only when the teleport took effect and the object came back to its start height.
+    """
+    if start_z is None or final_z is None:
+        return False, "unmeasured"
+    delta = float(final_z) - float(start_z)
+    if phase == "settle":
+        if delta < -float(rest_tol_m):
+            return False, "fell_through"
+        if delta > float(rest_tol_m):
+            return False, "rose"
+        if speed is not None and speed > float(speed_tol_m_s):
+            return False, "drifting"
+        return True, "rest"
+    if not teleported:
+        return False, "teleport_did_not_take"
+    if abs(delta) <= float(rest_tol_m):
+        return True, "restored"
+    return False, "did_not_return"
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Simulator bindings (only importable AFTER the app has launched)
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def launch_app(headless: bool):
+    """Start Kit. Everything the simulator exposes becomes importable only after this returns."""
+    from isaaclab.app import AppLauncher
+
+    return AppLauncher(headless=headless).app
+
+
+def enable_prims_extension() -> dict:
+    """Make the core prims extension available, then import it. Reports what happened, never raises."""
+    report: dict = {"extension": None, "module": None, "error": None}
+    try:
+        import omni.kit.app
+
+        manager = omni.kit.app.get_app().get_extension_manager()
+        for ext in ("isaacsim.core.prims", "isaacsim.core.api"):
+            try:
+                if not manager.is_extension_enabled(ext):
+                    manager.set_extension_enabled_immediate(ext, True)
+                    report["extension"] = ext
+                    break
+            except Exception as exc:  # noqa: BLE001
+                report["error"] = f"{ext}: {type(exc).__name__}: {exc}"
+    except Exception as exc:  # noqa: BLE001 - the import below reports the real failure
+        report["error"] = f"extension manager: {type(exc).__name__}: {exc}"
+    return report
+
+
+def resolve_rigid_prim():
+    """``RigidPrim`` class from whichever module the image provides, or None."""
+    import importlib
+
+    for module in ("isaacsim.core.prims", "omni.isaac.core.prims"):
+        try:
+            return getattr(importlib.import_module(module), "RigidPrim"), module
+        except Exception:  # noqa: BLE001
+            continue
+    return None, None
 
 
 class _SimBody:
-    """Pose and velocity of one rigid body, preferring the simulator's own view over USD.
+    """One rigid body, read and written through the simulator.
 
-    Two USD assumptions had to be removed before this test could be trusted (session 17, track V):
+    The first version of this harness read ``UsdGeom`` transforms and ``UsdPhysics`` velocity attributes. Both are
+    simulation *input*: PhysX writes poses back only when ``updateToUsd`` is on (it is not, in a stage opened with
+    ``open_stage``), and it never writes velocities. That produced a table whose settle values were identical to the
+    last digit after two seconds, a velocity column of zeros, and a "teleport" that no solver ever saw - i.e. numbers
+    that look like a measurement and are not.
 
-    * **velocity.** ``UsdPhysics.RigidBodyAPI``'s ``velocity`` attribute is simulation *input*, not output: PhysX
-      writes poses back to USD by default but does not write velocities, so reading the attribute returns ``None`` and
-      the old helper reported ``0.0`` - a rest test that can never fail. Reported as ``null`` unless the simulator can
-      be asked.
-    * **teleport.** Writing the USD xform of a simulated body does not move the physics actor; the next simulation
-      step overwrites it, and experiment B would then measure "the object did not move" and pass. The teleport is now
-      verified one frame later and a failed teleport marks the row ``teleport_ok: false`` instead of passing.
-
-    The simulator view is ``RigidPrim`` from Isaac Sim's core prims when the image provides it; every lookup is guarded
-    so a missing module degrades to USD with the source recorded in the output.
+    This class binds ``RigidPrim`` to the body prim once the app is running, so positions and velocities come from
+    PhysX and the teleport goes through ``set_world_poses``. When the binding is unavailable the object is marked
+    unmeasured and the run exits non-zero instead of printing USD numbers.
     """
 
-    def __init__(self, stage, path: str) -> None:
+    def __init__(self, stage, path: str, rigid_cls, module: str | None, meters_per_unit: float) -> None:
         self.path = path
+        self.mpu = float(meters_per_unit)
         self.prim = stage.GetPrimAtPath(path)
+        self.source = "usd"
         self.rigid = None
         self.error = None
+        if rigid_cls is None:
+            self.error = "no RigidPrim module"
+            return
         try:
-            try:
-                from isaacsim.core.prims import RigidPrim  # Isaac Sim 5/6
-            except Exception:  # noqa: BLE001
-                from omni.isaac.core.prims import RigidPrim  # legacy layout
-            self.rigid = RigidPrim(prim_paths_expr=path, name="body_" + path.replace("/", "_")[-40:])
+            self.rigid = rigid_cls(prim_paths_expr=path, name="body_" + str(abs(hash(path)) % 10_000_000))
             self.rigid.initialize()
-            self.source = "rigid_prim"
-        except Exception as exc:  # noqa: BLE001 - the USD path must still work without the prim API
+            self.source = f"sim:{module}"
+        except Exception as exc:  # noqa: BLE001 - recorded, and the row is marked unmeasured
             self.error = f"{type(exc).__name__}: {exc}"
-            self.source = "usd"
+            self.rigid = None
 
     @property
     def valid(self) -> bool:
         return bool(self.prim and self.prim.IsValid())
 
+    @property
+    def measured(self) -> bool:
+        return self.rigid is not None
+
+    def _pose(self):
+        import numpy as np
+
+        positions, orientations = self.rigid.get_world_poses()
+        return (np.asarray(positions).reshape(-1, 3)[0].astype(float),
+                np.asarray(orientations).reshape(-1, 4)[0].astype(float))
+
     def z(self) -> float | None:
+        """World height in metres."""
         if self.rigid is not None:
             try:
-                import numpy as np
-
-                return float(np.asarray(self.rigid.get_world_poses()[0]).reshape(-1, 3)[0][2])
-            except Exception:  # noqa: BLE001
-                pass
-        return _world_z(self.prim) if self.valid else None
-
-    def speed(self) -> float | None:
-        """Simulator linear speed, or None when only USD is available (its velocity attribute is not written back)."""
-        if self.rigid is not None:
-            try:
-                import numpy as np
-
-                vel = np.asarray(self.rigid.get_velocities()).reshape(-1, 6)[0][:3]
-                return float(float(np.linalg.norm(vel)))
+                return float(self._pose()[0][2])
             except Exception:  # noqa: BLE001
                 return None
-        return None
-
-    def teleport(self, z: float) -> float | None:
-        """Move the body to height ``z`` and return the height the object is actually at, or None if unreadable."""
-        if self.rigid is not None:
-            try:
-                import numpy as np
-
-                positions, _orientations = self.rigid.get_world_poses()
-                pos = np.array(np.asarray(positions).reshape(-1, 3)[0], dtype=float)
-                pos[2] = float(z)
-                self.rigid.set_world_poses(positions=pos.reshape(1, 3))
-                self.rigid.set_velocities(np.zeros((1, 6), dtype=float))
-                return self.z()
-            except Exception:  # noqa: BLE001
-                pass
         if not self.valid:
             return None
-        _set_body_world_height(self.prim, z)
-        return _world_z(self.prim)
+        from pxr import UsdGeom
 
+        return to_metres(float(UsdGeom.Xformable(self.prim).ComputeLocalToWorldTransform(0).ExtractTranslation()[2]),
+                         self.mpu)
 
-def _body_speed(body) -> float:
-    from pxr import UsdPhysics
+    def speed(self) -> float | None:
+        """Linear speed in m/s from the simulator, or None (never a fabricated zero)."""
+        if self.rigid is None:
+            return None
+        try:
+            import numpy as np
 
-    api = UsdPhysics.RigidBodyAPI(body)
-    velocity = api.GetVelocityAttr().Get()
-    if velocity is None:
-        return 0.0
-    if hasattr(velocity, "GetLength"):
-        return float(velocity.GetLength())
-    return max(abs(float(v)) for v in velocity)
+            velocities = np.asarray(self.rigid.get_velocities()).reshape(-1, 6)[0, :3].astype(float)
+            return float(np.linalg.norm(velocities))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def teleport(self, z: float) -> float | None:
+        """Move the body to height ``z`` (metres) through the simulator; return the height it reports afterwards."""
+        if self.rigid is None:
+            return None
+        try:
+            import numpy as np
+
+            position, orientation = self._pose()
+            position[2] = float(z)
+            self.rigid.set_world_poses(positions=position.reshape(1, 3), orientations=orientation.reshape(1, 4))
+            self.rigid.set_velocities(np.zeros((1, 6)))
+            return self.z()
+        except Exception:  # noqa: BLE001
+            return None
 
 
 def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
     import time
 
-    from isaaclab.app import AppLauncher
-
-    launcher = AppLauncher(headless=args.headless)
-    app = launcher.app
+    app = launch_app(args.headless)
+    exit_code = 2
     try:
         import omni.timeline
         import omni.usd
 
+        # 1. the app is up: now the simulator's modules exist
+        extension = enable_prims_extension()
+        rigid_cls, rigid_module = resolve_rigid_prims_after_launch()
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         wrapper = _wrapper(args.scene, args.overlay, out / "scene_with_mass.usda")
+
+        # 2. open the stage and time it: the "cook" is the first physics step, not the open
         open_t0 = time.monotonic()
         omni.usd.get_context().open_stage(str(wrapper))
         stage = omni.usd.get_context().get_stage()
-        timeline = omni.timeline.get_timeline_interface()
+        open_s = time.monotonic() - open_t0
+        mpu = float(stage.GetMetadata("metersPerUnit") or 1.0)
 
         objects = object_list(args)
-        bodies = {obj["prim_path"]: _SimBody(stage, obj["body_path"]) for obj in objects}
-        # PhysX cooks a scene's colliders on the first step, not at open. Time the first step separately: on a scene
-        # whose collision mesh is the render geometry this is the 8-minute number session 17 measured.
-        print(f"[drop] stage open ({len(objects)} objects); first physics step ...", flush=True)
+        bodies = {obj["prim_path"]: _SimBody(stage, obj["body_path"], rigid_cls, rigid_module, mpu)
+                  for obj in objects}
+        measured = sum(1 for body in bodies.values() if body.measured)
+        print(f"[drop] stage open in {open_s:.1f} s (metersPerUnit {mpu}); "
+              f"simulator state on {measured}/{len(objects)} bodies", flush=True)
+
+        timeline = omni.timeline.get_timeline_interface()
         timeline.play()
         step_t0 = time.monotonic()
         app.update()
         first_step_s = time.monotonic() - step_t0
-        print(f"[drop] first step done in {first_step_s:.1f} s", flush=True)
-        cook_s = time.monotonic() - open_t0
-        timeline.pause()
+        print(f"[drop] first physics step {first_step_s:.1f} s (PhysX cooks the colliders here)", flush=True)
+
+        if measured == 0:
+            (out / "drop_test.json").write_text(json.dumps({
+                "rows": [], "error": "no simulator state: RigidPrim could not bind any body",
+                "extension": extension, "rigid_module": rigid_module, "meters_per_unit": mpu,
+                "open_s": round(open_s, 2), "has_run_on_gpu": True,
+                "body_errors": {k: b.error for k, b in bodies.items() if b.error},
+            }, indent=2) + "\n", encoding="utf-8")
+            print("[drop] REFUSING to report: no simulator state available", flush=True)
+            return 3
 
         init_z = {}
         for obj in objects:
             handle = bodies[obj["prim_path"]]
-            if handle.valid:
+            if handle.measured:
                 init_z[obj["prim_path"]] = handle.z()
 
         # A. settle as placed
         print(f"[drop] A: settling {args.settle} s ...", flush=True)
-        timeline.play()
         for _ in range(max(1, int(args.settle / PHYSICS_DT))):
             app.update()
         timeline.pause()
@@ -337,88 +440,80 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         for obj in objects:
             handle = bodies[obj["prim_path"]]
             z0 = init_z.get(obj["prim_path"])
-            z1 = handle.z()
-            speed = handle.speed()
-            finite = z1 is not None and math.isfinite(z1) and (speed is None or math.isfinite(speed))
-            moved_down = z0 is not None and z1 is not None and (z0 - z1) > args.rest_tol
-            rose = z0 is not None and z1 is not None and (z1 - z0) > args.rest_tol
-            # Pass = the object stayed where the scene placed it. The speed gate applies only when the simulator can
-            # report a speed; a None (USD-only host) is recorded, not silently treated as zero.
-            ok = bool(finite and not moved_down and not rose and (speed is None or speed <= args.speed_tol))
+            z1, speed = handle.z(), handle.speed()
+            ok, signal = row_verdict("settle", z0, z1, speed, args.rest_tol, args.speed_tol)
             rows.append({
-                "prim_path": obj["prim_path"], "category": obj["category"],
-                "phase": "settle", "pass": ok,
-                "start_z_m": z0, "final_z_m": z1, "speed_m_s": speed,
-                "speed_source": handle.source if speed is not None else "unavailable",
-                "state_source": handle.source,
+                "prim_path": obj["prim_path"], "category": obj["category"], "phase": "settle", "pass": ok,
+                "start_z_m": None if z0 is None else round(z0, 4),
+                "final_z_m": None if z1 is None else round(z1, 4),
                 "delta_m": None if (z0 is None or z1 is None) else round(z1 - z0, 4),
-                "signal": "fell_through" if moved_down else ("rose" if rose else "rest"),
+                "speed_m_s": None if speed is None else round(speed, 4),
+                "state_source": handle.source, "signal": signal,
+                "extra": obj.get("forced"),
             })
+        print(f"[drop] A done: {sum(r['pass'] for r in rows)}/{len(rows)} at rest", flush=True)
 
-        print(f"[drop] A done: {sum(r['pass'] for r in rows)}/{len(rows)} rest", flush=True)
-        # B. drop each sampled object from --height above its start
+        # B. drop each object from --height above its start
         for index, obj in enumerate(objects, 1):
-            print(f"[drop] B {index}/{len(objects)}: {obj['category']} {obj['prim_path'].split('/')[-1]}", flush=True)
             handle = bodies[obj["prim_path"]]
             z0 = init_z.get(obj["prim_path"])
             if z0 is None:
                 continue
-            target = float(z0) + args.height
+            target = z0 + args.height
             reached = handle.teleport(target)
-            timeline.play()
-            app.update()  # one frame: this is what shows whether the teleport survived the solver
-            after_teleport = handle.z()
             for _ in range(max(1, int(args.settle / PHYSICS_DT))):
                 app.update()
-            timeline.pause()
+            after = handle.z()
             z1, speed = handle.z(), handle.speed()
-            teleport_ok = (after_teleport is not None and abs(after_teleport - target) <= args.rest_tol)
-            finite = z1 is not None and math.isfinite(z1) and (speed is None or math.isfinite(speed))
-            landed = z1 is not None and abs(z1 - z0) <= args.rest_tol
-            ok = bool(teleport_ok and finite and landed and (speed is None or speed <= args.speed_tol))
+            took = teleport_ok(after, target, args.rest_tol)
+            ok, signal = row_verdict("drop", z0, z1, speed, args.rest_tol, args.speed_tol, teleported=took)
             rows.append({
-                "prim_path": obj["prim_path"], "category": obj["category"],
-                "phase": "drop", "pass": ok,
-                "start_z_m": z0, "final_z_m": z1, "speed_m_s": speed,
-                "speed_source": handle.source if speed is not None else "unavailable",
-                "state_source": handle.source,
+                "prim_path": obj["prim_path"], "category": obj["category"], "phase": "drop", "pass": ok,
+                "start_z_m": round(z0, 4),
+                "final_z_m": None if z1 is None else round(z1, 4),
+                "delta_m": None if z1 is None else round(z1 - z0, 4),
+                "speed_m_s": None if speed is None else round(speed, 4),
                 "teleport_target_z_m": round(target, 4),
                 "teleport_reached_z_m": None if reached is None else round(reached, 4),
-                "after_teleport_z_m": None if after_teleport is None else round(after_teleport, 4),
-                "teleport_ok": teleport_ok,
-                "delta_m": None if z1 is None else round(z1 - z0, 4),
-                "signal": "restored" if landed else "did_not_return",
+                "teleport_ok": took, "state_source": handle.source, "signal": signal,
+                "extra": obj.get("forced"),
             })
+            print(f"[drop] B {index}/{len(objects)} {obj['category']}: {signal} (teleport {took})", flush=True)
 
-        # one still image (best effort; the table records whether it exists)
         image = out / "scene_still.png"
         try:
             import omni.kit.viewport.utility as vp
 
-            viewport = vp.get_active_viewport()
-            vp.capture_viewport_to_file(viewport, str(image))
+            vp.capture_viewport_to_file(vp.get_active_viewport(), str(image))
         except Exception as exc:  # noqa: BLE001
             image = None
             (out / "image_error.txt").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
 
-        (out / "drop_test.json").write_text(json.dumps(
-            {"rows": rows, "image": str(image) if image else None, "has_run_on_gpu": True,
-             "timing": {"open_to_first_step_s": round(cook_s, 2), "first_step_s": round(first_step_s, 2),
-                        "settle_steps_per_phase": max(1, int(args.settle / PHYSICS_DT)), "dt": PHYSICS_DT},
-             "object_count": len(objects), "state_sources": sorted({b.source for b in bodies.values()})},
-            indent=2) + "\n", encoding="utf-8")
-        lines = ["phase | category | pass | start_z | final_z | speed | teleport_ok | signal"]
+        (out / "drop_test.json").write_text(json.dumps({
+            "rows": rows, "image": str(image) if image else None, "has_run_on_gpu": True,
+            "meters_per_unit": mpu, "rigid_module": rigid_module, "extension": extension,
+            "timing": {"open_s": round(open_s, 2), "first_step_s": round(first_step_s, 2),
+                       "steps_per_phase": max(1, int(args.settle / PHYSICS_DT)), "dt": PHYSICS_DT},
+            "state_sources": sorted({b.source for b in bodies.values()}),
+            "measured_bodies": measured, "object_count": len(objects),
+        }, indent=2) + "\n", encoding="utf-8")
+        lines = ["phase | category | pass | start_z_m | final_z_m | speed_m_s | teleport_ok | signal | source"]
         for row in rows:
-            lines.append(f"{row['phase']} | {row['category']} | {row['pass']} | "
-                         f"{row.get('start_z_m')} | {row.get('final_z_m')} | {row.get('speed_m_s')} | "
-                         f"{row.get('teleport_ok', '-')} | {row.get('signal')}")
+            lines.append(f"{row['phase']} | {row['category']} | {row['pass']} | {row.get('start_z_m')} | "
+                         f"{row.get('final_z_m')} | {row.get('speed_m_s')} | {row.get('teleport_ok', '-')} | "
+                         f"{row.get('signal')} | {row.get('state_source')}")
         (out / "drop_test.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         print("\n".join(lines))
-        print(f"timing: open->first step {cook_s:.2f} s (first step {first_step_s:.2f} s); "
-              f"state sources {sorted({b.source for b in bodies.values()})}")
-        return 0 if all(row["pass"] for row in rows) else 1
+        print(f"timing: open {open_s:.1f} s, first step {first_step_s:.1f} s; measured {measured}/{len(objects)} bodies")
+        exit_code = 0 if all(row["pass"] for row in rows) else 1
+        return exit_code
     finally:
         app.close()
+
+
+def resolve_rigid_prims_after_launch():
+    """``RigidPrim`` resolved after the app started; the module does not exist before that."""
+    return resolve_rigid_prim()
 
 
 def main(argv: list[str] | None = None) -> int:

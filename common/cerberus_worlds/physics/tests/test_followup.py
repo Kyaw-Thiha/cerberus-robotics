@@ -228,3 +228,26 @@ def test_drop_extra_prim_is_forced_even_when_sampling_skips_it(tmp_path: Path):
     assert len(paths) == len(set(paths)), "a forced prim must not be added twice"
     assert forced in paths
     assert len(objects) == 2, "one sampled bottle plus the forced one"
+
+
+def test_drop_units_and_verdicts_are_pure():
+    """The rules the GPU path feeds must be CPU-testable: units, teleport verification, row verdicts.
+
+    Measured session 17: the first GPU table reported start heights of 81-110 because the stage is authored at
+    ``metersPerUnit = 0.01``, and every settle row "passed" with a final height identical to the last digit because the
+    values came from USD, which PhysX does not write back. These cases pin the conversion and the verdicts that a real
+    simulator reading must produce.
+    """
+    assert abs(drop_test.to_metres(98.053, 0.01) - 0.98053) < 1e-9
+    assert drop_test.to_metres(None, 0.01) is None
+    assert drop_test.teleport_ok(1.20, 1.20, 0.02)
+    assert not drop_test.teleport_ok(1.35, 1.20, 0.02)
+    assert not drop_test.teleport_ok(None, 1.20, 0.02)
+
+    assert drop_test.row_verdict("settle", 1.0, 0.999, 0.0, 0.02, 0.05) == (True, "rest")
+    assert drop_test.row_verdict("settle", 1.0, 0.95, 0.0, 0.02, 0.05) == (False, "fell_through")
+    assert drop_test.row_verdict("settle", 1.0, 1.05, 0.0, 0.02, 0.05) == (False, "rose")
+    assert drop_test.row_verdict("settle", 1.0, 1.0, 0.4, 0.02, 0.05) == (False, "drifting")
+    assert drop_test.row_verdict("drop", 1.0, 1.0, 0.0, 0.02, 0.05, teleported=False) == (False, "teleport_did_not_take")
+    assert drop_test.row_verdict("drop", 1.0, 1.0, 0.0, 0.02, 0.05, teleported=True) == (True, "restored")
+    assert drop_test.row_verdict("drop", 1.0, 1.2, 0.0, 0.02, 0.05, teleported=True) == (False, "did_not_return")

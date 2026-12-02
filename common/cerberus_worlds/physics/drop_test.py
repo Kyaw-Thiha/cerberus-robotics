@@ -511,9 +511,215 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         app.close()
 
 
-def resolve_rigid_prims_after_launch():
-    """``RigidPrim`` resolved after the app started; the module does not exist before that."""
-    return resolve_rigid_prim()
+def _data_field(data, names):
+    """First attribute of ``data`` among ``names`` (Isaac Lab has renamed these across 3.0 point releases)."""
+    for name in names:
+        if hasattr(data, name):
+            value = getattr(data, name)
+            return value
+    return None
+
+
+class _LabBody:
+    """One rigid body through Isaac Lab's own asset view.
+
+    Why not ``RigidPrim``: measured on the v6 image (Isaac Sim 6.2), ``isaacsim.core.prims`` and ``omni.isaac.core``
+    do not exist as Python packages even after the extension is enabled (``ModuleNotFoundError``), so the documented
+    ``RigidPrim`` wrapper is simply not available. ``isaaclab.assets.RigidObject`` with ``spawn=None`` wraps a prim that
+    is already in the stage, which is exactly what a scene's shipped bodies are.
+
+    ``SimulationContext`` steps the world, so a settle of N steps is N physics steps and the pose/velocity read back
+    comes from PhysX. Values are metres and metres per second.
+    """
+
+    POS_NAMES = ("root_pos_w", "root_position_w", "root_link_pos_w")
+    POSE_NAMES = ("root_pose_w", "root_state_w", "root_link_pose_w")
+    VEL_NAMES = ("root_lin_vel_w", "root_velocity_w")
+
+    def __init__(self, body_path: str) -> None:
+        self.path = body_path
+        self.obj = None
+        self.error = None
+        try:
+            from isaaclab.assets import RigidObject, RigidObjectCfg
+
+            cfg = RigidObjectCfg(prim_path=body_path, spawn=None)
+            self.obj = RigidObject(cfg)
+            _ = self.obj.data  # forces the view to build; raises here if the prim is not a rigid body
+        except Exception as exc:  # noqa: BLE001 - recorded per body, never fatal
+            self.error = f"{type(exc).__name__}: {exc}"
+            self.obj = None
+
+    @property
+    def measured(self) -> bool:
+        return self.obj is not None
+
+    @property
+    def source(self) -> str:
+        return "isaaclab:RigidObject" if self.measured else "none"
+
+    def z(self) -> float | None:
+        if self.obj is None:
+            return None
+        try:
+            pos = _data_field(self.obj.data, self.POS_NAMES)
+            if pos is None:
+                pose = _data_field(self.obj.data, self.POSE_NAMES)
+                pos = pose[:, :3] if pose is not None else None
+            return None if pos is None else float(pos[0, 2])
+        except Exception:  # noqa: BLE001
+            return None
+
+    def speed(self) -> float | None:
+        if self.obj is None:
+            return None
+        try:
+            import torch
+
+            vel = _data_field(self.obj.data, self.VEL_NAMES)
+            return None if vel is None else float(torch.linalg.norm(vel[0, :3]))
+        except Exception:  # noqa: BLE001
+            return None
+
+    def teleport(self, z: float) -> float | None:
+        if self.obj is None:
+            return None
+        try:
+            import torch
+
+            pose = _data_field(self.obj.data, self.POSE_NAMES)
+            if pose is None:
+                pos = _data_field(self.obj.data, self.POS_NAMES)
+                if pos is None:
+                    return None
+                pose = torch.zeros((1, 7), device=pos.device)
+                pose[0, :3] = pos[0, :3]
+                pose[0, 3] = 1.0
+            target = pose.clone()
+            target[0, 2] = float(z)
+            self.obj.write_root_pose_to_sim(target)
+            zeros = torch.zeros((1, 6), device=target.device)
+            self.obj.write_root_velocity_to_sim(zeros)
+            return self.z()
+        except Exception:  # noqa: BLE001
+            return None
+
+
+def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
+    import time
+
+    app = launch_app(args.headless)
+    try:
+        import omni.usd
+        from isaaclab.sim import SimulationCfg, SimulationContext
+
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        wrapper = _wrapper(args.scene, args.overlay, out / "scene_with_mass.usda")
+
+        open_t0 = time.monotonic()
+        omni.usd.get_context().open_stage(str(wrapper))
+        stage = omni.usd.get_context().get_stage()
+        open_s = time.monotonic() - open_t0
+        mpu = float(stage.GetMetadata("metersPerUnit") or 1.0)
+
+        # the simulation context owns the step: after reset() the stage's rigid bodies are in the physics view
+        sim = SimulationContext(SimulationCfg(dt=PHYSICS_DT, device=args.device))
+        sim.reset()
+        objects = object_list(args)
+        bodies = {obj["prim_path"]: _LabBody(obj["body_path"]) for obj in objects}
+        measured = sum(1 for body in bodies.values() if body.measured)
+        print(f"[drop] stage open {open_s:.1f} s (metersPerUnit {mpu}); simulator state on {measured}/{len(objects)} bodies",
+              flush=True)
+
+        step_t0 = time.monotonic()
+        sim.step()
+        first_step_s = time.monotonic() - step_t0
+        print(f"[drop] first physics step {first_step_s:.1f} s (PhysX cooks the colliders here)", flush=True)
+
+        if measured == 0:
+            (out / "drop_test.json").write_text(json.dumps({
+                "rows": [], "error": "no simulator state: no body could be wrapped",
+                "meters_per_unit": mpu, "open_s": round(open_s, 2), "has_run_on_gpu": True,
+                "body_errors": {k: b.error for k, b in bodies.items() if b.error},
+            }, indent=2) + "\n", encoding="utf-8")
+            print("[drop] REFUSING to report: no simulator state", flush=True)
+            return 3
+
+        init_z = {obj["prim_path"]: bodies[obj["prim_path"]].z() for obj in objects
+                  if bodies[obj["prim_path"]].measured}
+
+        print(f"[drop] A: settling {args.settle} s ...", flush=True)
+        for _ in range(max(1, int(args.settle / PHYSICS_DT))):
+            sim.step()
+        rows = []
+        for obj in objects:
+            handle = bodies[obj["prim_path"]]
+            z0 = init_z.get(obj["prim_path"])
+            z1, speed = handle.z(), handle.speed()
+            ok, signal = row_verdict("settle", z0, z1, speed, args.rest_tol, args.speed_tol)
+            rows.append({
+                "prim_path": obj["prim_path"], "category": obj["category"], "phase": "settle", "pass": ok,
+                "start_z_m": None if z0 is None else round(z0, 4),
+                "final_z_m": None if z1 is None else round(z1, 4),
+                "delta_m": None if (z0 is None or z1 is None) else round(z1 - z0, 4),
+                "speed_m_s": None if speed is None else round(speed, 4),
+                "state_source": handle.source, "signal": signal, "extra": obj.get("forced"),
+            })
+        print(f"[drop] A done: {sum(r['pass'] for r in rows)}/{len(rows)} at rest", flush=True)
+
+        for index, obj in enumerate(objects, 1):
+            handle = bodies[obj["prim_path"]]
+            z0 = init_z.get(obj["prim_path"])
+            if z0 is None:
+                continue
+            target = z0 + args.height
+            handle.teleport(target)
+            for _ in range(max(1, int(args.settle / PHYSICS_DT))):
+                sim.step()
+            after, z1, speed = handle.z(), handle.z(), handle.speed()
+            took = teleport_ok(after, target, args.rest_tol)
+            ok, signal = row_verdict("drop", z0, z1, speed, args.rest_tol, args.speed_tol, teleported=took)
+            rows.append({
+                "prim_path": obj["prim_path"], "category": obj["category"], "phase": "drop", "pass": ok,
+                "start_z_m": round(z0, 4), "final_z_m": None if z1 is None else round(z1, 4),
+                "delta_m": None if z1 is None else round(z1 - z0, 4),
+                "speed_m_s": None if speed is None else round(speed, 4),
+                "teleport_target_z_m": round(target, 4),
+                "teleport_reached_z_m": None if after is None else round(after, 4),
+                "teleport_ok": took, "state_source": handle.source, "signal": signal,
+                "extra": obj.get("forced"),
+            })
+            print(f"[drop] B {index}/{len(objects)} {obj['category']}: {signal} (teleport {took})", flush=True)
+
+        image = out / "scene_still.png"
+        try:
+            import omni.kit.viewport.utility as vp
+
+            vp.capture_viewport_to_file(vp.get_active_viewport(), str(image))
+        except Exception as exc:  # noqa: BLE001
+            image = None
+            (out / "image_error.txt").write_text(f"{type(exc).__name__}: {exc}\n", encoding="utf-8")
+
+        (out / "drop_test.json").write_text(json.dumps({
+            "rows": rows, "image": str(image) if image else None, "has_run_on_gpu": True,
+            "meters_per_unit": mpu, "backend": "isaaclab.SimulationContext+RigidObject",
+            "timing": {"open_s": round(open_s, 2), "first_step_s": round(first_step_s, 2),
+                       "steps_per_phase": max(1, int(args.settle / PHYSICS_DT)), "dt": PHYSICS_DT},
+            "state_sources": sorted({b.source for b in bodies.values()}),
+            "measured_bodies": measured, "object_count": len(objects),
+        }, indent=2) + "\n", encoding="utf-8")
+        lines = ["phase | category | pass | start_z_m | final_z_m | speed_m_s | teleport_ok | signal | source"]
+        for row in rows:
+            lines.append(f"{row['phase']} | {row['category']} | {row['pass']} | {row.get('start_z_m')} | "
+                         f"{row.get('final_z_m')} | {row.get('speed_m_s')} | {row.get('teleport_ok', '-')} | "
+                         f"{row.get('signal')} | {row.get('state_source')}")
+        (out / "drop_test.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        print("\n".join(lines))
+        print(f"timing: open {open_s:.1f} s, first step {first_step_s:.1f} s; measured {measured}/{len(objects)} bodies")
+        return 0 if all(row["pass"] for row in rows) else 1
+    finally:
+        app.close()
 
 
 def main(argv: list[str] | None = None) -> int:

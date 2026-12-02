@@ -1284,37 +1284,6 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception:  # noqa: BLE001
                     pass
-                # pad-cube contact, not joint effort: the net contact force on each finger body and on the cube.
-                _require_contact = os.environ.get("CERBERUS_REQUIRE_CONTACT", "").lower() in ("1", "on", "true")
-                try:
-                    _cf = _t(_robot.data.net_forces_w)[0]
-                    _close_extra["finger_contact_force_n"] = [
-                        round(float(_cf[i].norm().item()), 3) for i in _pads
-                    ]
-                except Exception as exc:
-                    raise RuntimeError(
-                        "pad contact readout failed (robot.root_physx_view.get_net_contact_forces): "
-                        f"{type(exc).__name__}: {exc}"
-                    ) from exc
-                try:
-                    _obj_entity = env.scene[emb.pick_entity_name(opts)]
-                    _of = _t(_obj_entity.data.net_forces_w)[0]
-                    _close_extra["cube_contact_force_n"] = [round(float(v), 3) for v in _of.tolist()]
-                    _close_extra["cube_contact_norm_n"] = round(float(_of.norm().item()), 3)
-                except Exception as exc:
-                    raise RuntimeError(
-                        "cube contact readout failed (object.root_physx_view.get_net_contact_forces): "
-                        f"{type(exc).__name__}: {exc}"
-                    ) from exc
-                try:
-                    _nf = _t(_robot.data.net_forces_w)[0]
-                    _close_extra["finger_net_force_n"] = [
-                        round(float(_nf[i].norm().item()), 3) for i in _pads
-                    ]
-                    _cube_i = list(_robot.data.body_names)  # placeholders; cube forces are on the object, not the arm
-                    del _cube_i
-                except Exception:  # noqa: BLE001
-                    pass
                 trace_rows.append({
                     "step": step, "phase": machine.phase.value,
                     "finger_m": [round(float(v), 5) for v in _f],

@@ -882,6 +882,37 @@ cube centre) and asserts the row is JSON-serialisable and the answers are the me
 **111 passed, 2 skipped**; ruff clean on every changed file. Nothing in the new readouts can fail for a missing
 simulator attribute: the geometry is arithmetic, the contact path degrades to `unavailable`.
 
+### q13 (last session): the box was reclaimed mid-run; nothing was measured, nothing was saved
+
+**(1) What I saw of the box.** My last successful contact was at **16:09:23Z**: `docker rm -f $(docker ps -aq)` on
+`62.169.158.31`, then the restart of `q13_final.sh` (`restarted 16:09:23`, exit 0). The poll I launched next never
+returned (the tool call was killed at ~16:14), and when I checked after your message the box **did not answer SSH
+(`connect ... port 22: Connection timed out`)** and **is absent from `list-vms` (the list is empty)**. I received no
+Hyperstack message, no spot-reclaim notice and no deletion output. So it was reclaimed (spot) or killed by something
+outside this session while the runs were in flight; the real billing for the tail is unverified, as you wrote.
+
+**(2) What q13 produced before that.**
+- torch gate: `CUDA True`; image pulled at 15:58; runs started 16:03:38.
+- **The 1-attempt smoke failed** at 16:08 with `'ArticulationData' object has no attribute 'net_forces_w'` — but the
+  failing frame was my *own leftover*: the new sensor-based readout had been inserted while the superseded block
+  (from the q12 patch) was still in the file. I removed that block on the laptop (**31 lines**), re-ran the tests
+  (`183 passed, 2 skipped`, ruff clean), synced it and restarted at 16:09:23 — and that restart is where the box
+  disappeared.
+- **No attempt completed, no trace, no video, no probe, nothing uploaded.** R2 `s17/q/box-q13` is empty because the
+  box's `~/cerberus-data/s17/q/q13` was never pulled.
+- Local artifacts: only `/tmp/q13ip`. The fixed recorder (`scripts/arena_mimic_go2_arx5.py`, 31 lines of the
+  superseded block removed), `docs/arena_spike/q13_final.sh`, the geometry module and its tests are committed and
+  pushed; nothing from the box exists anywhere.
+
+**(3) Where the session stalled.** After the 16:09:23 restart the next SSH poll never returned; the session then died
+(again mid-turn, as at 15:41Z). No further command of mine ran against the box.
+
+**State of the CPU gate, which is all that stands:** the audit table, the ContactSensor readout wired to
+`force_matrix_w`/`net_forces_w` (`contact_sensor_cfg.py:19`, `base_contact_sensor_data.py:236`/`:197`), the geometry
+module with mock tests, and the corrected recorder are all committed. The only thing not yet proven on hardware is
+whether the contact sensor reads non-zero (it needs `activate_contact_sensors` on the robot) and what the geometry log
+shows across a lift — both are one short run away, on a box I am not starting.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

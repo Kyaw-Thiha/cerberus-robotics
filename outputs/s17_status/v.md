@@ -467,7 +467,9 @@ the earlier empty view was my pattern one level too shallow. Both the status and
 So the **settle half is a real measurement** — the shipped scenes' objects rest correctly under the assigned-mass
 overlay — and the **drop half is not yet a valid test**: a single bulk `set_transforms` of 101 bodies at once is not the
 per-object drop the recipe describes, and the +0.20 rows show that write not being honoured for those bodies. The next
-step is one-body-at-a-time teleport with a longer settle, not another box.
+step is one-body-at-a-time teleport with a longer settle, not another box — **and that fix is now in the code**
+(`s17v_phys_probe.py` phase B lifts one body, settles, measures it, and only then moves to the next, recording
+`teleport_ok`/`signal` per row). It has not been run on hardware.
 
 Artefacts: `s17/v/drop6/` (rows JSON), `s17/v/body6/` (counts), `s17/v/run6.log`.
 

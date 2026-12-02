@@ -93,6 +93,9 @@ def mode_cube(log: Logger, out: Path) -> int:
     # the app runs a GPU pipeline, so the torch frontend is used).
     from isaaclab.sim import SimulationCfg, SimulationContext
 
+    import omni.kit.app
+
+    app = omni.kit.app.get_app()
     sim = SimulationContext(SimulationCfg(dt=1.0 / 60.0))
     sim.reset()
     log("Isaac Lab SimulationContext created and reset")

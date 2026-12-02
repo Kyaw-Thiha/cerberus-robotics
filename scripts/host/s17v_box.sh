@@ -20,7 +20,7 @@ REPO="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
 DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 OUT="$HOME/s17v"
 SCENES_DIR="$DATA/scenes/grscenes"
-COMPILED="$DATA/scenes_compiled"
+COMPILED="$DATA/compiled"   # matches the container path E's script hardcodes (/workspace/cerberus-data/compiled)
 LOG_DIR="$OUT/logs"
 HOME_SCENE="MV7J6NIKTKJZ2AABAAAAADQ8_usd"      # validation home (complete package)
 HOME_PHYS="MWAX5JYKTKJZ2AABAAAAACA8_usd"        # P's physics home (interaction variant)
@@ -106,6 +106,9 @@ stage_abs_scenes() {
 
 stage_validate() {
     cd "$REPO" || return 2
+    # E's script calls `python`; Ubuntu 24.04 ships only python3. A shim, not an edit to E's file.
+    mkdir -p "$HOME/bin" && ln -sfn "$(command -v python3)" "$HOME/bin/python"
+    export PATH="$HOME/bin:$PATH"
     CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" \
         bash scripts/host/s17v_validate.sh --compiled "$COMPILED" \
             --scenes "$HOME_SCENE,$RESTAURANT,$OFFICE" --out "$OUT/validate" --minutes 20

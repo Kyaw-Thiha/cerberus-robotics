@@ -115,26 +115,38 @@ stage_validate() {
     python3 scripts/host/s17v_validate_report.py --root "$OUT/validate" --out "$OUT/validate"
 }
 
+# host path -> the path the container sees (the container mounts $DATA at /workspace/cerberus-data and $REPO at
+# /workspace/cerberus). Output goes under $DATA because ~/s17v is not mounted: a drop test that writes there loses its
+# own table with the container.
+container_path() { printf '%s' "${1/#$HOME\/cerberus-data//workspace/cerberus-data}"; }
+
 drop_one() {  # drop_one <scene-id> <interaction-usd> <overlay> <interactive-json> <label> [extra args...]
     local sid="$1" scene="$2" overlay="$3" interactive="$4" label="$5"; shift 5
+    local c_scene c_overlay c_interactive
+    c_scene="$(container_path "$scene")"
+    c_overlay="$(container_path "$overlay")"
+    c_interactive="$(container_path "$interactive")"
+    mkdir -p "$DATA/drop_$label"
     cd "$REPO" || return 2
     sudo env CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" bash scripts/host/vm_container.sh \
         "cd /workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p common/cerberus_worlds/physics/drop_test.py \
-         --scene '$scene' --overlay '$overlay' --interactive '$interactive' --out '$OUT/drop_$label' \
+         --scene '$c_scene' --overlay '$c_overlay' --interactive '$c_interactive' \
+         --out '/workspace/cerberus-data/drop_$label' \
          --samples-per-category 2 --settle 2.0 --height 0.2 --headless $*"
+    cp -a "$DATA/drop_$label" "$OUT/" 2>/dev/null || true
 }
 
 stage_drop_home() {
     ( rclone_env
-      rclone copy "r2:$R2_BUCKET/s17/p/followup/mass/home/" "$OUT/mass/home/" -q )
+      rclone copy "r2:$R2_BUCKET/s17/p/followup/mass/home/" "$DATA/mass/home/" -q )
     local scene="$SCENES_DIR/home/scenes/$HOME_PHYS/start_result_interaction.usd"
-    drop_one "$HOME_PHYS" "$scene" "$OUT/mass/home/physics_mass_overlay.usda" \
+    drop_one "$HOME_PHYS" "$scene" "$DATA/mass/home/physics_mass_overlay.usda" \
         "$SCENES_DIR/home/scenes/$HOME_PHYS/interactive_obj_list.json" home
 }
 
 stage_drop_restaurant() {
     ( rclone_env
-      rclone copy "r2:$R2_BUCKET/s17/p/followup/mass/restaurant/" "$OUT/mass/restaurant/" -q )
+      rclone copy "r2:$R2_BUCKET/s17/p/followup/mass/restaurant/" "$DATA/mass/restaurant/" -q )
     local scene="$SCENES_DIR/commercial/scenes/$RESTAURANT/start_result_interaction.usd"
     # the published package also ships the interaction stage + interactive list, so prefer the package's copies
     [[ -f "$COMPILED/grscenes/$RESTAURANT/pkg/start_result_interaction.usd" ]] && \
@@ -142,7 +154,7 @@ stage_drop_restaurant() {
     local interactive="$SCENES_DIR/commercial/scenes/$RESTAURANT/interactive_obj_list.json"
     [[ -f "$COMPILED/grscenes/$RESTAURANT/pkg/interactive_obj_list.json" ]] && \
         interactive="$COMPILED/grscenes/$RESTAURANT/pkg/interactive_obj_list.json"
-    drop_one "$RESTAURANT" "$scene" "$OUT/mass/restaurant/physics_mass_overlay.usda" "$interactive" restaurant \
+    drop_one "$RESTAURANT" "$scene" "$DATA/mass/restaurant/physics_mass_overlay.usda" "$interactive" restaurant \
         --extra-prim /Root/Meshes/Furnitures/bottle/model_b353b28fb7ecb03072e03470ed6aeb8f_0 \
         --extra-prim /Root/Meshes/Furnitures/keyboard/model_fe66858444e457244bfaa327c15e0c6e_0
 }

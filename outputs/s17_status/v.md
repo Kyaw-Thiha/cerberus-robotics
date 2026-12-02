@@ -405,3 +405,23 @@ about 6 minutes per scene), then ~3 minutes per smoke.
 
 box 1 1.10 + box 2 0.88 + box 3 0.35 + box 4 0.66 + box 5 0.20 = **3.19 USD / 2.95 h** of the 3.6 USD / 3.5 h cap.
 All five boxes deleted and confirmed gone.
+
+## CPU-only: is the home-proxy defect one package or all four? (no box spent)
+
+All four **complete** home packages on R2 (`s17/e/packages/`), analysed from `collision_proxy.usd` +
+`occupancy.meta.yaml` with usd-core on the laptop. "Covers the spawn" = a box whose XY contains the package's own spawn
+candidate and whose z-range fills 0.00–0.50 m or more.
+
+| home package | boxes | largest box area | largest box z | spawn | boxes covering spawn |
+|---|---|---|---|---|---|
+| `MV7J6NIKTKJZ2AABAAAAAAA8_usd` | 695 | 3.59 m² | 0.13–0.75 | grid centroid* | **0** |
+| `MV7J6NIKTKJZ2AABAAAAADQ8_usd` | 572 | **80.75 m²** | **0.00–0.80** | (−3.42, 1.07) | **1** |
+| `MVUCSQAKTKJ5EAABAAAAACI8_usd` | 280 | 8.32 m² | 0.00–0.80 | (1.26, −3.87) | 0 |
+| `MWAX5JYKTKJZ2AABAAAAABI8_usd` | 375 | 7.51 m² | 0.00–0.10 | (−1.08, 0.25) | 0 |
+
+\* `...AAA8` ships no `occupancy.meta.yaml` (the publish-set gap), so its spawn is the free-cell centroid of its own
+grid, not the package's candidate — the one row whose spawn is not the package's own.
+
+**So the defect is one package, not a property of the proxy format**: `MV7J6NIK...DQ8` alone has a box spanning
+80.75 m² from the floor to 0.80 m, and that box contains its own spawn. `MVUCSQAK...CI8` also has a 0.00–0.80 box, but
+8.32 m² and clear of its spawn; the other two are clear. This is the home whose smoke fell 78.11 m.

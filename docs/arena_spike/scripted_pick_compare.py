@@ -202,6 +202,13 @@ def run(args) -> dict:
         for _ in range(10):
             env.step(torch.zeros((1, act_dim), device=env.device))
         cube0 = _t(cube.data.root_pos_w[0]).clone()
+        if args.grasp_forward_offset_m:
+            # shift the target along the robot->cube direction: negative pulls it toward the robot, positive pushes it
+            # away. Same convention for both robots, so the bracket is comparable.
+            robot_xy = _t(env.scene["robot"].data.root_pos_w[0])[:2]
+            d = (cube0[:2] - robot_xy)
+            n = float(d.norm()) or 1.0
+            cube0 = cube0 + torch.tensor([d[0] / n, d[1] / n, 0.0], device=env.device) * args.grasp_forward_offset_m
         bowl_pos = _t(env.scene["bowl"].data.root_pos_w[0]).clone() if "bowl" in env.scene else \
             cube0 + torch.tensor([0.2, 0.0, 0.0], device=env.device)
 
@@ -265,6 +272,8 @@ def main(argv=None) -> int:
     ap.add_argument("--steps", type=int, default=320)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--report", default="data/reports/s17q/compare.json")
+    ap.add_argument("--grasp_forward_offset_m", type=float, default=0.0,
+                    help="shift the grasp target along the robot->cube direction (metres)")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
     if args.dry_run:

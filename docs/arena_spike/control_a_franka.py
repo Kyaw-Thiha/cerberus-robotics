@@ -50,9 +50,9 @@ SPEC: dict = {
         {"kind": "on", "subject": PICK, "reference": "right_counter_top", "params": {}},
         {"kind": "on", "subject": BOWL, "reference": "right_counter_top", "params": {}},
         {"kind": "position_limits_box", "subject": PICK, "reference": None,
-         "params": {"x_limits": [0.55, 0.85], "y_limits": [-0.35, 0.05]}},
+         "params": {"x_min": 0.55, "x_max": 0.85, "y_min": -0.35, "y_max": 0.05}},
         {"kind": "position_limits_box", "subject": BOWL, "reference": None,
-         "params": {"x_limits": [0.85, 1.10], "y_limits": [-0.35, 0.05]}},
+         "params": {"x_min": 0.85, "x_max": 1.10, "y_min": -0.35, "y_max": 0.05}},
     ],
     "task": {
         "composition": "atomic",

@@ -223,7 +223,7 @@ def check_pose_package(recipe: dict, rules: dict, package: Path) -> dict:
     }
 
 
-def check_geometry(recipe: dict, rules: dict, scene_usd: Path) -> dict:
+def check_geometry(recipe: dict, rules: dict, scene_usd: Path, interactive: Path | None = None) -> dict:
     """Where the support surface and the pickables really are, and how many are in reach of the stand pose."""
     support = recipe.get("support") or {}
     stand = recipe["stand"]
@@ -272,8 +272,35 @@ def check_geometry(recipe: dict, rules: dict, scene_usd: Path) -> dict:
             "recipe_mass_kg": entry.get("mass_kg"),
         })
 
+    # the recipe lists only the pickables it chose; the surface's own count ("18 on surface") needs every pickable in
+    # the scene's interactive list, measured the same way.
+    all_rows = None
+    if interactive is not None and measured_surface:
+        try:
+            listed = json.loads(Path(interactive).read_text(encoding="utf-8")).get("pickable", [])
+        except (OSError, ValueError):
+            listed = []
+        all_rows = {"listed": len(listed), "measured": 0, "on_surface": 0, "reachable": 0, "unmeasurable": 0}
+        for path in sorted(listed):
+            box = prim_world_box(scene_usd, path)
+            if not box or box.get("empty"):
+                all_rows["unmeasurable"] += 1
+                continue
+            all_rows["measured"] += 1
+            lo, hi = box["min"], box["max"]
+            cx, cy = (lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2
+            in_xy = (measured_surface["xy_min"][0] - 0.03 <= cx <= measured_surface["xy_max"][0] + 0.03
+                     and measured_surface["xy_min"][1] - 0.03 <= cy <= measured_surface["xy_max"][1] + 0.03)
+            near_top = (measured_surface["top_z_m"] - rules["rest_below_m"] <= lo[2]
+                        <= measured_surface["top_z_m"] + rules["rest_above_m"])
+            if in_xy and near_top:
+                all_rows["on_surface"] += 1
+                if math.hypot(cx - sx, cy - sy) <= rules["reach_m"] and hi[2] <= rules["base_z_m"] + rules["reach_m"]:
+                    all_rows["reachable"] += 1
+
     return {
         "scene_usd": str(scene_usd),
+        "all_pickables": all_rows,
         "measured_surface": measured_surface,
         "recipe_surface": {k: support.get(k) for k in ("prim_path", "top_z_m", "extent_m", "pickables_on_surface",
                                                        "pickables_reachable")},
@@ -380,6 +407,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--planning", default="configs/planning/default.yaml")
     parser.add_argument("--package", default=None, help="compiled package directory (occupancy.npz + collision_proxy)")
     parser.add_argument("--scene", default=None, help="start_result_interaction.usd (needs its models on disk)")
+    parser.add_argument("--interactive", default=None, help="interactive_obj_list.json: count every pickable, not just the recipe's")
     parser.add_argument("--stage", choices=["package", "geometry", "all"], default="all")
     parser.add_argument("--out", default=None)
     parser.add_argument("--self-test", action="store_true")
@@ -397,7 +425,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.stage in ("geometry", "all"):
         if not args.scene:
             parser.error("--stage geometry needs --scene")
-        result["geometry"] = check_geometry(recipe, rules, Path(args.scene))
+        result["geometry"] = check_geometry(recipe, rules, Path(args.scene),
+                                            Path(args.interactive) if args.interactive else None)
 
     text = json.dumps(result, indent=2)
     if args.out:

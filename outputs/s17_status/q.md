@@ -534,6 +534,55 @@ unread — that is the one thing left of (C).
 11:49:25Z, verified in `list-timers`), **torch gate `CUDA True`** and the wrapper smoke test `1` before any Kit run,
 deleted **11:15:09Z** (0.73 h = 0.79 USD). Q total ≈ 7.62 USD / 7.14 h of 9.50 USD / 8.0 h.
 
+### Close/lift forensics on the existing logs — and a correction to my "0.92 m explains on_relation"
+
+**Frames first.** The cube pose `[1.84, −2.51, 0.328]` is **Lab's world metres** (`root_pos_w`). The support bbox
+`max z 0.92` is a **raw stage-world** number from `ComputeWorldBound`. 0.92 m is the height of a real kitchen counter,
+and our env puts the cube on **our own riser** (`riser_height_m 0.3`, riser top 0.30) — so the two numbers are not
+"0.59 m apart in the same place": the cube is on the riser, while `top_geometry_right` is the kitchen's counter at
+0.92. **My sentence "0.92 explains `on_relation = 0/50`" is withdrawn**; it can only be settled by reading the cube
+bbox bottom and the actual support top in one frame, which is still not done.
+
+**The cube's width, from our own data:** the cube rests at 0.328 on a riser whose top is 0.300, so its half-edge is
+≈0.026 → **edge ≈5.2 cm**, not the 4 cm the controller assumes. That matches the stall gaps (50–57 mm) and the
+coordinator's reading: the pads close **on** the cube. The native DexCube extent was not read from the USD.
+
+**Per-frame close/lift forensics (all Go2 rows = patched asset):**
+
+| run | close frames | finger1 travel | finger2 travel | force f1/f2 (N) | gap at stall | eef z at lift | cube z at loss |
+|---|---|---|---|---|---|---|---|
+| q5 att0 | 200 | 13.4 mm | 15.3 mm | −31.6 / −27.8 | 50.1 mm | 0.353→0.434 | 0.3240 |
+| q5 att1 | 200 | 38.7 mm | 37.0 mm | −0.7 / −2.7 | 3.0 mm | 0.369→0.425 | 0.3315 |
+| q5 att2 | 200 | 12.3 mm | 14.4 mm | −32.9 / −28.9 | 52.3 mm | 0.352→0.433 | 0.3240 |
+| q5 att3 | 200 | 12.0 mm | 14.0 mm | −33.3 / −29.3 | 53.0 mm | 0.351→0.433 | 0.3240 |
+| q4 att0 | 40 | 11.4 mm | 13.0 mm | −33.3 / −30.9 | 54.4 mm | 0.350→0.433 | 0.3240 |
+| q4 att2 | 40 | 10.2 mm | 12.0 mm | −33.4 / −30.7 | 56.7 mm | 0.348→0.433 | 0.3240 |
+| q4 att3 | 40 | 10.1 mm | 11.8 mm | −35.8 / −31.9 | 57.1 mm | 0.348→0.433 | 0.3240 |
+| Lab baseline r0 | – | 0.025 / 0.025 | – | −8.7 / 0.0 | – | 0.377→0.258* | 0.248 (**held**) |
+| Lab baseline r1–r9 | – | 0 / 0 | – | ≈0 / 0.0 | – | 0.38→0.27–0.47 | **0.021** (cube already fallen) |
+
+\* Lab run 0's eef column is the logged tail; the cube rose to 0.248 (held).
+
+**Three answers:**
+
+(a) **Symmetry:** both fingers move, within 1–3 mm of each other, and both carry force (−31/−28, −33/−29 …). In the
+Go2 rows an asymmetric passive-finger close is **not** what happens. In Lab's franka runs both fingers read ~0 at the
+"loss" frame with force ≈0 — closed on nothing.
+
+(b) **Does the eef rise?** Yes, in every Go2 row: 0.348–0.353 → 0.427–0.434 (8–8.5 cm) while the cube stays at 0.324.
+The IK tracks; the cube simply does not come with the hand.
+
+(c) **Cube vs eef at the moment of loss:** Go2 — cube 0.324, eef ≈0.352 at the first lift frame (difference ≈2.8 cm,
+and the fingertips are at the cube's top edge); Lab — the cube is at **0.021 m by step 5** in 9 of 10 runs, i.e. it
+**fell off the table immediately**, so most of Lab's "losses" are a spawn/stability failure of the cube in that env,
+not a grip that let go.
+
+**What this says about the next step:** the Go2 evidence is "pads closed on a 5.2 cm cube with ~30 N, both fingers,
+then the lift leaves it behind", and Lab's own demo mostly loses the cube before any grasp. Neither isolates the
+stack. The discriminating control is the same task on the W2a pins (Sim rc.26, Lab bb0c8e1b9, Arena 311d0f0f): if the
+cube stops falling and the hold improves there, the regression is in the GA stack; if not, it is our asset/scene. The
+finger-drive test would only touch our gripper, and Lab's Franka (different drive) failing too makes it the weaker bet.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

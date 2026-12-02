@@ -842,6 +842,46 @@ links and the cube, `history_length` 1, `debug_vis` off) to the env cfg, read `s
 split normal/tangential against the pad face normal, plus each body's `data.root_vel_w` for slip. That is a cfg change
 plus a small readout, not an API guess.
 
+### CPU GATE for the last session (no box yet): every GA-path attribute, the contact API, the geometry log, the mock run
+
+**(1) Attribute/method audit against the GA tree (`e3f7d9ff`, plus `isaaclab_physx`).** Every Lab/Arena access on the
+recorder/harness path, with where it is defined:
+
+| access | defined at | status |
+|---|---|---|
+| `ContactSensorCfg` | `source/isaaclab/isaaclab/sensors/contact_sensor/contact_sensor_cfg.py:19` | exists |
+| `ContactSensorCfg.filter_prim_paths_expr` | same file `:83` | exists |
+| `ContactSensorData.net_forces_w` | `.../base_contact_sensor_data.py:197` | exists |
+| `ContactSensorData.force_matrix_w` | same file `:236` | exists |
+| `ContactSensorData.friction_force_matrix_w` / `normal_force_matrix_w` | same file `:172` / `:104` | exists |
+| `ArticulationData.body_names` / `joint_names` | `source/isaaclab_physx/.../articulation/articulation_data.py:251` / `:254` | exists |
+| `ArticulationData.default_joint_pos` / `default_joint_vel` | `:318` / `:344` | exists |
+| `ArticulationData.joint_effort_limits` | `:468` | exists — **our code used the singular `joint_effort_limit`, which does not exist**; fixed |
+| `ArticulationData.joint_pos` / `joint_vel` | `:1144` / `:1165` | exists |
+| `ArticulationData.body_pos_w` / `body_quat_w` / `root_pos_w` / `root_vel_w` / `root_ang_vel_w` / `applied_torque` | built through the pointer-offset wrapper documented at `articulation_data.py:69` (no plain `def`), proven by every GA run | exists, used |
+| `ArticulationData.net_forces_w` | **absent** | removed: this is what killed q10 and q12 |
+| `ArticulationView.get_net_contact_forces` | **absent** | removed |
+| `RigidObjectView.get_masses` / `is_kinematic` / `get_rigid_body_enabled` | not citable in the Python tree (Warp-backed view) | wrapped: the probe records `"unavailable: <Type>"` and the run continues |
+
+**(2) The contact measurement, built from the documented API.** The recorder now reads a `ContactSensor` named
+`contact_pads` (added to `Go2Arx5StackSceneCfg` with `prim_path="{ENV_REGEX_NS}/Robot/.*/link[78]"` and
+`filter_prim_paths_expr=["{ENV_REGEX_NS}/Object"]`): per frame it records `data.force_matrix_w` (pad body × filtered
+cube, giving the pad→cube contact force directly) and `data.net_forces_w` per pad body. A missing sensor or an empty
+buffer records `contact: "unavailable: <Type>"` and the run continues — no raise. The taller blocker (the robot's
+`activate_contact_sensors` flag) is noted in the cfg comment: if it is off, the sensor reads zero rather than failing,
+which the trace will show as a zero matrix.
+
+**(3) The geometry log (needs no new API).** `common/cerberus_compat/contact_geometry.py` computes, from the pad body
+poses, the pad gap, the cube-centre offset from the pad midpoint decomposed in the eef frame, the free gap, and
+whether the cube centre lies within one half-edge of the pad midpoint. The recorder writes it per frame as
+`pad_cube_geometry`; it is pure arithmetic over fields that already work on both stacks.
+
+**(4) Mock run on the laptop.** `common/cerberus_compat/tests/test_trace_geometry_row.py` builds the three frames the
+session asks about (stall, lift start, +1 s) from the measured numbers (pads 12.9 cm apart, pad mid 6.9 cm above the
+cube centre) and asserts the row is JSON-serialisable and the answers are the measured ones. Full suite:
+**111 passed, 2 skipped**; ruff clean on every changed file. Nothing in the new readouts can fail for a missing
+simulator attribute: the geometry is arithmetic, the contact path degrades to `unavailable`.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

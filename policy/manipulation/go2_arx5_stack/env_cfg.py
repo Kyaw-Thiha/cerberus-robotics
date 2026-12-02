@@ -48,6 +48,7 @@ from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors.contact_sensor.contact_sensor_cfg import ContactSensorCfg
 from isaaclab.sensors.frame_transformer.frame_transformer_cfg import FrameTransformerCfg
 from isaaclab.utils import configclass
 from isaaclab_tasks.contrib.stack import mdp
@@ -149,6 +150,17 @@ class Go2Arx5StackSceneCfg(InteractiveSceneCfg):
     # populated in the env cfg's __post_init__
     robot: ArticulationCfg = MISSING
     ee_frame: FrameTransformerCfg = MISSING
+    # Contact forces between the two pad bodies and the pick object (job-q3). Lab 3.0 GA exposes contact through
+    # ContactSensorCfg (isaaclab/sensors/contact_sensor/contact_sensor_cfg.py:19) and reads
+    # data.force_matrix_w / data.net_forces_w (base_contact_sensor_data.py:236 / :197). The recorder treats a missing
+    # sensor or an empty buffer as "unavailable" and keeps running. Needs activate_contact_sensors on the robot.
+    contact_pads: ContactSensorCfg = ContactSensorCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/.*/link[78]",
+        update_period=0.0,
+        history_length=1,
+        debug_vis=False,
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object"],
+    )
 
     table = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Table",

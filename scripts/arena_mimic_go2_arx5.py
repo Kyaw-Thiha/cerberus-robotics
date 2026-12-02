@@ -705,8 +705,8 @@ def _probe_pick_object(env, opts) -> dict:
     out["pose_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_pos_w)[0].tolist()]
     try:
         out["mass_kg"] = float(obj.root_physx_view.get_masses()[0].item())
-    except Exception:  # noqa: BLE001
-        out["mass_kg"] = None
+    except Exception as exc:  # noqa: BLE001 - not citable in the source tree: record it, keep going
+        out["mass_kg"] = f"unavailable: {type(exc).__name__}"
     try:
         out["root_velocity_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_vel_w)[0].tolist()]
         out["root_angular_velocity_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_ang_vel_w)[0].tolist()]
@@ -1231,7 +1231,56 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _eff = _t(_robot.data.applied_torque)[0, _gids].tolist()
                     _close_extra["finger_applied_effort_nm"] = [round(float(v), 4) for v in _eff]
                     _close_extra["finger_effort_limit_nm"] = [
-                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limit)[0, _gids].tolist()
+                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limits)[0, _gids].tolist()
+                    ]
+                except Exception:  # noqa: BLE001
+                    pass
+                # Pad-versus-cube geometry from body poses only (works on both stacks; see
+                # common/cerberus_compat/contact_geometry.py). Contact forces, when a ContactSensor named
+                # "contact_pads" exists, come from its data.force_matrix_w; otherwise the row records
+                # contact="unavailable" and the run continues.
+                try:
+                    from common.cerberus_compat.contact_geometry import (
+                        pad_cube_geometry,
+                    )
+
+                    _cube = env.scene[emb.pick_entity_name(opts)]
+                    _cube_edge = float(getattr(env, "_probe_cube_edge_m", 0.042))
+                    _close_extra["pad_cube_geometry"] = pad_cube_geometry(
+                        [p for p in _pad_w],
+                        [_t(_robot.data.body_quat_w)[0, i] for i in _pads],
+                        _t(env.obs_buf["policy"]["eef_quat"][0]),
+                        _t(_cube.data.root_pos_w)[0],
+                        _cube_edge,
+                    )
+                except Exception as exc:  # noqa: BLE001 - geometry is arithmetic over proven fields
+                    _close_extra["pad_cube_geometry"] = f"unavailable: {type(exc).__name__}: {exc}"
+                try:
+                    _sensor = env.scene["contact_pads"]
+                    _fm = _t(_sensor.data.force_matrix_w)[0]
+                    _close_extra["pad_cube_force_matrix_n"] = [
+                        [round(float(v), 3) for v in row.norm(dim=-1).tolist()] for row in _fm
+                    ]
+                    _close_extra["pad_cube_net_force_n"] = [
+                        round(float(v), 3) for v in _t(_sensor.data.net_forces_w)[0].norm(dim=-1).tolist()
+                    ]
+                except Exception as exc:  # noqa: BLE001 - no sensor configured on this stack
+                    _close_extra["contact"] = f"unavailable: {type(exc).__name__}"
+                _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
+                # close-frame evidence (job-q3 (3)): finger velocity, the effort the drive applies against the
+                # effort limit, and each body's net contact force, so a close to exactly 0.0000 can be read as
+                # "nothing was between the fingers" instead of inferred.
+                _close_extra: dict = {}
+                try:
+                    _fq = _t(_robot.data.joint_vel)[0, _gids].tolist()
+                    _close_extra["finger_vel_m_s"] = [round(float(v), 5) for v in _fq]
+                except Exception:  # noqa: BLE001 - diagnostics must never fail the attempt
+                    pass
+                try:
+                    _eff = _t(_robot.data.applied_torque)[0, _gids].tolist()
+                    _close_extra["finger_applied_effort_nm"] = [round(float(v), 4) for v in _eff]
+                    _close_extra["finger_effort_limit_nm"] = [
+                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limits)[0, _gids].tolist()
                     ]
                 except Exception:  # noqa: BLE001
                     pass

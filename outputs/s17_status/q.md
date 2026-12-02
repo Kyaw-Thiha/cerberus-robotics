@@ -351,6 +351,39 @@ the gripper drive/contact model rather than at alignment or reach.
 Artifacts: `CR2:s17/q/box-q4` (12 files: three attempt reports, three traces, three containers' logs, three HDF5s) —
 `rclone check` 12/12. All runs labelled **patched asset**.
 
+### Lift-frame analysis (CPU, from `trace_q4_base.jsonl`) — the cube is never lifted, and the fingers close THROUGH it
+
+Per attempt, lift frames only:
+
+| attempt | lift frames | eef z | cube z | fingers at end | effort at end |
+|---|---|---|---|---|---|
+| 0 | 13 | 0.3499 → 0.4331 | 0.3240 → 0.3240 | 0.00006 / 0.00007 | −0.005 / +0.004 |
+| 1 | 12 | 0.3556 → 0.4336 | 0.3298 → 0.3240 | 0.00005 / 0.00006 | −0.005 / +0.004 |
+| 2 | 12 | 0.3479 → 0.4329 | 0.3240 → 0.3240 | 0.00012 / 0.00012 | −0.009 / +0.008 |
+| 3 | 12 | 0.3476 → 0.4327 | 0.3240 → 0.3240 | 0.00012 / 0.00012 | −0.009 / +0.009 |
+
+- commanded lift height: the eef rises **8.4–8.5 cm** (to 0.433), the cube **does not rise at all**; the first
+  eef-rise without a cube-rise is the **first lift frame** in every attempt (step 153) — there is no later slip;
+- the fingers go from the close stop (0.023–0.029) to **~0.0001** during the lift with an applied force of
+  **0.005–0.009 N** (the unit is N: `applied_torque` on a prismatic joint is a force), i.e. nothing resists them:
+  **by the lift the pads are no longer at the cube**;
+- cube minus pad-mid in z goes −0.092 → −0.171 m over the lift while the pad–cube lateral distance grows 3 → 15 mm.
+- Success condition: `mdp.cubes_stacked` (cube_1 below cube_2, xy < `STACK_XY_THRESHOLD`, z within
+  `STACK_HEIGHT_THRESHOLD` of `height_diff` = one cube side, and **every finger within `GRIPPER_OPEN_ATOL` of the
+  open value**) — so even a held cube must end up released and stacked; `done_without_success` is the recorder's
+  path where the script finished its phases without that term firing for `num_success_steps`.
+
+**Physics numbers:** cube **0.04 m**, **0.05 kg**, `static_friction = dynamic_friction = 5.0` (its own material);
+the patched finger hulls carry **no material**, so they take the PhysX default and the combine rule (default: average)
+decides the pair — the pad–cube friction is therefore *not* 5.0. Gripper actuator: `stiffness 5.0e3 N/m`,
+`damping 1.0e2`, **effort cap 50 N**; the close's −33…−36 N sits **below** that cap (it is N, not N·m — my earlier
+"far above 50 N" wording was wrong).
+
+**Corrected reading of the close:** two fingers stopping at 0.023–0.029 each is a ~5 cm gap for a **4 cm** cube, so
+they stall **~5 mm per side short of the faces** (or on the 5 mm pad bodies), and the lift's fully-closed setpoint
+then drives them through that gap with almost no resistance. The close is a plausible grip *attempt*; what fails is
+that the pads never establish the load path — the cube is left on the table untouched.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

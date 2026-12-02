@@ -13,6 +13,8 @@ DZ=${DZ:-0.0}
 inner() {
   cd /workspace/cerberus || exit 2
   export CERBERUS_DRIVER=warp PYTHONPATH=. PYTHONUNBUFFERED=1 OMNI_KIT_ACCEPT_EULA=YES
+  # production api.lightwheel.net returned 504 on 2026-12-02; Arena's own Dockerfile sets the dev endpoint
+  export LW_API_ENDPOINT="${LW_API_ENDPOINT:-https://api-dev.lightwheel.net}"
   export CERBERUS_FUSED_USD="${BOX:-/workspace/cerberus}/data/assets/go2_arx5/go2_arx5.usd"
   run() { # tag [cube_z] [dz]
     local dz=${3:-$DZ}

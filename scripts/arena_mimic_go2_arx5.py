@@ -1114,6 +1114,32 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 # from the body pose plus the STL bbox, not from the body origin. job-q3 (B).
                 _pad_q = [_t(_robot.data.body_quat_w)[0, i] for i in _pads]
                 _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
+                # close-frame evidence (job-q3 (3)): finger velocity, the effort the drive applies against the
+                # effort limit, and each body's net contact force, so a close to exactly 0.0000 can be read as
+                # "nothing was between the fingers" instead of inferred.
+                _close_extra: dict = {}
+                try:
+                    _fq = _t(_robot.data.joint_vel)[0, _gids].tolist()
+                    _close_extra["finger_vel_m_s"] = [round(float(v), 5) for v in _fq]
+                except Exception:  # noqa: BLE001 - diagnostics must never fail the attempt
+                    pass
+                try:
+                    _eff = _t(_robot.data.applied_torque)[0, _gids].tolist()
+                    _close_extra["finger_applied_effort_nm"] = [round(float(v), 4) for v in _eff]
+                    _close_extra["finger_effort_limit_nm"] = [
+                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limit)[0, _gids].tolist()
+                    ]
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    _nf = _t(_robot.data.net_forces_w)[0]
+                    _close_extra["finger_net_force_n"] = [
+                        round(float(_nf[i].norm().item()), 3) for i in _pads
+                    ]
+                    _cube_i = list(_robot.data.body_names)  # placeholders; cube forces are on the object, not the arm
+                    del _cube_i
+                except Exception:  # noqa: BLE001
+                    pass
                 trace_rows.append({
                     "step": step, "phase": machine.phase.value,
                     "finger_m": [round(float(v), 5) for v in _f],
@@ -1123,6 +1149,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     "success": succeeded,
                     "pad_w": [[round(float(v), 4) for v in pad] for pad in _pad_w],
                     "pad_q_wxyz": [[round(float(v), 5) for v in q] for q in _pad_q],
+                    **_close_extra,
                     "eef_quat_wxyz": [round(float(v), 5) for v in _eef_q],
                 })
             success_steps = success_steps + 1 if succeeded else 0

@@ -319,6 +319,38 @@ image ENTRYPOINT swallowing `bash -lc`, (iii) the container-side `DATA`/`DZ` var
 correct `record` flag names (`--max_attempts`, `--report`, `--output`, `--trace-attempts`, `--pick_kind arena
 --pick_object dex_cube`) and `/isaac-sim/python.sh` instead of `python3`. `q4_riser_dz.sh` is committed in that form.
 
+### q4 results — the dev endpoint unblocked it; the close is aligned and stalls, the lift still fails
+
+`LW_API_ENDPOINT=https://api-dev.lightwheel.net` (what Arena's own Dockerfile sets) answered instantly where
+`api.lightwheel.net` returned 504 all session, so that was the fix. Box `cerberus-s17-q4-gpu` (1194660, created
+07:31:41Z, deleted 08:17:57Z, **0.77 h = 0.84 USD**). One container, three conditions, 4 attempts requested each.
+
+**Baseline, offset 0, dz 0, on the counter — 4 attempts, all `done_without_success`** (`trace_q4_base.jsonl`,
+1 043 rows):
+
+- descend works: eef_z reaches **0.326–0.327**, the fingertip ~0.31, i.e. at the counter top;
+- **lateral alignment is good**: pad-body mid vs cube centre **3.5–4.4 mm** at the first close frame (attempt 0:
+  1.8447,−2.4964 vs 1.8455,−2.4921), and it stays 3.6–6.0 mm through the close. **The cube is between the fingers**,
+  so (a) lateral miss is ruled out as the cause of the close;
+- the cube is displaced during the descent/close (attempt 2: 1.8455,−2.4921 → 1.8289,−2.5256, ~4 cm), and the pad
+  mid tracks it — the fingers are pushing it rather than closing around it from a clean approach;
+- close phase = 40 frames; finger travel 0.0394 → **0.0280/0.0264, 0.0226/0.0199, 0.0292/0.0275, 0.0294/0.0277**
+  (asymmetric between the two fingers), i.e. the fingers stop before their 0.044 limit — consistent with contact,
+  but the lift then fails;
+- **applied effort on the finger joints during close is −33 to −36 Nm** (the trace's `finger_applied_effort_nm`);
+  `joint_effort_limit` is not exposed by this articulation, so the limit could not be logged (`None`), and net
+  contact forces (`net_forces_w`) were likewise unavailable. The drive is working far above the 50 N the spec's
+  gripper actuator **intends**, which is the strongest lead for why a contacted cube is not held.
+
+**Riser `--cube_z_override 0.574`, 4 attempts, dz 0: `script_failed` (2 attempts recorded) in phase `failed` after
+469 steps**, eef tracking error 2×10⁻⁵ at 0.435 m — so raising the object 25 cm does not produce a pick either; it
+fails earlier, in the grasp-signal phase. **Same at 0.574 with dz −0.069: 4/4 `script_failed`.**
+Net: the counter is not what blocks the grasp (the raised conditions fail too), and the close-frame numbers point at
+the gripper drive/contact model rather than at alignment or reach.
+
+Artifacts: `CR2:s17/q/box-q4` (12 files: three attempt reports, three traces, three containers' logs, three HDF5s) —
+`rclone check` 12/12. All runs labelled **patched asset**.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

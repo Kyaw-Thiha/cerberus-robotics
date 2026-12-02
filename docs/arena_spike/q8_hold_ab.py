@@ -23,6 +23,8 @@ _ap.add_argument("--configs", default="baseline,no_newton")
 _ap.add_argument("--runs", type=int, default=10)
 _ap.add_argument("--steps", type=int, default=300)
 _ap.add_argument("--pilot", action="store_true")
+_ap.add_argument("--task", default="IsaacContrib-Lift-Cube-Franka-IK-Abs",
+                 help="Lab lift task id; the W2a tree may only have the non-contrib Isaac-Lift-Cube-Franka-IK-Abs")
 ARGS = _ap.parse_args()
 sys.argv = ["q8_hold_ab"]
 
@@ -37,13 +39,22 @@ import gymnasium as gym
 import torch
 from isaaclab_tasks.utils.parse_cfg import parse_env_cfg
 
-TASK = "IsaacContrib-Lift-Cube-Franka-IK-Abs"
+TASK = ARGS.task
 SM_PATH = "/workspace/isaaclab/scripts/environments/state_machine/lift_cube_sm.py"
 OUT = Path(ARGS.outdir)
 
 
 def build(no_newton: bool):
-    env_cfg = parse_env_cfg(TASK, device="cuda:0", num_envs=1)
+    global TASK
+    try:
+        env_cfg = parse_env_cfg(TASK, device="cuda:0", num_envs=1)
+    except Exception as exc:
+        alt = "Isaac-Lift-Cube-Franka-IK-Abs"
+        if TASK == alt:
+            raise
+        print(f"[q8] {TASK} unavailable ({type(exc).__name__}); falling back to {alt}", flush=True)
+        TASK = alt
+        env_cfg = parse_env_cfg(TASK, device="cuda:0", num_envs=1)
     if no_newton:
         env_cfg.sim.use_newton_actuators = False
     env = gym.make(TASK, cfg=env_cfg)
@@ -56,6 +67,7 @@ def describe(env_cfg, env) -> dict:
     for name, act in getattr(robot, "actuators", {}).items():
         groups[name] = type(act).__name__
     return {
+        "task": TASK,
         "sim.use_newton_actuators": bool(env_cfg.sim.use_newton_actuators),
         "context_flag": bool(getattr(env.unwrapped.sim.cfg, "use_newton_actuators", None)),
         "actuator_groups": groups,

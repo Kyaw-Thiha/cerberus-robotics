@@ -654,6 +654,38 @@ final** with the **exact** Lab `bb0c8e1b9…` and Arena `311d0f0f…` pins.
 **Gate before the 10-run sets:** Lab `bb0c8e1b9` must import and build the lift env on Sim 6.1.0 final — a parse
 smoke (`--pilot`, one env build, actuator classes printed) — before any 10-run set.
 
+### q9: the W2a image builds, but Sim 6.1.0's Kit cannot start on this box — the control could not run
+
+**Build.** `docker build --build-arg ISAACSIM_VERSION=6.1.0 --build-arg ISAACLAB_REF=bb0c8e1b9… --build-arg
+ARENA_REF=311d0f0f…` finished in **31m45s** (11:29:52 → 12:01:37 box time), image **56.8 GB**
+`kevinkyawthiha/cerberus-remote-v6:w2a-local`, disk went 83 → 10 GB free during it and back to 30 GB after
+`docker builder prune`. Inside the image: `isaaclab 16.4.0` (editable `/workspace/isaaclab`), `isaaclab_arena 0.3.0`
+(editable `/workspace/IsaacLab-Arena`), `torch 2.11.0+cu128` with `torch.cuda.is_available() True`, `import isaacsim`
+OK. Versions of record are in `CR2:s17/q/box-q9/versions.log`.
+
+**Kit crashes at startup on the new image, on both drivers.** Every attempt on `w2a-local` died ~1.4 s into Kit with
+the carb crashreporter stack (`Py_RunMain → carb`), exit 139:
+
+- driver **580.196.11** (what the v6 image needs): pilot, lab_lift, franka, go2, probe — 5/5 crash;
+- driver **570.195.03** (the W2a record's driver): same crash, 5/5;
+- driver 570 + **`libnvidia-extra-570`** (the v6 fix's counterpart): same crash.
+
+A plain `import isaacsim` and `torch.cuda.is_available()` inside the image both succeed, so the Python stack is fine
+and it is the Sim 6.1.0 application start — not our code, not the pins, not the disk. Logs: `CR2:s17/q/box-q9`
+(`pilot.log`, `pilot3.log`, `lab_lift.log`, `build_w2a.log`, …).
+
+**Consequence for the inference rule written before the run:** the W2a-vs-GA comparison was never executed, so
+neither branch of that rule is satisfied. What *is* established: **Sim 6.1.0-rc.26 is gone from NGC and PyPI** (so an
+exact W2a rebuild is impossible), and **the nearest W2a rebuild (Sim 6.1.0 final) does not even start Kit on a
+rented L40 with either driver**, which is itself evidence that the GA stack (Sim 6.2.0, which runs) is not the tree
+whose behaviour the W2a successes came from. The stack-regression question therefore cannot be settled by rebuilding;
+the only remaining candidate the forensics support is the controller/cube, and per your rule that is where spending
+should stop.
+
+**Box:** `cerberus-s17-q9-w2a` (1195009) created 11:27:26Z, poweroff re-armed after **both** reboots
+(`q9b-deadman` 12:58:03Z, then `q9c-deadman` 12:50:17Z, verified in `list-timers`), deleted **12:16:33Z**
+(0.82 h × 1.016 USD/h ≈ **0.83 USD**). Q total ≈ 8.45 USD / 7.96 h of 10.00 USD / 9.25 h.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

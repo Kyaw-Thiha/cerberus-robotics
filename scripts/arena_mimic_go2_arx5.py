@@ -1241,15 +1241,21 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _close_extra["finger_contact_force_n"] = [
                         round(float(_cf[i].norm().item()), 3) for i in _pads
                     ]
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:
+                    raise RuntimeError(
+                        "pad contact readout failed (robot.root_physx_view.get_net_contact_forces): "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
                 try:
                     _obj_entity = env.scene[emb.pick_entity_name(opts)]
                     _of = _t(_obj_entity.root_physx_view.get_net_contact_forces())[0]
                     _close_extra["cube_contact_force_n"] = [round(float(v), 3) for v in _of.tolist()]
                     _close_extra["cube_contact_norm_n"] = round(float(_of.norm().item()), 3)
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as exc:
+                    raise RuntimeError(
+                        "cube contact readout failed (object.root_physx_view.get_net_contact_forces): "
+                        f"{type(exc).__name__}: {exc}"
+                    ) from exc
                 try:
                     _nf = _t(_robot.data.net_forces_w)[0]
                     _close_extra["finger_net_force_n"] = [

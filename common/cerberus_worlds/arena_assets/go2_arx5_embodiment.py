@@ -687,17 +687,29 @@ def _build_arena_classes() -> dict[str, type]:
             super().__init__(
                 enable_cameras, initial_pose, concatenate_observation_terms, arm_mode
             )
-            from isaaclab_arena.environments.isaaclab_arena_manager_based_env import (
-                IsaacLabArenaManagerBasedRLMimicEnv,
-            )
+            # Arena class names differ across pins: `IsaacLabArenaManagerBasedRLMimicEnv` exists only on the
+            # Lab-3.0-GA line; the older pin (Arena 311d0f0f, the W2a stack) only has
+            # `IsaacLabArenaManagerBasedRLEnv`. Fall back to it so the same code runs on both, and record which
+            # base was used so a result file cannot be mistaken for the other stack.
+            try:
+                from isaaclab_arena.environments.isaaclab_arena_manager_based_env import (
+                    IsaacLabArenaManagerBasedRLMimicEnv as _ArenaEnvBase,
+                )
+
+                _arena_env_base_name = "IsaacLabArenaManagerBasedRLMimicEnv"
+            except ImportError:
+                from isaaclab_arena.environments.isaaclab_arena_manager_based_env import (
+                    IsaacLabArenaManagerBasedRLEnv as _ArenaEnvBase,
+                )
+
+                _arena_env_base_name = "IsaacLabArenaManagerBasedRLEnv"
+            self._arena_env_base_name = _arena_env_base_name
 
             from policy.manipulation.go2_arx5_stack.mimic_env import (
                 Go2Arx5StackMimicEnv,
             )
 
-            class ArenaCompatibleGo2Arx5StackMimicEnv(
-                IsaacLabArenaManagerBasedRLMimicEnv, Go2Arx5StackMimicEnv
-            ):
+            class ArenaCompatibleGo2Arx5StackMimicEnv(_ArenaEnvBase, Go2Arx5StackMimicEnv):
                 """Arena's env services (progress tracker, ArenaWorld, rest-pose recorder, episode recorders)
                 plus this embodiment's Mimic methods. Arena `main` (Lab 3.0 GA) task success runs through the
                 progress tracker, so the old hand-rolled shim (ArenaWorld + recorder only) is not enough."""

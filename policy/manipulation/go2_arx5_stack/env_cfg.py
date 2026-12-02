@@ -363,8 +363,11 @@ class Go2Arx5StackEnvCfg(ManagerBasedRLEnvCfg):
                 mat_kwargs["restitution_combine_mode"] = _combine
             try:
                 spawn = spawn.replace(physics_material=sim_utils.RigidBodyMaterialCfg(**mat_kwargs))
-            except Exception:  # noqa: BLE001 - older spawn cfgs may not take a material
-                pass
+            except Exception as exc:
+                raise RuntimeError(
+                    f"CERBERUS_PAD_FRICTION/CERBERUS_FRICTION_COMBINE could not be applied to the robot spawn: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
         self.scene.robot = robot.replace(
             prim_path="{ENV_REGEX_NS}/Robot",
             spawn=spawn.replace(rigid_props=rigid_props),

@@ -725,6 +725,39 @@ Artifacts: `CR2:s17/q/box-q10` (A/B reports, A/B traces, both logs, probe). Box 
 **L40 spot**, 0.966 USD/h) created 12:21Z, poweroff re-armed after reboot (`q10b-deadman` 13:13:58Z), deleted
 **12:49:32Z** (0.47 h ≈ **0.45 USD**). Q total ≈ 8.90 USD / 8.43 h of 10.00 USD / 9.25 h.
 
+### q11 prep (CPU, no box): the W2a failure is OUR import, not the image
+
+**(a) The Python error behind the q9 shutdown:** `go2.log` line 62 (and every W2a attempt) is
+
+```
+ImportError: cannot import name 'IsaacLabArenaManagerBasedRLMimicEnv' from
+'isaaclab_arena.environments.isaaclab_arena_manager_based_env'
+```
+
+`IsaacLabArenaManagerBasedRLMimicEnv` exists **only** on the GA Arena line (`79cbb899` / `276d9731`); the W2a Arena
+`311d0f0f` has only `IsaacLabArenaManagerBasedRLEnv`. So the W2a image was never broken — our embodiment imported a
+class that the old Arena does not have, the script raised, and Kit shut down (that is the 21 s "crash"). Fixed in
+`common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py`: the import now tries the Mimic class and falls back to
+`IsaacLabArenaManagerBasedRLEnv`, recording which base was used in `self._arena_env_base_name` so a result file
+cannot be attributed to the wrong stack.
+
+**(b) The W2a runner is the GA runner with one change — the image tag** (`docs/arena_spike/q11_w2a_runs.sh`). Diff of
+env/flags versus `q10_contact_ab.sh`: the q10 runner passed only `-e DATA` and relied on the container-side
+`export`s; q11 passes `-e DATA -e CERBERUS_DRIVER -e LW_API_ENDPOINT -e OMNI_KIT_ACCEPT_EULA -e CERBERUS_FUSED_USD`
+and exports the same values on the host, so the env is identical to the GA runs *by construction* rather than by
+accident. Everything else (mounts, `--entrypoint bash`, `--ipc=host`, `--gpus all`, `-lc`, log layout) is identical;
+the only image-side difference is `kevinkyawthiha/cerberus-remote-v6:w2a-local`.
+
+**(3) Guards that swallow errors are gone:** the pad-material knob now raises `RuntimeError` when it cannot be
+applied, and both contact readouts raise instead of `pass` — a knob that fails to apply aborts the run loudly. The
+q10 claim is relabelled: the material override was **not applied**, and the contact readout was **not read**; nothing
+was measured about either.
+
+**Run order on the box:** image build starts the moment the box is up; while it builds, the runner and the compat fix
+are staged. After the build: Kit-start smoke with a marker payload → versions (`pip show isaacsim isaaclab`, the two
+commit files) → parse smoke per config → Lab lift 10 runs → Franka (a) 10 → Go2 10. Build cap 40 min (else stop and
+report), Kit-smoke cap 10 min to name a cause (else stop, save logs, delete the box).
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

@@ -1,0 +1,118 @@
+# Consumer profile: everything robot- and policy-specific about a compiled scene.
+#
+# A profile is the second half of a compile cache key (source scene + COMPILER_VERSION + profile). "Different robot"
+# or "different policy" therefore means "different file", never an edit to stage code.
+#
+# Every number here either names the file it is read from, or says where it was measured. Nothing is a guess dressed
+# up as a constant: see the `source:` lines.
+
+schema_version: 1
+name: go2_arx5_jeplo
+robot: go2_arx5
+policies: [jeplo_adapted, jeplo]        # the sensor rig the scene has to serve (depth camera, 60x25, 2.0 m)
+
+# --- footprint ----------------------------------------------------------------------------------------------
+# The robot's extent is NOT copied here: it is read from the planning config at compile time and recorded in the
+# manifest, so there is one home for it (project_structure.md: embodiment identity is a config, never a hardcoded
+# assumption). `planning/interfaces/config.py::footprint_from_config` is the reader.
+footprint:
+  from: configs/planning/default.yaml
+  margin_m: 0.10                        # planning/footprint.DEFAULT_MARGIN_M
+
+# --- vertical bands -----------------------------------------------------------------------------------------
+# `height_band` is what the compiler keeps as "geometry the robot can touch": the body clears everything above
+# `body_high_m`, so nothing above it can block a 0.32 m wide body in a 5 cm grid (session 16 already showed the
+# cell-band logic in planning/occupancy.py only asks about 0.12-0.45 m).
+#
+# `scan_high_m` is the height scan's reach, and it must reach the 0.30 m box top: session 16 measured a 0.25 m
+# floor-proxy ceiling reading 0.0 over a 0.30 m box, i.e. the policy was blind to the tallest obstacle. 0.45 m is
+# the band Session 16 shipped with (`build_floor_proxy.py --max-height 0.45`) and is above the 0.30 m box plus the
+# scan's own 0.1 m cell size.
+height_band:
+  body_low_m: 0.00
+  body_high_m: 0.80
+  scan_low_m: 0.00
+  scan_high_m: 0.45
+  band_margin_m: 0.05                   # a triangle straddling the boundary must not be dropped
+
+# --- LiDAR / depth camera -----------------------------------------------------------------------------------
+# The authors' Mid-360 pattern as our own config (plugins/jeplo/pattern.py: 25 vertical rays -4.5..45.5 deg,
+# 60 horizontal -60..60 deg, 2.0 m range). 1500 rays; the cost is the SIZE OF THE TARGET MESH, not the ray count.
+depth_camera:
+  horizontal_rays: 60
+  vertical_rays: 25
+  vertical_fov_deg: [-4.5, 45.5]
+  horizontal_fov_deg: [-60.0, 60.0]
+  range_m: 2.0
+
+# The PPO height-scan contract (17x11 cells, 0.1 m cells, 1.6 x 1.0 m, 20 m ray offset). Not used by JEPLO, kept
+# because the same package has to serve the rough-terrain policy: `scan_high_m` above is the number it constrains.
+height_scan_ref: common/cerberus_policies/contracts/heightscan_ppo_v1.yaml
+
+# --- occupancy grid -----------------------------------------------------------------------------------------
+# These are planning/occupancy.py's current house values, unchanged, because item 2 requires the compiled house to
+# reproduce its existing grid (free fraction 0.4153). Do not "improve" them without re-measuring the house.
+occupancy:
+  resolution_m: 0.05
+  band_low_m: 0.12
+  band_high_m: 0.45
+  floor_window_m: 0.20
+  max_step_m: 0.12
+  robot_radius_m: 0.25
+  sample_spacing_m: 0.015
+  max_samples: 60000000
+
+# --- doors and rooms ----------------------------------------------------------------------------------------
+doors:
+  min_human_width_m: 0.5                # narrower is a cabinet door / shutter (s16: all 24 "doors" in the store)
+  gap_min_width_m: 0.45                 # geometry-gap fallback bounds, from configs/planning/default.yaml
+  gap_max_width_m: 1.20
+rooms:
+  neck_m: 1.0
+  min_area_m2: 5.0
+  min_leg_m: 2.0          # shorter "routes" between adjacent areas say nothing about whether a scene is routable
+
+# --- exposure -----------------------------------------------------------------------------------------------
+# The render gate's own band (scripts/host/clip_qa.py): mean luminance in [60, 240], spread >= 25. `light_scale` is
+# the s14/s16 measured calibration (0.30; the probe's 0.36 blew the white walls past the ceiling).
+exposure:
+  light_scale: 0.30
+  mean_luminance: [60.0, 240.0]
+  luminance_std_min: 25.0
+
+# --- proxy construction -------------------------------------------------------------------------------------
+proxies:
+  # The depth proxy drops what a ceiling is: a HORIZONTAL triangle, at least this big, this far above the floor (the
+  # same rule as common/cerberus_worlds/scene_geometry.filter_scan_triangles, whose defaults these are).
+  ceiling_min_area_m2: 3.0
+  ceiling_min_height_m: 1.5
+  # Collision: one static box per prim with band geometry, world-axis-aligned, kept largest-footprint-first under the
+  # face budget. Smaller than this in plan view is clutter a 0.35 m radius body cannot be stopped by.
+  collision_min_footprint_m2: 0.01
+  collision_min_thickness_m: 0.10
+  collision_contact_offset_m: 0.02
+  collision_rest_offset_m: 0.0
+
+# --- budgets ------------------------------------------------------------------------------------------------
+# Design targets set in this session and justified in docs/scene_compiler.md §Budgets. They exist so that "too heavy"
+# is a measured verdict with a number, not a session that ends in an OOM kill.
+budgets:
+  # Faces of the geometry each proxy may carry. The 51.7 M-triangle store produced a 155 M-face depth proxy that
+  # Isaac Lab's ray caster OOM-killed at 56 GB; 2 M is 1/75 of that, and the ray pattern is 1500 rays.
+  max_depth_proxy_faces: 2000000
+  max_floor_proxy_faces: 3000000
+  max_collision_faces: 200000
+  # The band mesh is the input to the grid. Measured on the reference house MV7J6NIKTKJZ2AABAAAAADQ8: 20.75 M triangles
+  # total, 13.04 M of them inside the 0-0.80 m band. The budget is set above that so a normal house keeps EVERY in-band
+  # triangle and reproduces the grid it already had (free fraction 0.4153); 8 M was measured to lose 5 M faces and 5.7
+  # free-fraction points, and validate caught it (blocked recall 0.82). A scene over 16 M decimates by smallest triangle
+  # and says so in its report.
+  max_band_faces: 16000000
+  # Peak RSS any single stage may reach (GB). The host had 56 GB and the ray caster died there; a CPU-only Tier 1
+  # stage should never need more than this, and if it does, that is the finding.
+  max_peak_ram_gb: 8.0
+  max_stage_seconds: 1800
+
+# --- stage gating -------------------------------------------------------------------------------------------
+# Tier 2 stages need the Isaac app (Kit). Tier 1 refuses to run them and says so instead of pretending.
+tier2_stages: [lighting, smoke]

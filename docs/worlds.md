@@ -139,8 +139,10 @@ model (`ARXroboticsX/ARX_Model` X5/X5A) has no license file: do not redistribute
   pickable, articulated, nav-USD bytes). Navigation-USD byte size, which the current smallest-first selection uses,
   is a weak proxy (1.107-1.595 MB, a 44% spread).
 
-GRScenes has hashed IDs and only home vs commercial labels. Retail/restaurant/office need manual
-classification of the 30 commercial scenes before stratified sampling is possible.
+GRScenes has hashed IDs and only home vs commercial labels. **Session 17: the retail/restaurant/office split is now a
+stated heuristic** over measured prim-name counts plus layout (`common/cerberus_worlds/compiler/catalogue/build_catalogue.py`
+-> `classify_commercial`, tabulated with its vote shares in `docs/scene_catalogue.md`). It is labelled heuristic, not
+ground truth: the ids carry no category and there is nothing else to read it from.
 
 ## Split and sampling
 
@@ -159,6 +161,60 @@ network volume is used, and the old OmniGibson volume text no longer applies), n
 `isaac_lab_workflow.md`. GRScenes needs the `MDL_SYSTEM_PATH` env var and its own preprocess
 step (`preprocess.py -n` for navigation, `-i` for interaction).
 
+## The scene compiler (session 17)
+
+Every derived file a scene needs (occupancy grid, slim colliders, depth/height-scan proxies, doors, rooms, exposure) used
+to be prepared by hand, one scene at a time. It is now a cached, validated pipeline:
+`python -m common.cerberus_worlds.compiler.cli compile` / `compile-all` / `catalogue`, documented in
+`docs/scene_compiler.md`, with the per-scene verdicts in `docs/scene_catalogue.md`. A compiled package lives at
+`data/scenes_compiled/<source>/<scene_id>/<profile_hash>/` and `plain_usd` loads it (render layer + proxies + grid +
+doors + rooms) instead of the raw dataset files; a scene with no package still loads from the raw files exactly as before.
+
+Status of the dataset's own tools: **`preprocess.py` (pinned to Isaac Sim 4.2) is not run and not needed for
+navigation.** The three things it would do are done against the same USDs by the compiler's own stages: metre scale
+(`metersPerUnit` is not authored; the stages multiply by it), the MDL material root (`Materials/` is rewritten to
+`UsdPreviewSurface`, which is what stops Kit crashing on the 800-file MDL folder), and the USD closure (`fetch_check`
+computes it with `UsdUtils.ComputeAllDependencies` and reports every unresolved path). Every scene that loads at all
+loads on Sim 6.2 in the merged stack. What is still untried is anything that needs the dataset's *interaction* tooling
+(Mimic-style manipulation), which would be a new adapter stage, not a change to these.
+
+OmniGibson stays shelved (see "Why this exists" above) and the Lightwheel adapter in the compiler is a documented stub
+that raises with the reason: Lightwheel/RoboCasa kitchens load through `arena_backend` and need no compiled package.
+
+
+### Where the commercial set stands (end of session 17)
+
+Eight commercial scenes are compiled **complete** through Tier 1, and they are the ones a policy would drive: retail
+`MWF4WLIKTIFZIAABAAAAACY8` (the retail floor, 53.5 M triangles), `MVSYCXYKTKJ66AABAAAAAAA8`, `MV4AFHQKTKJZ2AABAAAAADY8`,
+`MVJWVGYKTLDAYAABAAAAAAQ8`; restaurant/canteen `MWF4WLIKTIFZIAABAAAAAEA8`, `MV7J6NIKTKJZ2AABAAAAAAI8`,
+`MV5M25QKTKJZ2AABAAAAAAA8`, `MV5M25QKTKJZ2AABAAAAAAI8`. Their grids show free fractions of 0.31-0.72, largest open areas of
+20-141 m2, aisle p90 of 0.9-1.9 m (all above the 0.604 m hull, so the default planning profile is enough) and 2-9 areas.
+The store is routable at that profile: 4/4 legs with seeded goals, 4/4 with the door templates off, and 4/4 with the
+0.15 m `astar_circle` variant; the earlier "0/4" came from using area centroids as goals, which drop into shelf runs.
+
+Three facts about the dataset that cost real time and belong here rather than only in the compiler doc:
+
+* **A scene needs three trees, not one**: its own folder, the shared `models/` beside it (one `instance.usd` per model
+  hash), and the shared `Materials/` beside it (`<hash>.mdl` + `Textures/`, 8,451 files / 11.9 GB for the commercial
+  release). Because the release nests the last two under `*/`, an extraction that keeps the archive's prefix produces
+  `commercial_scenes/models` and `commercial_scenes/Materials` while the scenes resolve `models/...` and
+  `Materials/...`; the symptom is either a 5,000-entry unresolved-material wall or `inspect` reporting "every mesh prim
+  was classified as a backdrop".
+* **The dataset renders its props as `purpose = guide`** (RTX proxy semantics; the viewport hides them unless it shows
+  guides) and its facade as `default`, which is why the shell renders and the contents do not. The compiler's `materials
+  --to-lit` copies `guide` onto the facades; the default stays `preview` because that is the portable one.
+* **The dataset's geometry is far too heavy for PhysX as-is.** A 13-50 M-triangle commercial scene costs 8+ minutes of
+  `omni.physx.cooking` before the first physics step if the render mesh is handed to the terrain importer, and that is
+  what stopped session 16's store work. The compiler already emits a 316-box `collision_proxy.usd`; the loader now uses
+  it (terrain = the boxes, the detailed scene = a visual layer whose collisions are switched off explicitly). Spawning
+  the visual layer with `collision_props=None` is **not** enough - measured 282 `Cooking::cookConvexMesh` warnings past
+  7 min 55 s with that - which is why `scene_env.author_collision_off` writes `physics:collisionEnabled = false` over
+  the layer's prims.
+
+What is still owed on the GPU side (each needs a box, and the queue for it is `scripts/host/s17e_round5.sh`): the first
+rendered still of a commercial scene, `smoke`'s `lidar_ok` + VRAM numbers on a commercial scene, and a policy tour in the
+store. Everything above about routing, grids and proxies is measured on CPU and does not depend on those.
+
 ## Open items
 
 Answered (2026-10-05):
@@ -170,10 +226,21 @@ Answered (2026-10-05):
 Still open:
 - GRScenes access: not open. `arena_integration_log.md` records that the Hugging Face repo `InternRobotics/GRScenes` reports
   `gated: false` (checked via the API without a token), so there is no approval step; the home zip was obtained.
+- Scene inventory (session 17): the dataset holds **99 scenes — 69 home, 30 commercial** — listed from the archives'
+  own central directories by `scripts/host/grscenes_list_and_extract.py --list` (no full download: a few hundred KB of
+  range requests). The R2 mirror `worlds/grscenes/home` holds 18 of the 69 homes **plus the full shared `models/`
+  (20.2 GiB) and `Materials/` (4.7 GiB) trees**; it holds no commercial scene. The other 81 scene folders are ~4 MB each
+  and can be fetched without the archives, but their referenced model instances are only partly in R2's tree, which is
+  exactly what the compiler's `fetch_check` reports per scene as a measured "assets missing" count.
 - Scene admission: **18 of 69 home scenes have a `pass` row, 0 failures** (8 on 2026-10-07; a 10-scene batch finished
   2026-10-12T01:35Z, where one scene crashed on its first attempt and passed on one retry -- a flake, see the log).
   The remaining 51 homes and all 30 commercial scenes are unswept. Measured cost on an A5000: **10-26 min per scene**,
   almost all of it `build_env` (143-885 s per launch on the same host, three launches per scene), so this is
   host/scene-setup bound, not a defect. Manifest + scenes are mirrored to R2 (`worlds/grscenes/`).
-- Commercial-scene classification (retail/restaurant/office) is still not done.
+- Commercial-scene classification: replaced by the heuristic above (session 17); it is a heuristic, not a label.
+- The whole-scene occupancy rule over-blocks: `planning/occupancy.py`'s overhang test compares a cell's `down_min..down_max`
+  interval against the clearance band, so a cell holding both a floor-level and a ceiling-level down-facing sample reads
+  as "an overhang inside the band". Measured on the reference house: 4 621 of 5 076 cells differ between the whole-scene
+  grid and the band grid for this reason. Fixing it means a per-cell height histogram for down-facing samples; the
+  compiler's `validate` reports the number and gates only on its own write-path fidelity until that lands.
 - Held-out scene split is not locked.

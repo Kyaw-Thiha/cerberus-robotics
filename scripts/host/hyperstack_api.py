@@ -213,12 +213,28 @@ def price_for(flavor_name: str, volume_gb: int = 0, *, public_ip: bool = True) -
     flavor = find_flavor(flavor_name)
     prices = pricebook()
     gpu = str(flavor.get("gpu") or "")
+    disk_gb = int(flavor.get("disk") or 0) + int(volume_gb or 0)
+    ip_price = prices.get("PublicIP", 0.0) if public_ip else 0.0
+    if not gpu:  # a CPU-only flavor is priced from vCPU + RAM + hypervisor-local storage, not a GPU entry
+        cpu = prices.get("vCPU (cpu-only-flavors)", 0.0) * int(flavor.get("cpu") or 0)
+        ram = prices.get("RAM (cpu-only-flavors)", 0.0) * float(flavor.get("ram") or 0)
+        storage = prices.get("hypervisor-local-storage (cpu-only-flavors)", 0.0) * disk_gb
+        total = cpu + ram + storage + ip_price
+        return {
+            "flavor": flavor_name,
+            "gpu": "",
+            "gpu_count": 0,
+            "disk_gb": disk_gb,
+            "cpu_price_per_hour": round(cpu, 6),
+            "ram_price_per_hour": round(ram, 6),
+            "disk_price_per_hour": round(storage, 6),
+            "public_ip_price_per_hour": round(ip_price, 6),
+            "total_per_hour": round(total, 6),
+        }
     gpu_price = prices.get(gpu)
     if gpu_price is None:
         raise ApiError(0, f"no pricebook entry for GPU {gpu!r} (flavor {flavor_name})")
-    disk_gb = int(flavor.get("disk") or 0) + int(volume_gb or 0)
     disk_price = prices.get("Cloud-SSD", 0.0) * disk_gb
-    ip_price = prices.get("PublicIP", 0.0) if public_ip else 0.0
     total = gpu_price + disk_price + ip_price
     return {
         "flavor": flavor_name,

@@ -425,3 +425,24 @@ grid, not the package's candidate — the one row whose spawn is not the package
 **So the defect is one package, not a property of the proxy format**: `MV7J6NIK...DQ8` alone has a box spanning
 80.75 m² from the floor to 0.80 m, and that box contains its own spawn. `MVUCSQAK...CI8` also has a 0.00–0.80 box, but
 8.32 m² and clear of its spawn; the other two are clear. This is the home whose smoke fell 78.11 m.
+
+## CORRECTION (box 6, measured): the bodies ARE simulated — my pattern was the bug
+
+The corrected body test on the restaurant interaction stage, inside the Lab context:
+
+```
+USD rigid bodies plain=129 with_instance_proxies=129
+pattern '/Root/Meshes/**/Instance' -> RigidBodyView count=101
+  first body pos=[206.1052, 228.3744, 67.551, ...]  vel=[1.08, -0.8093, 0.7339, ...]
+  after 120 steps pos=[206.146, 228.3587, 67.56, ...]
+pattern '/Root/Meshes/Animation/basket/model_793a188.../Instance' -> None (that basket has two bodies)
+omni.physx interface methods: ['get_rigidbody_transformation', 'set_thread_count']
+```
+
+So **PhysX does parse the shipped bodies**: the view holds **101 rigid bodies** (P counted 102 pickables, one of which ships
+two bodies), their positions advance over 120 steps, and the coordinates are in **stage centimetres**
+(206.1, 228.4, 67.55 → 2.06 m, 2.28 m, 0.68 m), which is the same `metersPerUnit 0.01` that broke the first table.
+
+The earlier "no bodies with pattern `/Root/Meshes/Furnitures/*/*`" was **my pattern being one path level too shallow**,
+exactly as the coordinator suspected. It is withdrawn: the loader path does simulate the dataset's bodies, and the drop
+test is possible with the corrected pattern plus a unit conversion.

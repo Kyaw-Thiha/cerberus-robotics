@@ -95,7 +95,18 @@ def mode_cube(log: Logger, out: Path) -> int:
     app = omni.kit.app.get_app()
     for _ in range(10):
         app.update()
-    log("timeline played and pumped 10 frames before creating the view")
+    # The tensor view binds to a *running* PhysX simulation. Playing the Kit timeline is not enough in a bare app
+    # (measured: create_simulation_view raised until the simulation interface was started explicitly).
+    try:
+        import omni.physx
+
+        omni.physx.get_physx_interface().start_simulation()
+        log("omni.physx start_simulation()")
+    except Exception as exc:  # noqa: BLE001
+        log(f"start_simulation: {type(exc).__name__}: {exc}")
+    for _ in range(5):
+        app.update()
+    log("timeline played, physx started, 15 frames pumped before creating the view")
 
     from omni.physics.tensors import create_simulation_view
 

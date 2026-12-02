@@ -82,6 +82,12 @@ say "CUDA GATE PASS"
 
 container() { sudo env CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" bash scripts/host/vm_container.sh "$1"; }
 
+# Every Kit start goes through the supervisor: a 120 s start window, at most 3 launches, and a crash bundle per failed
+# launch. Kit's startup segfault (exit 139) was measured on this box ("terminating this process with exit code 139" at
+# ~18 s), so a launch failure must not be read as "the scene does not load".
+kit() { python3 "$REPO/scripts/host/s17v_kit_run.py" --log "$LOG" --append --crash-dir "$HOME/s17v/crash/$s" \
+          --startup-window "${CERBERUS_STARTUP_WINDOW_S:-120}" --attempts 3 -- container "$1"; }
+
 for s in ${CANDIDATES//,/ }; do
     [ "$(left)" -lt 600 ] && { say "skip $s: $(left) s left"; continue; }
     pkg=$(ls -d "$COMPILED"/grscenes/"$s"/*/ | head -1)
@@ -89,17 +95,17 @@ for s in ${CANDIDATES//,/ }; do
     pkg_c="/workspace/cerberus-data${pkg#$DATA}"       # the same directory as the container sees it
     say "=== $s still (guide purpose, the shipped proxies)"
     t0=$(date -u +%s)
-    container "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
+    kit "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
         /workspace/isaaclab/isaaclab.sh -p scripts/scene_stills.py --scene grscenes:$s \
           --compiled-dir /workspace/cerberus-data/compiled --spawn=0,0,0 --views 2 --steps 20 \
-          --resolution 960x540 --out-dir=/workspace/stills_guide_$s" 2>&1 | tee -a "$LOG" | tail -12
+          --resolution 960x540 --out-dir=/workspace/cerberus-data/stills_guide_$s" 2>&1 | tee -a "$LOG" | tail -12
     first=$(grep -m1 -oE "\[stills\] [a-z]+ frame" "$LOG" | tail -1)
-    say "$s guide still took $(( $(date -u +%s) - t0 )) s ($first), pngs $(ls "$HOME"/stills_guide_"$s"/*.png 2>/dev/null | wc -l)"
+    say "$s guide still took $(( $(date -u +%s) - t0 )) s ($first), pngs $(ls "$DATA"/stills_guide_"$s"/*.png 2>/dev/null | wc -l)"
 
     say "=== $s smoke (lidar_ok)"
-    container "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
+    kit "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
         /workspace/isaaclab/isaaclab.sh -p scripts/host/compiler_smoke.py --package "$pkg_c" \
-          --scene grscenes:$s --out /workspace/smoke_$s.json" 2>&1 | tee -a "$LOG" | tail -12
+          --scene grscenes:$s --out /workspace/cerberus-data/smoke_$s.json" 2>&1 | tee -a "$LOG" | tail -12
 
     say "=== $s still with the proxies FORCED visible (purpose=default) - the A/B half"
     container "cd /workspace/cerberus && /isaac-sim/python.sh - <<'PY2'
@@ -113,12 +119,12 @@ for prim in stage.Traverse():
 stage.GetRootLayer().Save()
 print('forced purpose=default on', p)
 PY2" 2>&1 | tee -a "$LOG" | tail -4
-    container "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
+    kit "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
         /workspace/isaaclab/isaaclab.sh -p scripts/scene_stills.py --scene grscenes:$s \
           --compiled-dir /workspace/cerberus-data/compiled --spawn=0,0,0 --views 2 --steps 20 \
-          --resolution 960x540 --out-dir=/workspace/stills_forced_$s" 2>&1 | tee -a "$LOG" | tail -8
+          --resolution 960x540 --out-dir=/workspace/cerberus-data/stills_forced_$s" 2>&1 | tee -a "$LOG" | tail -8
 
-    python3 - "$s" "$pkg" "$HOME" <<'PY' | tee -a "$SUMMARY"
+    python3 - "$s" "$pkg" "$DATA" <<'PY' | tee -a "$SUMMARY"
 import glob, json, os, sys
 import numpy as np
 from PIL import Image

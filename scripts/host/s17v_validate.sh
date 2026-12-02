@@ -53,7 +53,7 @@ for s in ${SCENES//,/ }; do
     echo "$?" > "$dir/e_rc.txt"
     cp -a "$HOME/s17e_gpu_validate.json" "$dir/summary.json" 2>/dev/null || true
     for kind in guide forced; do
-        cp -a "$HOME/stills_${kind}_$s" "$dir/" 2>/dev/null || true
+        cp -a "$DATA/stills_${kind}_$s" "$dir/" 2>/dev/null || true
     done
     # restore the package exactly as published (the A/B step flips the proxy purpose in place)
     if [[ -f "$prune" ]]; then cp -a "$prune" "$pkg/lidar_proxy.usd"; fi

@@ -87,16 +87,31 @@ def _capture_bundle(dest: Path, log_text: str, attempt: int, rc: int | None, sig
     return out
 
 
-def run_once(cmd: list[str], log_path: Path, startup_window: float, poll_s: float = 0.5) -> tuple[int | None, int | None, float, str]:
-    """Run one launch. Returns (exit_code, signal, elapsed_s, log_text)."""
+def run_once(cmd: list[str], log_path: Path, startup_window: float, poll_s: float = 0.5,
+             append: bool = False) -> tuple[int | None, int | None, float, str]:
+    """Run one launch. Returns (exit_code, signal, elapsed_s, log_text).
+
+    With ``append`` the child's output is appended and only that slice is examined, so a call inside a longer log
+    (E's validator appends every step to one file) still decides on its own launch.
+    """
     log_path.parent.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
-    with log_path.open("wb") as sink:
+    offset = log_path.stat().st_size if (append and log_path.exists()) else 0
+
+    def text_so_far() -> str:
+        try:
+            with log_path.open("rb") as handle:
+                handle.seek(offset)
+                return handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
+
+    with log_path.open("ab" if append else "wb") as sink:
         proc = subprocess.Popen(cmd, stdout=sink, stderr=subprocess.STDOUT, start_new_session=True)
         seen_marker = False
         while True:
             rc = proc.poll()
-            text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+            text = text_so_far()
             if rc is not None:
                 break
             if not seen_marker and MARKER in text:
@@ -107,7 +122,7 @@ def run_once(cmd: list[str], log_path: Path, startup_window: float, poll_s: floa
                 break
             time.sleep(poll_s)
     elapsed = time.monotonic() - started
-    text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    text = text_so_far()
     sig = -rc if rc is not None and rc < 0 else None
     return rc, sig, elapsed, text
 
@@ -128,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--crash-dir", default="outputs/s17v_kit_crash")
     parser.add_argument("--startup-window", type=float, default=120.0)
     parser.add_argument("--attempts", type=int, default=3)
+    parser.add_argument("--append", action="store_true", help="append to --log instead of truncating it")
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args(argv)
@@ -145,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
     crash_dir = Path(args.crash_dir)
     for attempt in range(1, args.attempts + 1):
         print(f"[s17v-kit] attempt {attempt}/{args.attempts}: {' '.join(cmd[:3])} ...", flush=True)
-        rc, sig, elapsed, text = run_once(cmd, log_path, args.startup_window)
+        rc, sig, elapsed, text = run_once(cmd, log_path, args.startup_window, append=args.append)
         if MARKER in text and rc == 0:
             print(f"[s17v-kit] started and finished cleanly in {elapsed:.1f} s (attempt {attempt})", flush=True)
             return 0

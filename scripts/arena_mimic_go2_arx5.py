@@ -1238,7 +1238,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 # pad-cube contact, not joint effort: the net contact force on each finger body and on the cube.
                 _require_contact = os.environ.get("CERBERUS_REQUIRE_CONTACT", "").lower() in ("1", "on", "true")
                 try:
-                    _cf = _t(_robot.root_physx_view.get_net_contact_forces())[0]
+                    _cf = _t(_robot.data.net_forces_w)[0]
                     _close_extra["finger_contact_force_n"] = [
                         round(float(_cf[i].norm().item()), 3) for i in _pads
                     ]
@@ -1249,7 +1249,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ) from exc
                 try:
                     _obj_entity = env.scene[emb.pick_entity_name(opts)]
-                    _of = _t(_obj_entity.root_physx_view.get_net_contact_forces())[0]
+                    _of = _t(_obj_entity.data.net_forces_w)[0]
                     _close_extra["cube_contact_force_n"] = [round(float(v), 3) for v in _of.tolist()]
                     _close_extra["cube_contact_norm_n"] = round(float(_of.norm().item()), 3)
                 except Exception as exc:

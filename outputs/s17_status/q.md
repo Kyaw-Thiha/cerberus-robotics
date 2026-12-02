@@ -815,6 +815,33 @@ is **56.8 GB on disk** (the `isaac-sim:6.1.0` base is the bulk; our layers are t
 pixi env). Pushing ~57 GB from a rented box is a 30–45 min upload at the same bandwidth that took 30 min to build, so
 it buys nothing over rebuilding — and the image died with the box, which I accept as the cost.
 
+### THREAD 2 (GA stack, 0.75 h): the smoke did its job — the contact API is wrong on GA too
+
+The 1-attempt smoke with `CERBERUS_REQUIRE_CONTACT=1` **aborted loudly**, exactly as the new rule intends:
+
+```
+RuntimeError: pad contact readout failed (…): AttributeError: 'ArticulationView' object has no attribute
+'get_net_contact_forces'
+```
+
+A second API attempt (`robot.data.net_forces_w`) is also absent on GA — `ArticulationData` has no `net_forces_w`.
+So **neither** of the two PhysX paths I assumed exists on Lab 3.0 GA; pad–cube contact forces need a
+`ContactSensorCfg` on the fingers and cube (or the articulation's contact-sensor data), which is a sensor to add to
+the env cfg, not a one-line attribute swap. **No contact data was produced on any stack** — the q10 "padF/cubeF" fields
+were never real, and my earlier statement that the contact readout was "added" was wrong for every run so far.
+
+The baseline run then hit the known startup crash (~1 s, crash-reporter path) with `DATA` empty, so no video and no
+probe were produced either; the probe's own container never ran. Logs: `CR2:s17/q/box-q12` (smoke, baseline, friction,
+probe .log — 388 KB).
+
+Box `cerberus-s17-q12-gpu` (1195163, L40 spot) created 13:52Z, poweroff re-armed after reboot (`q12b-deadman`
+14:30:41Z), deleted **14:17:46Z** (0.43 h ≈ **0.42 USD**). Q total ≈ 10.24 USD / 9.81 h of 11.00 USD / 10.25 h.
+
+**What is left to do for the contact question, concretely:** add a `ContactSensorCfg` (`prim_path` = the two finger
+links and the cube, `history_length` 1, `debug_vis` off) to the env cfg, read `sensor.data.net_forces_w` per body and
+split normal/tangential against the pad face normal, plus each body's `data.root_vel_w` for slip. That is a cfg change
+plus a small readout, not an API guess.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

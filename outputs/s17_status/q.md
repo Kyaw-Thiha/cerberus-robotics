@@ -501,6 +501,39 @@ That is where the session ended: 1/3 baseline, three knobs unrun, and the `use_n
 leading stack-level suspect (it is exactly the difference between the W2a tree that produced 10/10, 7/7, 20/20 and the
 GA tree where nothing holds reliably).
 
+### q8: the `use_newton_actuators` lead is dead — measured, and dead by construction
+
+**Two lines of CPU prep, as asked.** (1) `use_newton_actuators` is read by
+`isaaclab/sim/schemas/schemas_actuators.py::define_actuator_properties`, which **no-ops when the flag is False** and
+otherwise authors `NewtonActuator` USD prims for **explicit** cfgs only — "Implicit actuators are unchanged".
+(2) It is set on the **parsed** cfg (`env_cfg.sim.use_newton_actuators = False`) because hydra rejects the override at
+parse time on this tree; the laptop cannot import Lab, so the construction was not dry-run there and the first box
+step was a per-setting build. Both settings were exercised: the q8 run files carry
+`sim.use_newton_actuators: True` / `False` with `actuator_groups` all **`ImplicitActuator`** (arm, hand, passive
+finger2) — so for the Franka lift the flag has nothing to rewrite.
+
+**A/B on the box (10 runs per config, same seeds, 300 steps, per-run hold ≥ 5 cm for 20 steps, separate result file per
+config): `baseline 1/10`, `no_newton 1/10`.** Identical. The flag neither helps nor hurts Lab's own scripted Franka.
+
+**And our robot is the same shape:** `common/cerberus_description/go2_arx5_cfg.py` declares every arm joint and the
+gripper as `ImplicitActuatorCfg`, so the flag cannot change our kitchen either — that is why (B) was not run rather
+than because of time. Ranked next suspects, then: (1) the gripper drive itself (stiffness 5e3/damping 1e2 with a 50 N
+cap, and the ARX5 USD's own drive on the passive finger), (2) pad friction and the PhysX combine rule (patched hulls
+carry no material), (3) the close/lift timing in the scripted controller, (4) the stack regression, which a W2a
+rebuild would settle and which still needs your approval.
+
+**In-sim readout (partial):** the pick object's root pose at rest is `[1.84, −2.51, 0.328]`, and the relation's parent
+prim `.../counter_main_main_group/top_geometry_right` has a render bbox **max z = 0.92 m** — 0.59 m above the cube's
+resting pose, and nowhere near a 5 mm/15 mm contact band. If the placement validator uses that surface for the `on`
+relation, **`on_relation = 0/50` is explained**: the child bottom (~0.308) can never sit within 5 mm below to 15 mm
+above a surface at 0.92 m. The object's own bbox/scale/approximation did not print (the scene prim path is a regex and
+my two resolution attempts produced `/World/envs/env_env_0/dex_cube`), so the cube's collision geometry is still
+unread — that is the one thing left of (C).
+
+**Box:** `cerberus-s17-q8-gpu` (1194960) created 10:31:13Z, **poweroff re-armed after the reboot** (`q8b-deadman`
+11:49:25Z, verified in `list-timers`), **torch gate `CUDA True`** and the wrapper smoke test `1` before any Kit run,
+deleted **11:15:09Z** (0.73 h = 0.79 USD). Q total ≈ 7.62 USD / 7.14 h of 9.50 USD / 8.0 h.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

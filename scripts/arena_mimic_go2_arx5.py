@@ -164,6 +164,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument("--close_pause_steps", type=int, default=PickPlaceConfig.close_pause_steps)
+    p.add_argument(
+        "--probe_object",
+        action="store_true",
+        help="after the env is built, dump the spawned pick object's prim path, world scale, collision AABB, "
+             "approximation/offsets, mass and material, plus the support top z (job-q3 (1)); no attempts are recorded",
+    )
     p.add_argument("--open_pause_steps", type=int, default=PickPlaceConfig.open_pause_steps)
     p.add_argument("--max_phase_steps", type=int, default=PickPlaceConfig.max_phase_steps)
     # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
@@ -679,6 +685,78 @@ def _purge_leaked_isaaclab_assets() -> None:
 # ---------------------------------------------------------------------------------------------------------
 # Isaac-side helpers (lazy imports; only after the app launched)
 # ---------------------------------------------------------------------------------------------------------
+def _probe_pick_object(env, opts) -> dict:
+    """What the kitchen env actually spawned for the pick object, and how its bbox sits on the support."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    from common.cerberus_compat.isaac_data import as_tensor
+
+    out: dict = {}
+    stage = env.sim.stage
+    key = emb.pick_entity_name(opts)
+    try:
+        obj = env.scene[key]
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"no scene entity {key!r}: {type(exc).__name__}: {exc}"}
+    prim_path = str(getattr(getattr(obj, "cfg", None), "prim_path", "") or getattr(obj, "prim_path", ""))
+    # scene prim paths are regexes ({ENV_REGEX_NS}); resolve the first env for the bbox read
+    prim_path = prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("[^/]+", "env_0")
+    out["prim_path"] = prim_path
+    out["pose_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_pos_w)[0].tolist()]
+    try:
+        out["mass_kg"] = float(obj.root_physx_view.get_masses()[0].item())
+    except Exception:  # noqa: BLE001
+        out["mass_kg"] = None
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
+    prim = None
+    for pr in stage.Traverse():
+        sp = str(pr.GetPath())
+        if prim_path and (sp == prim_path or sp.startswith(prim_path.rstrip("/") + "/")) and pr.HasAPI("UsdPhysics.RigidBodyAPI"):
+            prim = pr
+            break
+    if prim is not None:
+        m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        out["world_axis_scales"] = [round(float(m.ExtractRotationMatrix().GetRow(i).GetLength()), 6) for i in range(3)]
+        for name, purpose in (("bbox_default", UsdGeom.Tokens.default_), ("bbox_render", UsdGeom.Tokens.render)):
+            try:
+                r = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+                out[name] = {"min": [round(float(v), 5) for v in r.GetMin()],
+                             "max": [round(float(v), 5) for v in r.GetMax()]}
+            except Exception as exc:  # noqa: BLE001
+                out[name] = f"{type(exc).__name__}: {exc}"
+        approx, mats = [], []
+        for pr in Usd.PrimRange(prim):
+            if pr.HasAPI(UsdPhysics.MeshCollisionAPI):
+                approx.append({"path": str(pr.GetPath()),
+                               "approximation": UsdPhysics.MeshCollisionAPI(pr).GetApproximationAttr().Get()})
+            for rel in ("physics:contactOffset", "physics:restOffset"):
+                a = pr.GetAttribute(rel)
+                if a:
+                    approx.append({"path": str(pr.GetPath()), rel: a.Get()})
+            if pr.HasAPI(UsdPhysics.MaterialAPI):
+                api = UsdPhysics.MaterialAPI(pr)
+                mats.append({"path": str(pr.GetPath()),
+                             "static_friction": float(api.GetStaticFrictionAttr().Get()),
+                             "dynamic_friction": float(api.GetDynamicFrictionAttr().Get())})
+        out["collision"] = approx[:12]
+        out["materials"] = mats
+    support: dict = {}
+    for pr in stage.Traverse():
+        if "top_geometry_right" in str(pr.GetPath()):
+            try:
+                r = cache.ComputeWorldBound(pr).ComputeAlignedRange()
+                support = {"path": str(pr.GetPath()), "max_z": round(float(r.GetMax()[2]), 5)}
+            except Exception as exc:  # noqa: BLE001
+                support = {"path": str(pr.GetPath()), "error": f"{type(exc).__name__}: {exc}"}
+            break
+    out["support"] = support
+    if isinstance(out.get("bbox_render"), dict) and "max_z" in support:
+        out["cube_bottom_minus_support_top_mm"] = round(
+            (out["bbox_render"]["min"][2] - support["max_z"]) * 1000.0, 2
+        )
+    return out
+
+
 def _compose_env(args: argparse.Namespace, mimic: bool):
     """Build the Arena environment through Arena's builder and register it with gym.
 
@@ -996,7 +1074,20 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     env_cfg.env_name = name
 
     progress["stage"] = "make_env"
+    # Actuator execution path (job-q3): Newton-native actuators are the GA default; CERBERUS_NEWTON_ACTUATORS=off
+    # restores the W2a path. Set on the parsed cfg, which is what SimulationContext reads.
+    if os.environ.get("CERBERUS_NEWTON_ACTUATORS", "").lower() in ("off", "0", "false"):
+        try:
+            env_cfg.sim.use_newton_actuators = False
+            report["metrics"]["use_newton_actuators"] = False
+        except Exception as exc:  # noqa: BLE001
+            report["metrics"]["use_newton_actuators"] = f"failed: {type(exc).__name__}: {exc}"
     env = gym.make(name, cfg=env_cfg).unwrapped
+    if args.probe_object:
+        report["object_probe"] = _probe_pick_object(env, opts)
+        print(f"[INFO] object probe: {json.dumps(report['object_probe'])[:900]}", flush=True)
+        report["status"] = "done"
+        return
     captures: dict[int, dict] = {}
     rig, rig_error = (None, None)
     if args.capture_dir:

@@ -159,6 +159,8 @@ def run(args) -> dict:
     arena_env = build_arena_env_from_graph_spec(spec, enable_cameras=False)
     builder = ArenaEnvBuilder(arena_env, ArenaEnvBuilderCfg(num_envs=1, solve_relations=True, device=args.device))
     name, env_cfg, _ = builder.build_registered()
+    if os.environ.get("CERBERUS_NEWTON_ACTUATORS", "").lower() in ("off", "0", "false"):
+        env_cfg.sim.use_newton_actuators = False
     report["env_name"] = name
     report["physics"] = type(env_cfg.sim.physics).__name__
     print(f"[control-a] env {name}, physics {report['physics']}", flush=True)

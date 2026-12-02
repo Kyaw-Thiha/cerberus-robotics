@@ -1110,6 +1110,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 _names = list(_robot.data.body_names)
                 _pads = [_names.index(n) for n in ("link7", "link8") if n in _names]
                 _pad_w = [_t(_robot.data.body_pos_w)[0, i] for i in _pads]
+                # Quaternions too: the finger hulls' lowest world point (and so contact with the counter) comes
+                # from the body pose plus the STL bbox, not from the body origin. job-q3 (B).
+                _pad_q = [_t(_robot.data.body_quat_w)[0, i] for i in _pads]
                 _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
                 trace_rows.append({
                     "step": step, "phase": machine.phase.value,
@@ -1119,6 +1122,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     "pick_xy": [round(float(v), 4) for v in _t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2]],
                     "success": succeeded,
                     "pad_w": [[round(float(v), 4) for v in pad] for pad in _pad_w],
+                    "pad_q_wxyz": [[round(float(v), 5) for v in q] for q in _pad_q],
                     "eef_quat_wxyz": [round(float(v), 5) for v in _eef_q],
                 })
             success_steps = success_steps + 1 if succeeded else 0

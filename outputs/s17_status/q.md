@@ -437,6 +437,32 @@ parent_bbox.max.z` from the *asset bounding boxes*. Zero of 50 candidates passin
 does not match the pose it is placed at (a scale/bbox mismatch would land ~5 mm out, right at the tolerance edge), or
 the parent bbox is not the counter's top face. Both need the running numbers.
 
+### q6 session (1194797, 09:10:15Z → 09:35:37Z, 0.42 h = 0.46 USD): Lab's own scripted Franka lifts, then drops
+
+Same recipe (dpkg `-r --force-depends` for persistenced, forced 570 purge, 580 + extra, reboot, poweroff re-armed
+after the reboot 10:12:41Z, torch gate `CUDA True`). No Arena, no Lightwheel, no go2_arx5.
+
+**(3) Lab's own lift state machine, instrumented** — `IsaacContrib-Lift-Cube-Franka-IK-Abs` with the state machine
+class imported from `/workspace/isaaclab/scripts/environments/state_machine/lift_cube_sm.py`, 1 400 steps headless
+(`docs/arena_spike/lab_lift_check.py`, `CR2:s17/q/box-q6`):
+
+- object start z **0.055 m**; **best rise +0.078 m** during the run — **the stack CAN lift a cube**;
+- it is **not held**: the object ends at z **0.021 m** (below its start; it fell off the table), and the sustained
+  criterion (>5 cm for 20 steps) never fired → `lifted: false`.
+
+So on this stack (Lab e3f7d9ff GA, Arena 208931f4, driver 580.196.11, Sim v6-ga image) the *grip and lift physics
+work* — a 7.8 cm rise is more than our kitchen runs ever produced — but the object does not stay in the hand. That
+separates "the physics stack cannot lift" (false) from "our kitchen controller never forms a hold" (still open), and
+it keeps the stack-regression hypothesis alive only in the weaker form "lift works, hold does not".
+
+Unfinished from the coordinator's list in this session: the in-sim cube collision readout (the q6 window went to the
+Lab lift instead), the Franka (a) rerun with Lab's DexCube (needs (3) to hold, which it does not), and the W2a pin
+rebuild (stated as feasible below, not started).
+
+**(4) W2a rebuild feasibility, stated not started:** the pins are Sim `6.1.0-rc.26`, Lab `bb0c8e1b9`, Arena
+`311d0f0f`. All three are addressable artifacts (a PyPI rc wheel, two git commits), so the stack can be rebuilt; the
+cost is one image build and push (~40–60 min) plus one validation run on a box (~1 h, ≈1.1 USD). Not started.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

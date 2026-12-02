@@ -305,3 +305,44 @@ box-specific runtime fault, not an image or driver-version problem.
 
 The proof script the coordinator asked for is written and CPU-tested
 (`scripts/host/s17v_phys_probe.py --mode cube --self-test`: 0.3 s → 0.4413 m) but **never executed on hardware**.
+
+## Box 4 (`cerberus-s17-v4-gpu`, 1194567) — the recipe that works, and what it measured
+
+### The container/GPU recipe (Q's, confirmed here)
+
+Box 3 failed because the driver swap never rebooted: containers saw 0 `libcuda`. On box 4 the sequence that works is
+
+1. purge the 570 stack **including `nvidia-persistenced`** (it depends on `libnvidia-cfg1` and blocks the metapackage),
+   never touching `libnvidia-container*`;
+2. install the **`nvidia-driver-580` metapackage** plus `libnvidia-extra-580`;
+3. `ldconfig`;
+4. **reboot**.
+
+Then: `ldconfig -p | grep -c libcuda` = **5** on the host, `/usr/share/vulkan/icd.d/nvidia_icd.json` present,
+`nvidia-smi` = **580.196.11**, `nvidia-container-cli info` = `NVRM version: 580.196.11` (same version), and the container
+gate prints **`GATE_TRUE NVIDIA L40`**. That confirms H2 (the daemon/toolkit must re-initialise after the driver is
+final) and refutes H1 (the host cache is fine once `ldconfig` runs).
+
+My gate was also malformed at first: the image's default entrypoint is a service, so `docker run <image> python3 -c ...`
+blocks. The gate must pass `--entrypoint /isaac-sim/python.sh`.
+
+### Harness proof: PASS
+
+`scripts/host/s17v_phys_probe.py --mode cube` on box 4: a cube with `RigidBodyAPI`+`CollisionAPI` at 1 m over a ground
+plane fell **0.5411 m in 0.30 s** against **0.4413 m** from ½gt² (relative error 22.6 %, positive because the view is
+created after 15 pumped frames, so the cube is already moving; `proof.json` on R2). **The harness measures gravity.**
+
+Two API facts measured on the way, both now in the script:
+
+* `create_simulation_view("numpy")` is refused: *"The Numpy frontend cannot be used with GPU pipelines"* — the torch
+  frontend is required;
+* the view only binds **inside an Isaac Lab `SimulationContext`**; outside it PhysX reports no attached stage id.
+
+### The dataset's bodies: counted
+
+On the restaurant interaction stage, inside the Lab context: **USD 129 prims with `RigidBodyAPI`, 0 of them instance
+proxies, 375 with `CollisionAPI`** (`USD_COUNTS rigid_plain=129 rigid_with_instance_proxies=129
+instance_proxy_bodies=0 collision=375`). PhysX then spends **more than 200 s cooking convex decompositions** for those
+375 colliders (914+ `omni.physx.cooking.plugin` lines, still running at 193 s) — the same phenomenon Session 16 measured
+as 7:55 on a 13 M-triangle scene, here on 5.85 M triangles. A 240 s container budget cut the run off mid-cook; a 560 s
+budget is running with the result recorded below.

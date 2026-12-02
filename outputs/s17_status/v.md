@@ -446,3 +446,30 @@ two bodies), their positions advance over 120 steps, and the coordinates are in 
 The earlier "no bodies with pattern `/Root/Meshes/Furnitures/*/*`" was **my pattern being one path level too shallow**,
 exactly as the coordinator suspected. It is withdrawn: the loader path does simulate the dataset's bodies, and the drop
 test is possible with the corrected pattern plus a unit conversion.
+
+## Box 6 (`cerberus-s17-v6-gpu`, 1194621) — deleted 07:26:23Z: the drop test finally has numbers
+
+Timer: transient `--on-calendar 07:42:00 UTC`, verified; deleted 07:26:23Z before it fired. Gate **GATE_TRUE** at
+07:03:03Z (the one-script recipe worked first time: `dpkg -r --force-depends nvidia-persistenced`, `dpkg -r` the 570
+stack, one `apt-get install --fix-broken nvidia-driver-580 libnvidia-extra-580`, `ldconfig`, reboot).
+
+**Correction, measured.** With the corrected pattern `/Root/Meshes/**/Instance` the view holds **101 rigid bodies** whose
+positions advance over 120 steps, in stage centimetres (`metersPerUnit 0.01`). PhysX *does* simulate the dataset's bodies;
+the earlier empty view was my pattern one level too shallow. Both the status and `docs/gpu_validation_s17.md` now say so.
+
+**The drop test, measured (restaurant `MWF4...AEI8`, interaction stage):**
+
+| phase | rows | pass | what it shows |
+|---|---|---|---|
+| A. settle 2.0 s, 24 sampled bodies of 101 | 24 | **24** | every sampled body stays where the scene placed it: \|Δz\| ≤ 0.0001–0.002 m, speed 0.0 m/s |
+| B. teleport +0.20 m, settle 1.5 s | 24 | **0** | two failure modes: rows at Δz = +0.1997/+0.2005 (the teleport was written but the solver did not move those bodies) and rows at Δz ≈ +0.005 with speed ≈ 0.19 m/s (still moving when the 1.5 s window closed) |
+
+So the **settle half is a real measurement** — the shipped scenes' objects rest correctly under the assigned-mass
+overlay — and the **drop half is not yet a valid test**: a single bulk `set_transforms` of 101 bodies at once is not the
+per-object drop the recipe describes, and the +0.20 rows show that write not being honoured for those bodies. The next
+step is one-body-at-a-time teleport with a longer settle, not another box.
+
+Artefacts: `s17/v/drop6/` (rows JSON), `s17/v/body6/` (counts), `s17/v/run6.log`.
+
+Final track spend: 1.10 + 0.88 + 0.35 + 0.66 + 0.20 + 0.59 (box 6, 06:51:5x → 07:26:23) = **3.78 USD / 3.53 h** of the
+4.5 USD / 4.0 h line (teardown threshold 4.2 USD not reached). All six boxes deleted.

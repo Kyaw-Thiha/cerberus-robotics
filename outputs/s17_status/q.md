@@ -636,6 +636,24 @@ The build therefore uses **Sim 6.1.0 final** with the **exact** Lab `bb0c8e1b9af
 Arena `311d0f0fc6724eb953313f04765f76d947982c40` pins (both verified fetchable from the box). Every result file will
 carry the three versions; the Sim deviation rc.26 → 6.1.0 is the one pin that cannot be matched.
 
+### Sim rc.26 is gone from both channels — and the inference rule that follows
+
+**Checked, as asked:** `nvcr.io/nvidia/isaac-sim:6.1.0-rc.26` → *no such manifest* (also rc.25, rc.27–rc.30,
+`6.1.0rc26`, `6.1.0-rc.26-ubuntu24.04`). `pypi.nvidia.com/isaacsim/` lists **only finals** —
+`6.0.0.0, 6.0.0.1, 6.0.1.0, 6.1.0.0, 6.2.0.0` — and **zero `rc26` wheels** (`grep -c rc26` → 0). So Sim 6.1.0-rc.26
+cannot be installed from either channel, and the W2a *Sim* pin is unrecoverable. The rebuild uses **Sim 6.1.0
+final** with the **exact** Lab `bb0c8e1b9…` and Arena `311d0f0f…` pins.
+
+**Inference rule, fixed before any run:** with old Lab + old Arena on GA Sim 6.1.0 —
+- **if it holds** (Lab's lift and/or our kitchen), the regression is in **Lab/Arena** (or their interaction with GA
+  Sim), because only those two pins differ from the GA stack;
+- **if it fails the same way**, then **Sim rc.26 → 6.1.0, the controller/cube, and everything else stay
+  unseparated**, and the stack-regression hypothesis is not supported by this experiment (the remaining candidate is
+  the controller/cube, which is where the close/lift forensics already points).
+
+**Gate before the 10-run sets:** Lab `bb0c8e1b9` must import and build the lift env on Sim 6.1.0 final — a parse
+smoke (`--pilot`, one env build, actuator classes printed) — before any 10-run set.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

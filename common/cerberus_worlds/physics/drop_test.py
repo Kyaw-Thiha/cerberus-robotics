@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -435,16 +436,62 @@ class _UsdBody:
         return self.z()
 
 
+def _write_table(out: Path, rows: list[dict], log) -> None:
+    """Rewrite the table after every row, so a run that dies mid-way still leaves its rows on disk."""
+    lines = ["phase | category | pass | start_z_m | final_z_m | speed_m_s | teleport_ok | signal | source"]
+    for row in rows:
+        lines.append(f"{row['phase']} | {row['category']} | {row['pass']} | {row.get('start_z_m')} | "
+                     f"{row.get('final_z_m')} | {row.get('speed_m_s')} | {row.get('teleport_ok', '-')} | "
+                     f"{row.get('signal')} | {row.get('state_source')}")
+    text = "\n".join(lines) + "\n"
+    (out / "drop_test.txt").write_text(text, encoding="utf-8")
+    (out / "drop_test.json").write_text(json.dumps({"rows": rows}, indent=2) + "\n", encoding="utf-8")
+
+
+class _Progress:
+    """A file on the mounted directory, flushed after every line.
+
+    A Kit child that exits 0 with nothing on stdout taught this lesson twice: carb's logger swallows some exceptions,
+    and ``app.close()`` can end the process before a buffered stream is flushed. Everything the run decides therefore
+    goes to ``<out>/progress.txt`` and ``<out>/error.txt`` as it happens, and the caller reads those files.
+    """
+
+    def __init__(self, out: Path) -> None:
+        out.mkdir(parents=True, exist_ok=True)
+        self.path = out / "progress.txt"
+        self.handle = self.path.open("w", encoding="utf-8")
+
+    def __call__(self, message: str) -> None:
+        self.handle.write(message.rstrip() + "\n")
+        self.handle.flush()
+        os.fsync(self.handle.fileno())
+        print(message, flush=True)
+
+    def close(self) -> None:
+        try:
+            self.handle.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
     import time
+    import traceback
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    log = _Progress(out)
+    (out / "error.txt").unlink(missing_ok=True)
+
+    def fail(stage_name: str) -> None:
+        (out / "error.txt").write_text(f"phase: {stage_name}\n" + traceback.format_exc(), encoding="utf-8")
 
     app = launch_app(args.headless)
     try:
         import omni.usd
 
-        out = Path(args.out)
-        out.mkdir(parents=True, exist_ok=True)
         wrapper = _wrapper(args.scene, args.overlay, out / "scene_with_mass.usda")
+        log(f"launched; backend={args.backend} scene={args.scene}")
 
         open_t0 = time.monotonic()
         omni.usd.get_context().open_stage(str(wrapper))
@@ -453,6 +500,7 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         mpu = float(stage.GetMetadata("metersPerUnit") or 1.0)
 
         objects = object_list(args)
+        log(f"stage open {time.monotonic() - open_t0:.1f} s; mpu={mpu}; objects={len(objects)}")
         writeback = {}
         if args.backend == "usd":
             # PhysX writes poses and velocities into USD; the step is the Kit timeline
@@ -489,27 +537,27 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
             def pause():
                 return None
 
-        print(f"[drop] stage open {open_s:.1f} s (metersPerUnit {mpu}); simulator state on {measured}/{len(objects)} bodies",
-              flush=True)
+        log(f"bodies bound: {measured}/{len(objects)}")
 
         step_t0 = time.monotonic()
         step()
         first_step_s = time.monotonic() - step_t0
-        print(f"[drop] first physics step {first_step_s:.1f} s (PhysX cooks the colliders here)", flush=True)
+        log(f"first step {first_step_s:.1f} s")
 
         if measured == 0:
+            log("no body could be bound; writing the refusal")
             (out / "drop_test.json").write_text(json.dumps({
                 "rows": [], "error": "no simulator state: no body could be wrapped",
                 "meters_per_unit": mpu, "open_s": round(open_s, 2), "has_run_on_gpu": True,
                 "body_errors": {k: b.error for k, b in bodies.items() if b.error},
             }, indent=2) + "\n", encoding="utf-8")
-            print("[drop] REFUSING to report: no simulator state", flush=True)
+            log("REFUSING to report: no simulator state"); log.close()
             return 3
 
         init_z = {obj["prim_path"]: bodies[obj["prim_path"]].z() for obj in objects
                   if bodies[obj["prim_path"]].measured}
 
-        print(f"[drop] A: settling {args.settle} s ...", flush=True)
+        log(f"A: settling {args.settle} s")
         for _ in range(max(1, int(args.settle / PHYSICS_DT))):
             step()
         pause()
@@ -527,7 +575,8 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
                 "speed_m_s": None if speed is None else round(speed, 4),
                 "state_source": handle.source, "signal": signal, "extra": obj.get("forced"),
             })
-        print(f"[drop] A done: {sum(r['pass'] for r in rows)}/{len(rows)} at rest", flush=True)
+        log(f"A done: {sum(r['pass'] for r in rows)}/{len(rows)} at rest")
+        _write_table(out, rows, log)
 
         for index, obj in enumerate(objects, 1):
             handle = bodies[obj["prim_path"]]
@@ -551,7 +600,8 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
                 "teleport_ok": took, "state_source": handle.source, "signal": signal,
                 "extra": obj.get("forced"),
             })
-            print(f"[drop] B {index}/{len(objects)} {obj['category']}: {signal} (teleport {took})", flush=True)
+            log(f"B {index}/{len(objects)} {obj['category']}: {signal} (teleport {took})")
+            _write_table(out, rows, log)
 
         image = out / "scene_still.png"
         try:
@@ -571,15 +621,15 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
             "state_sources": sorted({b.source for b in bodies.values()}),
             "measured_bodies": measured, "object_count": len(objects),
         }, indent=2) + "\n", encoding="utf-8")
-        lines = ["phase | category | pass | start_z_m | final_z_m | speed_m_s | teleport_ok | signal | source"]
-        for row in rows:
-            lines.append(f"{row['phase']} | {row['category']} | {row['pass']} | {row.get('start_z_m')} | "
-                         f"{row.get('final_z_m')} | {row.get('speed_m_s')} | {row.get('teleport_ok', '-')} | "
-                         f"{row.get('signal')} | {row.get('state_source')}")
-        (out / "drop_test.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print("\n".join(lines))
-        print(f"timing: open {open_s:.1f} s, first step {first_step_s:.1f} s; measured {measured}/{len(objects)} bodies")
+        _write_table(out, rows, log)
+        log(f"timing: open {open_s:.1f} s, first step {first_step_s:.1f} s; measured {measured}/{len(objects)} bodies")
+        log.close()
         return 0 if all(row["pass"] for row in rows) else 1
+    except BaseException:  # noqa: BLE001 - every failure must land in a file the caller can read
+        fail("run")
+        log("FAILED: see error.txt")
+        log.close()
+        raise
     finally:
         app.close()
 

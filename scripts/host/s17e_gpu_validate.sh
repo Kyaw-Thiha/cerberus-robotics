@@ -85,6 +85,8 @@ container() { sudo env CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" bas
 for s in ${CANDIDATES//,/ }; do
     [ "$(left)" -lt 600 ] && { say "skip $s: $(left) s left"; continue; }
     pkg=$(ls -d "$COMPILED"/grscenes/"$s"/*/ | head -1)
+    pkg=$(printf '%s' "${pkg%/}")                       # no trailing slash
+    pkg_c="/workspace/cerberus-data${pkg#$DATA}"       # the same directory as the container sees it
     say "=== $s still (guide purpose, the shipped proxies)"
     t0=$(date -u +%s)
     container "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
@@ -96,11 +98,11 @@ for s in ${CANDIDATES//,/ }; do
 
     say "=== $s smoke (lidar_ok)"
     container "cd /workspace/cerberus && export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
-        /workspace/isaaclab/isaaclab.sh -p scripts/host/compiler_smoke.py --package $(basename "$pkg") \
+        /workspace/isaaclab/isaaclab.sh -p scripts/host/compiler_smoke.py --package "$pkg_c" \
           --scene grscenes:$s --out /workspace/smoke_$s.json" 2>&1 | tee -a "$LOG" | tail -12
 
     say "=== $s still with the proxies FORCED visible (purpose=default) - the A/B half"
-    container "cd /workspace/cerberus && python3 - <<'PY2'
+    container "cd /workspace/cerberus && /isaac-sim/python.sh - <<'PY2'
 from pxr import Usd, UsdGeom, Sdf
 import glob, os
 p = glob.glob('/workspace/cerberus-data/compiled/grscenes/$s/*/lidar_proxy.usd')[0]

@@ -253,26 +253,30 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
     log(f"A settle {settle_s}s: {sum(r['pass'] for r in rows)}/{len(rows)} at rest")
     (out / "drop_test.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
 
-    # B. drop every sampled body from `height` above where it settled
-    before = rb.get_transforms().clone()
-    target = before.clone()
-    target[:, 2] += float(height) / mpu        # metres -> stage units
+    # B. drop ONE body at a time. A single bulk set_transforms over all bodies is what the first run did, and the rows
+    # that came back at exactly +0.20 m show the write was not honoured for them. Per-body: lift one, settle, measure,
+    # put it back, and only then move to the next.
     import torch
 
-    indices = torch.arange(target.shape[0], device=target.device)
-    rb.set_transforms(target, indices)
-    rb.set_velocities(velocities * 0, indices)
-    for _ in range(steps):
-        sim.step()
-    after = rb.get_transforms()
-    v2 = rb.get_velocities()
+    indices_all = torch.arange(int(count), device=transforms.device)
     for i in range(min(int(count), 24)):
-        dz = float(after[i, 2] - before[i, 2]) * mpu
+        base = rb.get_transforms().clone()
+        lifted = base.clone()
+        lifted[i, 2] += float(height) / mpu          # metres -> stage units
+        rb.set_transforms(lifted, indices_all)
+        rb.set_velocities(torch.zeros_like(rb.get_velocities()), indices_all)
+        for _ in range(steps):
+            sim.step()
+        after = rb.get_transforms()
+        v2 = rb.get_velocities()
+        dz = float(after[i, 2] - base[i, 2]) * mpu
         speed = float((v2[i, :3] ** 2).sum() ** 0.5) * mpu
-        ok = abs(dz) <= 0.02 and speed <= 0.05
+        took = abs(dz - float(height)) <= 0.02
+        ok = bool(took and abs(dz) <= 0.02 and speed <= 0.05)
+        signal = "restored" if abs(dz) <= 0.02 else ("teleport_not_honoured" if not took else "did_not_return")
         rows.append({"phase": "drop", "index": i, "delta_z_m": round(dz, 4), "speed_m_s": round(speed, 4),
-                     "pass": ok})
-        log(f"B drop {i}: delta={dz:+.4f} m speed={speed:.4f} m/s {'PASS' if ok else 'FAIL'}")
+                     "teleport_ok": bool(took), "pass": ok, "signal": signal})
+        log(f"B drop {i}: delta={dz:+.4f} m speed={speed:.4f} m/s teleport={took} -> {signal}")
     (out / "drop_test.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
     log(f"done: {sum(r['pass'] for r in rows)}/{len(rows)} rows pass")
     return 0 if all(r["pass"] for r in rows) else 1

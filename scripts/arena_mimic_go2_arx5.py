@@ -700,7 +700,7 @@ def _probe_pick_object(env, opts) -> dict:
         return {"error": f"no scene entity {key!r}: {type(exc).__name__}: {exc}"}
     prim_path = str(getattr(getattr(obj, "cfg", None), "prim_path", "") or getattr(obj, "prim_path", ""))
     # scene prim paths are regexes ({ENV_REGEX_NS}); resolve the first env for the bbox read
-    prim_path = prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("[^/]+", "env_0")
+    prim_path = prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_[^/]+", "env_0")
     out["prim_path"] = prim_path
     out["pose_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_pos_w)[0].tolist()]
     try:
@@ -1220,6 +1220,21 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _close_extra["finger_effort_limit_nm"] = [
                         round(float(v), 4) for v in _t(_robot.data.joint_effort_limit)[0, _gids].tolist()
                     ]
+                except Exception:  # noqa: BLE001
+                    pass
+                # pad-cube contact, not joint effort: the net contact force on each finger body and on the cube.
+                try:
+                    _cf = _t(_robot.root_physx_view.get_net_contact_forces())[0]
+                    _close_extra["finger_contact_force_n"] = [
+                        round(float(_cf[i].norm().item()), 3) for i in _pads
+                    ]
+                except Exception:  # noqa: BLE001
+                    pass
+                try:
+                    _obj_entity = env.scene[emb.pick_entity_name(opts)]
+                    _of = _t(_obj_entity.root_physx_view.get_net_contact_forces())[0]
+                    _close_extra["cube_contact_force_n"] = [round(float(v), 3) for v in _of.tolist()]
+                    _close_extra["cube_contact_norm_n"] = round(float(_of.norm().item()), 3)
                 except Exception:  # noqa: BLE001
                     pass
                 try:

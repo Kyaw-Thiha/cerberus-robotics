@@ -606,6 +606,36 @@ all. The one control that separates "GA stack regressed" from "our scene/asset" 
 **Costs at the current ledger (9.50 USD / 8.0 h, used ≈7.62 USD / 7.14 h):** A fits inside the remaining
 0.86 h only if the line is raised again (needs ~1.6 h); B fits within it. Say which, and whether to raise the line.
 
+### q9 build session — pre-build facts, and one pin that cannot be matched
+
+**Cube settle, per your challenge (1).** Two Lab runs, cube z sampled over 0–270 steps at 30-step intervals:
+`0.053 → 0.021` by step 30 and then flat at **0.021 for the rest of the run** in both. In the successful run the
+cube later rises from that 0.021 to 0.248. So **0.021 is the cube resting on the table, not a fall** (a 4.2 cm cube
+has half-edge 0.021, so the table top is at z ≈ 0). My "falls off the table by step 5" was wrong: the failure in
+9/10 is **the lift never picked it up**, and the 0.021 is the resting pose.
+
+**Contact readout, per your challenge (2).** The recorder's trace now logs, per frame, the net contact force on each
+finger body (`robot.root_physx_view.get_net_contact_forces`) and on the cube itself, alongside joint effort — so a
+"no lift with a squeeze" can be split into *slip* (cube force ≠ 0, cube not rising) versus *pads not on the cube*
+(cube force ≈ 0 while the fingers press something else).
+
+**Image build: the GPU is not needed, and here is what the cheap route costs.** `docker build` here is NGC pull +
+pip/apt layers, no CUDA work. Cheapest options I priced: `n1-cpu-xlarge` (16 vCPU/32 GB/100 GB) at **0.0164 USD/h**
+(disk + public IP only; the pricebook lists vCPU/RAM at 0). It exists only in NORWAY-1, and both the pricer (fixed:
+GPU-less flavours now price as disk+IP) and the keypair lookup in NORWAY-1 refused creation (`Keypair s17q-key does
+not exist` although `ensure-keypair` returns it), so the CPU box could not be created through the guard. Next
+cheapest in CANADA-1: `n3-RTX-A6000x1/x2` **0.52–0.54 USD/h** — **out of stock** — and `n3-RTX-PRO6000-SEx1` at
+2.12 USD/h, over the 1.20 USD/h cap. So the box is `n3-L40x1` at **1.016 USD/h**, 100 GB disk: **83 GB free**
+(`df -h /`), enough for ~25 GB base + ~20 GB layers + cache with ~35 GB headroom; I watch `df` during the build and
+stop before the disk fills.
+
+**Pin check — Sim rc.26 is no longer on NGC.** `docker manifest inspect nvcr.io/nvidia/isaac-sim:6.1.0-rc.26` → *no
+such manifest*; so do rc.25, rc.27–rc.30, `6.1.0rc26`, `6.1.0-rc.26-ubuntu24.04`. **The Sim rc.26 image has been
+removed from the registry**, so an exact W2a rebuild is impossible. Available: `6.1.0` (final) and `6.0.1`.
+The build therefore uses **Sim 6.1.0 final** with the **exact** Lab `bb0c8e1b9af381bf13064ec3303e17db79e4b6ef` and
+Arena `311d0f0fc6724eb953313f04765f76d947982c40` pins (both verified fetchable from the box). Every result file will
+carry the three versions; the Sim deviation rc.26 → 6.1.0 is the one pin that cannot be matched.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

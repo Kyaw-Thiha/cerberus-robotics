@@ -213,7 +213,9 @@ def price_for(flavor_name: str, volume_gb: int = 0, *, public_ip: bool = True) -
     flavor = find_flavor(flavor_name)
     prices = pricebook()
     gpu = str(flavor.get("gpu") or "")
-    gpu_price = prices.get(gpu)
+    # CPU-only flavours carry no GPU name; the pricebook has no entry for the empty key. Their vCPU/RAM rows are
+    # listed at 0, so the all-in price is disk + public IP (checked 2026-12-02 on the account pricebook).
+    gpu_price = prices.get(gpu, 0.0) if not gpu else prices.get(gpu)
     if gpu_price is None:
         raise ApiError(0, f"no pricebook entry for GPU {gpu!r} (flavor {flavor_name})")
     disk_gb = int(flavor.get("disk") or 0) + int(volume_gb or 0)

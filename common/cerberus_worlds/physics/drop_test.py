@@ -282,10 +282,25 @@ class _LabBody:
 
             cfg = RigidObjectCfg(prim_path=body_path, spawn=None)
             self.obj = RigidObject(cfg)
-            _ = self.obj.data  # forces the view to build; raises here if the prim is not a rigid body
         except Exception as exc:  # noqa: BLE001 - recorded per body, never fatal
             self.error = f"{type(exc).__name__}: {exc}"
             self.obj = None
+
+    def bind(self) -> bool:
+        """Touch ``.data`` once the scene has been reset (Isaac Lab builds asset buffers on reset, not on construction).
+
+        Measured on this image: accessing ``.data`` right after the constructor raises
+        ``AttributeError: 'RigidObject' object has no attribute '_data'``; after ``sim.reset()`` it returns tensors.
+        """
+        if self.obj is None:
+            return False
+        try:
+            _ = self.obj.data
+            return True
+        except Exception as exc:  # noqa: BLE001
+            self.error = f"bind: {type(exc).__name__}: {exc}"
+            self.obj = None
+            return False
 
     @property
     def measured(self) -> bool:
@@ -365,6 +380,10 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         sim.reset()
         objects = object_list(args)
         bodies = {obj["prim_path"]: _LabBody(obj["body_path"]) for obj in objects}
+        # Isaac Lab initialises an asset's data buffers on reset, so the scene is reset once more after the assets exist
+        sim.reset()
+        for body in bodies.values():
+            body.bind()
         measured = sum(1 for body in bodies.values() if body.measured)
         print(f"[drop] stage open {open_s:.1f} s (metersPerUnit {mpu}); simulator state on {measured}/{len(objects)} bodies",
               flush=True)

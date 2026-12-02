@@ -32,6 +32,7 @@ done
 [[ -n "$SCENES" ]] || { echo "s17v_validate: --scenes is required" >&2; exit 2; }
 
 REPO="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
+DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 mkdir -p "$OUT"
 say() { echo "[$(date -u +%H:%M:%S)] $*" | tee -a "$OUT/run.txt"; }
 

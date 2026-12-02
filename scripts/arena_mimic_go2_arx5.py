@@ -707,6 +707,19 @@ def _probe_pick_object(env, opts) -> dict:
         out["mass_kg"] = float(obj.root_physx_view.get_masses()[0].item())
     except Exception:  # noqa: BLE001
         out["mass_kg"] = None
+    try:
+        out["root_velocity_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_vel_w)[0].tolist()]
+        out["root_angular_velocity_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_ang_vel_w)[0].tolist()]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["is_kinematic"] = bool(obj.root_physx_view.is_kinematic()[0].item())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["rigid_body_enabled"] = bool(obj.root_physx_view.get_rigid_body_enabled()[0].item())
+    except Exception:  # noqa: BLE001
+        pass
     cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
     prim = None
     for pr in stage.Traverse():

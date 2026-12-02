@@ -686,6 +686,45 @@ should stop.
 (`q9b-deadman` 12:58:03Z, then `q9c-deadman` 12:50:17Z, verified in `list-timers`), deleted **12:16:33Z**
 (0.82 h × 1.016 USD/h ≈ **0.83 USD**). Q total ≈ 8.45 USD / 7.96 h of 10.00 USD / 9.25 h.
 
+### q10: your three CPU challenges answered, then a session that produced no new physics
+
+**(a) The W2a failure is not a Kit startup crash — it is a shutdown after our script failed, and the wrapper differs.**
+The log's own timestamps: Kit starts (*Kit version 110.3.0+feature.371399.00c488ae.gl*, Warp 1.16.0, CUDA Toolkit
+12.9 / Driver 12.8, *Loading experience file … isaaclab.python.headless.kit*, `omni.gpu_foundation` and the Vulkan
+shader-cache modules loaded, `failed to open the default display` is the benign headless warning) and only at
+**20.9–21.5 s** do the extensions start releasing (`omni.physx.fabric`, `omni.usd.metrics.assembler.ui`) — the
+crash-reporter dump is written on that exit (`UptimeSeconds 23`, `appState started`). So **Kit starts**; my
+"crashes at 1.4 s" read the dump's internal timestamp, not the app age. The concrete **wrapper difference** against
+every GA launch that works: the q9 runner passed only `-e DATA`, while the GA runs export
+`OMNI_KIT_ACCEPT_EULA=YES`, `CERBERUS_DRIVER=warp`, `LW_API_ENDPOINT` and `CERBERUS_FUSED_USD` inside the container.
+That is a wrapper difference, so per your instruction I stop there and do not chase the W2a image further.
+
+**(b) The exact Kit string is the same on both images:** `110.3.0+feature.371399.00c488ae.gl` (GA `v6-ga` logs from
+box-q6 and the W2a build). The pip-level `isaacsim` version was not captured by any recorder (`"isaacsim": null`);
+the image is built with `ISAACSIM_VERSION` default **6.2.0**, but its Kit build equals the 6.1.0 image's, so
+"GA is Sim 6.2.0 and W2a is 6.1.0-rc.26" is **not supported by the logs** to-date, and the two stacks differ mainly
+in the Lab/Arena pins.
+
+**(c) There are no videos.** No run in this job used `--capture-dir`; the render-versus-pose check cannot be done from
+existing data and needs a capture run.
+
+**The q10 session itself produced no new physics.** On the GA image, the Go2 patched asset, 5 attempts per config:
+baseline and "pad friction 2.0 + combine max" both ran 5/5 `done_without_success`, and the two traces are
+**byte-identical** (965,325 B, same finger positions to 1e-5) — the material override had **no measurable effect**
+(`spawn.replace(physics_material=…)` is inside a `try` that swallows failures, so it may never have been applied; the
+same guard swallowed the new contact readout: **no `finger_contact_force_n` / `cube_contact_norm_n` field appears in
+either trace**). The cube probe failed three times (`CUDA error: device busy or unavailable`, then a timeout), so
+kinematic/enabled/mass/extent are still unread.
+
+**One new fact from the traces: the cube is dynamic.** In attempt 1 it moves **x 1.8555 → 1.8967 (4.1 cm)** and
+z 0.3240 → 0.3339 while the fingers press; attempts 2 and 0/3/4 move 0.5–4 mm or not at all. A kinematic or fixed
+cube cannot be pushed 4 cm, so the "a 30 N squeeze leaves a static cube" hypothesis is dead — the cube responds to
+contact, and the failure stays "pressed, not carried".
+
+Artifacts: `CR2:s17/q/box-q10` (A/B reports, A/B traces, both logs, probe). Box `cerberus-s17-q10-gpu` (1195061,
+**L40 spot**, 0.966 USD/h) created 12:21Z, poweroff re-armed after reboot (`q10b-deadman` 13:13:58Z), deleted
+**12:49:32Z** (0.47 h ≈ **0.45 USD**). Q total ≈ 8.90 USD / 8.43 h of 10.00 USD / 9.25 h.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

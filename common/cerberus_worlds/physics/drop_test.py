@@ -71,6 +71,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--rest-tol", type=float, default=float(cfg.get("rest_tol_m", REST_TOL_M)))
     parser.add_argument("--speed-tol", type=float, default=float(cfg.get("speed_tol_m_s", SPEED_TOL_M_S)))
     parser.add_argument("--headless", action="store_true")
+    parser.add_argument("--device", default="cuda:0", help="simulation device for the Isaac Lab context")
     parser.add_argument("--self-test", action="store_true", help="build the object list and exit; no Isaac")
     return parser.parse_args(argv)
 

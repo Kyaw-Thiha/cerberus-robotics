@@ -76,6 +76,7 @@ from common.cerberus_description.go2_arx5_spec import (
     GRIPPER_JOINT_NAMES,
     GRIPPER_OPEN_M,
     TCP_BODY_NAME,
+    TCP_TO_PAD_MID_OFFSET_XYZ_M,
 )
 from common.cerberus_worlds.arena_assets.go2_embodiment import (
     GO2_ARX5_ARENA_NAME,
@@ -103,7 +104,11 @@ ARM_ACTION_SPEC: dict[str, Any] = {
     "joint_names": list(ARX5_ARM_JOINTS),
     "body_name": TCP_BODY_NAME,
     "scale": layout.IK_ACTION_SCALE,
-    "body_offset": None,  # eef_link is itself the TCP body
+    # eef_link is the TCP *prim*, but the pads sit TCP_TO_PAD_MID_OFFSET_XYZ_M behind it; command the pad mid-point
+    # so a grasp aimed at an object's centre actually puts the pads on the object (spec measurement, 2026-12-02).
+    # Kept as plain data here and turned into Isaac Lab's OffsetCfg in make_arm_action_cfg (no isaaclab import at
+    # module level).
+    "body_offset_xyz": TCP_TO_PAD_MID_OFFSET_XYZ_M,
     "controller": {
         "command_type": "pose",
         "use_relative_mode": True,
@@ -522,7 +527,11 @@ def make_arm_action_cfg() -> Any:
 
     spec = copy.deepcopy(ARM_ACTION_SPEC)
     controller = DifferentialIKControllerCfg(**spec.pop("controller"))
-    return DifferentialInverseKinematicsActionCfg(controller=controller, **spec)
+    offset_xyz = spec.pop("body_offset_xyz", None)
+    kwargs = dict(controller=controller, **spec)
+    if offset_xyz is not None:
+        kwargs["body_offset"] = DifferentialInverseKinematicsActionCfg.OffsetCfg(pos=list(offset_xyz))
+    return DifferentialInverseKinematicsActionCfg(**kwargs)
 
 
 def make_gripper_action_cfg() -> Any:
@@ -536,7 +545,8 @@ def make_ee_frame_cfg() -> Any:
 
     return _make(
         base_prim_path=ROBOT_BASE_PRIM_PATH,
-        target_specs=[(EE_TARGET_PRIM_PATH, EE_TARGET_NAME, (0.0, 0.0, 0.0))],
+        # Same offset as the IK body_offset, so the observed eef frame IS the commanded grasp point.
+        target_specs=[(EE_TARGET_PRIM_PATH, EE_TARGET_NAME, TCP_TO_PAD_MID_OFFSET_XYZ_M)],
         marker_scale=(0.05, 0.05, 0.05),
     )
 

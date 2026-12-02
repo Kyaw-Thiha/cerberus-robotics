@@ -63,6 +63,7 @@ from common.cerberus_description.urdf_patch import (
     expected_joint_names,
     validate_joint_names,
 )
+from common.cerberus_description.usd_checks import ARM_BODIES
 
 DEFAULT_URDF = Path("data/assets/go2_arx5/urdf/go2_arx5.urdf")
 DEFAULT_OUT = default_fused_usd_path()
@@ -149,12 +150,41 @@ def build_plan(args: argparse.Namespace) -> dict:
     }
 
 
+MESH_TAG = re.compile(r'<mesh\b[^>]*?filename\s*=\s*"([^"]+)"')
+
+
+def missing_meshes(urdf_path: str | Path) -> list[str]:
+    """Mesh files the URDF references that are not readable here.
+
+    `UrdfConverter` SKIPS an unreadable mesh silently, so a URDF whose arm meshes live in an untracked tree converts
+    into a robot with no arm collision and no arm visuals -- which is exactly what happened on 2026-10-05: the arm
+    STLs are under `third_party/arx-model` (gitignored, absent on the pod) and the default asset shipped with zero
+    arm colliders. Checking before the conversion turns that into a loud failure.
+    """
+    text = Path(urdf_path).read_text(encoding="utf-8", errors="replace")
+    base = Path(urdf_path).resolve().parent
+    missing: list[str] = []
+    for raw in MESH_TAG.findall(text):
+        candidate = Path(raw)
+        resolved = candidate if candidate.is_absolute() else (base / candidate)
+        if not resolved.is_file():
+            missing.append(str(resolved))
+    return missing
+
+
 def validate_plan(plan: dict) -> None:
-    """Raises FileNotFoundError for a missing URDF; FileExistsError when --out exists without --force."""
+    """Raises FileNotFoundError for a missing URDF (or for a mesh it references); FileExistsError without --force."""
     urdf = Path(plan["urdf"])
     if not urdf.is_file():
         raise FileNotFoundError(
             f"--urdf not found: {urdf} (build it with the merge script first)"
+        )
+    missing = missing_meshes(urdf)
+    if missing:
+        raise FileNotFoundError(
+            "the URDF references mesh files that are not present here, so the conversion would silently drop "
+            f"their collision and visual geometry (the 2026-10-05 defect): {missing[:6]}"
+            + ("" if len(missing) <= 6 else f" (+{len(missing) - 6} more)")
         )
     if Path(plan["out"]).exists() and not plan["force"]:
         raise FileExistsError(
@@ -271,6 +301,16 @@ def inspect_stage(stage, fix_base: bool = False) -> dict:
 
     tcp_rel, tcp_count = pick(tcp_candidates)
     base_rel, _ = pick(base_candidates)
+    # colliders per body: the question the 2026-10-05 conversion never asked (see common/cerberus_description/usd_checks)
+    from pxr import Usd as _Usd
+
+    collider_counts: dict[str, int] = {}
+    for prim in stage.Traverse():
+        if not prim.HasAPI(UsdPhysics.RigidBodyAPI):
+            continue
+        collider_counts[prim.GetName()] = sum(
+            1 for child in _Usd.PrimRange(prim) if child != prim and child.HasAPI(UsdPhysics.CollisionAPI)
+        )
     masses = {"total": 0.0, "legs": 0.0, "trunk": 0.0, "arm": 0.0}
     for b in bodies:
         if b["mass_kg"] is not None:
@@ -295,6 +335,10 @@ def inspect_stage(stage, fix_base: bool = False) -> dict:
         "total_mass_kg": masses["total"],
         "mass_by_group_kg": {k: v for k, v in masses.items() if k != "total"},
         "external_arcs": external_arcs(stage),
+        "collider_counts": collider_counts,
+        "arm_bodies_without_colliders": [
+            name for name in ARM_BODIES if collider_counts.get(name, 0) == 0
+        ],
     }
 
 
@@ -317,6 +361,12 @@ def evaluate_checks(info: dict) -> tuple[bool, list[str]]:
         failures.append(f"{TCP_BODY_NAME} prim not found")
     elif TCP_BODY_NAME not in info["rigid_body_names"]:
         failures.append(f"{TCP_BODY_NAME} exists but is not a rigid body")
+    # Can the gripper touch anything? The 2026-10-05 conversion never asked, and shipped an arm with no colliders.
+    if info.get("arm_bodies_without_colliders"):
+        failures.append(
+            "these arm bodies have no collider, so the gripper cannot touch anything: "
+            f"{info['arm_bodies_without_colliders']} (usually a mesh that was missing at conversion time)"
+        )
     # Downstream configs use these literal paths (spec single source of truth).
     for key, expected in (
         ("tcp_prim_relative_path", GO2_ARX5_TCP_PRIM_REL_PATH),

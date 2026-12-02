@@ -674,3 +674,70 @@ with (0.7.1) is **v3.0** and raises `BackwardCompatibilityError` on v2.1 (`src/l
 Conversion is therefore required: `lerobot/scripts/convert_dataset_v21_to_v30.py`, or our own v3 writer
 (`docs/arena_spike/lerobot_check.py`, HDF5 half verified locally on a synthetic Mimic file, write half needs
 `lerobot` installed). **Not tested on real generated demos, because step 7 produced none.**
+
+---
+
+# Part 3 — CPU asset diff, root cause, smallest fix (2026-12-02, job-q3)
+
+Question from Kevin: the W2a successes used the assembler-built fused USD (arm mount z = 0.0); every failure since
+used the URDF-converted one (z = 0.07). Is the gripper asset the difference? Diagnosis is CPU-only, via
+`docs/arena_spike/asset_diff.py` (usd-core) and `common/cerberus_description/usd_checks.py`.
+
+## What is actually in the two files
+
+| | assembler (W2a, `legacy/go2_arx5_assembler.usd`, 31.5 MB) | converted (current, `go2_arx5.usd`, 7.8 MB) |
+|---|---|---|
+| joints | 20 (18 revolute + `joint7`/`joint8` prismatic) | **identical**: same names, types, axes (`Y`), limits `0…0.044 m` |
+| finger drives | stiffness 0, damping 0, max force 50 N, target 0 | **identical** |
+| finger bodies | link7/link8, 0.0648 kg, inertia `[2e-5, 3e-5, 3e-5]`, CoM identical | **identical** |
+| finger mimic/coupling | none | none |
+| units / scale | metersPerUnit 1.0, upAxis Z | **identical** |
+| articulation root | `/go2_arx5/base` | `/go2_arx5/Geometry/base` (known, spec'd) |
+| **arm colliders** | **not present in the saved file** — `link*/collisions` scopes are empty; the prims lived in an anonymous session layer (`anon:…-session.usda`) that was never exported | **0 for all eight arm bodies**; the 17 colliders in the file are Go2 legs/trunk only (boxes, cylinders, spheres) |
+| **mesh prims** | 0 resolved (meshes unresolved: the stage's only other layer is the empty session layer) | **0** — no visual or collision meshes for the arm at all |
+| **TCP vs pad mid-point** | not measurable (no colliders; body origins give no pad centre) | **0.0636 m in +X** from the pad mid-point; pad gap at the default pose 0.0498 m |
+| arm mount z | 0.0 (log `:450`) | 0.07 (spec) |
+
+Everything that a grasp depends on *inside the gripper* — joint type, axis, limits, drive gains, max force, finger
+mass and inertia, coupling, units — is **identical** between the two assets. The difference is that neither file has
+usable arm geometry: the assembler one lost it into an unsaved session layer, and the converted one never got it
+because its URDF points at `third_party/arx-model/X5/X5A/meshes/*.STL` (gitignored) and `UrdfConverter` skips a
+missing mesh silently.
+
+## Ranked by how well each explains "closes past the cube, slides off, never lifts"
+
+1. **No colliders on `link1..link8` (decisive).** A gripper with no collision geometry cannot contact the cube:
+   the fingers sweep through it, the joint reads its commanded position, and the object does not move. This matches
+   every observation in Q part 2 — fingers travel 0.044 → 0.000 m, the cube moves ≤ 7 mm, IK tracks to 1 cm.
+2. **TCP prim 0.0636 m beyond the pad mid-point (independent second defect).** Even with colliders, a grasp commanded
+   at `eef_link` puts the pads 6.4 cm behind the object's centre; they would close on air. The X5A pads sit behind the
+   frame the URDF patch calls `eef_link`.
+3. **The W2a asset is not reproducible from disk** (session-layer loss). Explains why "it worked once and never
+   again" cannot be tested by re-running the old file.
+4. **Arm mount z = 0.0 vs 0.07 (secondary).** Changes posture and reach, not contact; the reach envelope measurements
+   in Q part 2 (a −2 cm target already unreachable) are consistent with the higher mount, so it matters for *where*
+   to grasp, not for whether a grasp is possible.
+5. Nothing else differs.
+
+## The smallest fix (no new robot, composition unchanged, joints by name)
+
+Two changes, both inside the description/embodiment, both CPU-tested:
+
+1. `common/cerberus_description/usd_checks.py` (new) — asks the question the pipeline never asked: does every arm
+   body have a collider, and where is the TCP relative to the pad centres. Wired into
+   `scripts/convert_go2_arx5_urdf_to_usd.py` twice: a **pre-conversion** check that refuses a URDF whose mesh files are
+   absent (the actual root cause: an absolute path into a gitignored tree), and a **post-conversion** gate that fails
+   when any of `link1..link8` has no collider. The asset that shipped on 2026-10-05 fails both.
+2. `go2_arx5_spec.TCP_TO_PAD_MID_OFFSET_XYZ_M = (-0.0636, 0.0, -0.0002)` — applied to **both** the IK
+   `body_offset` and the `ee_frame` transformer target in the embodiment, so the commanded frame, the observed frame,
+   the recorder and Mimic all share one grasp point (the pad mid-point). One constant, two uses, one test that keeps
+   them equal.
+
+Tests (`common/cerberus_description/tests/test_usd_checks.py`, 7 tests; `scripts/tests/test_convert_go2_arx5_urdf_to_usd.py`
+gains 2): a synthetic body with and without a collider; the TCP measured in metres and the 6 cm limit; the offset
+constant's sign and magnitude; a **regression test that the shipped asset is broken** (8 arm bodies without colliders,
+TCP 0.0636 m out) which starts failing, on purpose, the day the asset is rebuilt correctly; missing-mesh detection;
+and the collider gate in `evaluate_checks`.
+
+What this does **not** fix: the colliders themselves. The asset must be re-converted on a machine that has
+`third_party/arx-model` (the pod, after rsyncing it), which is control (c2) of the GPU session.

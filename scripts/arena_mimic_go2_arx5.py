@@ -147,6 +147,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--grasp_z_offset", type=float, default=0.0, help="TCP height above the object root at grasp (m)")
     p.add_argument("--pick_center_dz", type=float, default=0.0, help="object root -> grasp centre z offset (m); tune")
     p.add_argument(
+        "--cube_z_override",
+        type=float,
+        default=None,
+        help="place the pick object at this world z after each reset. Raises the object instead of raising the riser, "
+             "so one build tests several reach conditions (job-q3 (2))",
+    )
+    p.add_argument(
         "--grasp_forward_offset_m",
         type=float,
         default=0.0,
@@ -1016,6 +1023,19 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         obs = reset_env()
         for _ in range(args.pre_settle_steps):  # let the object settle on the riser before planning
             obs, *_ = env.step(hold)
+        if args.cube_z_override is not None:
+            import torch as _torch
+
+            from common.cerberus_compat.isaac_data import as_tensor as _t
+
+            _obj = env.scene[emb.pick_entity_name(opts)]
+            _pos = _t(_obj.data.root_pos_w)[0]
+            _obj.write_root_pose_to_sim(
+                _torch.tensor([[_pos[0], _pos[1], args.cube_z_override, 1.0, 0.0, 0.0, 0.0]], device=env.device)
+            )
+            _obj.write_root_velocity_to_sim(_torch.zeros((1, 6), device=env.device))
+            for _ in range(15):  # let it settle at the new height before planning
+                obs, *_ = env.step(hold)
         pick = _env_positions(env, emb.pick_entity_name(opts))
         pick_yaw = _yaw_from_quaternion(math_utils, env.scene[emb.pick_entity_name(opts)].data.root_quat_w)
         grasp_yaw = pick_yaw + math.radians(args.grasp_yaw_deg)
@@ -1126,7 +1146,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 for row in trace_rows:
                     fh.write(json.dumps({"attempt": index, **row}) + "\n")
         record["steps"], record["phase"] = step, machine.phase.value
-        if record["status"] in ("script_failed", "done_without_success"):
+        # max_episode_steps carries the same evidence: a descent that never converges is exactly the case where the
+        # commanded-vs-achieved gap and the joint-limit numbers matter (job-q3 (1)).
+        if record["status"] in ("script_failed", "done_without_success", "max_episode_steps"):
             record["diagnostics"] = _failure_diagnostics(
                 obs=obs,
                 target_pos=terminal_target,

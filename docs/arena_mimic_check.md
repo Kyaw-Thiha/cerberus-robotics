@@ -809,7 +809,8 @@ along the robot→object direction, which moves the pad plane without touching t
 |---|---|---|---|
 | 0 (pads 6.36 cm beyond the TCP) | 10 | 0 successes | contact, cube +6.5 mm, then closes past it |
 | +0.0636 (targets 6.36 cm nearer the robot) | 6 | 0 successes | `close` goes 0.0268 → 0.0000 with **no stall**: the pads close in front of the cube |
-| −0.0636 (targets 6.36 cm further out) | — | **never started** | Kit startup crash again (128 `crashreporter` lines); not retried, see below |
+| −0.0636 (targets 6.36 cm further out) | — | **never started** | Kit startup crash (128 `crashreporter` lines) |
+| +0.030 (between the two, the bracket's midpoint) | — | **never started** | same crash again; three consecutive launches died at startup, so the session stopped here |
 
 Read together with the zero case, the two signs bracket the cube: with the TCP at the object root the pads are past
 it, with the target pulled back they are in front of it. That says the pad offset is between the two and needs a

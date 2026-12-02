@@ -246,6 +246,32 @@ Q3 total: part 1 + part 2 **3.17 USD / 2.92 h**, plus this box **0.63 h = 0.68 U
 7.5 USD / 6.0 h ledger line. `list-vms` after teardown: only Track V's `cerberus-s17-v6-gpu`; `cerberus-s17-q3b-gpu`
 (1194604) confirmed gone.
 
+### Why dz=-0.069 plateaus: CPU work, no box — the plateau is contact, not reach
+
+**(1) No clamp anywhere in the controller.** Grep of `arena_mimic_go2_arx5.py`, `scripted_pick_compare.py` and
+`policy/manipulation`: the only z-ish limits are magnitude clamps on the *relative IK delta*
+(`policy/manipulation/go2_arx5_stack/waypoints.py:151-163`: `clip_norm(err*gain, max_pos_action)` with
+`max_pos_action = max_command_step_m/ik_scale = 0.015/0.5 = 0.030 m`, direction preserved) and
+`torch.clamp(pose_action, -1.0, 1.0)` in `mimic_env.py:100`. There is **no min-z, table-height or workspace clamp**
+on the commanded pose. The plan itself is `pick_z = object z` (+`pick_center_dz`) with pre-grasp `_up(...)`; nothing
+clips z.
+
+**(2) Pure-numpy kinematics say the height is reachable with 37 cm to spare.** `docs/arena_spike/reach_check.py` (new,
+runs on CPU in ~60 s) takes the X5 URDF joint origins/axes, the sim's own soft limits
+(`joint2,3 ∈ [0.157, 2.983]`, `joint4 ∈ [−1.414, 1.414]`) and the arm base at Go2 hip height + 0.07 m =
+**0.403 m world**, and sweeps joint2..4:
+
+- r = 0.38 m (the cube's horizontal distance at the pick), tool free: min world z **−0.161 m**;
+- same, **tool pointing straight down** (−90° pitch, ±5°): min world z **−0.116 m**;
+- r = 0.25 m: −0.208 m; r = 0.42 m: −0.070 m.
+- commanded height 0.255 m ⇒ **37 cm of margin at the cube's r with the tool down**, and no joint at a limit in that
+  pose (only the extreme −0.56 m samples touch `joint3`'s 171°).
+
+So (iii) — a true kinematic limit — is ruled out, and (ii) — a z clamp — is ruled out by the grep. What is left is
+**(i) contact**: the plateau sits at 0.3218 m, i.e. 2.2 cm above the 0.30 m counter top, and the *patched* colliders
+are exactly what this session added. The next box session starts with the contact log that names the bodies touching
+the counter during `descend_pick` (the free, no-Guess answer), then the dz joint log and the raised-object runs.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

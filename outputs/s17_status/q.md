@@ -293,6 +293,32 @@ because a parallel jaw cannot go lower without the tips entering the table. The 
 fingers close on air. This session measures why, in the order the coordinator set: pad face vs TCP (done above),
 cube-vs-fingers lateral geometry at the moment of close, and the close-frame joint/contact log.
 
+### q4 session (box 1194660, created 07:31:41Z): plumbing fixed, then blocked by a Lightwheel outage
+
+Driver recipe with `dpkg -r --force-depends` for `nvidia-persistenced` + a forced purge of the remaining 570 packages,
+`nvidia-driver-580` + `libnvidia-extra-580`, ldconfig, **reboot**, poweroff **re-armed after the reboot**
+(`q4y-deadman` 08:55:32Z, verified in `list-timers`), torch gate **`torch.cuda.is_available()` → True** before any
+Kit launch, and the wrapper **smoke-tested** with a trivial payload through the exact docker flags, entrypoint and
+mounts (passes: `smoke-ok`, `1`, repo listing) — the plumbing lesson from the previous window was applied first.
+
+Then every recorder launch died in `compose_env` with
+
+```
+ApiException('https://api.lightwheel.net//floorplan/v1/usd/get 504 ...')
+```
+
+from the box **and** from the laptop (HTTP 504 on both), so it is a Lightwheel service outage, not our harness, and
+the kitchen environment hard-requires a Lightwheel scene (`--kitchen_scene stock` is refused by the env:
+"the kitchen environment needs a Lightwheel kitchen"). A watcher was armed to poll the endpoint every 60 s and start
+the three conditions (offset 0 baseline; `--cube_z_override 0.574` at dz 0; the same at dz −0.069) the moment it
+answers.
+
+Three harness bugs were found and fixed in the one-container script before the outage hit, each of which had cost a
+build window in the previous session: (i) the inner script's `$HOME` (/root) vs the `/workspace` mount, (ii) the
+image ENTRYPOINT swallowing `bash -lc`, (iii) the container-side `DATA`/`DZ` variables not being passed in, plus the
+correct `record` flag names (`--max_attempts`, `--report`, `--output`, `--trace-attempts`, `--pick_kind arena
+--pick_object dex_cube`) and `/isaac-sim/python.sh` instead of `python3`. `q4_riser_dz.sh` is committed in that form.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

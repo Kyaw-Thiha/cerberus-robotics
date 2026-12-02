@@ -159,7 +159,7 @@ kitrun() {  # kitrun <label> <container command>
     local label="$1"; shift
     sudo env CERBERUS_HOST_REPO="$REPO" CERBERUS_HOST_DATA="$DATA" \
         python3 "$REPO/scripts/host/s17v_kit_run.py" --log "$LOG_DIR/kit_$label.log" --append \
-        --crash-dir "$OUT/crash/$label" --startup-window "${CERBERUS_STARTUP_WINDOW_S:-300}" --attempts 3 -- \
+        --crash-dir "$OUT/crash/$label" --startup-window "${CERBERUS_STARTUP_WINDOW_S:-300}" --attempts "${CERBERUS_KIT_ATTEMPTS:-5}" -- \
         bash "$REPO/scripts/host/vm_container.sh" "$1"
 }
 

@@ -272,25 +272,26 @@ So (iii) — a true kinematic limit — is ruled out, and (ii) — a z clamp —
 are exactly what this session added. The next box session starts with the contact log that names the bodies touching
 the counter during `descend_pick` (the free, no-Guess answer), then the dz joint log and the raised-object runs.
 
-### (A) The fingertip hull sits 7.6 cm beyond the pad mid-point — the geometry closes the case
+### (A) CORRECTED — the TCP IS in the pad face; the "pad mid-point" number was a reference mix-up
 
-Source: the X5A finger STLs (`X5-2023-newbase/meshes/link7.STL`, 15 816 vertices; link8 same shape) and the joint
-origins the fused asset uses. In the finger's link frame the hull spans **x −0.0186 … +0.0710 m** (89.6 mm long),
-y −0.0764 … +0.0125, z ±0.0303. Chaining joint7's origin (x = 0.08657 in link6) and the patch's `eef_link`
-(x = 0.145 in link6) with the measured **TCP prim 0.0636 m beyond the pad mid-point** (`usd_checks.grasp_geometry`):
+The 6.36 cm in `usd_checks.grasp_geometry` is the distance from the **TCP prim to the mid-point of the two finger
+BODY origins**, not to the contact surface. Re-measured from the finger STL in the finger's own frame (`link7.STL`,
+binning the hull along its length):
 
-- pad mid-point at link6 x ≈ **0.0814**; fingertip at link6 x = 0.08657 + 0.0710 = **0.15757**;
-- **fingertip = 0.0762 m (7.6 cm) BEYOND the pad mid-point along the tool axis**, i.e. 7.6 cm below the pads in a
-  top-down grasp. Counter top used: `TABLE_TOP_Z = 0.30` m (`policy/manipulation/go2_arx5_stack/layout.py:60`).
-- At the measured plateau (TCP 0.3218): fingertip z = 0.3218 − 0.0126 = **0.3092** (0.9 cm above the counter),
-  pad mid z = 0.3218 + 0.0636 = **0.3854** (6.1 cm above the cube centre 0.324).
-- To put the pad mid on the cube centre the fingertip would have to reach **0.248 m — 5.2 cm below the counter
-  top**. It cannot. **A top-down grasp of a 5 cm cube lying on this counter is geometrically impossible for this
-  pad placement**, whatever the controller does. The defect is pad-vs-fingertip geometry (pads mounted ~6.4–7.6 cm
-  above the fingertip region), not the controller and not reach.
+- the finger body is a block at x −0.02…+0.01 (y up to +0.0125, the knuckle side); the **pad/tip region** is the slim
+  forward section at x **+0.02…+0.071** whose inner surface sits at y ≈ −0.019…−0.025 local, i.e. **0.0…0.005 m from
+  the gripper centreline** (the tips converge);
+- the TCP is at finger-frame x = 0.145 − 0.08657 = **0.0584 m**, i.e. **inside the pad/tip span** and 1.26 cm above
+  the tip — a normal TCP position.
 
-The fingertip's 0.9 cm of clearance at the plateau also matches the 2.2 cm "plateau above the counter" once the
-fingertip's own 1.3 cm of forward extent past the TCP prim is accounted for, so contact is consistent with the trace.
+So at TCP = cube-centre height the pad region is at cube-centre height: **the grasp pose the controller commands is
+correct**, the earlier "the pads are 6.9 cm above the cube" statement described body origins, and the dz −0.069
+correction was never needed. What the plateau actually shows: TCP 0.3218 − 0.0126 = fingertip **0.309 m, about 0.9 cm
+above the counter top at 0.30** — the fingertips are at the counter, at the right height, and the descent stops there
+because a parallel jaw cannot go lower without the tips entering the table. The remaining failure is therefore the
+**close**: offset 0 descends correctly, pushes the cube 6.5 mm, then closes 0.0269 → 0.0000 with no stall — the
+fingers close on air. This session measures why, in the order the coordinator set: pad face vs TCP (done above),
+cube-vs-fingers lateral geometry at the moment of close, and the close-frame joint/contact log.
 
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 

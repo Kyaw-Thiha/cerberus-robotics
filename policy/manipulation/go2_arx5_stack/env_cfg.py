@@ -380,6 +380,12 @@ class Go2Arx5StackEnvCfg(ManagerBasedRLEnvCfg):
                     f"CERBERUS_PAD_FRICTION/CERBERUS_FRICTION_COMBINE could not be applied to the robot spawn: "
                     f"{type(exc).__name__}: {exc}"
                 ) from exc
+        # The ContactSensor only reports if the rigid bodies carry the contact-sensor flag; the spawner default is
+        # False (isaaclab/sim/spawners/spawner_cfg.py:165), so set it here for the robot (pads included).
+        try:
+            spawn = spawn.replace(activate_contact_sensors=True)
+        except Exception:  # noqa: BLE001 - a spawn cfg without the field simply keeps its default
+            pass
         self.scene.robot = robot.replace(
             prim_path="{ENV_REGEX_NS}/Robot",
             spawn=spawn.replace(rigid_props=rigid_props),

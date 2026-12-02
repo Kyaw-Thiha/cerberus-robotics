@@ -1051,6 +1051,37 @@ class _AttemptVideo:
                 self.error = self.error or f"close: {type(exc).__name__}: {exc}"
 
 
+def _trace_row(
+    *,
+    step: int,
+    phase: str,
+    finger_m,
+    eef_z: float,
+    pick_z: float,
+    pick_xy,
+    success: bool,
+    pad_w,
+    pad_q,
+    eef_quat,
+    extra: dict | None = None,
+) -> dict:
+    """Build one trace row. Extracted so a fake-env test can execute the writer path without a simulator."""
+    row = {
+        "step": step,
+        "phase": phase,
+        "finger_m": [round(float(v), 5) for v in finger_m],
+        "eef_z": round(float(eef_z), 4),
+        "pick_z": round(float(pick_z), 4),
+        "pick_xy": [round(float(v), 4) for v in pick_xy],
+        "success": bool(success),
+        "pad_w": [[round(float(v), 4) for v in pad] for pad in pad_w],
+        "pad_q_wxyz": [[round(float(v), 5) for v in q] for q in pad_q],
+        "eef_quat_wxyz": [round(float(v), 5) for v in eef_quat],
+    }
+    row.update(extra or {})
+    return row
+
+
 def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path: Path) -> None:
     import gymnasium as gym
     import torch
@@ -1096,6 +1127,18 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         except Exception as exc:  # noqa: BLE001
             report["metrics"]["use_newton_actuators"] = f"failed: {type(exc).__name__}: {exc}"
     env = gym.make(name, cfg=env_cfg).unwrapped
+    try:  # contact sensor sanity: which bodies does it report, and are the pads in there?
+        if "contact_pads" in env.scene:
+            _bodies = list(env.scene["contact_pads"].body_names)
+            _pads_present = [n for n in ("link7", "link8") if n in _bodies]
+            report["metrics"]["contact_sensor_bodies"] = _bodies
+            report["metrics"]["contact_sensor_has_pads"] = _pads_present
+            print(f"[INFO] contact sensor bodies: {_bodies} pads={_pads_present}", flush=True)
+        else:
+            report["metrics"]["contact_sensor_bodies"] = "absent"
+            print("[INFO] contact sensor: absent from the scene", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        report["metrics"]["contact_sensor_bodies"] = f"error: {type(exc).__name__}: {exc}"
     if args.probe_object:
         report["object_probe"] = _probe_pick_object(env, opts)
         print(f"[INFO] object probe: {json.dumps(report['object_probe'])[:900]}", flush=True)
@@ -1284,18 +1327,21 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception:  # noqa: BLE001
                     pass
-                trace_rows.append({
-                    "step": step, "phase": machine.phase.value,
-                    "finger_m": [round(float(v), 5) for v in _f],
-                    "eef_z": round(float(pol["eef_pos"][0][2]), 4),
-                    "pick_z": round(float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]), 4),
-                    "pick_xy": [round(float(v), 4) for v in _t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2]],
-                    "success": succeeded,
-                    "pad_w": [[round(float(v), 4) for v in pad] for pad in _pad_w],
-                    "pad_q_wxyz": [[round(float(v), 5) for v in q] for q in _pad_q],
-                    **_close_extra,
-                    "eef_quat_wxyz": [round(float(v), 5) for v in _eef_q],
-                })
+                trace_rows.append(
+                    _trace_row(
+                        step=step,
+                        phase=machine.phase.value,
+                        finger_m=_f,
+                        eef_z=float(pol["eef_pos"][0][2]),
+                        pick_z=float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]),
+                        pick_xy=_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2],
+                        success=succeeded,
+                        pad_w=_pad_w,
+                        pad_q=_pad_q,
+                        eef_quat=_eef_q,
+                        extra=_close_extra,
+                    )
+                )
             success_steps = success_steps + 1 if succeeded else 0
             if success_steps >= args.num_success_steps:
                 env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)

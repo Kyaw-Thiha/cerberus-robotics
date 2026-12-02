@@ -913,6 +913,43 @@ module with mock tests, and the corrected recorder are all committed. The only t
 whether the contact sensor reads non-zero (it needs `activate_contact_sensors` on the robot) and what the geometry log
 shows across a lift — both are one short run away, on a box I am not starting.
 
+### CPU preflight for the final session — and the q13 process failure, stated
+
+**The q13 failure, plainly:** commit `2f8f5a4` claimed the killers were removed, but the recorder still carried the old
+`net_forces_w` block on the box, and the smoke died on it. The gate's "mock run" tested the geometry function, not the
+recorder's trace path, so it could not catch a stale attribute inside the writer. That is why this window was lost.
+
+**(a) Attribute preflight, run and pasted.** `scripts/host/preflight_ga_api.py` parses the recorder/harness, maps each
+`X.data.<attr>` receiver to its GA data classes (backend file **and** the `base_*` class), and greps the tree:
+
+```
+$ python scripts/host/preflight_ga_api.py
+ok   arena_mimic_go2_arx5.py:962  articulation_data.py, base_articulation_data.py :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1216 ... :: body_pos_w
+ok   arena_mimic_go2_arx5.py:1265 base_contact_sensor_data.py :: net_forces_w
+ok   q8_hold_ab.py:74  articulation_data.py, base_articulation_data.py :: joint_names
+...
+checked 24 attribute chains, 0 missing
+```
+
+and a **negative control** proves it catches the q13 bug: injecting one `_robot.data.net_forces_w` makes it exit 1 with
+`MISS ... net_forces_w`. This runs on the laptop before every session from now on.
+
+**(b) `activate_contact_sensors`.** In the GA tree the flag is a spawner field,
+`source/isaaclab/isaaclab/sim/spawners/spawner_cfg.py:165`, **default False** — so the sensor would have read zero. The
+env cfg now sets `spawn.replace(activate_contact_sensors=True)` on the robot, and the recorder prints the sensor's body
+list at startup (`contact sensor bodies: [...] pads=[...]`) and stores it in `report["metrics"]`, so the log answers
+"are the pads in the sensor" before any attempt runs.
+
+**(c) The real writer executed against a fake env.** The trace-row construction was extracted into `_trace_row(...)` and
+the recorder calls it; `common/cerberus_compat/tests/test_recorder_trace_row.py` calls that same function with stand-in
+tensors plus the geometry, asserts the row shape and `json.dumps`es it. Full suite **112 passed, 2 skipped**, ruff clean.
+
+**(d) Per-step upload.** `docs/arena_spike/q14_final.sh` uploads `q14/` to `CR2:s17/q/box-q14` and rsyncs it back to
+the laptop **after every step** (smoke, baseline, friction, probe), so a reclaim costs at most the step in flight.
+Attempts inside one step still share a process (separate containers per attempt would triple the env-build cost, which
+0.8 h cannot pay), and that residual risk is stated rather than hidden.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

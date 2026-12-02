@@ -418,6 +418,25 @@ Arena's own robot either.
 never satisfy the stack relation, which is also the success term. That is the next CPU-side thing to read: if the
 placement is invalid, no grasp can make the success term fire.
 
+### CPU reads before the next session: what the cube is, and what `on_relation=0/50` checks
+
+**The pick object is Arena's `dex_cube`, not our box.** `isaaclab_arena/assets/object_library.py` (registry entry
+`dex_cube`) points at `ISAAC_NUCLEUS_DIR/Props/Blocks/DexCube/dex_cube_instanceable.usd` with **`scale = (0.8, 0.8,
+0.8)`** — a 0.8 scale on a Nucleus asset whose native edge is not recorded in our tree. Our own plan block says
+`pick_box_size_m 0.05`, `object_height_m 0.04`, `waypoints.cube_size 0.04`, so the *controller* assumes 4 cm no matter
+what the USD actually is. The finger stall at 0.026–0.027 m of travel is a **pad gap of 0.025 + 2·f = 0.077 m** if the
+pad faces sit 12.4 mm inboard of the body origins (my first STL reading), or 0.052 m if the faces are at the tip
+centreline (the coordinator's reading). Those two differ by 2.5 cm around a 4 cm cube, which is exactly the
+distinction between "on the cube" and "1.8 cm clear per side", so it has to come from the sim, not from arithmetic.
+
+**`on_relation=0/50`**: `On.is_child_bottom_z_within_placement_height_range` accepts
+`support_top - tol < bottom <= support_top + clearance + tol` with `on_relation_z_tolerance_m = 5e-3` and
+`clearance_m = 0.01`, i.e. the cube's **bbox bottom must sit between 5 mm below and 15 mm above** the counter's top
+surface. The validator takes `bottom = position.z + env_bbox.min.z` and `top = parent position.z +
+parent_bbox.max.z` from the *asset bounding boxes*. Zero of 50 candidates passing means the bbox used for DexCube
+does not match the pose it is placed at (a scale/bbox mismatch would land ~5 mm out, right at the tolerance edge), or
+the parent bbox is not the counter's top face. Both need the running numbers.
+
 ## Job Q3b — results so far (06:19Z, box 1.5 h = 1.63 USD)
 
 ### Crash rate on the fixed stack (10 launches, one container at a time, containers reaped before each)

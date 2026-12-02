@@ -220,7 +220,8 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
 
     omni.usd.get_context().open_stage(stage_path)
     stage = omni.usd.get_context().get_stage()
-    log(f"opened {stage_path}")
+    mpu = float(stage.GetMetadata("metersPerUnit") or 1.0)
+    log(f"opened {stage_path} (metersPerUnit {mpu}: the view reports stage units, so 1 m = {1.0 / mpu:.0f} units)")
     sim = SimulationContext(SimulationCfg(dt=1.0 / 60.0))
     sim.reset()
     view = create_simulation_view("torch")
@@ -243,8 +244,8 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
     v1 = rb.get_velocities()
     rows = []
     for i in range(min(int(count), 24)):
-        dz = float(t1[i, 2] - z0[i])
-        speed = float((v1[i, :3] ** 2).sum() ** 0.5)
+        dz = float(t1[i, 2] - z0[i]) * mpu
+        speed = float((v1[i, :3] ** 2).sum() ** 0.5) * mpu
         ok = abs(dz) <= 0.02 and speed <= 0.05
         rows.append({"phase": "settle", "index": i, "delta_z_m": round(dz, 4), "speed_m_s": round(speed, 4),
                      "pass": ok})
@@ -254,7 +255,7 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
     # B. drop every sampled body from `height` above where it settled
     before = rb.get_transforms().clone()
     target = before.clone()
-    target[:, 2] += float(height)
+    target[:, 2] += float(height) / mpu        # metres -> stage units
     rb.set_transforms(target)
     rb.set_velocities(velocities * 0)
     for _ in range(steps):
@@ -262,8 +263,8 @@ def mode_drop(log: Logger, out: Path, stage_path: str, pattern: str, settle_s: f
     after = rb.get_transforms()
     v2 = rb.get_velocities()
     for i in range(min(int(count), 24)):
-        dz = float(after[i, 2] - before[i, 2])
-        speed = float((v2[i, :3] ** 2).sum() ** 0.5)
+        dz = float(after[i, 2] - before[i, 2]) * mpu
+        speed = float((v2[i, :3] ** 2).sum() ** 0.5) * mpu
         ok = abs(dz) <= 0.02 and speed <= 0.05
         rows.append({"phase": "drop", "index": i, "delta_z_m": round(dz, 4), "speed_m_s": round(speed, 4),
                      "pass": ok})

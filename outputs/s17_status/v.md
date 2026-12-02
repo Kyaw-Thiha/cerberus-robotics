@@ -371,3 +371,37 @@ change has to beat.
 
 Final track spend: box 1 1.10 + box 2 0.88 + box 3 0.35 + box 4 0.66 = **2.99 USD / 2.76 h** of the 3.6 USD / 3.5 h cap
 (teardown threshold 4.2 USD not reached). All four boxes deleted and confirmed gone; only Track Q's box remains.
+
+## Box 5 (`cerberus-s17-v5-gpu`, 1194597) — deleted 06:45:49Z, no measurement
+
+Created 06:34:53Z with a transient `--on-calendar 07:20:00 UTC` poweroff (verified in `systemctl list-timers`), deleted
+06:45:49Z before the timer fired; no persistent unit. Purpose was the last open item, restaurant and office `lidar_ok`
+via the compiled-package smoke (which uses the box proxy and so avoids the >200 s interactive-stage cook).
+
+It did not get there: `apt-get purge -y nvidia-persistenced` hung on this image (2+ minutes with no progress), and
+killing it left `dpkg` wedged (`dpkg --configure -a` still running 3.5 minutes later, 7 apt/dpkg processes, no
+`nvidia-smi`). The forced recovery cleared the locks and reached `libcuda: 2` but the metapackage stayed unmet inside
+the window. **Lesson for the next box: remove `nvidia-persistenced` with `dpkg -r --force-depends`, never
+`apt-get purge`,** which is what box 4 did in the run that worked.
+
+### Status of the last open item
+
+`Restaurant and office lidar_ok`: **not obtained.** The patch is merged and the command is ready, nothing needs writing:
+
+```
+# on a box that passes the gate (--entrypoint /isaac-sim/python.sh, GATE_TRUE)
+python3 scripts/host/s17v_kit_run.py --startup-window 240 --attempts 4 -- \
+  bash scripts/host/vm_container.sh "cd /workspace/cerberus && \
+  export CERBERUS_COMPILED_DIR=/workspace/cerberus-data/compiled && \
+  /isaac-sim/python.sh -u scripts/host/compiler_smoke.py \
+    --package /workspace/cerberus-data/compiled/grscenes/<id>/pkg --scene grscenes:<id> \
+    --spawn 0,0 --out /workspace/cerberus-data/smoke_<id>.json"
+```
+
+It needs the scene folder plus the models its render layer references (`fetch_grscenes_to_r2.py --category commercial`,
+about 6 minutes per scene), then ~3 minutes per smoke.
+
+### Final track totals
+
+box 1 1.10 + box 2 0.88 + box 3 0.35 + box 4 0.66 + box 5 0.20 = **3.19 USD / 2.95 h** of the 3.6 USD / 3.5 h cap.
+All five boxes deleted and confirmed gone.

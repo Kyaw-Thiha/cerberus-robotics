@@ -1085,6 +1085,12 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 _robot = env.scene[emb.ROBOT_SCENE_KEY]
                 _gids, _ = _robot.find_joints(list(emb.GRIPPER_JOINT_NAMES), preserve_order=True)
                 _f = _t(_robot.data.joint_pos)[0, _gids].tolist()
+                # pad-face measurement (job-q3 (B)): the finger BODIES, not the TCP prim, so the vector is the
+                # correction itself: pad midpoint minus cube centre, in the eef frame
+                _names = list(_robot.data.body_names)
+                _pads = [_names.index(n) for n in ("link7", "link8") if n in _names]
+                _pad_w = [_t(_robot.data.body_pos_w)[0, i] for i in _pads]
+                _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
                 trace_rows.append({
                     "step": step, "phase": machine.phase.value,
                     "finger_m": [round(float(v), 5) for v in _f],
@@ -1092,6 +1098,8 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     "pick_z": round(float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]), 4),
                     "pick_xy": [round(float(v), 4) for v in _t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2]],
                     "success": succeeded,
+                    "pad_w": [[round(float(v), 4) for v in pad] for pad in _pad_w],
+                    "eef_quat_wxyz": [round(float(v), 5) for v in _eef_q],
                 })
             success_steps = success_steps + 1 if succeeded else 0
             if success_steps >= args.num_success_steps:

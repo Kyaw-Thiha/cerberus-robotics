@@ -13,7 +13,7 @@ until the stack can build an env.
 
 | # | hypothesis | test | result (label) | evidence | status |
 |---|---|---|---|---|---|
-| H1 | pad/finger collision missing, wrong or filtered | usd-core audit of the shipped and patched assets; hull cross-sections | shipped converted asset has **0 arm colliders**; the patch adds `convexHull` per finger whose inner face is a **31° wedge** (2.6 mm thick at the tip, 19 mm at −1.5 cm); no filtered pairs, no collision groups | `artifact_audit_shipped.json`, `artifact_audit_patched.json`, `stage0_recovery.md` | **CONFIRMED (static)**; in-sim consequence **NOT RUN** |
+| H1 | pad/finger collision missing, wrong or filtered | usd-core audit of the shipped and patched assets; hull cross-sections; W2a-vs-patch collider comparison | shipped converted asset has **0 arm colliders**; the patch adds `convexHull` per finger whose inner face is a **31° wedge**; no filtered pairs, no collision groups. **But W2a used the same hull recipe** (`URDFConverter(collider_type=convex_hull)` on the same `link7.STL`/`link8.STL`, identity collision origin) and picked 20/20, so the wedge alone cannot explain the failure | `artifact_audit_*.json`, `stage0_recovery.md`, §3a | **OPEN** — strong static lead, no in-sim measurement |
 | H2 | fingers tunnel through the cube | S1 V1 (slow close), V2 (CCD/dt) | not executed: no env could be built | `verdict_S1.json` | **NOT RUN** |
 | H3 | mimic/coupled finger lost in conversion | asset audit + Q2 traces | no `physics:mimicJoint` anywhere; two independent prismatic joints; Q2's own close logs show both fingers travelling within 1–3 mm of each other | audit; Q2 `q.md` close/lift forensics | **REFUTED** |
 | H4 | gripper drive too weak / wrong mode | config diff (W2a vs current) | W2a used **5.0e3 N/m**; the Arena embodiment uses the spec default **1.0e3**; USD cap 50 N in both. S1 V4 not executed | `stage0_recovery.md` table | **OPEN** (config difference measured, effect unmeasured) |
@@ -21,13 +21,18 @@ until the stack can build an env.
 | H6 | solver iterations too low | S1 V5 | not executed | — | **NOT RUN** |
 | H7 | pose/frame error (mount z, TCP, yaw) | measure TCP against the pad faces in the link6 frame | pad-face centroids x=0.15335, TCP x=0.15020 → **3.15 mm**, inside the 8 mm tolerance. The old "TCP 6.4 cm past the pads" number measured the finger *joint origins*, not the pads; applying −0.0636 m is what left Q2 6.1 cm short. Mount z 0.07 vs 0.0 is real but a posture difference only | `stage0_recovery.md` §0c, `artifact_audit_*.json` | **6.4 cm claim REFUTED**; mount-z effect NOT RUN |
 | H8 | success metric/frame wrong | attach test (section 7) | not reached (no env) | — | **NOT RUN** |
-| H9 | GA stack regression vs W2a | build the harness env on GA; Stage 5 bisect | GA cannot build a minimal env: seven stack defects (D1–D7 below), including a Lab actuator device bug that blocks the first `step`. Stage 5 not reached | `verdict_S1.json`, `evidence/run6..10.log`, `probe5..9.log` | **CONFIRMED (stack cannot run)**; W2a comparison NOT RUN |
+| H9 | GA stack regression vs W2a | Stage 5 bisect (S1 harness on W2a) | **NOT RUN.** My S1 env-build failures were defects of *my* hand-built path and of this box session, not of the image: `v6-ga` is unchanged since 2026-10-25 (digest da1dc4cf…), and Q2 built Arena envs on it >40 times (R2 `s17/q/box-q8/q10/q12`). I did not run Q2's known-good one-attempt smoke as a control | `verdict_S1.json`, §3b | **NOT RUN** |
 | H10 | base moves/sags, self-collision distorts pose | S1 with free base; base drift log | not executed | — | **NOT RUN** |
 | H11 | contact sensor does not include the pads / reads nothing | read the task cfg; run the sensor | the task's sensor filters on `{ENV_REGEX_NS}/Object`, but the cubes are `Cube_1`/`Cube_2`; on GA the sensor also fails natively (`contact_view` None, warp-graph CUDA 700). Fixed the filter path in S1; the sensor stayed disabled because of the native fault | task cfg; `evidence/run8.log` | **CONFIRMED (config bug + native fault)**; pad-force measurement NOT RUN |
 
-## 2. The seven stack defects (all MEASURED on the box, tracebacks kept)
+## 2. What my S1 path hit (MEASURED, but of the path, not of the image)
 
-Fixed in `q3_compat.py` unless stated; every one was needed before any env could be built.
+Correction: these are defects of the hand-built `ManagerBasedRLEnv` + bare `SimulationApp` path I wrote, and at least one
+symptom (CUDA 700, `PxgCudaMemoryAllocator` failures, RTX `ERROR_INITIALIZATION_FAILED` in `run10.log`) is consistent
+with a GPU left dirty by my earlier crashed launches. They do **not** establish that the image or the stack is broken:
+the same tag built Q2's Arena envs repeatedly. The control that would have separated "box bad" from "my harness bad"
+(Q2's one-attempt smoke) was not run, which was the mistake. Fixed in `q3_compat.py`; kept as a record of what a
+hand-built env needs on GA.
 
 | id | site | error | resolution |
 |---|---|---|---|
@@ -52,12 +57,40 @@ was rebuilt or those runs took a different path. Flagged for Kevin; not resolvab
 3. The TCP sits **3.15 mm** from the pad faces, not 63.6 mm. The Q2 TCP-offset "fix" was measuring joint origins, and
    applying −0.0636 m explains Q2's 6.1 cm shortfall exactly (MEASURED + arithmetic).
 4. Pad colliders have **no material**; pad–cube friction is the PhysX default with average combine (MEASURED).
-5. The stack task's contact-sensor filter points at a prim that does not exist, so the filtered pad→cube force was
-   always empty (MEASURED config).
+5. The contact sensor is **absent from the Arena path Q2 ran** (`env.scene` has no `contact_pads`; the recorder's
+   guard at `arena_mimic_go2_arx5.py:1131` prints "absent"). The `/Object` filter I found belongs to the W2a stack
+   task, which that path never builds. H11 is therefore "no sensor at all", not "wrong filter".
 6. W2a's working recipe was `URDFConverter(collider_type=convex_hull, self_collision=False, zero drives)` +
    `RobotAssembler`; it is recovered from the deleted script's bytecode, not from any saved layer (MEASURED).
-7. The GA image cannot construct an Isaac Lab env on this box without seven fixes and still fails at the first step
-   (MEASURED; stage 5 never reached, so the W2a-vs-GA question is still open).
+7. The GA image is **not** shown to be broken: it is unchanged since 2026-10-25 and Q2 built Arena envs on it dozens of
+   times. What is shown is that a hand-built minimal env needs six fixes on it, and my session then failed in Lab's
+   actuator init (probably a dirty GPU). The W2a-vs-GA question stays **NOT RUN**.
+
+## 3a. W2a hull vs patch hull (answers correction 2)
+
+The URDF's `link7`/`link8` collision elements point at the same `link7.STL`/`link8.STL`, scale 1, collision origin
+`0 0 0` (read from `data/assets/go2_arx5/go2_arx5.urdf`). The recovered W2a script converted that same URDF with
+`collider_type="convex_hull"`, and `patch_arm_colliders.py` computes the convex hull of the same STL. **Same mesh, same
+approximation, same origin**; only the prim path/naming differs (converter-generated vs `<body>/colliders/<link>_collision`).
+So the wedge existed in W2a too and is **not** the W2a-vs-GA difference. What differs materially is the object: W2a's
+cube was 0.04 m, the kitchen `dex_cube` is ~0.052 m, so the pads must travel 6 mm further per side and the hull's slanted
+face meets the cube's rear corner at a different place. Whether that turns a pinch into a push is untested (H1 OPEN).
+
+## 3b. Gripper stiffness (answers correction 3)
+
+The path Q2 actually ran is `scripts/arena_mimic_go2_arx5.py` → `_compose_env` → the Arena embodiment →
+`make_robot_cfg()` → `make_go2_arx5_cfg()`:
+
+- `common/cerberus_description/go2_arx5_spec.py:172-174` — `GRIPPER_ACTUATOR_GAINS(stiffness=1.0e3, damping=1.0e2,
+  effort_limit=50.0)`.
+- `common/cerberus_description/go2_arx5_cfg.py:51-59` — the `arx5_gripper` group is built from those values.
+- `common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py:506-518` — `make_robot_cfg` overrides **only** gravity;
+  no stiffness replacement on this path.
+
+`stiffness=5.0e3` exists at `policy/manipulation/go2_arx5_stack/env_cfg.py:362`, i.e. in the **W2a stack task** cfg,
+which the Arena recorder never constructs. So Q2's Arena runs used **1.0e3 N/m**, and the "5e3" physics line in
+`q.md` mixed the two paths. P4 (drive 5e3) is therefore a real change; a `physics_dump.json` taken inside the Arena
+env on the box will confirm it from the built actuator groups.
 
 ## 4. Best config change
 
@@ -67,9 +100,8 @@ pad physics material with a high-friction combine. Neither has a number behind i
 
 ## 5. What is still open, ranked, with the cheapest next test
 
-1. **Get a stack that builds an env.** Cheapest: re-check whether the `v6-ga` image was rebuilt after Q2 and pin the
-   digest that Q2 actually ran on (0 USD, CPU + registry). If it must be rebuilt, one CPU-side image build on a GPU
-   box: ~0.5 h, 0.55 USD.
+1. **Use Q2's proven Arena path, not a hand-built env.** The control smoke (`arena_mimic_go2_arx5.py record`, one
+   attempt) costs ~5 min and must run first on any box; it separates box-bad from harness-bad before any experiment.
 2. **Re-run S1 unchanged on that stack** (the harness, driver, verdict logic and pad-box asset are ready):
    11 variants × 3 trials, ~35 min of box time, ~0.65 USD. This answers H1/H2/H4/H5/H6 in one launch.
 3. **Fix D6** (actuator indices) if it persists on the pinned digest: patch the actuator collection to create indices
@@ -105,8 +137,10 @@ compat shims, audit tools, pad-box asset builder). No change was made to `common
 - `stage0_recovery.md` §0b of this track supersedes the W2a-vs-current table in `q.md` (cube 0.052 vs 0.04 m, gripper
   5e3 vs 1e3 N/m, sensor filter bug).
 
-## 9. Secrets
+## 9. Secrets — CORRECTED
 
-No key, token or `.env` value appeared in any output of this track. The box held only a bucket-scoped rclone config
-(mode 600, mounted read-only into containers); no Hyperstack/RunPod/Vast/W&B key was copied. No rotation is needed on
-this track's evidence.
+This section previously said no key value appeared. That was wrong: an earlier `load_env`/`.env` helper had its
+expanded values rendered by the tool display, so W&B, R2, RunPod, Vast and Hyperstack key values are visible in that
+pane's scrollback. They are **not** in git or R2 (coordinator grepped both), but they were displayed: **rotate those
+keys.** The box itself held only a bucket-scoped rclone config (mode 600, read-only mount); no other key was copied.
+From now on the repo `.env` is read inside the shell with output discarded and no helper expands it into a tool call.

@@ -19,8 +19,15 @@ Final state at 08:30Z, 2026-12-04. Nothing is running; no VM exists.
   colliders carry no material; the task contact sensor filters on a non-existent `/Object`.
 - REFUTED: "TCP is 6.4 cm past the pads" (measured 3.15 mm); a lost mimic joint (none exists; two independent
   prismatic fingers).
-- CONFIRMED (stack): the GA image on this box cannot build an environment; this is the immediate blocker.
-- OPEN: every in-sim physics question (H1 mechanism, H2, H4, H5, H6, H7 mount-z, H10, H11 force readout).
+- RETRACTED: "the GA image cannot build an environment / stack cannot run". The image is unchanged since 2026-10-25
+  and Q2 built Arena envs on it >40 times; my failures were of my hand-built env path and this box session. H9 is
+  **NOT RUN** (no W2a bisect, no control run).
+- OPEN: every in-sim physics question (H1, H2, H4, H5, H6, H7 mount-z, H10); H11 is "no contact sensor on the Arena
+  path", not a wrong filter.
+- Correction: Q2's Arena path ran gripper stiffness **1.0e3** (spec:172 → cfg:51 → embodiment overrides only gravity);
+  the 5e3 line in `q.md` came from the W2a stack task cfg, which that path never builds.
+- SECURITY: an earlier `.env` helper rendered key values in the tool display. They are not in git/R2, but **rotate
+  W&B, R2, RunPod, Vast and Hyperstack keys**. No helper expands `.env` into a tool call from now on.
 
 ## Box and spend
 
@@ -31,12 +38,16 @@ Final state at 08:30Z, 2026-12-04. Nothing is running; no VM exists.
 
 No VM remains (`list-vms` → `{"instances": []}`); the firewall rule went with the box. Cap left: 2.24 h / 2.54 USD.
 
-## Immediate next steps (for whoever picks this up)
+## Continuation (09:40Z): Arena path, control first
 
-1. Find the stack digest Q2 actually ran on (0 USD; registry + image metadata). The `v6-ga` tag here is from
-   2026-10-25 and is broken for env construction.
-2. Re-run `docs/arena_spike/q3/q3_box_run.sh driver` on a working digest: 11 variants × 3 trials, ~35 min, ~0.65 USD.
-3. If D6 persists, patch the actuator index-device creation (see `report.md` §5 item 3).
+CPU work is done and committed: `q3_arena_run.py` wraps `scripts/arena_mimic_go2_arx5.py record` (Q2's path) with
+cfg overrides plus a `physics_dump.json` from the built env; `q3_arena_driver.py` runs V0/P1/P2/P3/P4, 3 attempts
+each, derives the tags from the recorder trace and reuses `verdicts.py`; fake gate green (V0/P3/P4 penetration,
+P1/P2 held, branch LEAD). The box run starts with Q2's one-attempt smoke as the control; if that cannot build an
+env, the run stops and reports a box problem.
+
+Second box attempt: `cerberus-s17-q3b-gpu` was refused at 09:39:56Z with **"Not Enough Stock of L40"** (not credit).
+Retrying the same flavor; if stock stays out, the continuation stops here and this line is the result.
 
 ## Decisions taken cheaply / reversibly (logged per the brief)
 

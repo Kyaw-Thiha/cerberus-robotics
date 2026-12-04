@@ -78,6 +78,31 @@ def _rows(t):
 # -------------------------------------------------------------------------------------------------------------
 # Env construction, one per variant
 # -------------------------------------------------------------------------------------------------------------
+def resolve_physx_cfg(sim_cfg):
+    """The concrete PhysxCfg behind this stack's preset container (``PhysicsCfg.default``/``isaacsim_physx``).
+
+    The stack task assigns a ``PresetCfg`` to ``sim.physics``; setting iteration counts on the wrapper is silent.
+    Returns the object that actually carries ``solver_*_iteration_count``, or None.
+    """
+    obj = getattr(sim_cfg, "physics", None)
+    seen = set()
+    for _ in range(6):
+        if obj is None or id(obj) in seen:
+            break
+        seen.add(id(obj))
+        if hasattr(obj, "solver_position_iteration_count"):
+            return obj
+        for attr in ("default", "isaacsim_physx", "physx"):
+            candidate = getattr(obj, attr, None)
+            if candidate is not None and candidate is not obj and hasattr(
+                candidate, "solver_position_iteration_count"
+            ):
+                return candidate
+        obj = (getattr(obj, "default", None) or getattr(obj, "isaacsim_physx", None)
+               or getattr(obj, "physx", None))
+    return None
+
+
 def build_cfg(spec: dict, asset_dir: Path, device: str):
     """Create the stack task cfg and apply one variant's mutations. Returns (cfg, applied dict)."""
     applied: dict = {}
@@ -104,7 +129,7 @@ def build_cfg(spec: dict, asset_dir: Path, device: str):
         c = getattr(cfg.scene, name)
         c.spawn = sim_utils.CuboidCfg(
             size=(CUBE_EDGE_M,) * 3,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=False, enable_ccd=bool(spec.get("ccd"))),
+            rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=False),
             mass_props=sim_utils.MassPropertiesCfg(mass=cube_mass),
             collision_props=sim_utils.CollisionPropertiesCfg(
                 contact_offset=float(spec.get("contact_offset", 0.02)),
@@ -142,9 +167,9 @@ def build_cfg(spec: dict, asset_dir: Path, device: str):
         cfg.decimation = int(spec["decimation"])
         applied["decimation"] = cfg.decimation
     if spec.get("solver"):
-        physx = getattr(cfg.sim.physics, "physx", None)
+        physx = resolve_physx_cfg(cfg.sim)
         if physx is None:
-            applied["solver"] = "unavailable: no physx cfg on sim.physics"
+            applied["solver"] = "unavailable: no concrete PhysxCfg behind sim.physics"
         else:
             done = {}
             for field, value in (
@@ -161,16 +186,21 @@ def build_cfg(spec: dict, asset_dir: Path, device: str):
                         done[field] = value
                     except Exception as exc:  # noqa: BLE001
                         done[field] = f"failed: {exc}"
-            applied["solver"] = done
+            applied["solver"] = done or "unavailable: resolved PhysxCfg has no iteration fields"
 
     robot = cfg.scene.robot
     spawn = robot.spawn
     if spec.get("ccd"):
-        try:
-            spawn = spawn.replace(rigid_props=spawn.rigid_props.replace(enable_ccd=True))
-            applied["robot_ccd"] = True
-        except Exception as exc:  # noqa: BLE001
-            applied["robot_ccd"] = f"failed: {exc}"
+        # CCD is a scene/PhysX flag on this stack; PhysxManager disables it on GPU (physx_manager.py:839).
+        physx = resolve_physx_cfg(cfg.sim)
+        if physx is not None and hasattr(physx, "enable_ccd"):
+            try:
+                physx.enable_ccd = True
+                applied["scene_ccd"] = "requested; PhysX disables CCD on GPU (physx_manager.py:839), so this is a no-op"
+            except Exception as exc:  # noqa: BLE001
+                applied["scene_ccd"] = f"failed: {exc}"
+        else:
+            applied["scene_ccd"] = "unavailable: no physx.enable_ccd"
     if spec.get("pad_friction") or spec.get("combine"):
         kwargs = {}
         if spec.get("pad_friction"):
@@ -235,9 +265,9 @@ def physics_dump(cfg, applied: dict, env, sensor) -> dict:
     dump["decimation"] = int(cfg.decimation)
     dump["control_dt"] = float(cfg.sim.dt) * int(cfg.decimation)
     dump["gravity"] = [float(v) for v in cfg.sim.gravity] if getattr(cfg.sim, "gravity", None) else None
-    physx = getattr(cfg.sim.physics, "physx", None)
+    physx = resolve_physx_cfg(cfg.sim)
     dump["solver"] = ({k: getattr(physx, k) for k in dir(physx) if "iteration" in k}
-                      if physx is not None else "no physx cfg")
+                      if physx is not None else "no concrete PhysxCfg")
     robot = cfg.scene.robot
     try:
         dump["drive"] = dict(robot.actuators["arx5_gripper"].__dict__)

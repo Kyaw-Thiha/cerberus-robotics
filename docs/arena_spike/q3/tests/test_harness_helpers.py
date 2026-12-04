@@ -40,3 +40,20 @@ def test_constants_match_the_measured_kitchen_object():
     assert H.CUBE_EDGE_M == 0.052
     assert H.GRIPPER_OPEN == 0.044
     assert abs(H.PAD_FACE_X_LINK6 - 0.153354) < 1e-9
+
+
+def test_resolve_physx_cfg_walks_the_preset_container():
+    from types import SimpleNamespace as NS
+
+    concrete = NS(solver_position_iteration_count=4, enable_ccd=False)
+    # direct
+    assert H.resolve_physx_cfg(NS(physics=concrete)) is concrete
+    # PresetCfg.default
+    assert H.resolve_physx_cfg(NS(physics=NS(default=concrete))) is concrete
+    # PhysxAutoCfg.isaacsim_physx
+    assert H.resolve_physx_cfg(NS(physics=NS(isaacsim_physx=concrete))) is concrete
+    # named wrapper holding the concrete cfg
+    assert H.resolve_physx_cfg(NS(physics=NS(physx=concrete))) is concrete
+    # nothing resolvable
+    assert H.resolve_physx_cfg(NS(physics=NS(other=1))) is None
+    assert H.resolve_physx_cfg(NS()) is None

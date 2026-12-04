@@ -1,0 +1,46 @@
+{
+  "usd": "data/assets/go2_arx5/go2_arx5_patched.usd",
+  "out": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+  "pads": {
+    "link7": {
+      "prim": "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/colliders/link7_pad_box",
+      "centre_finger_frame": [
+        0.0635,
+        -0.023441,
+        0.000502
+      ],
+      "size_m": [
+        0.015,
+        0.005,
+        0.06
+      ],
+      "faces_y_finger_frame": [
+        -0.025941,
+        -0.020941
+      ],
+      "mesh": "/home/kevin/Documents/Projects/cerberus-robotics/third_party/arx-model/X5/X5A/meshes/link7.STL"
+    },
+    "link8": {
+      "prim": "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/colliders/link8_pad_box",
+      "centre_finger_frame": [
+        0.0635,
+        0.023415,
+        -0.000224
+      ],
+      "size_m": [
+        0.015,
+        0.005,
+        0.06
+      ],
+      "faces_y_finger_frame": [
+        0.020915,
+        0.025915
+      ],
+      "mesh": "/home/kevin/Documents/Projects/cerberus-robotics/third_party/arx-model/X5/X5A/meshes/link8.STL"
+    }
+  },
+  "deactivated": [
+    "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/colliders/link7_collision",
+    "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/colliders/link8_collision"
+  ]
+}

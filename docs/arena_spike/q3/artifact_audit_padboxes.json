@@ -1,0 +1,308 @@
+{
+  "usd": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+  "cube_width_m": 0.052,
+  "rows": [
+    {
+      "check": "stage.metersPerUnit",
+      "status": "PASS",
+      "value": 1.0,
+      "note": ""
+    },
+    {
+      "check": "stage.upAxis",
+      "status": "PASS",
+      "value": "Z",
+      "note": ""
+    },
+    {
+      "check": "bodies.arm_present",
+      "status": "PASS",
+      "value": [
+        "FL_calf",
+        "FL_foot",
+        "FL_hip",
+        "FL_thigh",
+        "FR_calf",
+        "FR_foot",
+        "FR_hip",
+        "FR_thigh",
+        "RL_calf",
+        "RL_foot",
+        "RL_hip",
+        "RL_thigh",
+        "RR_calf",
+        "RR_foot",
+        "RR_hip",
+        "RR_thigh",
+        "base",
+        "base_link",
+        "eef_link",
+        "link1",
+        "link2",
+        "link3",
+        "link4",
+        "link5",
+        "link6",
+        "link7",
+        "link8"
+      ],
+      "note": "missing: []"
+    },
+    {
+      "check": "colliders.arm_bodies_without",
+      "status": "PASS",
+      "value": [],
+      "note": "link1..link8 must each carry at least one CollisionAPI prim"
+    },
+    {
+      "check": "collider.link7.approximation",
+      "status": "PASS",
+      "value": [
+        "None"
+      ],
+      "note": ""
+    },
+    {
+      "check": "collider.link7.material",
+      "status": "FAIL",
+      "value": [
+        null
+      ],
+      "note": "a pad with no material takes the PhysX default and the pair combine rule"
+    },
+    {
+      "check": "collider.link7.contact_offsets",
+      "status": "UNKNOWN",
+      "value": [
+        {
+          "contact": null,
+          "rest": null
+        }
+      ],
+      "note": "None means the PhysX default (contact 0.02 m, rest 0 m)"
+    },
+    {
+      "check": "collider.link8.approximation",
+      "status": "PASS",
+      "value": [
+        "None"
+      ],
+      "note": ""
+    },
+    {
+      "check": "collider.link8.material",
+      "status": "FAIL",
+      "value": [
+        null
+      ],
+      "note": "a pad with no material takes the PhysX default and the pair combine rule"
+    },
+    {
+      "check": "collider.link8.contact_offsets",
+      "status": "UNKNOWN",
+      "value": [
+        {
+          "contact": null,
+          "rest": null
+        }
+      ],
+      "note": "None means the PhysX default (contact 0.02 m, rest 0 m)"
+    },
+    {
+      "check": "joint.joint7.limits",
+      "status": "PASS",
+      "value": {
+        "lower": 0.0,
+        "upper": 0.04399999976158142
+      },
+      "note": ""
+    },
+    {
+      "check": "joint.joint7.drive",
+      "status": "PASS",
+      "value": {
+        "linear": {
+          "stiffness": 0.0,
+          "damping": 0.0,
+          "max_force": 50.0,
+          "target_velocity": 0.0
+        }
+      },
+      "note": "USD drive; the ArticulationCfg may override it at spawn"
+    },
+    {
+      "check": "joint.joint8.limits",
+      "status": "PASS",
+      "value": {
+        "lower": 0.0,
+        "upper": 0.04399999976158142
+      },
+      "note": ""
+    },
+    {
+      "check": "joint.joint8.drive",
+      "status": "PASS",
+      "value": {
+        "linear": {
+          "stiffness": 0.0,
+          "damping": 0.0,
+          "max_force": 50.0,
+          "target_velocity": 0.0
+        }
+      },
+      "note": "USD drive; the ArticulationCfg may override it at spawn"
+    },
+    {
+      "check": "travel.reach_closed",
+      "status": "PASS",
+      "value": {
+        "closed_m": 0.0,
+        "open_m": 0.088,
+        "cube_m": 0.052,
+        "slack_per_side_m": 0.018
+      },
+      "note": ""
+    },
+    {
+      "check": "travel.straddles_cube",
+      "status": "PASS",
+      "value": {
+        "closed_m": 0.0,
+        "open_m": 0.088,
+        "cube_m": 0.052,
+        "slack_per_side_m": 0.018
+      },
+      "note": "open span must exceed the cube width with clearance"
+    },
+    {
+      "check": "travel.closed_separation_for_cube",
+      "status": "PASS",
+      "value": {
+        "needed_per_finger_m": 0.026,
+        "range": {
+          "joint7": [
+            0.0,
+            0.04399999976158142
+          ],
+          "joint8": [
+            0.0,
+            0.04399999976158142
+          ]
+        }
+      },
+      "note": "each finger must be able to sit at half the cube width"
+    },
+    {
+      "check": "joints.mimic",
+      "status": "PASS",
+      "value": {
+        "any_mimic": false,
+        "fingers": {
+          "joint7": false,
+          "joint8": false
+        }
+      },
+      "note": "X5A has two independent prismatic fingers, so no mimic is expected"
+    },
+    {
+      "check": "physics.filtered_pairs",
+      "status": "PASS",
+      "value": [],
+      "note": "any filtered pair touching the hand or the cube can silently disable contact"
+    },
+    {
+      "check": "physics.self_collision_attr",
+      "status": "UNKNOWN",
+      "value": [],
+      "note": "absent means the PhysX/articulation default"
+    },
+    {
+      "check": "physics.collision_groups",
+      "status": "PASS",
+      "value": [],
+      "note": ""
+    },
+    {
+      "check": "mass.fingers_kg",
+      "status": "PASS",
+      "value": {
+        "link7": 0.06479799747467041,
+        "link8": 0.06479799747467041,
+        "link6": 0.44089001417160034
+      },
+      "note": ""
+    },
+    {
+      "check": "physics.solver_attrs",
+      "status": "UNKNOWN",
+      "value": [],
+      "note": "solver iteration counts are usually cfg-side (Isaac Lab), not authored in the USD"
+    },
+    {
+      "check": "geometry.grasp",
+      "status": "PASS",
+      "value": {
+        "tcp": [
+          0.2479,
+          -0.0005,
+          0.2265
+        ],
+        "pads": {
+          "link7": [
+            0.24777,
+            0.000955,
+            0.226758
+          ],
+          "link8": [
+            0.24777,
+            -0.001985,
+            0.226032
+          ]
+        },
+        "tcp_to_pad_mid_m": 0.000168,
+        "tcp_minus_pad_mid_m": [
+          0.00013,
+          1.5e-05,
+          0.000105
+        ],
+        "pad_gap_m": 0.003028,
+        "notes": []
+      },
+      "note": ""
+    },
+    {
+      "check": "geometry.tcp_to_pad_mid",
+      "status": "PASS",
+      "value": 0.000168,
+      "note": "a TCP > 8 mm from the pad midpoint means the commanded point is not the grasp point"
+    },
+    {
+      "check": "geometry.pad_faces",
+      "status": "PASS",
+      "value": {
+        "available": true,
+        "pads": {
+          "link7": null,
+          "link8": null
+        },
+        "tcp_link6": [
+          0.1502,
+          0.0,
+          0.0
+        ]
+      },
+      "note": ""
+    },
+    {
+      "check": "geometry.tcp_to_pad_face",
+      "status": "UNKNOWN",
+      "value": null,
+      "note": "TCP must sit at the pad-face midpoint; this row is the one that decides the grasp frame"
+    }
+  ],
+  "counts": {
+    "PASS": 20,
+    "FAIL": 2,
+    "UNKNOWN": 5
+  }
+}

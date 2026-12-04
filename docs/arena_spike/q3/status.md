@@ -31,12 +31,24 @@ Final state at 08:30Z, 2026-12-04. Nothing is running; no VM exists.
 
 ## Box and spend
 
-| event | when (UTC) | note |
-|---|---|---|
-| created | 06:07:43 | id 1198108, n3-L40x1-bigroot, 1.086559 USD/h |
-| deleted | 08:23:34 | 2.2642 h, 2.4602 USD |
+| box | created (UTC) | deleted (UTC) | hours | USD |
+|---|---|---|---|---|
+| 1198108 | 06:07:43 | 08:23:34 | 2.2642 | 2.4602 |
+| 1198387 | 09:41:15 | 10:28:39 | 0.7900 | 0.8584 |
 
-No VM remains (`list-vms` → `{"instances": []}`); the firewall rule went with the box. Cap left: 2.24 h / 2.54 USD.
+Cumulative 3.0542 h / 3.3186 USD of 4.5 h / 5.00 USD. No VM remains (`list-vms` → `{"instances": []}`); both
+firewall rules went with their boxes. Cap left: 1.45 h / 1.68 USD.
+
+## Continuation result (box 1198387, Q2's Arena path)
+
+- Control: env built, one attempt ran (`done_without_success`, 262 steps). The path works on this image.
+- Five variants × 3 attempts: **0 held**. V0 close ends at 0.042–0.057 m (cube 0.052) with 0–5 mm cube movement;
+  P1 pad boxes and P2 pad boxes + friction **identical** to V0; P3 (drive 3e2) cannot close (0.073 m); P4 (drive 5e3)
+  closes fully (0.7 mm) and **expels the cube 3/3** (3.2–3.4 cm).
+- Pose measured: pads 2.4 mm lateral, **2.4 cm above** the cube centre at close end (`grasp_z_offset -0.024` is the
+  next test).
+- Gripper gains in the built env: **1e3 / 1e2 / 50 N** — Q2 ran 1e3.
+- H11: this path's sensor is `contact_sensor_dex_cube`, not a pad sensor; no pad→cube force recorded (NOT RUN).
 
 ## Continuation (09:40Z): Arena path, control first
 

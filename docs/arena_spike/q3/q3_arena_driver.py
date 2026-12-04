@@ -59,15 +59,12 @@ def write_json(path: Path, doc: dict) -> None:
     os.replace(tmp, path)
 
 
-def _rot_x_wxyz(q):
-    """World direction of the eef frame's +x axis for a wxyz quaternion (the approach direction)."""
+def _rot_axis_wxyz(q, axis):
+    """World direction of one eef-frame axis (axis 0=x approach, 1=y finger-close) for a wxyz quaternion."""
     w, x, y, z = q
-    # v' = q * (1,0,0) * q^-1
-    return (
-        1 - 2 * (y * y + z * z),
-        2 * (x * y + w * z),
-        2 * (x * z - w * y),
-    )
+    if axis == 0:
+        return (1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y))
+    return (2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x))
 
 
 def _mid(a, b):
@@ -131,19 +128,22 @@ def parse_trace(path: Path, dt_control: float = 0.05) -> list[dict]:
                     break
             trial["close"]["stopped_s"] = stopped
             trial["close"]["at_limit"] = any(v <= 1e-4 or v >= 0.0439 for v in last["finger_m"])
-            # geometry at the first close frame (fingers still open): Stage 2
-            if first.get("pad_w") and len(first["pad_w"]) == 2:
-                mid = _mid(first["pad_w"][0], first["pad_w"][1])
-                approach = _rot_x_wxyz(first["eef_quat_wxyz"])
-                true_mid = [mid[i] + PAD_FACE_OFFSET_M * approach[i] for i in range(3)]
-                cube = [first["pick_xy"][0], first["pick_xy"][1], first["pick_z"]]
+            # geometry at the LAST close frame (pads at the object): Stage 2, in the gripper frame
+            if last.get("pad_w") and len(last["pad_w"]) == 2:
+                mid = _mid(last["pad_w"][0], last["pad_w"][1])
+                q = last["eef_quat_wxyz"]
+                app = _rot_axis_wxyz(q, 0)
+                close_axis = _rot_axis_wxyz(q, 1)
+                true_mid = [mid[i] + PAD_FACE_OFFSET_M * app[i] for i in range(3)]
+                cube = [last["pick_xy"][0], last["pick_xy"][1], last["pick_z"]]
+                d = [cube[i] - true_mid[i] for i in range(3)]
                 trial["geometry"] = {
-                    "cube_center": cube,
-                    "pad_mid_true": true_mid,
-                    "close_axis_offset_m": cube[1] - true_mid[1],
-                    "approach_axis_offset_m": cube[2] - true_mid[2],
-                    "open_span_m": sep0,
-                    "pose_ok": abs(cube[1] - true_mid[1]) <= 0.008 and sep0 > 0.052,
+                    "cube_center": cube, "pad_mid_true": true_mid,
+                    "close_axis_offset_m": sum(d[i] * close_axis[i] for i in range(3)),
+                    "approach_axis_offset_m": sum(d[i] * app[i] for i in range(3)),
+                    "sep_end_m": sep1, "fingers": list(last["finger_m"]),
+                    "pose_ok": abs(sum(d[i] * close_axis[i] for i in range(3))) <= 0.008,
+                    "vertical_offset_m": d[2],
                 }
         if lift and close:
             z0 = close[-1]["pick_z"]
@@ -152,7 +152,7 @@ def parse_trace(path: Path, dt_control: float = 0.05) -> list[dict]:
             dist = None
             if best.get("pad_w") and len(best["pad_w"]) == 2:
                 mid = _mid(best["pad_w"][0], best["pad_w"][1])
-                approach = _rot_x_wxyz(best["eef_quat_wxyz"])
+                approach = _rot_axis_wxyz(best["eef_quat_wxyz"], 0)
                 true_mid = [mid[i] + PAD_FACE_OFFSET_M * approach[i] for i in range(3)]
                 dist = math.dist([best["pick_xy"][0], best["pick_xy"][1], best["pick_z"]], true_mid)
             stable = 0.0
@@ -185,22 +185,28 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
     else:
         overrides = {k: v for k, v in spec.items() if k != "asset"}
         cmd = [
-            sys.executable, str(HERE.parent / "kit_launch.py"),
-            "--out", str(vdir / "launch"), "--marker", "",
-            "--timeout", str(args.timeout), "--retries", "3", "--",
             "/isaac-sim/python.sh", str(HERE / "q3_arena_run.py"),
             "--variant", name, "--overrides", json.dumps(overrides),
             "--attempts", str(args.attempts), "--out-dir", str(vdir),
             "--trace", str(trace), "--physics-dump", str(dump), "--asset", asset_path,
         ]
         log(f"launch {name} ({asset})")
-        with (vdir / "run.log").open("w") as fh:
-            try:
-                rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT,
-                                    timeout=args.timeout, check=False).returncode
-            except subprocess.TimeoutExpired:
-                rc = 124
-        log(f"{name} rc={rc}")
+        # Run directly: the recorder writes its report and trace, then hangs in SimulationApp shutdown on this image
+        # (measured 10:03Z). A written report is success; a timeout with no report is a real failure and is retried
+        # once. kit_launch is not used here because with no startup marker it waits for a process that never exits.
+        for attempt in (1, 2):
+            with (vdir / "run.log").open("w") as fh:
+                try:
+                    rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT,
+                                        timeout=args.timeout, check=False).returncode
+                except subprocess.TimeoutExpired:
+                    rc = 124
+            if report.is_file() and trace.is_file():
+                log(f"{name} rc={rc}, report+trace present (attempt {attempt})")
+                break
+            log(f"{name} attempt {attempt} rc={rc} without report/trace")
+            if attempt == 2:
+                log(f"{name} FAILED before writing results; leaving rc={rc}")
 
     trials = parse_trace(trace)
     for t in trials:

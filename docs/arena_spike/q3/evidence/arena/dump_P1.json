@@ -1,0 +1,4 @@
+{
+  "variant": "P1",
+  "error": "TypeError: Object of type Tensor is not JSON serializable"
+}

@@ -31,8 +31,6 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
-import scripts.arena_mimic_go2_arx5 as rec
-
 STATE: dict = {"applied": {}, "dump_path": None, "env": None}
 
 
@@ -164,6 +162,17 @@ def apply_overrides(cfg, spec: dict) -> dict:
     return applied
 
 
+def _safe(value):
+    try:
+        import torch
+
+        if isinstance(value, torch.Tensor):
+            return float(value.flatten()[0]) if value.numel() == 1 else [float(v) for v in value.flatten()]
+    except Exception:  # noqa: BLE001
+        pass
+    return value
+
+
 def physics_dump(env, applied: dict) -> dict:
     from common.cerberus_compat.isaac_data import (
         as_tensor,  # noqa: F401  (importability check)
@@ -183,9 +192,9 @@ def physics_dump(env, applied: dict) -> dict:
         groups = {}
         for key, act in robot.actuators.items():
             groups[key] = {
-                "stiffness": getattr(act, "stiffness", None),
-                "damping": getattr(act, "damping", None),
-                "effort_limit": getattr(act, "effort_limit", None),
+                "stiffness": _safe(getattr(act, "stiffness", None)),
+                "damping": _safe(getattr(act, "damping", None)),
+                "effort_limit": _safe(getattr(act, "effort_limit", None)),
             }
         dump["actuators"] = groups
         dump["action_terms"] = list(env.action_manager.active_terms)
@@ -206,7 +215,7 @@ def physics_dump(env, applied: dict) -> dict:
                 spawn = getattr(getattr(ent, "cfg", None), "spawn", None)
                 if spawn is not None and hasattr(spawn, "size"):
                     dump.setdefault("objects", {})[name] = {
-                        "size": list(spawn.size),
+                        "size": [_safe(v) for v in spawn.size],
                         "mass": getattr(getattr(spawn, "mass_props", None), "mass", None),
                     }
             except Exception:  # noqa: BLE001
@@ -228,8 +237,12 @@ def main(argv=None) -> int:
     ap.add_argument("--headless", action="store_true", default=True)
     args = ap.parse_args(argv)
     spec = json.loads(args.overrides)
+    # The asset path must be set BEFORE importing the recorder: go2_arx5_cfg builds its module-level cfgs at import
+    # and resolves CERBERUS_FUSED_USD then. (Control-cycle 1 failure, 2026-12-04.)
     if args.asset:
         os.environ["CERBERUS_FUSED_USD"] = args.asset
+    global rec
+    import scripts.arena_mimic_go2_arx5 as rec
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
     STATE["dump_path"] = args.physics_dump or str(out / "physics_dump.json")

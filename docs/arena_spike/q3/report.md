@@ -14,12 +14,12 @@ until the stack can build an env.
 | # | hypothesis | test | result (label) | evidence | status |
 |---|---|---|---|---|---|
 | H1 | pad/finger collision missing, wrong or filtered | usd-core audit of the shipped and patched assets; hull cross-sections; W2a-vs-patch collider comparison | shipped converted asset has **0 arm colliders**; the patch adds `convexHull` per finger whose inner face is a **31° wedge**; no filtered pairs, no collision groups. **But W2a used the same hull recipe** (`URDFConverter(collider_type=convex_hull)` on the same `link7.STL`/`link8.STL`, identity collision origin) and picked 20/20, so the wedge alone cannot explain the failure | `artifact_audit_*.json`, `stage0_recovery.md`, §3a | **OPEN** — strong static lead, no in-sim measurement |
-| H2 | fingers tunnel through the cube | S1 V1 (slow close), V2 (CCD/dt) | not executed: no env could be built | `verdict_S1.json` | **NOT RUN** |
+| H2 | fingers tunnel through the cube | P3 slow close (reduced drive; a true ramp is not expressible with the binary gripper action) | P3 barely closes (0.073 m), no tunnel signal; P4 closes fully but expels the cube first. Not a clean tunneling test | `evidence/arena/summary_P3.json`, `summary_P4.json` | **NOT RUN** |
 | H3 | mimic/coupled finger lost in conversion | asset audit + Q2 traces | no `physics:mimicJoint` anywhere; two independent prismatic joints; Q2's own close logs show both fingers travelling within 1–3 mm of each other | audit; Q2 `q.md` close/lift forensics | **REFUTED** |
-| H4 | gripper drive too weak / wrong mode | config diff (W2a vs current) | W2a used **5.0e3 N/m**; the Arena embodiment uses the spec default **1.0e3**; USD cap 50 N in both. S1 V4 not executed | `stage0_recovery.md` table | **OPEN** (config difference measured, effect unmeasured) |
+| H4 | gripper drive too weak / wrong mode | P4 drive 5e3/3e2/150 N vs V0 1e3/1e2/50 | at 5e3 the fingers close fully (0.7 mm) and **expel the cube 3/3** (3.2–3.4 cm); at 3e2 they cannot close (0.073 m). More force is worse, not better | `evidence/arena/summary_P4.json`, `summary_P3.json` | **REFUTED as a fix** (1e3 is not the limiting cause) |
 | H5 | friction too low / combine mode differs | asset audit | both pad colliders carry **no physics material**, so the pad–cube pair uses the PhysX default and the average combine rule; the cube's own material is not in our tree | audit rows `collider.link7.material` | **OPEN** (static cause confirmed) |
 | H6 | solver iterations too low | S1 V5 | not executed | — | **NOT RUN** |
-| H7 | pose/frame error (mount z, TCP, yaw) | measure TCP against the pad faces in the link6 frame | pad-face centroids x=0.15335, TCP x=0.15020 → **3.15 mm**, inside the 8 mm tolerance. The old "TCP 6.4 cm past the pads" number measured the finger *joint origins*, not the pads; applying −0.0636 m is what left Q2 6.1 cm short. Mount z 0.07 vs 0.0 is real but a posture difference only | `stage0_recovery.md` §0c, `artifact_audit_*.json` | **6.4 cm claim REFUTED**; mount-z effect NOT RUN |
+| H7 | pose/frame error (mount z, TCP, yaw) | asset measurement + the S1-arena close-frame geometry | TCP is **3.15 mm** from the pad faces (the 6.4 cm claim is refuted). In the real close the pads are **2.4 mm** lateral and **2.4 cm high** relative to the cube centre: lateral pose is good, vertical pose is off by 2.4 cm | `artifact_audit_*.json`, `evidence/arena/trace_V0.jsonl` | **6.4 cm claim REFUTED**; **2.4 cm vertical offset OPEN** |
 | H8 | success metric/frame wrong | attach test (section 7) | not reached (no env) | — | **NOT RUN** |
 | H9 | GA stack regression vs W2a | Stage 5 bisect (S1 harness on W2a) | **NOT RUN.** My S1 env-build failures were defects of *my* hand-built path and of this box session, not of the image: `v6-ga` is unchanged since 2026-10-25 (digest da1dc4cf…), and Q2 built Arena envs on it >40 times (R2 `s17/q/box-q8/q10/q12`). I did not run Q2's known-good one-attempt smoke as a control | `verdict_S1.json`, §3b | **NOT RUN** |
 | H10 | base moves/sags, self-collision distorts pose | S1 with free base; base drift log | not executed | — | **NOT RUN** |
@@ -89,8 +89,44 @@ The path Q2 actually ran is `scripts/arena_mimic_go2_arx5.py` → `_compose_env`
 
 `stiffness=5.0e3` exists at `policy/manipulation/go2_arx5_stack/env_cfg.py:362`, i.e. in the **W2a stack task** cfg,
 which the Arena recorder never constructs. So Q2's Arena runs used **1.0e3 N/m**, and the "5e3" physics line in
-`q.md` mixed the two paths. P4 (drive 5e3) is therefore a real change; a `physics_dump.json` taken inside the Arena
-env on the box will confirm it from the built actuator groups.
+`q.md` mixed the two paths. P4 (drive 5e3) is therefore a real change.
+
+**MEASURED in the built env** (box 1198387, `arena2/V0`, `evidence/arena/dump_V0_instrumented.json`):
+`arx5_gripper` stiffness `[1000.0, 1000.0]`, damping `[100.0, 100.0]`, effort `[50.0, 50.0]`. Q2's Arena runs used
+1.0e3 N/m; the 5e3 line in `q.md` belongs to the W2a stack task. Correction 3 is settled from the env, not the cfg.
+
+## 3c. S1-arena results (MEASURED 10:01–10:21Z on Q2's path, box 1198387)
+
+Control first: Q2's one-attempt smoke built the env and ran an attempt (`done_without_success`, 262 steps). Scene keys
+included `robot`, `dex_cube`, `contact_sensor_dex_cube`, `ee_frame`, the kitchen and riser. Env construction works on
+this image and this box.
+
+Five variants, 3 attempts each, in-process resets, same recorder, tags from the trace:
+
+| variant | what changed | held | sep at close end (m) | cube moved (m) | rise (m) | tags |
+|---|---|---|---|---|---|---|
+| V0 | none (Q2 defaults, patched asset) | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
+| P1 | flat 5 mm pad boxes | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
+| P2 | pad boxes + friction 2.0, combine max | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
+| P3 | slow close (drive 3e2/3e1) | 0/3 | 0.0730 / 0.0726 / 0.0738 | 0.000 | 0.000 | none |
+| P4 | drive 5e3 / 3e2 / 150 N | 0/3 | **0.0007 / 0.0007 / 0.0006** | **0.032 / 0.032 / 0.034** | 0.000 | **EXPELLED 3/3** |
+
+What these numbers say:
+
+1. **Nothing holds, on the path that builds.** The close ends at 0.042–0.057 m — the cube is 0.052 m wide — with the
+   cube moving 0–5 mm and no lift. That is exactly Q2's "pressed, not carried", now reproduced on a proven path.
+2. **The pad-box fix changes nothing measurable** (P1/P2 identical to V0). The wedge lead is weakened, not refuted:
+   the boxes change the contact face but the close outcome is the same, so the wedge alone is not the cause.
+3. **A stiffer drive makes it worse**: P4 closes fully (0.7 mm) and pushes the cube 3.2–3.4 cm every time. The 1e3
+   drive is not what stops the pick; more force converts a stall into an expulsion. H4 as a *fix* is refuted.
+4. **A weaker drive cannot close** (P3 stays at 0.073 m), so the close is drive-limited around 1e3.
+5. **Pose, measured**: at the last close frame the pads are **2.4 mm** from the cube on the finger-close axis (lateral
+   alignment is good) and **2.4 cm above the cube centre** on the approach axis. The close axis is world x at this
+   pose. A 2.4 cm-high grasp on a 5.2 cm cube puts the pads near its top edge; `grasp_z_offset = -0.024` is the
+   obvious correction to test next (not yet tested).
+
+H11: this path has a sensor named `contact_sensor_dex_cube`, not a pad-body sensor. No pad→cube force was recorded;
+the trace's close-frame force block is empty. **NOT RUN**, not zero.
 
 ## 4. Best config change
 
@@ -114,9 +150,12 @@ pad physics material with a high-friction combine. Neither has a number behind i
 | box | created (UTC) | deleted (UTC) | hours | USD |
 |---|---|---|---|---|
 | cerberus-s17-q3-gpu (1198108) | 06:07:43 | 08:23:34 | 2.2642 | 2.4602 |
+| cerberus-s17-q3b-gpu (1198387) | 09:41:15 | 10:28:39 | 0.7900 | 0.8584 |
 
-Cumulative 2.2642 h / 2.4602 USD of the 4.5 h / 5.00 USD cap. Setup was ~20 min (driver 580, reboot, image pull,
-CUDA gate `True`); the rest was the defect hunt. The box and its firewall rule are deleted; `list-vms` is empty.
+Cumulative 3.0542 h / 3.3186 USD of the 5.0 USD / 4.5 h cap. The second box ran the control, five variants and one
+instrumented V0; setup ~15 min (driver 580, reboot, image pull, CUDA `True`). Two fix cycles were used: asset path set
+before import, and running the wrapper directly because the recorder hangs after writing its report. Both boxes and
+their firewall rules are deleted; `list-vms` returns `{"instances": []}`.
 
 ## 7. Unreviewed changes to shared code
 

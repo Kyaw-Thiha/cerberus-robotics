@@ -1,0 +1,135 @@
+{
+  "applied": {
+    "asset": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd"
+  },
+  "num_envs": 1,
+  "dt": 0.01,
+  "decimation": 5,
+  "control_dt": 0.05,
+  "device": "cuda:0",
+  "actuators": {
+    "base_legs": {
+      "stiffness": [
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0,
+        25.0
+      ],
+      "damping": [
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5,
+        0.5
+      ],
+      "effort_limit": [
+        23.700000762939453,
+        23.700000762939453,
+        23.700000762939453,
+        23.700000762939453,
+        23.700000762939453,
+        23.700000762939453,
+        23.700000762939453,
+        23.700000762939453,
+        45.43000030517578,
+        45.43000030517578,
+        45.43000030517578,
+        45.43000030517578
+      ]
+    },
+    "arx5_joint1": {
+      "stiffness": 50.0,
+      "damping": 3.0,
+      "effort_limit": 20.0
+    },
+    "arx5_joint2": {
+      "stiffness": 50.0,
+      "damping": 2.0,
+      "effort_limit": 20.0
+    },
+    "arx5_joint3": {
+      "stiffness": 80.0,
+      "damping": 3.0,
+      "effort_limit": 20.0
+    },
+    "arx5_joint4": {
+      "stiffness": 30.0,
+      "damping": 3.0,
+      "effort_limit": 7.0
+    },
+    "arx5_joint5": {
+      "stiffness": 30.0,
+      "damping": 2.5,
+      "effort_limit": 5.0
+    },
+    "arx5_joint6": {
+      "stiffness": 20.0,
+      "damping": 1.0,
+      "effort_limit": 5.0
+    },
+    "arx5_gripper": {
+      "stiffness": [
+        1000.0,
+        1000.0
+      ],
+      "damping": [
+        100.0,
+        100.0
+      ],
+      "effort_limit": [
+        50.0,
+        50.0
+      ]
+    }
+  },
+  "action_terms": [
+    "arm_action",
+    "gripper_action"
+  ],
+  "contact_sensor": "absent",
+  "scene_keys": [
+    "contact_sensor_dex_cube",
+    "dex_cube",
+    "ee_frame",
+    "go2_arx5_plate",
+    "go2_arx5_riser",
+    "light",
+    "lightwheel_kitchen_one_wall_coastal",
+    "robot",
+    "terrain"
+  ],
+  "objects": {
+    "go2_arx5_plate": {
+      "size": [
+        0.1,
+        0.1,
+        0.01
+      ],
+      "mass": null
+    },
+    "go2_arx5_riser": {
+      "size": [
+        0.34,
+        0.6,
+        0.3
+      ],
+      "mass": null
+    }
+  },
+  "variant": "V0"
+}

@@ -185,6 +185,12 @@ def stage_s1(args) -> dict:
         chunk = names[i:i + GROUP_SIZE]
         files.update(run_group(args, chunk, S1_VARIANTS, stage_dir, f"g{i // GROUP_SIZE}"))
 
+    missing = [n for n in names if n not in files]
+    if "V0" in missing or len(missing) > 2:
+        raise RuntimeError(f"too many variants lost before branching: missing {missing}; stopping instead of "
+                           f"branching on partial data")
+    if missing:
+        log(f"WARNING: branching without {missing} (each lost to a crash/timeout)")
     results = load_and_summarize(files)
     for path in files.values():
         try:
@@ -230,6 +236,7 @@ def stage_s1(args) -> dict:
         actions=decision["actions"],
         variants={k: {"held": v["held"], "trials": v["trials"], "tags": v["tags"]} for k, v in results.items()},
         threshold_overrides={},
+        missing_variants=missing,
     )
     out = Path(args.out) / "verdict_S1.json"
     write_json(out, doc)

@@ -3,7 +3,13 @@
 Branch `s17-q3` from `s17-q2` (`f3f7e98`), worktree `/home/kevin/Documents/Projects/cerberus-q2`.
 Everything for this track lives under `docs/arena_spike/q3/`. Updated after every stage and box event.
 
-**Right now (2026-12-04, ~01:10 local / 05:10Z): Stage 0 (CPU only). No box exists, nothing has been spent.**
+**Right now (2026-12-04, ~01:10 local / 05:10Z): Stage 0 complete and pushed (`80e47ed`). Box creation requested through
+the guard; see the spend table and the box section below for its state.**
+
+Box: `cerberus-s17-q3-gpu`, id **1198108**, `38.128.233.69`, `n3-L40x1-bigroot`, on-demand, **created 06:07:43Z**
+(ready 06:10:03Z). Caps set from `hs_usage` (176.16 USD / 160.53 h, inflated by the stale `cerberus-s17-e-main` row) to
+usage+5.0 USD / +4.5 h. Driver 580.196.11 installed, reboot done, transient poweroff re-armed for **10:47:42Z**
+(cap end 10:37:43Z + 10 min). Image pull in progress. VM will be deleted at the end; nothing left running.
 
 ## Box and spend
 

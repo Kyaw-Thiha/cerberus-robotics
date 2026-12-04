@@ -458,7 +458,7 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
         rot = rot_error(q_des, torch.tensor([q_now], device=device))
         pos_a, rot_a = relative_ik_action(tuple(err), tuple(rot), pcfg)
         step(pos_a, rot_a, GRIPPER_CLOSED, "lift", tgt)
-    for _ in range(20):
+    for _ in range(24):
         eef, q_now = eef_pose()
         err = [lift_target[j] - eef[j] for j in range(3)]
         rot = rot_error(q_des, torch.tensor([q_now], device=device))

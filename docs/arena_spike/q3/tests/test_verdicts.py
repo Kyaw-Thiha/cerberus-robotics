@@ -206,3 +206,33 @@ def test_verdict_json_has_required_fields():
     doc = V.verdict_json("S1", "V0", {"x": 1}, "LEAD", "stage3", ["a.json"])
     for key in ("stage", "variant", "metrics", "verdict_tag", "next_stage", "evidence_paths"):
         assert key in doc
+
+
+# --- geometry branch (pads measured off the cube) -------------------------------------------------------------
+
+def _untagged_results():
+    # separation far from the width and a 15 mm cube move: no tag fires.
+    bad = [trial(sep_end_m=0.030, cube_disp_m=0.015,
+                 force_filtered_n={"joint7": 0.0, "joint8": 0.0},
+                 force_raw_n={"link7": 0.0, "link8": 0.0}, pads_with_contact=0) for _ in range(3)]
+    return {"V0": summary(bad)}
+
+
+def test_geometry_offset_routes_to_z_test():
+    geo = {"close_axis_offset_m": 0.00025, "approach_axis_offset_m": 0.0239}
+    out = V.branch_s1(_untagged_results(), geometry=geo)
+    assert out["verdict_tag"] == "GEOMETRY_OFFSET"
+    assert out["next_stage"] == "s2z"
+    assert any("z_offset" in a for a in out["actions"])
+
+
+def test_small_geometry_offset_keeps_the_old_fallback():
+    geo = {"close_axis_offset_m": 0.001, "approach_axis_offset_m": 0.002}
+    out = V.branch_s1(_untagged_results(), geometry=geo)
+    assert out["verdict_tag"] == "NO_EXPLANATION"
+    assert out["next_stage"] == "stage5"
+
+
+def test_no_geometry_unchanged():
+    out = V.branch_s1(_untagged_results(), geometry=None)
+    assert out["next_stage"] == "stage5"

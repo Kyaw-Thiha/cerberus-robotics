@@ -60,8 +60,12 @@ def write_json(path: Path, doc: dict) -> None:
 
 
 def _rot_axis_wxyz(q, axis):
-    """World direction of one eef-frame axis (axis 0=x approach, 1=y finger-close) for a wxyz quaternion."""
-    w, x, y, z = q
+    """World direction of one eef-frame axis (0=x approach, 1=y finger-close).
+
+    The trace field is named *_wxyz but Lab 3.0 stores (x, y, z, w) — proven by the measured body/ee positions
+    (bodies 6.3 cm above the TCP at a downward grasp). Treating it as wxyz put the pad midpoint 19 cm off.
+    """
+    x, y, z, w = q
     if axis == 0:
         return (1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y))
     return (2 * (x * y - w * z), 1 - 2 * (x * x + z * z), 2 * (y * z + w * x))
@@ -208,11 +212,26 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
             if attempt == 2:
                 log(f"{name} FAILED before writing results; leaving rc={rc}")
 
+    # Read-back gate: an override that did not apply invalidates the variant (and the whole run).
+    rb_path = vdir / "readback.json"
+    readback = {}
+    if rb_path.is_file():
+        try:
+            readback = json.loads(rb_path.read_text())
+        except json.JSONDecodeError:
+            readback = {"ok": False, "error": "unreadable readback.json"}
+    if not readback.get("ok"):
+        detail = readback.get("error") or "readback.json missing"
+        log(f"{name} READ-BACK NOT OK: {detail}")
+        raise RuntimeError(f"{name}: override read-back failed ({detail}); aborting instead of reporting an "
+                           f"unverified variant")
+
     trials = parse_trace(trace)
     for t in trials:
         t["variant"] = name
     summary = V.summarize_variant(trials)
     summary["returncode"] = rc
+    summary["readback"] = readback
     summary["trials_detail"] = trials
     write_json(vdir / "summary.json", {"variant": name, "spec": spec, "attempts": args.attempts,
                                        "returncode": rc, "summary": summary})
@@ -253,7 +272,8 @@ def main(argv=None) -> int:
 
     decision = V.branch_s1({k: {"trials": v["trials"], "held": v["held"], "tags": v["tags"],
                                 "metrics": v["metrics"], "contact_pads_max": v.get("contact_pads_max", 0),
-                                "expelled_one_pad": v.get("expelled_one_pad", 0)} for k, v in results.items()})
+                                "expelled_one_pad": v.get("expelled_one_pad", 0)} for k, v in results.items()},
+                           geometry=geometry)
     doc = V.verdict_json("S1-arena", decision.get("lead_variant") or "all",
                          {k: v["metrics"] for k, v in results.items()}, decision["verdict_tag"],
                          decision["next_stage"], [str(out / n / "summary.json") for n in names],

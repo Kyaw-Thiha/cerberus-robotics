@@ -106,8 +106,8 @@ Five variants, 3 attempts each, in-process resets, same recorder, tags from the 
 | variant | what changed | held | sep at close end (m) | cube moved (m) | rise (m) | tags |
 |---|---|---|---|---|---|---|
 | V0 | none (Q2 defaults, patched asset) | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
-| P1 | flat 5 mm pad boxes | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
-| P2 | pad boxes + friction 2.0, combine max | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
+| P1 | flat 5 mm pad boxes — **NOT VERIFIED APPLIED** | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
+| P2 | pad boxes + friction 2.0, combine max — **NOT VERIFIED APPLIED** | 0/3 | 0.0544 / 0.0425 / 0.0567 | 0.000 / 0.005 / 0.000 | 0.000 / 0.003 / 0.000 | PENETRATION 1 |
 | P3 | slow close (drive 3e2/3e1) | 0/3 | 0.0730 / 0.0726 / 0.0738 | 0.000 | 0.000 | none |
 | P4 | drive 5e3 / 3e2 / 150 N | 0/3 | **0.0007 / 0.0007 / 0.0006** | **0.032 / 0.032 / 0.034** | 0.000 | **EXPELLED 3/3** |
 
@@ -115,24 +115,61 @@ What these numbers say:
 
 1. **Nothing holds, on the path that builds.** The close ends at 0.042–0.057 m — the cube is 0.052 m wide — with the
    cube moving 0–5 mm and no lift. That is exactly Q2's "pressed, not carried", now reproduced on a proven path.
-2. **The pad-box fix changes nothing measurable** (P1/P2 identical to V0). The wedge lead is weakened, not refuted:
-   the boxes change the contact face but the close outcome is the same, so the wedge alone is not the cause.
+2. **P1/P2 are NOT VERIFIED APPLIED, so they say nothing about pad boxes or friction.** `trace_P1.jsonl` and
+   `trace_P2.jsonl` are **byte-identical** (md5 `ddbdcb29…`), their metrics match V0 to 16 digits, and the dumps from
+   that run contain **only** `{variant, error}` (the dump failed on Tensor serialization). This is the q10 failure
+   mode: an override that may never have applied. H1 and H5 stay **OPEN**. The driver now reads back the built stage
+   and aborts on any mismatch (§3d).
 3. **A stiffer drive makes it worse**: P4 closes fully (0.7 mm) and pushes the cube 3.2–3.4 cm every time. The 1e3
    drive is not what stops the pick; more force converts a stall into an expulsion. H4 as a *fix* is refuted.
 4. **A weaker drive cannot close** (P3 stays at 0.073 m), so the close is drive-limited around 1e3.
-5. **Pose, measured**: at the last close frame the pads are **2.4 mm** from the cube on the finger-close axis (lateral
-   alignment is good) and **2.4 cm above the cube centre** on the approach axis. The close axis is world x at this
-   pose. A 2.4 cm-high grasp on a 5.2 cm cube puts the pads near its top edge; `grasp_z_offset = -0.024` is the
-   obvious correction to test next (not yet tested).
+5. **Pose, measured**: at the last close frame the pads are **0.25 mm** from the cube on the finger-close axis and
+   **2.39 cm above** the cube centre on the approach axis. (An earlier reading of 2.4 mm lateral was a quaternion
+   convention error: the recorder's field is named `*_wxyz` but Lab 3.0 stores **xyzw**; proven by the body/ee
+   positions. Corrected here and in the analysis.) `grasp_z_offset` is therefore the lead worth testing.
 
 H11: this path has a sensor named `contact_sensor_dex_cube`, not a pad-body sensor. No pad→cube force was recorded;
 the trace's close-frame force block is empty. **NOT RUN**, not zero.
+
+## 3d. Read-back gate (answers the q10 failure mode)
+
+`q3_readback.py` reads, from the BUILT stage and env: the robot's `spawn.usd_path` and defining layer, every
+collider prim under `link7`/`link8` with its `physics:approximation` and contact/rest offsets, the bound physics
+material with static/dynamic friction and `physxMaterial:frictionCombineMode`, the cube's colliders/mass/material, the
+actuator groups' gains, and `dt`/`decimation`/solver iterations. `verify(requested, observed)` raises
+`ReadbackError` naming each knob that did not apply; the wrapper writes `readback.json` and aborts **before any
+attempt runs**, and the driver refuses to summarise a variant without `readback.json: {ok: true}`.
+`tests/test_readback.py` covers a fake stage where the asset, friction, combine, drive and contact-offset overrides
+are silently dropped (each must abort) plus the matching case. The physics dump now also carries `requested` and
+`observed`, so a dump can no longer be label-only.
+
+## 3e. Fingertip versus the support (answers the 2.4 cm question and Q2's dz −0.069)
+
+At the measured close end (`trace_V0`, step 151) the finger colliders' lowest world point is computed from the actual
+geometry, transformed by the observed body pose (`tip_support.py`):
+
+| asset | tip low z | tip − support top | eef-to-tip | lowest reachable `grasp_z_offset` |
+|---|---|---|---|---|
+| patched hull | 0.3399 / 0.3411 | +0.042 / +0.043 | 0.008 / 0.007 | **−0.018 / −0.019 m** |
+| pad boxes | 0.3397 / 0.3409 | +0.042 / +0.043 | 0.008 / 0.007 | **−0.018 / −0.019 m** |
+
+Support top = cube bottom = 0.298 m. The fingertips are **4.2 cm above the support** at the observed close, and both
+assets reach the same depth (the pad face is the lowest point in both; the hull is a wedge behind it, not below it).
+The arm can therefore descend about **1.9 cm** below the cube centre before the tip presses the support. Consequence:
+the observed +2.39 cm grasp is **not forced** by the support, and Q2's requested `dz = −0.069` is **~5 cm beyond
+reach** — the fingertips would drive into the counter and stall, which is exactly the plateau Q2 recorded. The
+reachable minimum **−0.019 m** and the over-travel control **−0.024 m** are the two informative z offsets.
 
 ## 4. Best config change
 
 **None validated.** No in-sim grasp was measured. The CPU evidence supports two changes to test first, in this order:
 (a) flat pad boxes instead of the finger hull (asset `go2_arx5_padboxes.usd`, built and audited), and (b) an explicit
 pad physics material with a high-friction combine. Neither has a number behind it yet; do not ship either as a default.
+
+The S1 verdict now routes on the measured pose: `verdicts.branch_s1(..., geometry=...)` returns
+**GEOMETRY_OFFSET → s2z** when the approach-axis offset exceeds the 8 mm tolerance (tests: 23.9 mm routes, 2 mm does
+not, no geometry keeps the old fallback). The verdict file for the 10:01 run is therefore superseded: its
+NO_EXPLANATION came from the pre-fix rule.
 
 ## 5. What is still open, ranked, with the cheapest next test
 
@@ -144,6 +181,18 @@ pad physics material with a high-friction combine. Neither has a number behind i
    on the control buffer's device (Q3 has the patch point, it needs one more layer: `PhysxActuatorControl`).
 4. **Stage 2 pose check** (~5 min) once an env builds: the harness already has `--stage s2` mode.
 5. **W2a bisect** (Stage 5) only if S1 finds nothing: ~1.2 h, 1.3 USD, and only if the W2a tree's own env builds.
+
+## 5a. One-session plan (not started; budget approval requested)
+
+Control first, then two stages, same recipe (on-demand L40, driver 580, scoped rclone, read-back gate on every variant):
+
+- **Stage A — patched asset, z offsets 0 / −0.012 / −0.019 (reachable min) / −0.024 (over-travel control)**, 3
+  attempts each. 4 variants. Answers whether the 2.39 cm-high grasp is the cause and where the tip/support boundary
+  bites. ~4 × 2.5 min + control 5 min + setup 15 min ≈ **30 min, 0.55 USD**.
+- **Stage B — pad boxes, same four offsets**, only if Stage A shows a lift or a clear boundary effect. ~**25 min,
+  0.45 USD**.
+- Total with margin: **1.1 h / 1.20 USD**; cumulative would be **4.15 h / 4.52 USD**, inside the hard cap
+  (4.5 h / 5.00 USD) but past Kevin's 80 % experiment line (3.6 h / 4.0 USD) — hence the approval request.
 
 ## 6. Spend
 

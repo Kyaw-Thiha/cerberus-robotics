@@ -145,7 +145,8 @@ def _majority(summary: dict, tag: str) -> bool:
     return summary["tags"].get(tag, 0) >= 2
 
 
-def branch_s1(results: dict[str, dict], variants_run: list[str] | None = None) -> dict:
+def branch_s1(results: dict[str, dict], variants_run: list[str] | None = None,
+               geometry: dict | None = None) -> dict:
     """Apply the Stage-1 decision tree mechanically.
 
     ``results`` maps variant name -> :func:`summarize_variant` output. Returns::
@@ -247,6 +248,17 @@ def branch_s1(results: dict[str, dict], variants_run: list[str] | None = None) -
                       "and test a half-speed lift",
             "lead_variant": None,
             "actions": ["run:V3_x10", "run:V4_x10", "run:V0_half_lift"],
+        }
+    # A measured grasp-frame offset is an explanation even when no force/separation tag fires: test the z offset.
+    if geometry and abs(float(geometry.get("approach_axis_offset_m") or 0.0)) > 0.008:
+        return {
+            "verdict_tag": "GEOMETRY_OFFSET",
+            "next_stage": "s2z",
+            "reason": f"pads sit {geometry.get('approach_axis_offset_m'):+.4f} m off the cube along the approach "
+                      f"axis (lateral {geometry.get('close_axis_offset_m'):+.4f} m): test grasp_z_offset "
+                      f"0, -0.012, -0.019 (reachable min) and -0.024 on both assets",
+            "lead_variant": None,
+            "actions": ["run:z_offset:0", "run:z_offset:-0.012", "run:z_offset:-0.019", "run:z_offset:-0.024"],
         }
     return {
         "verdict_tag": "NO_EXPLANATION",

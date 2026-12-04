@@ -263,13 +263,36 @@ def main(argv=None) -> int:
 
     def make_with_dump(*a, **k):
         env = original_make(*a, **k)
+        requested = {**spec, "asset": args.asset or os.environ.get("CERBERUS_FUSED_USD", "")}
+        observed = {}
+        readback_doc = {"ok": False, "variant": args.variant, "requested": requested}
         try:
-            unwrapped = env.unwrapped
-            dump = physics_dump(unwrapped, STATE["applied"])
+            import omni.usd
+            from q3_readback import ReadbackError, observe, verify
+
+            stage = omni.usd.get_context().get_stage()
+            observed = observe(env.unwrapped, stage, requested_asset=requested["asset"])
+            readback_doc["observed"] = observed
+            readback_doc.update(verify(requested, observed))
+        except ReadbackError as exc:
+            readback_doc["error"] = str(exc)
+            (Path(args.out_dir) / "readback.json").write_text(json.dumps(readback_doc, indent=2))
+            print(f"[q3] READ-BACK FAILED: {exc}", flush=True)
+            raise
+        except Exception as exc:
+            readback_doc["error"] = f"observer: {type(exc).__name__}: {exc}"
+            (Path(args.out_dir) / "readback.json").write_text(json.dumps(readback_doc, indent=2))
+            print(f"[q3] READ-BACK ERROR: {readback_doc['error']}", flush=True)
+            raise
+        (Path(args.out_dir) / "readback.json").write_text(json.dumps(readback_doc, indent=2))
+        try:
+            dump = physics_dump(env.unwrapped, STATE["applied"])
             dump["variant"] = args.variant
+            dump["requested"] = requested
+            dump["observed"] = observed
             Path(STATE["dump_path"]).write_text(json.dumps(dump, indent=2))
-            print(f"[q3] physics dump: {json.dumps(dump)[:600]}", flush=True)
-        except Exception as exc:  # noqa: BLE001 - a dump failure must not kill the run
+            print(f"[q3] physics dump written: {STATE['dump_path']}", flush=True)
+        except Exception as exc:  # noqa: BLE001
             Path(STATE["dump_path"]).write_text(json.dumps({"variant": args.variant,
                                                              "error": f"{type(exc).__name__}: {exc}"}, indent=2))
         return env

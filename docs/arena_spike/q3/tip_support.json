@@ -1,0 +1,40 @@
+{
+  "frame": 151,
+  "eef_z": 0.3477,
+  "cube_z": 0.324,
+  "support_top": 0.298,
+  "assets": {
+    "patched_hull": {
+      "link7": {
+        "tip_low_z": 0.339871,
+        "tip_minus_support": 0.041871,
+        "eef_to_tip": 0.007829,
+        "eef_z_min": 0.305829,
+        "offset_min": -0.018171
+      },
+      "link8": {
+        "tip_low_z": 0.341074,
+        "tip_minus_support": 0.043074,
+        "eef_to_tip": 0.006626,
+        "eef_z_min": 0.304626,
+        "offset_min": -0.019374
+      }
+    },
+    "padboxes": {
+      "link7": {
+        "tip_low_z": 0.339671,
+        "tip_minus_support": 0.041671,
+        "eef_to_tip": 0.008029,
+        "eef_z_min": 0.306029,
+        "offset_min": -0.017971
+      },
+      "link8": {
+        "tip_low_z": 0.340899,
+        "tip_minus_support": 0.042899,
+        "eef_to_tip": 0.006801,
+        "eef_z_min": 0.304801,
+        "offset_min": -0.019199
+      }
+    }
+  }
+}

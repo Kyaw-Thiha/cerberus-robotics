@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 CUBE = (0.40, 0.0, 0.326)
-Q_PITCH = (0.7071068, 0.0, 0.7071068, 0.0)  # 90 deg about +y, wxyz
+Q_PITCH = (0.0, 0.7071068, 0.0, 0.7071068)  # 90 deg about +y in xyzw (Lab 3.0 storage)
 APPROACH = (0.0, 0.0, -1.0)
 PAD_OFFSET = 0.0636
 
@@ -63,6 +63,10 @@ def write(name: str, spec: dict, attempts: int, trace: Path, dump: Path) -> None
         for _ in range(attempts):
             for row in _attempt(held):
                 fh.write(json.dumps(row) + "\n")
+    (trace.parent / "readback.json").write_text(json.dumps({
+        "ok": True, "variant": name, "requested": spec,
+        "checks": [{"check": "asset", "ok": True}], "observed": {"source": "fake"},
+    }, indent=2))
     dump.parent.mkdir(parents=True, exist_ok=True)
     dump.write_text(json.dumps({
         "variant": name, "source": "fake", "num_envs": 1, "dt": 0.01, "decimation": 5,

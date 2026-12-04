@@ -43,10 +43,14 @@ firewall rules went with their boxes. Cap left: 1.45 h / 1.68 USD.
 
 - Control: env built, one attempt ran (`done_without_success`, 262 steps). The path works on this image.
 - Five variants × 3 attempts: **0 held**. V0 close ends at 0.042–0.057 m (cube 0.052) with 0–5 mm cube movement;
-  P1 pad boxes and P2 pad boxes + friction **identical** to V0; P3 (drive 3e2) cannot close (0.073 m); P4 (drive 5e3)
-  closes fully (0.7 mm) and **expels the cube 3/3** (3.2–3.4 cm).
-- Pose measured: pads 2.4 mm lateral, **2.4 cm above** the cube centre at close end (`grasp_z_offset -0.024` is the
-  next test).
+  P3 (drive 3e2) cannot close (0.073 m); P4 (drive 5e3) closes fully (0.7 mm) and **expels the cube 3/3**
+  (3.2–3.4 cm).
+- **P1 (pad boxes) and P2 (pad boxes + friction) are NOT VERIFIED APPLIED**: their traces are byte-identical to each
+  other, and that run's dumps contain only `{variant, error}`. H1 and H5 stay OPEN; the q10 failure mode is back on
+  the table until the read-back gate passes.
+- Pose measured (corrected quaternion convention: the trace field is xyzw despite its `_wxyz` name): pads **0.25 mm**
+  lateral and **2.39 cm above** the cube centre. Fingertips sit **4.2 cm above the support**; the lowest reachable
+  grasp offset is **−0.019 m**, so Q2's −0.069 was ~5 cm beyond reach (the plateau).
 - Gripper gains in the built env: **1e3 / 1e2 / 50 N** — Q2 ran 1e3.
 - H11: this path's sensor is `contact_sensor_dex_cube`, not a pad sensor; no pad→cube force recorded (NOT RUN).
 

@@ -159,9 +159,26 @@ def load_and_summarize(files: dict[str, Path]) -> dict[str, dict]:
     return out
 
 
+def smoke(args) -> None:
+    """One variant, one trial, no branch logic: proves the harness builds an env and writes a trial before the
+    real matrix spends the window. A broken harness is the most expensive failure mode on a box billed by the hour."""
+    stage_dir = Path(args.out) / "S0_smoke"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    files = run_group(args, ["SMOKE"], {"SMOKE": dict(S1_VARIANTS["V0"])}, stage_dir, "smoke")
+    if "SMOKE" not in files:
+        raise RuntimeError("smoke variant produced no result file; see S0_smoke/groups/smoke/launch.log")
+    doc = json.loads(files["SMOKE"].read_text())
+    trial = (doc.get("trials") or [{}])[0]
+    if "close" not in trial:
+        raise RuntimeError(f"smoke trial has no metrics: {json.dumps(doc)[:600]}")
+    log(f"smoke ok: sep={trial['close'].get('sep_end_m')} reached={trial.get('reached_hold_pose')}")
+
+
 def stage_s1(args) -> dict:
     stage_dir = Path(args.out) / "S1"
     stage_dir.mkdir(parents=True, exist_ok=True)
+    if args.smoke:
+        smoke(args)
     names = list(S1_VARIANTS)
     files: dict[str, Path] = {}
     for i in range(0, len(names), GROUP_SIZE):
@@ -234,7 +251,9 @@ def main(argv=None) -> int:
     ap.add_argument("--asset-dir", default="data/assets/go2_arx5")
     ap.add_argument("--startup-timeout", type=float, default=240.0)
     ap.add_argument("--group-timeout", type=float, default=1500.0)
+    ap.add_argument("--no-smoke", action="store_true", help="skip the one-variant smoke pre-step")
     args = ap.parse_args(argv)
+    args.smoke = not args.no_smoke
     if args.r2_target:
         os.environ["Q3_R2_TARGET"] = args.r2_target
     Path(args.out).mkdir(parents=True, exist_ok=True)

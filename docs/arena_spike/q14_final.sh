@@ -5,10 +5,13 @@ IMG=${IMG:-kevinkyawthiha/cerberus-remote-v6:v6-ga}
 DATA=${DATA:-/workspace/cerberus-data/s17/q/q14}
 BOX=${BOX:-$HOME/cerberus-robotics}
 mkdir -p "$HOME/cerberus-data/s17/q/q14"
-push() { # upload this step's files to R2 via a throwaway container (rclone + repo .env)
-  docker run --rm --entrypoint bash -v "$BOX":/workspace/cerberus -v "$HOME/cerberus-data":/workspace/cerberus-data "$IMG" -lc \
-    "set -a; . /workspace/cerberus/.env >/dev/null 2>&1; set +a; export RCLONE_CONFIG_CR2_TYPE=s3 RCLONE_CONFIG_CR2_PROVIDER=Cloudflare RCLONE_CONFIG_CR2_ACCESS_KEY_ID=\"\$R2_ACCESS_KEY_ID\" RCLONE_CONFIG_CR2_SECRET_ACCESS_KEY=\"\$R2_SECRET_ACCESS_KEY\" RCLONE_CONFIG_CR2_ENDPOINT=\"https://\${R2_ACCOUNT_ID}.r2.cloudflarestorage.com\"; rclone copy /workspace/cerberus-data/s17/q/q14 CR2:\${R2_BUCKET}/s17/q/box-q14 --s3-no-check-bucket" >/dev/null 2>&1
-  rsync -az -e "ssh -i $HOME/.ssh/cerberus_hyperstack -o IdentitiesOnly=yes" "$HOME/cerberus-data/s17/q/q14/" "$(hostname)-q14/" 2>/dev/null || true
+push() { # upload this step's files with a SCOPED rclone config; the repo .env is never copied to a VM
+  : "${RCLONE_CONFIG:?q14_final: set RCLONE_CONFIG to the scoped rclone config path (no .env on the box)}"
+  : "${Q3_R2_TARGET:?q14_final: set Q3_R2_TARGET=CR2:<bucket>/s17/q3}"
+  docker run --rm --entrypoint bash -e RCLONE_CONFIG=/run/secrets/rclone.conf -e Q3_R2_TARGET \
+    -v "$RCLONE_CONF_HOST":/run/secrets/rclone.conf:ro \
+    -v "$HOME/cerberus-data":/workspace/cerberus-data "$IMG" -lc \
+    "rclone copy /workspace/cerberus-data/s17/q/q14 \"CR2:${Q3_R2_TARGET#CR2:}\" --s3-no-check-bucket --quiet" >/dev/null 2>&1
   echo "pushed $1"
 }
 run() { docker run --rm --gpus all --ipc=host --entrypoint bash -e DATA -e CERBERUS_DRIVER -e LW_API_ENDPOINT \

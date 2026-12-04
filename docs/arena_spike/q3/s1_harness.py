@@ -104,7 +104,13 @@ def resolve_physx_cfg(sim_cfg):
 
 
 def build_cfg(spec: dict, asset_dir: Path, device: str):
-    """Create the stack task cfg and apply one variant's mutations. Returns (cfg, applied dict)."""
+    """A minimal, purpose-built S1 environment: fixed-base Go2+ARX5, a table, one cube, IK + gripper actions.
+
+    It deliberately does NOT use the W2a stack task cfg: on this GA tree that cfg cannot be constructed (it assigns a
+    PresetCfg to sim.physics), and its event/observation terms hit a device bug. S1 needs only the robot, a cube and
+    the two action terms, so this cfg is smaller, stack-agnostic, and runs unchanged on the W2a tree.
+    Every mutation is recorded in ``applied`` and in the physics dump.
+    """
     applied: dict = {}
     asset = spec.get("asset", "patched")
     usd = asset_dir / {"patched": "go2_arx5_patched.usd", "padboxes": "go2_arx5_padboxes.usd",
@@ -114,119 +120,118 @@ def build_cfg(spec: dict, asset_dir: Path, device: str):
     os.environ["CERBERUS_GO2_ARX5_USD"] = str(usd)
     applied["asset"] = str(usd)
 
+    from dataclasses import MISSING
+
     import isaaclab.sim as sim_utils
-    from isaaclab.envs.mdp.actions.actions_cfg import JointPositionActionCfg
+    from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg
+    from isaaclab.controllers.differential_ik_cfg import DifferentialIKControllerCfg
+    from isaaclab.envs import ManagerBasedRLEnvCfg, mdp
+    from isaaclab.envs.mdp.actions.actions_cfg import (
+        DifferentialInverseKinematicsActionCfg,
+        JointPositionActionCfg,
+    )
+    from isaaclab.managers import ObservationGroupCfg
+    from isaaclab.managers import ObservationTermCfg as ObsTerm
+    from isaaclab.scene import InteractiveSceneCfg
+    from isaaclab.utils import configclass
+    from isaaclab_physx.physics.physx_manager_cfg import PhysxCfg
 
-    from common.cerberus_description.go2_arx5_spec import GRIPPER_JOINT_NAMES
-    from policy.manipulation.go2_arx5_stack.env_cfg import Go2Arx5StackEnvCfg
-
-    cfg = Go2Arx5StackEnvCfg()
-    cfg.scene.num_envs = 1
-    cfg.sim.device = device
+    from common.cerberus_description.go2_arx5_cfg import make_go2_arx5_cfg
+    from common.cerberus_description.go2_arx5_spec import (
+        ARX5_ARM_JOINTS,
+        GRIPPER_JOINT_NAMES,
+        TCP_BODY_NAME,
+    )
 
     cube_mass = float(spec.get("cube_mass", CUBE_MASS_KG))
-    for name, color in (("cube_1", (0.1, 0.2, 0.9)), ("cube_2", (0.9, 0.1, 0.1))):
-        c = getattr(cfg.scene, name)
-        c.spawn = sim_utils.CuboidCfg(
-            size=(CUBE_EDGE_M,) * 3,
-            rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=False),
-            mass_props=sim_utils.MassPropertiesCfg(mass=cube_mass),
-            collision_props=sim_utils.CollisionPropertiesCfg(
-                contact_offset=float(spec.get("contact_offset", 0.02)),
-                rest_offset=float(spec.get("rest_offset", 0.0)),
-            ),
-            physics_material=sim_utils.RigidBodyMaterialCfg(
-                static_friction=float(spec.get("cube_friction", 5.0)),
-                dynamic_friction=float(spec.get("cube_friction", 5.0)),
-                **({"friction_combine_mode": spec["combine"]} if spec.get("combine") else {}),
-            ),
-            visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
+    cube_friction = float(spec.get("cube_friction", 5.0))
+    combine = spec.get("combine")
+    ccd = bool(spec.get("ccd"))
+
+    @configclass
+    class S1Empty:
+        """An unused manager: a real config object with no terms (None is rejected by the manager base)."""
+
+    @configclass
+    class S1Actions:
+        arm_action: DifferentialInverseKinematicsActionCfg = DifferentialInverseKinematicsActionCfg(
+            asset_name="robot",
+            joint_names=list(ARX5_ARM_JOINTS),
+            body_name=TCP_BODY_NAME,
+            controller=DifferentialIKControllerCfg(command_type="pose", use_relative_mode=True, ik_method="dls"),
+            scale=0.5,
+            body_offset=None,
         )
-    applied["cube"] = {"edge_m": CUBE_EDGE_M, "mass_kg": cube_mass,
-                       "friction": float(spec.get("cube_friction", 5.0)), "combine": spec.get("combine")}
+        gripper_action: JointPositionActionCfg = JointPositionActionCfg(
+            asset_name="robot",
+            joint_names=list(GRIPPER_JOINT_NAMES),
+            scale=1.0,
+            offset=0.0,
+            use_default_offset=False,
+        )
 
-    # The stack cfg filtered on `{ENV_REGEX_NS}/Object`, which does not exist; the cubes are Cube_1/Cube_2.
-    cfg.scene.contact_pads.filter_prim_paths_expr = ["{ENV_REGEX_NS}/Cube_1", "{ENV_REGEX_NS}/Cube_2"]
-    applied["contact_filter"] = list(cfg.scene.contact_pads.filter_prim_paths_expr)
+    @configclass
+    class S1Observations:
+        @configclass
+        class Policy(ObservationGroupCfg):
+            joint_pos = ObsTerm(func=mdp.joint_pos)
+            joint_vel = ObsTerm(func=mdp.joint_vel)
 
-    # Continuous gripper target so the same loop can step (V0) or ramp (V1); the arm stays on the task's relative IK.
-    cfg.actions.gripper_action = JointPositionActionCfg(
-        asset_name="robot",
-        joint_names=list(GRIPPER_JOINT_NAMES),
-        scale=1.0,
-        offset=0.0,
-        use_default_offset=False,
-    )
-    applied["gripper_action"] = "joint_position_absolute"
-    applied["arm_control"] = "relative_ik (task DiffIK, as the scripted pick)"
+        policy: Policy = Policy()
 
-    if "dt" in spec:
-        cfg.sim.dt = float(spec["dt"])
-        applied["dt"] = cfg.sim.dt
-    if "decimation" in spec:
-        cfg.decimation = int(spec["decimation"])
-        applied["decimation"] = cfg.decimation
-    if spec.get("solver"):
-        physx = resolve_physx_cfg(cfg.sim)
-        if physx is None:
-            applied["solver"] = "unavailable: no concrete PhysxCfg behind sim.physics"
-        else:
-            done = {}
-            for field, value in (
-                ("solver_position_iteration_count", 64),
-                ("solver_velocity_iteration_count", 16),
-                ("min_position_iteration_count", 64),
-                ("max_position_iteration_count", 64),
-                ("min_velocity_iteration_count", 16),
-                ("max_velocity_iteration_count", 16),
-            ):
-                if hasattr(physx, field):
-                    try:
-                        setattr(physx, field, value)
-                        done[field] = value
-                    except Exception as exc:  # noqa: BLE001
-                        done[field] = f"failed: {exc}"
-            applied["solver"] = done or "unavailable: resolved PhysxCfg has no iteration fields"
+    @configclass
+    class S1Scene(InteractiveSceneCfg):
+        robot: ArticulationCfg = MISSING
+        table = AssetBaseCfg(
+            prim_path="{ENV_REGEX_NS}/Table",
+            init_state=AssetBaseCfg.InitialStateCfg(pos=(0.43, 0.0, 0.15)),
+            spawn=sim_utils.CuboidCfg(
+                size=(0.34, 0.60, 0.30),
+                collision_props=sim_utils.CollisionPropertiesCfg(),
+                physics_material=sim_utils.RigidBodyMaterialCfg(static_friction=1.0, dynamic_friction=1.0),
+                visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.55, 0.42, 0.30)),
+            ),
+        )
+        cube_2 = RigidObjectCfg(
+            prim_path="{ENV_REGEX_NS}/Cube_2",
+            init_state=RigidObjectCfg.InitialStateCfg(pos=(0.40, 0.0, TABLE_TOP_M + CUBE_EDGE_M / 2.0 + 0.001)),
+            spawn=sim_utils.CuboidCfg(
+                size=(CUBE_EDGE_M,) * 3,
+                rigid_props=sim_utils.RigidBodyPropertiesCfg(disable_gravity=False),
+                mass_props=sim_utils.MassPropertiesCfg(mass=cube_mass),
+                collision_props=sim_utils.CollisionPropertiesCfg(
+                    contact_offset=float(spec.get("contact_offset", 0.02)),
+                    rest_offset=float(spec.get("rest_offset", 0.0)),
+                ),
+                physics_material=sim_utils.RigidBodyMaterialCfg(
+                    static_friction=cube_friction,
+                    dynamic_friction=cube_friction,
+                    **({"friction_combine_mode": combine} if combine else {}),
+                ),
+                visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(0.9, 0.1, 0.1)),
+            ),
+        )
 
-    robot = cfg.scene.robot
+    robot = make_go2_arx5_cfg(fix_base=True)
     spawn = robot.spawn
-    if spec.get("ccd"):
-        # CCD is a scene/PhysX flag on this stack; PhysxManager disables it on GPU (physx_manager.py:839).
-        physx = resolve_physx_cfg(cfg.sim)
-        if physx is not None and hasattr(physx, "enable_ccd"):
-            try:
-                physx.enable_ccd = True
-                applied["scene_ccd"] = "requested; PhysX disables CCD on GPU (physx_manager.py:839), so this is a no-op"
-            except Exception as exc:  # noqa: BLE001
-                applied["scene_ccd"] = f"failed: {exc}"
-        else:
-            applied["scene_ccd"] = "unavailable: no physx.enable_ccd"
-    if spec.get("pad_friction") or spec.get("combine"):
+    props = spawn.rigid_props
+    props = (props.replace(disable_gravity=True) if props is not None
+             else sim_utils.RigidBodyPropertiesCfg(disable_gravity=True))
+    if spec.get("pad_friction") or combine:
         kwargs = {}
         if spec.get("pad_friction"):
             kwargs.update(static_friction=float(spec["pad_friction"]),
                           dynamic_friction=float(spec["pad_friction"]))
-        if spec.get("combine"):
-            kwargs.update(friction_combine_mode=spec["combine"],
-                          restitution_combine_mode=spec["combine"])
-        try:
-            spawn = spawn.replace(physics_material=sim_utils.RigidBodyMaterialCfg(**kwargs))
-            applied["pad_material"] = kwargs
-        except Exception as exc:  # noqa: BLE001
-            applied["pad_material"] = f"failed: {exc}"
+        if combine:
+            kwargs.update(friction_combine_mode=combine, restitution_combine_mode=combine)
+        spawn = spawn.replace(physics_material=sim_utils.RigidBodyMaterialCfg(**kwargs))
+        applied["pad_material"] = kwargs
     if "contact_offset" in spec or "rest_offset" in spec:
-        if hasattr(spawn, "collision_props"):
-            try:
-                spawn = spawn.replace(collision_props=sim_utils.CollisionPropertiesCfg(
-                    contact_offset=float(spec.get("contact_offset", 0.02)),
-                    rest_offset=float(spec.get("rest_offset", 0.0)),
-                ))
-                applied["contact_offset"] = {"contact": spec.get("contact_offset"),
-                                             "rest": spec.get("rest_offset")}
-            except Exception as exc:  # noqa: BLE001
-                applied["contact_offset"] = f"failed: {exc}"
-        else:
-            applied["contact_offset"] = "unavailable: spawn has no collision_props"
+        spawn = spawn.replace(collision_props=sim_utils.CollisionPropertiesCfg(
+            contact_offset=float(spec.get("contact_offset", 0.02)),
+            rest_offset=float(spec.get("rest_offset", 0.0)),
+        ))
+        applied["contact_offset"] = {"contact": spec.get("contact_offset"), "rest": spec.get("rest_offset")}
     if spec.get("drive_stiffness") or spec.get("drive_effort"):
         actuators = dict(robot.actuators)
         grip = actuators["arx5_gripper"]
@@ -237,17 +242,49 @@ def build_cfg(spec: dict, asset_dir: Path, device: str):
             kwargs["damping"] = float(spec["drive_damping"])
         if spec.get("drive_effort"):
             kwargs["effort_limit"] = float(spec["drive_effort"])
-        try:
-            actuators["arx5_gripper"] = grip.replace(**kwargs)
-            applied["drive"] = kwargs
-        except Exception as exc:  # noqa: BLE001
-            applied["drive"] = f"failed: {exc}"
+        actuators["arx5_gripper"] = grip.replace(**kwargs)
         robot = robot.replace(actuators=actuators)
-    cfg.scene.robot = robot.replace(spawn=spawn)
-    applied["close_ramp_steps"] = int(spec.get("close_ramp_steps", 0))
-    applied["robot_gravity_disabled"] = bool(
-        getattr(getattr(spawn, "rigid_props", None), "disable_gravity", None)
-    )
+        applied["drive"] = kwargs
+    robot = robot.replace(spawn=spawn.replace(rigid_props=props),
+                          prim_path="{ENV_REGEX_NS}/Robot",
+                          init_state=robot.init_state.replace(pos=(0.0, 0.0, 0.0)))
+    applied["robot_gravity_disabled"] = True
+
+    cfg = ManagerBasedRLEnvCfg()
+    cfg.scene = S1Scene(num_envs=1, env_spacing=2.5, replicate_physics=False)
+    cfg.scene.robot = robot
+    cfg.actions = S1Actions()
+    cfg.observations = {"policy": S1Observations.Policy()}
+    cfg.events = S1Empty()
+    cfg.rewards = S1Empty()
+    cfg.terminations = S1Empty()
+    cfg.commands = S1Empty()
+    cfg.curriculum = S1Empty()
+    cfg.decimation = int(spec.get("decimation", 5))
+    cfg.sim.dt = float(spec.get("dt", 0.01))
+    cfg.sim.device = device
+    cfg.sim.gravity = (0.0, 0.0, -9.81)
+    cfg.sim.physics = PhysxCfg()
+    cfg.sim.use_newton_actuators = False if hasattr(cfg.sim, "use_newton_actuators") else None
+    if ccd:
+        cfg.sim.physics.enable_ccd = True
+        applied["scene_ccd"] = "requested; PhysX disables CCD on GPU (physx_manager.py:839)"
+    if spec.get("solver"):
+        done = {}
+        for field, value in (("solver_position_iteration_count", 64), ("solver_velocity_iteration_count", 16),
+                             ("min_position_iteration_count", 64), ("max_position_iteration_count", 64),
+                             ("min_velocity_iteration_count", 16), ("max_velocity_iteration_count", 16)):
+            if hasattr(cfg.sim.physics, field):
+                setattr(cfg.sim.physics, field, value)
+                done[field] = value
+        applied["solver"] = done
+    cfg.sim.render_interval = cfg.decimation  # never render more often than we step; no viewport exists
+    cfg.episode_length_s = 120.0
+    applied.update({"physics_class": type(cfg.sim.physics).__name__,
+                    "cube": {"edge_m": CUBE_EDGE_M, "mass_kg": cube_mass, "friction": cube_friction,
+                             "combine": combine},
+                    "close_ramp_steps": int(spec.get("close_ramp_steps", 0)),
+                    "contact_sensor": "not configured: GA contact sensor warp-graph faults (CUDA illegal access)"})
     return cfg, applied
 
 
@@ -287,13 +324,16 @@ def physics_dump(cfg, applied: dict, env, sensor) -> dict:
         "material": getattr(getattr(cube.spawn, "physics_material", None), "__dict__", None),
         "collision": getattr(getattr(cube.spawn, "collision_props", None), "__dict__", None),
     }
-    bodies = list(getattr(sensor, "body_names", []) or [])
-    dump["sensor"] = {
-        "cfg_prim_path": cfg.scene.contact_pads.prim_path,
-        "filter": list(cfg.scene.contact_pads.filter_prim_paths_expr),
-        "bodies": bodies,
-        "pads_in_sensor": all(p in bodies for p in ("link7", "link8")),
-    }
+    if sensor is None:
+        dump["sensor"] = {"disabled": "GA contact sensor warp-graph faults; S1 records bypassed contact force"}
+    else:
+        bodies = list(getattr(sensor, "body_names", []) or [])
+        dump["sensor"] = {
+            "cfg_prim_path": cfg.scene.contact_pads.prim_path,
+            "filter": list(cfg.scene.contact_pads.filter_prim_paths_expr),
+            "bodies": bodies,
+            "pads_in_sensor": all(p in bodies for p in ("link7", "link8")),
+        }
     dump["fix_base"] = getattr(spawn, "fix_root_link", None)
     try:
         dump["mimic"] = "none expected (X5A two independent prismatic fingers); audit found no mimic relationship"
@@ -319,21 +359,28 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
 
     robot = env.scene["robot"]
     cube = env.scene["cube_2"]
-    cube1 = env.scene["cube_1"]
-    sensor = env.scene["contact_pads"]
-    ee = env.scene["ee_frame"]
+    try:
+        cube1 = env.scene["cube_1"]
+    except KeyError:
+        cube1 = None
+    try:
+        sensor = env.scene["contact_pads"]
+    except KeyError:
+        sensor = None
     joint_ids, joint_names = robot.find_joints(list(GRIPPER_JOINT_NAMES), preserve_order=True)
     link6_ids, _ = robot.find_bodies(["link6"], preserve_order=True)
     link6_id = link6_ids[0]
     pad_ids, _ = robot.find_bodies(["link7", "link8"], preserve_order=True)
+    eef_ids, _ = robot.find_bodies(["eef_link"], preserve_order=True)
+    eef_id = eef_ids[0]
     origins = as_tensor(env.scene.env_origins)[0]
     pcfg = PickPlaceConfig()
     dt_c = float(env.cfg.sim.dt) * int(env.cfg.decimation)
     rows: list[dict] = []
 
     def eef_pose():
-        pos = as_tensor(ee.data.target_pos_w)[0, 0] - origins
-        quat = as_tensor(ee.data.target_quat_w)[0, 0]
+        pos = as_tensor(robot.data.body_pos_w)[0, eef_id] - origins
+        quat = as_tensor(robot.data.body_quat_w)[0, eef_id]
         return pos.tolist(), quat.tolist()
 
     def read(phase, cmd, act):
@@ -354,6 +401,8 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
         filt = {"joint7": None, "joint8": None}
         rawf = {}
         try:
+            if sensor is None:
+                raise RuntimeError("contact sensor disabled for this variant")
             fm = as_tensor(sensor.data.force_matrix_w)
             net = as_tensor(sensor.data.net_forces_w)
             bodies = list(sensor.body_names)
@@ -422,8 +471,9 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
         [[pad_mid[0], pad_mid[1], cube_z, 1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=device))
     cube.write_root_velocity_to_sim(torch.zeros((1, 6), dtype=torch.float32, device=device))
     far = torch.tensor([[0.0, 0.45, 0.5, 1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=device)
-    cube1.write_root_pose_to_sim(far)
-    cube1.write_root_velocity_to_sim(torch.zeros((1, 6), dtype=torch.float32, device=device))
+    if cube1 is not None:
+        cube1.write_root_pose_to_sim(far)
+        cube1.write_root_velocity_to_sim(torch.zeros((1, 6), dtype=torch.float32, device=device))
     hold_target = list(target)
     for _ in range(10):
         eef, q_now = eef_pose()
@@ -489,7 +539,7 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
     filt = {k: mean_force(k, "force_filtered_n") for k in ("joint7", "joint8")}
     rawf = {k: mean_force(k, "force_raw_n") for k in ("link7", "link8")}
     pads_with_contact = sum(1 for v in filt.values() if v is not None and v >= 1.0)
-    body_names = list(getattr(sensor, "body_names", []) or [])
+    body_names = list(getattr(sensor, "body_names", []) or []) if sensor is not None else []
 
     lift_rows = rows[lift_start:]
     z0 = lift_rows[0]["cube_pos"][2]
@@ -513,6 +563,7 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
             "stopped_s": stopped_s, "at_limit": at_limit, "cube_disp_m": cube_disp,
             "finger_travel_m": travel, "force_filtered_n": filt, "force_raw_n": rawf,
             "pads_in_sensor": all(p in body_names for p in ("link7", "link8")),
+            "sensor_configured": sensor is not None,
             "pads_with_contact": pads_with_contact,
         },
         "lift": {"cube_z_start_m": z0, "cube_z_top_m": float(top["cube_pos"][2]),
@@ -540,6 +591,79 @@ def run_trial(env, spec: dict, trial_idx: int, target_xyz, out_dir: Path, device
     return doc
 
 
+def run_geometry_trial(env, spec: dict, out_dir: Path, device: str) -> dict:
+    """Stage 2: command the scripted grasp pose with NO gripper motion and measure pose error.
+
+    The cube stays where the scene spawns it; the TCP is driven to its centre with the grasp pitch. Reports the pad
+    midpoint against the cube centre along the close axis (world y at yaw 0) and the approach axis (world z), the
+    open span, and the IK error, which is the H7 test.
+    """
+    import torch
+    from isaaclab.utils import math as math_utils
+
+    from common.cerberus_compat.isaac_data import as_tensor
+    from policy.manipulation.go2_arx5_stack.waypoints import (
+        PickPlaceConfig,
+        relative_ik_action,
+    )
+
+    robot = env.scene["robot"]
+    cube = env.scene["cube_2"]
+    link6_ids, _ = robot.find_bodies(["link6"], preserve_order=True)
+    link6_id = link6_ids[0]
+    eef_ids, _ = robot.find_bodies(["eef_link"], preserve_order=True)
+    eef_id = eef_ids[0]
+    origins = as_tensor(env.scene.env_origins)[0]
+    pcfg = PickPlaceConfig()
+    steps = 0
+
+    def eef_pose():
+        pos = as_tensor(robot.data.body_pos_w)[0, eef_id] - origins
+        return pos.tolist(), as_tensor(robot.data.body_quat_w)[0, eef_id].tolist()
+
+    env.reset()
+    for _ in range(10):
+        env.step(torch.tensor([[0.0] * 3 + [0.0] * 3 + [GRIPPER_OPEN]], dtype=torch.float32, device=device))
+    _eef0, q0 = eef_pose()
+    q_pitch = math_utils.quat_from_angle_axis(
+        torch.tensor([GRASP_PITCH_RAD], device=device), torch.tensor([[0.0, 1.0, 0.0]], device=device))
+    q_des = math_utils.quat_mul(q_pitch, torch.tensor([q0], device=device))
+    cpos = as_tensor(cube.data.root_pos_w)[0].tolist()
+    target = cpos
+    for _ in range(260):
+        eef, q_now = eef_pose()
+        err = [target[i] - eef[i] for i in range(3)]
+        rot = math_utils.axis_angle_from_quat(
+            math_utils.quat_mul(q_des, math_utils.quat_inv(torch.tensor([q_now], device=device))))
+        pos_a, rot_a = relative_ik_action(tuple(err), tuple(as_tensor(rot)[0].tolist()), pcfg)
+        env.step(torch.tensor([[*(pos_a), *(rot_a), GRIPPER_OPEN]], dtype=torch.float32, device=device))
+        steps += 1
+    l6p = as_tensor(robot.data.body_pos_w)[0, link6_id].tolist()
+    l6q = as_tensor(robot.data.body_quat_w)[0, link6_id].tolist()
+    pad_mid = [l6p[i] + rotate_wxyz(l6q, (PAD_FACE_X_LINK6, 0.0, 0.0))[i] for i in range(3)]
+    jids, _ = robot.find_joints(["joint7", "joint8"], preserve_order=True)
+    q = as_tensor(robot.data.joint_pos)[0, jids].tolist()
+    cpos_end = as_tensor(cube.data.root_pos_w)[0].tolist()
+    eef_end, _ = eef_pose()
+    doc = {
+        "stage": "s2",
+        "cube_center_w": cpos_end,
+        "pad_mid_w": pad_mid,
+        "delta_cube_minus_pad_mid": [cpos_end[i] - pad_mid[i] for i in range(3)],
+        "close_axis_offset_m": cpos_end[1] - pad_mid[1],
+        "approach_axis_offset_m": cpos_end[2] - pad_mid[2],
+        "finger_q_m": q,
+        "open_span_m": float(q[0] + q[1]),
+        "cube_edge_m": CUBE_EDGE_M,
+        "eef_w": eef_end,
+        "ik_error_m": float(math.dist(target, eef_end)),
+        "steps": steps,
+        "pose_ok": abs(cpos_end[1] - pad_mid[1]) <= 0.008 and (q[0] + q[1]) > CUBE_EDGE_M,
+    }
+    (out_dir / "s2_geometry.json").write_text(json.dumps(doc, indent=2))
+    return doc
+
+
 def run_variant(name: str, spec: dict, trials: int, out_dir: Path, asset_dir: Path, device: str) -> dict:
     from isaaclab.envs import ManagerBasedRLEnv
 
@@ -549,10 +673,35 @@ def run_variant(name: str, spec: dict, trials: int, out_dir: Path, asset_dir: Pa
     try:
         cfg, applied = build_cfg(spec, asset_dir, device)
         env = ManagerBasedRLEnv(cfg=cfg)
-        sensor = env.scene["contact_pads"]
+        try:
+            sensor = env.scene["contact_pads"]
+        except KeyError:
+            sensor = None
+        # GA device bug: actuator joint-index tensors are created on CPU while the control buffers are on cuda, so the
+        # first compute() raises "indices should be either on cpu or on the same device as the indexed tensor".
+        # Re-home them and record exactly what moved.
+        moved = {}
+        try:
+            import torch
+
+            for act_name, act in env.scene["robot"].actuators.items():
+                ji = getattr(act, "joint_indices", None)
+                if isinstance(ji, torch.Tensor) and ji.device != torch.device(env.device):
+                    act.joint_indices = ji.to(env.device)
+                    moved[act_name] = f"{ji.device} -> {env.device}"
+        except Exception as exc:  # noqa: BLE001
+            moved["error"] = f"{type(exc).__name__}: {exc}"
+        result["device_fix"] = moved
         result["physics_dump"] = physics_dump(cfg, applied, env, sensor)
-        log(f"{name} sensor bodies={result['physics_dump']['sensor']['bodies']} "
+        log(f"{name} physics_dump sensor={result['physics_dump'].get('sensor')} "
             f"physx={result['physics_dump'].get('physx')}")
+        if spec.get("stage") == "s2":
+            doc = run_geometry_trial(env, spec, vdir, device)
+            result["trials"] = [doc]
+            log(f"{name} geometry: close_axis={doc['close_axis_offset_m']:.4f} "
+                f"span={doc['open_span_m']:.4f} ik={doc['ik_error_m']:.4f} ok={doc['pose_ok']}")
+            (vdir / "physics_dump.json").write_text(json.dumps(result.get("physics_dump"), indent=2))
+            return result
         target = [float(v) for v in os.environ.get("Q3_S1_TARGET", DEFAULT_TARGET).split(",")]
         for i in range(trials):
             try:
@@ -587,12 +736,34 @@ def main(argv=None) -> int:
     ap.add_argument("--trials", type=int, default=3)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--asset-dir", default="data/assets/go2_arx5")
-    from isaaclab.app import AppLauncher
-
-    AppLauncher.add_app_launcher_args(ap)
+    ap.add_argument("--device", default="cuda:0")
     args = ap.parse_args(argv)
-    app_launcher = AppLauncher(args)
-    _app = app_launcher.app
+    # The bare SimulationApp path is the one that starts on this image; Lab's deprecated AppLauncher routes through
+    # launch_simulation(require_kit=True) and segfaulted here (measured 4/4, 2026-12-04).
+    from isaacsim import SimulationApp
+
+    _app = SimulationApp({"headless": True, "disable_viewport": True})
+
+    from q3_compat import (
+        bypass_broken_joint_acc,
+        neutralize_physx_close,
+        patch_actuator_indices,
+        patch_timeline_pump,
+        patch_warp_proxy_args,
+    )
+
+    # The global wp.launch unwrap is kept OFF unless needed: with joint_acc bypassed, the unwrap can itself mask a
+    # bad argument (measured: an illegal access with the shim, at a later torch call).
+    if os.environ.get("Q3_WARP_SHIM") == "1":
+        log(f"compat: {patch_warp_proxy_args()}")
+    log(f"compat: {bypass_broken_joint_acc()}")
+    log(f"compat: {neutralize_physx_close()}")
+    log(f"compat: {patch_timeline_pump()}")
+    log(f"compat: {patch_actuator_indices()}")
+    if os.environ.get("Q3_DUMP_AFTER"):
+        import faulthandler
+
+        faulthandler.dump_traceback_later(float(os.environ["Q3_DUMP_AFTER"]), repeat=True)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

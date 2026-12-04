@@ -1,0 +1,37 @@
+{
+  "cmd": [
+    "/isaac-sim/python.sh",
+    "/workspace/cerberus/docs/arena_spike/q3/s1_harness.py",
+    "--device",
+    "cuda:0",
+    "--variants",
+    "{\"SMOKE\": {}}",
+    "--trials",
+    "3",
+    "--out-dir",
+    "/workspace/cerberus-data/s17/q3/S0_smoke/groups/smoke",
+    "--asset-dir",
+    "/workspace/cerberus/data/assets/go2_arx5"
+  ],
+  "marker": "stage: build_env",
+  "timeout_s": 120.0,
+  "attempts": [
+    {
+      "attempt": 1,
+      "outcome": "started",
+      "exit_code": 0,
+      "elapsed_s": 324.3,
+      "log": "/workspace/cerberus-data/s17/q3/S0_smoke/groups/smoke/launch/attempt_1.log"
+    }
+  ],
+  "environment": {
+    "max_map_count": "1048576",
+    "shm": {
+      "total": 30589755392,
+      "used": 94208,
+      "free": 30589661184
+    },
+    "nvidia": "NVIDIA L40, 580.196.11, 49140 MiB, 0 MiB"
+  },
+  "result": "ok"
+}

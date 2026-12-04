@@ -26,6 +26,7 @@ def _trial(variant: str, index: int, *, held: bool, penetration: bool) -> dict:
             "force_filtered_n": {"joint7": 6.1, "joint8": 5.8},
             "force_raw_n": {"link7": 7.0, "link8": 6.5},
             "pads_in_sensor": True,
+            "sensor_configured": True,
             "pads_with_contact": 2,
         }
         lift = {"cube_z_rise_m": 0.092, "pad_mid_dist_top_m": 0.004, "stable_s": 1.0}
@@ -39,6 +40,7 @@ def _trial(variant: str, index: int, *, held: bool, penetration: bool) -> dict:
             "force_filtered_n": {"joint7": 0.3, "joint8": 0.2},
             "force_raw_n": {"link7": 0.4, "link8": 0.3},
             "pads_in_sensor": True,
+            "sensor_configured": True,
             "pads_with_contact": 0,
         }
         lift = {"cube_z_rise_m": 0.0, "pad_mid_dist_top_m": 0.06, "stable_s": 0.0}
@@ -52,6 +54,7 @@ def _trial(variant: str, index: int, *, held: bool, penetration: bool) -> dict:
             "force_filtered_n": {"joint7": 0.5, "joint8": 0.4},
             "force_raw_n": {"link7": 0.5, "link8": 0.5},
             "pads_in_sensor": True,
+            "sensor_configured": True,
             "pads_with_contact": 0,
         }
         lift = {"cube_z_rise_m": 0.0, "pad_mid_dist_top_m": 0.02, "stable_s": 0.0}

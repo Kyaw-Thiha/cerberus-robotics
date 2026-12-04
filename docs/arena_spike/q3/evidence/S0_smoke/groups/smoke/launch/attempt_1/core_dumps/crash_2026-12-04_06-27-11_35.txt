@@ -1,0 +1,72 @@
+[crash] Crash detected in pid 35 thread 69
+[crash] Crash metadata:
+[crash]  BuildGitlabJobID = '472327030'
+[crash]  CarbSdkVersion = '210.4.11+release.15522.174283e4.gl'
+[crash]  CrashTime = 'Fri Dec  4 06:27:10 2026 GMT'
+[crash]  DumpId = 'ddc39600-6ed0-4ab4-5b26f5a6-89120365'
+[crash]  GlibcVersion = '2.39'
+[crash]  LastUploadStatus = '200'
+[crash]  ProductName = 'OmniverseKit'
+[crash]  PythonTracebackStatus = 'No traceback binary specified'
+[crash]  RetryCount = '0'
+[crash]  StartupTime = '1796365619'
+[crash]  UploadSuccessful = '0'
+[crash]  UptimeSeconds = '11'
+[crash]  UserEmail = ''
+[crash]  UserStory = ''
+[crash]  UserStoryStatus = 'No user story tool binary specified'
+[crash]  Version = '110.4.0+feature.386251.187cf21b.gl'
+[crash]  appName = 'IsaacLab'
+[crash]  appState = 'startup'
+[crash]  appVersion = '3.0.0'
+[crash]  autoloadExts = ''
+[crash]  buildBranch = 'feature'
+[crash]  buildCi = 'gl'
+[crash]  buildConfig = 'release'
+[crash]  buildGitlabJobName = 'kit-build-release-linux-x86_64'
+[crash]  buildGitlabJobStage = 'kit-build'
+[crash]  buildGitlabPipelineID = '71956269'
+[crash]  buildHash = '187cf21b'
+[crash]  buildMajor = '110'
+[crash]  buildMinor = '4'
+[crash]  buildNumber = '386251'
+[crash]  buildPatch = '0'
+[crash]  buildVersion = '110.4.0'
+[crash]  commandLine = '/isaac-sim/kit/python/bin/python3 /workspace/cerberus/docs/arena_spike/q3/s1_harness.py --device cuda:0 --variants {\"SMOKE\":\ {}} --trials 3 --out-dir /workspace/cerberus-data/s17/q3/S0_smoke/groups/smoke --asset-dir /workspace/cerberus/data/assets/go2_arx5'
+[crash]  environmentName = 'Individual'
+[crash]  experience = 'Isaac Sim'
+[crash]  externalBuild = '1'
+[crash]  graphicsApi = 'vulkan'
+[crash]  memoryStats = '(avail/total) RAM: 53.572/56.9779GB, Swap: 0/0GB, VM: 1.71799e+10/1.71799e+10GB'
+[crash]  portableMode = '1'
+[crash]  runEnvironment = 'Individual'
+[crash]  runningInContainer = '1'
+[crash]  telemetrySessionId = '9124936149935933933'
+[crash]  terminatedByAbort = '0'
+[crash]  userId = 'default'
+[crash]  workingDirectory = '/workspace/cerberus'
+[crash]
+[crash] Crash files:
+[crash]  upload_file_minidump = '/isaac-sim/kit/data/Kit/IsaacLab/3.0/ddc39600-6ed0-4ab4-5b26f5a6-89120365.dmp.zip'
+[crash]
+[crash] Thread 69 backtrace follows:
+000: libcarb.crashreporter-breakpad.plugin.so!google_breakpad::ExceptionHandler::SignalHandler(int, siginfo_t*, void*)+0x17d [low-confidence]
+001: libc.so.6!__sigaction+0x50 [low-confidence]
+002: libc.so.6!pthread_join+0x6d [low-confidence]
+003: libscipy_openblas64_-fdde5778.so!blas_thread_shutdown_+0xdf [low-confidence]
+004: libc.so.6!__register_atfork+0x3df [low-confidence]
+005: libc.so.6!__libc_fork+0x41 [low-confidence]
+006: libomni.platforminfo.plugin.so!void std::vector<char, std::allocator<char> >::_M_realloc_insert<char const&>(__gnu_cxx::__normal_iterator<char*, std::vector<char, std::allocator<char> > >, char const&)+0xa7fa [low-confidence]
+007: libomni.platforminfo.plugin.so!void std::vector<char, std::allocator<char> >::_M_realloc_insert<char const&>(__gnu_cxx::__normal_iterator<char*, std::vector<char, std::allocator<char> > >, char const&)+0xc9b7 [low-confidence]
+008: libomni.platforminfo.plugin.so!+0x6f10 [low-confidence]
+009: libomni.platforminfo.plugin.so!std::mersenne_twister_engine<unsigned long, 64ul, 312ul, 156ul, 31ul, 13043109905998158313ul, 29ul, 6148914691236517205ul, 17ul, 8202884508482404352ul, 37ul, 18444473444759240704ul, 43ul, 6364136223846793005ul>::operator()()+0x3369 [low-confidence]
+010: libomni.platforminfo.plugin.so!std::mersenne_twister_engine<unsigned long, 64ul, 312ul, 156ul, 31ul, 13043109905998158313ul, 29ul, 6148914691236517205ul, 17ul, 8202884508482404352ul, 37ul, 18444473444759240704ul, 43ul, 6364136223846793005ul>::operator()()+0x36c5 [low-confidence]
+011: libomni.platforminfo.plugin.so!std::map<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::less<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::allocator<std::pair<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > >::operator[](std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&&)+0x46ad [low-confidence]
+012: libcarb.so!omniCoreStart+0x52721 [low-confidence]
+013: libcarb.so!omniCoreStart+0x5a99a [low-confidence]
+014: libomni.kit.telemetry.plugin.so!std::__detail::_Compiler<std::__cxx11::regex_traits<char> >::_M_assertion()+0x45a5 [low-confidence]
+015: libomni.kit.telemetry.plugin.so!std::bad_optional_access::~bad_optional_access()+0xa83 [low-confidence]
+016: libcarb.tasking.plugin.so!std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_dispose()+0x75a7 [low-confidence]
+017: libcarb.tasking.plugin.so!std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::resize(unsigned long, char)+0x1104c [low-confidence]
+018: libcarb.tasking.plugin.so!std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::resize(unsigned long, char)+0x1106f [low-confidence]
+019: libcarb.tasking.plugin.so!make_fcontext+0x39 [low-confidence]

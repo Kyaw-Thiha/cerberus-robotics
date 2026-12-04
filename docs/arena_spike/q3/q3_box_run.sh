@@ -44,7 +44,7 @@ export OMNI_KIT_ACCEPT_EULA=YES CERBERUS_DRIVER=warp LW_API_ENDPOINT=https://api
 step_driver() {
   run driver "cd /workspace/cerberus && PYTHONPATH=. /isaac-sim/python.sh \
 docs/arena_spike/q3/driver.py --mode real --out /workspace/cerberus-data/s17/q3 \
---harness '/isaac-sim/python.sh /workspace/cerberus/docs/arena_spike/q3/s1_harness.py --headless --device cuda:0' \
+--harness '/isaac-sim/python.sh /workspace/cerberus/docs/arena_spike/q3/s1_harness.py --device cuda:0' \
 --asset-dir /workspace/cerberus/data/assets/go2_arx5"
 }
 

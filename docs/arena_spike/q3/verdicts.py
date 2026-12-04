@@ -63,7 +63,8 @@ def trial_tags(trial: dict) -> list[str]:
     filt = close.get("force_filtered_n") or {}
     raw_contact = any((v or 0.0) >= CONTACT_MIN_N for v in raw.values())
     filt_contact = any((v or 0.0) >= CONTACT_MIN_N for v in filt.values())
-    if pads_in_sensor is False or (raw_contact and not filt_contact):
+    sensor_configured = close.get("sensor_configured", True)
+    if sensor_configured and (pads_in_sensor is False or (raw_contact and not filt_contact)):
         tags.append("CONTACT_SENSOR_MISMATCH")
 
     sep = close.get("sep_end_m")

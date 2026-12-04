@@ -1,0 +1,13 @@
+{
+  "when": "2026-12-04T07:37:01Z",
+  "shm": {
+    "total": 30589755392,
+    "used": 94208,
+    "free": 30589661184
+  },
+  "max_map_count": "1048576",
+  "overcommit_memory": "0",
+  "ulimits": "real-time non-blocking time  (microseconds, -R) unlimited\ncore file size              (blocks, -c) unlimited\ndata seg size               (kbytes, -d) unlimited\nscheduling priority                 (-e) 0\nfile size                   (blocks, -f) unlimited\npending signals                     (-i) 233049\nmax locked memory           (kbytes, -l) 8192\nmax memory size             (kbytes, -m) unlimited\nopen files                          (-n) 1024\npipe size                (512 bytes, -p) 8\nPOSIX message queues         (bytes, -q) 819200\nreal-time priority                  (-r) 0\nstack size                  (kbytes, -s) 8192\ncpu time                   (seconds, -t) unlimited\nmax user processes                  (-u) unlimited\nvirtual memory              (kbytes, -v) unlimited\nfile locks                          (-x) unlimited",
+  "nvidia": "NVIDIA L40, 580.196.11, 49140 MiB, 0 MiB",
+  "cpus": "28"
+}

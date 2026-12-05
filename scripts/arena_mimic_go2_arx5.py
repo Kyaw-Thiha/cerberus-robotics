@@ -588,6 +588,8 @@ def _new_report(args: argparse.Namespace, plan: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    print(f"[INFO] quaternion convention: {QUAT_CONVENTION} (Isaac Lab 3.0 storage; all quaternion fields are "
+          f"labelled xyzw)", flush=True)
     parser = build_parser()
     args = parser.parse_args(argv)  # exits 2 on bad args
     problems = validate_args(args)
@@ -815,7 +817,7 @@ def _env_pose(env, key: str) -> dict[str, list[float]]:
     quat = as_tensor(data.root_quat_w)
     return {
         "position_m": [float(v) for v in pos[0].tolist()],
-        "root_quaternion_wxyz": [float(v) for v in quat[0].tolist()],
+        "root_quaternion_xyzw": quat_xyzw(quat[0].tolist()),
     }
 
 
@@ -1051,6 +1053,25 @@ class _AttemptVideo:
                 self.error = self.error or f"close: {type(exc).__name__}: {exc}"
 
 
+QUAT_CONVENTION = "xyzw"
+"""Isaac Lab 3.0 stores quaternions as (x, y, z, w). Every quaternion this script WRITES must use this order and be
+labelled xyzw; Lab maths (`isaaclab.utils.math`) consumes the same order on this line. The boundary is here: values
+come from Lab tensors, so they are already xyzw — the helper validates shape and makes the order explicit."""
+
+
+def quat_xyzw(value) -> list[float]:
+    """Return a Lab quaternion as a plain (x, y, z, w) list, validating that it has four finite components."""
+    try:
+        values = [float(v) for v in value]
+    except TypeError as exc:
+        raise ValueError(f"quaternion is not iterable: {value!r}") from exc
+    if len(values) != 4:
+        raise ValueError(f"quaternion must have 4 components, got {len(values)}: {values!r}")
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError(f"quaternion has a non-finite component: {values!r}")
+    return values
+
+
 def _trace_row(
     *,
     step: int,
@@ -1075,8 +1096,8 @@ def _trace_row(
         "pick_xy": [round(float(v), 4) for v in pick_xy],
         "success": bool(success),
         "pad_w": [[round(float(v), 4) for v in pad] for pad in pad_w],
-        "pad_q_wxyz": [[round(float(v), 5) for v in q] for q in pad_q],
-        "eef_quat_wxyz": [round(float(v), 5) for v in eef_quat],
+        "pad_q_xyzw": [[round(v, 5) for v in quat_xyzw(q)] for q in pad_q],
+        "eef_quat_xyzw": [round(v, 5) for v in quat_xyzw(eef_quat)],
     }
     row.update(extra or {})
     return row

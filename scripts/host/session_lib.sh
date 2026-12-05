@@ -43,6 +43,13 @@ cerberus_load_env() {
     return 1
 }
 
+# Names only, never values: the supported way to inspect a credentials file.
+cerberus_env_names() {
+    local file="${1:-${CERBERUS_ENV_FILE:-$REPO_ROOT/.env}}"
+    [[ -f "$file" ]] || { cerberus_say "no credentials file at $file" >&2; return 1; }
+    sed -n 's/^[[:space:]]*\(export[[:space:]]\+\)\?\([A-Za-z_][A-Za-z0-9_]*\)=.*/\2=<set>/p' "$file" | sort -u
+}
+
 cerberus_say() { echo "[$(basename "$0" .sh) $(date -u +%H:%M:%S)] $*"; }
 
 # cerberus_record <name> <PASS|FAIL|SKIP|WARN> <detail>; needs SUMMARY and FAILS in the caller.

@@ -234,6 +234,7 @@ def main(argv=None) -> int:
     ap.add_argument("--trace", default="")
     ap.add_argument("--physics-dump", default="")
     ap.add_argument("--asset", default="")
+    ap.add_argument("--grasp-z-offset", type=float, default=None)
     ap.add_argument("--headless", action="store_true", default=True)
     args = ap.parse_args(argv)
     spec = json.loads(args.overrides)
@@ -305,6 +306,8 @@ def main(argv=None) -> int:
                 "--num_demos", "1", "--max_attempts", str(args.attempts),
                 "--close_pause_steps", str(int(spec.get("close_pause_steps", 40))),
                 "--report", report]
+    if args.grasp_z_offset is not None:
+        rec_argv += ["--grasp_z_offset", str(float(args.grasp_z_offset))]
     if args.trace:
         rec_argv += ["--trace", args.trace, "--trace-attempts", str(args.attempts)]
     print(f"[q3] recorder argv: {' '.join(rec_argv)}", flush=True)

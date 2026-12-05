@@ -19,7 +19,7 @@ until the stack can build an env.
 | H4 | gripper drive too weak / wrong mode | P4 drive 5e3/3e2/150 N vs V0 1e3/1e2/50 | at 5e3 the fingers close fully (0.7 mm) and **expel the cube 3/3** (3.2–3.4 cm); at 3e2 they cannot close (0.073 m). More force is worse, not better | `evidence/arena/summary_P4.json`, `summary_P3.json` | **REFUTED as a fix** (1e3 is not the limiting cause) |
 | H5 | friction too low / combine mode differs | asset audit | both pad colliders carry **no physics material**, so the pad–cube pair uses the PhysX default and the average combine rule; the cube's own material is not in our tree | audit rows `collider.link7.material` | **OPEN** (static cause confirmed) |
 | H6 | solver iterations too low | S1 V5 | not executed | — | **NOT RUN** |
-| H7 | pose/frame error (mount z, TCP, yaw) | asset measurement + the S1-arena close-frame geometry | TCP is **3.15 mm** from the pad faces (the 6.4 cm claim is refuted). In the real close the pads are **2.4 mm** lateral and **2.4 cm high** relative to the cube centre: lateral pose is good, vertical pose is off by 2.4 cm | `artifact_audit_*.json`, `evidence/arena/trace_V0.jsonl` | **6.4 cm claim REFUTED**; **2.4 cm vertical offset OPEN** |
+| H7 | pose/frame error (mount z, TCP, yaw) | asset measurement + close-phase trace analysis | TCP is **3.15 mm** from the pad faces (6.4 cm claim refuted). At the **start** of the close the pads are **2.0–2.4 mm** above the cube and **0.25 mm** lateral — the pose is right. The arm then **rises during the 2 s close**: +2.4 cm at 1e3 drive, +0.8 cm at 3e2, +4.4 cm at 5e3. The 2.4 cm is a close-reaction drift, not a static offset | `artifact_audit_*.json`, `evidence/arena/trace_V0|P3|P4.jsonl` | **6.4 cm claim REFUTED**; **close-phase drift MEASURED**; z-offset sweep is the pre-registered test |
 | H8 | success metric/frame wrong | attach test (section 7) | not reached (no env) | — | **NOT RUN** |
 | H9 | GA stack regression vs W2a | Stage 5 bisect (S1 harness on W2a) | **NOT RUN.** My S1 env-build failures were defects of *my* hand-built path and of this box session, not of the image: `v6-ga` is unchanged since 2026-10-25 (digest da1dc4cf…), and Q2 built Arena envs on it >40 times (R2 `s17/q/box-q8/q10/q12`). I did not run Q2's known-good one-attempt smoke as a control | `verdict_S1.json`, §3b | **NOT RUN** |
 | H10 | base moves/sags, self-collision distorts pose | S1 with free base; base drift log | not executed | — | **NOT RUN** |
@@ -160,6 +160,27 @@ the observed +2.39 cm grasp is **not forced** by the support, and Q2's requested
 reach** — the fingertips would drive into the counter and stall, which is exactly the plateau Q2 recorded. The
 reachable minimum **−0.019 m** and the over-travel control **−0.024 m** are the two informative z offsets.
 
+## 3f. The close-phase drift (measured, and it reframes the 2.4 cm lead)
+
+Per attempt, eef z at the first and last close frame:
+
+| variant (drive) | start offset vs cube | end offset vs cube | drift during close |
+|---|---|---|---|
+| V0 (1e3) | +2.0 / +2.4 / +2.3 mm | +25.7 / +25.7 / +23.7 mm | **+23.7 / +27.2 / +21.4 mm** |
+| P3 (3e2) | +2.0 / +2.4 / +2.3 mm | +10.2 / +10.5 / +9.5 mm | +8.2 / +8.1 / +7.2 mm |
+| P4 (5e3) | +1.5 / +1.8 / +1.8 mm | +38.9 / +38.9 / +38.4 mm | +44.3 / +44.0 / +43.0 mm |
+
+The grasp pose is correct when closing starts. The arm rises while the gripper closes, and the rise scales with the
+gripper drive — the closing reaction lifts the arm against the relative-IK/PD hold. That is a controller/IK finding,
+not a geometry error: lowering the commanded z may or may not compensate for a reaction that happens after the close
+starts. The pre-registered rule (achieved end-of-close offset vs commanded) will therefore fire on the offset-0
+variant, and that is the correct outcome to report.
+
+## 3g. Control definition (review item 4)
+
+**A control is the offset-0 variant on the patched asset with the read-back gate; it is not run separately, because
+Stage A's first variant is exactly that (3 attempts).** No duplicate smoke is run on the box.
+
 ## 4. Best config change
 
 **None validated.** No in-sim grasp was measured. The CPU evidence supports two changes to test first, in this order:
@@ -182,7 +203,19 @@ NO_EXPLANATION came from the pre-fix rule.
 4. **Stage 2 pose check** (~5 min) once an env builds: the harness already has `--stage s2` mode.
 5. **W2a bisect** (Stage 5) only if S1 finds nothing: ~1.2 h, 1.3 USD, and only if the W2a tree's own env builds.
 
-## 5a. One-session plan (not started; budget approval requested)
+## 5a. Stage A plan (approved; pre-registered rules in `q3_stage_a.py`)
+
+One box, on-demand `n3-L40x1-bigroot`, Arena path, patched asset, drive 1e3. Variants: `grasp_z_offset` **0, −0.012,
+−0.019 (reachable min), −0.024 (over-travel)**, 3 attempts each. Every attempt logs the achieved pad-to-cube z offset
+at the end of closing, the tags, the fingertip lowest z against the support, and the joint margins. The driver applies
+the rules after every variant: **D** achieved vs commanded > 5 mm → stop (controller/IK); **A** any HELD → 10 attempts
+at the best offset, stop, no Stage B; **B** cube moved but never held → Stage B only under 4.2 h / 4.7 USD; **C** no
+movement → stop. CPU tests cover each branch (`tests/test_stage_a.py`).
+
+Given §3f, rule D is expected to fire on the offset-0 variant (achieved +2.4 cm vs commanded 0). That outcome is the
+result: the grasp point is reached, then lost during the close. The report will state it with the fresh box data.
+
+## 5b. One-session plan (superseded by §5a)
 
 Control first, then two stages, same recipe (on-demand L40, driver 580, scoped rclone, read-back gate on every variant):
 
@@ -232,3 +265,6 @@ expanded values rendered by the tool display, so W&B, R2, RunPod, Vast and Hyper
 pane's scrollback. They are **not** in git or R2 (coordinator grepped both), but they were displayed: **rotate those
 keys.** The box itself held only a bucket-scoped rclone config (mode 600, read-only mount); no other key was copied.
 From now on the repo `.env` is read inside the shell with output discarded and no helper expands it into a tool call.
+A names-only inspector is now the supported path: `scripts/host/host_doctor.py:141 env_names()` (tested at
+`scripts/tests/test_env_names.py`, which asserts a secret value never appears) and `cerberus_env_names` in
+`scripts/host/session_lib.sh`, which print `NAME=<set>` only.

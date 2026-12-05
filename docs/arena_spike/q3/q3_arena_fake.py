@@ -16,8 +16,9 @@ APPROACH = (0.0, 0.0, -1.0)
 PAD_OFFSET = 0.0636
 
 
-def _row(step, phase, f1, f2, pick_z, eef_z, success=False, lift=0.0):
-    mid = [CUBE[0], CUBE[1], CUBE[2] + PAD_OFFSET + lift]  # pads ride with the cube when held
+def _row(step, phase, f1, f2, pick_z, eef_z, success=False, lift=0.0, commanded=0.0):
+    # pad mid = cube + pad-face offset + commanded offset (so achieved == commanded in the fake)
+    mid = [CUBE[0], CUBE[1], CUBE[2] + PAD_OFFSET + lift + commanded]
     return {
         "step": step, "phase": phase, "finger_m": [round(f1, 5), round(f2, 5)],
         "eef_z": round(eef_z, 4), "pick_z": round(pick_z, 4),
@@ -29,39 +30,42 @@ def _row(step, phase, f1, f2, pick_z, eef_z, success=False, lift=0.0):
     }
 
 
-def _attempt(held: bool):
+def _attempt(held: bool, commanded: float = 0.0):
     rows = []
     step = 0
     for _ in range(3):
         step += 1
-        rows.append(_row(step, "above_pick", 0.044, 0.044, CUBE[2] + 0.1, 0.43))
+        rows.append(_row(step, "above_pick", 0.044, 0.044, CUBE[2] + 0.1, 0.43, commanded=commanded))
     for _ in range(3):
         step += 1
-        rows.append(_row(step, "descend_pick", 0.044, 0.044, CUBE[2], CUBE[2]))
+        rows.append(_row(step, "descend_pick", 0.044, 0.044, CUBE[2], CUBE[2], commanded=commanded))
     closed = 0.052 if held else 0.030
     for i in range(20):
         step += 1
         frac = min(1.0, (i + 1) / 8.0)
         f = 0.044 + (closed / 2.0 - 0.044) * frac
-        rows.append(_row(step, "close", f, f, CUBE[2], CUBE[2] + 0.004))
+        rows.append(_row(step, "close", f, f, CUBE[2], CUBE[2] + 0.004, commanded=commanded))
     rise = 0.09 if held else 0.0
     for i in range(10):
         step += 1
         z = CUBE[2] + rise * (i + 1) / 10.0
         rows.append(_row(step, "lift", closed / 2.0, closed / 2.0, z,
-                         0.33 + rise * (i + 1) / 10.0, held, lift=rise * (i + 1) / 10.0))
+                         0.33 + rise * (i + 1) / 10.0, held, lift=rise * (i + 1) / 10.0,
+                         commanded=commanded))
     for _ in range(24):  # >= 1 s at the top so the stability window is real
         step += 1
-        rows.append(_row(step, "above_place", closed / 2.0, closed / 2.0, CUBE[2] + rise, 0.43, held, lift=rise))
+        rows.append(_row(step, "above_place", closed / 2.0, closed / 2.0, CUBE[2] + rise, 0.43, held,
+                         lift=rise, commanded=commanded))
     return rows
 
 
 def write(name: str, spec: dict, attempts: int, trace: Path, dump: Path) -> None:
     held = bool(spec.get("asset") == "padboxes")
     trace.parent.mkdir(parents=True, exist_ok=True)
+    commanded = float(spec.get("grasp_z_offset", 0.0))
     with trace.open("w") as fh:
         for _ in range(attempts):
-            for row in _attempt(held):
+            for row in _attempt(held, commanded):
                 fh.write(json.dumps(row) + "\n")
     (trace.parent / "readback.json").write_text(json.dumps({
         "ok": True, "variant": name, "requested": spec,

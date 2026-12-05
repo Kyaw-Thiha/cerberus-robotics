@@ -108,7 +108,7 @@ def main(argv=None) -> int:
             else:
                 pts = box_points(link)
             pos = row["pad_w"][k]
-            quat = row["pad_q_wxyz"][k]
+            quat = (row.get("pad_q_xyzw") or row.get("pad_q_wxyz"))[k]
             world = [tuple(pos[i] + rot(quat, p)[i] for i in range(3)) for p in pts]
             tip_low = min(p[2] for p in world)
             d = eef_z - tip_low              # how far the lowest tip sits below the TCP

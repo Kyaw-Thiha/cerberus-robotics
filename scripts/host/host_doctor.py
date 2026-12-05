@@ -138,6 +138,16 @@ def load_env_file(path: Path) -> dict[str, str]:
     return values
 
 
+def env_names(path: Path) -> list[str]:
+    """Variable NAMES present in an env file — never values. The only supported way to inspect .env."""
+    return sorted(load_env_file(path).keys())
+
+
+def env_names_report(path: Path) -> str:
+    names = env_names(path)
+    return "\n".join(f"{name}=<set>" if name else name for name in names)
+
+
 # --- checks (pure functions of collected text) ------------------------------------------------------------------
 
 

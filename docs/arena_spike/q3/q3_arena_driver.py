@@ -34,6 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import q3_stage_a
 import upload
 import verdicts as V
 
@@ -135,7 +136,7 @@ def parse_trace(path: Path, dt_control: float = 0.05) -> list[dict]:
             # geometry at the LAST close frame (pads at the object): Stage 2, in the gripper frame
             if last.get("pad_w") and len(last["pad_w"]) == 2:
                 mid = _mid(last["pad_w"][0], last["pad_w"][1])
-                q = last["eef_quat_wxyz"]
+                q = last.get("eef_quat_xyzw") or last.get("eef_quat_wxyz")
                 app = _rot_axis_wxyz(q, 0)
                 close_axis = _rot_axis_wxyz(q, 1)
                 true_mid = [mid[i] + PAD_FACE_OFFSET_M * app[i] for i in range(3)]
@@ -156,7 +157,7 @@ def parse_trace(path: Path, dt_control: float = 0.05) -> list[dict]:
             dist = None
             if best.get("pad_w") and len(best["pad_w"]) == 2:
                 mid = _mid(best["pad_w"][0], best["pad_w"][1])
-                approach = _rot_axis_wxyz(best["eef_quat_wxyz"], 0)
+                approach = _rot_axis_wxyz(best.get("eef_quat_xyzw") or best.get("eef_quat_wxyz"), 0)
                 true_mid = [mid[i] + PAD_FACE_OFFSET_M * approach[i] for i in range(3)]
                 dist = math.dist([best["pick_xy"][0], best["pick_xy"][1], best["pick_z"]], true_mid)
             stable = 0.0
@@ -194,6 +195,8 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
             "--attempts", str(args.attempts), "--out-dir", str(vdir),
             "--trace", str(trace), "--physics-dump", str(dump), "--asset", asset_path,
         ]
+        if spec.get("grasp_z_offset") is not None:
+            cmd += ["--grasp-z-offset", str(float(spec["grasp_z_offset"]))]
         log(f"launch {name} ({asset})")
         # Run directly: the recorder writes its report and trace, then hangs in SimulationApp shutdown on this image
         # (measured 10:03Z). A written report is success; a timeout with no report is a real failure and is retried
@@ -229,6 +232,10 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
     trials = parse_trace(trace)
     for t in trials:
         t["variant"] = name
+        t["commanded_offset_m"] = float(spec.get("grasp_z_offset", 0.0))
+        geo = t.get("geometry") or {}
+        t["achieved_offset_m"] = (-float(geo["vertical_offset_m"])
+                                  if geo.get("vertical_offset_m") is not None else None)
     summary = V.summarize_variant(trials)
     summary["returncode"] = rc
     summary["readback"] = readback
@@ -245,6 +252,50 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
     return summary
 
 
+def run_stage_a(args, out: Path, names: list[str]) -> int:
+    """Stage A with the pre-registered rules applied after every variant, stopping as soon as one fires."""
+    from datetime import datetime, timezone
+
+    created = datetime.fromisoformat(args.created_ts.replace("Z", "+00:00")) if args.created_ts else None
+    all_trials: list[dict] = []
+    decisions: list[dict] = []
+    for name in names:
+        summary = run_variant(args, name, VARIANTS[name], out)
+        all_trials.extend(summary["trials_detail"])
+        elapsed_h = ((datetime.now(timezone.utc) - created).total_seconds() / 3600.0) if created else 0.0
+        decision = q3_stage_a.evaluate(all_trials, elapsed_h=elapsed_h, spent_usd=elapsed_h * args.rate_usd_h,
+                                       base_h=args.base_hours, base_usd=args.base_usd)
+        decisions.append({"after": name, **decision})
+        log(f"stage A after {name}: rule {decision['rule']} -> {decision['action']} ({decision['reason']})")
+        if decision["action"] == "stop":
+            break
+        if decision["action"] == "run10":
+            best = float(decision["best_offset_m"])
+            VARIANTS["BEST10"] = {"asset": "patched", "grasp_z_offset": best}
+            run_variant(args, "BEST10", VARIANTS["BEST10"], out)
+            break
+    # Stage B only when the moved-cube rule reached the end of the sweep and the spend allows it.
+    last = decisions[-1] if decisions else {}
+    if last.get("rule") == "B" and last.get("action") == "stage_b":
+        for off in last.get("offsets_m") or []:
+            name = f"PB{str(off).replace('.', 'p').replace('-', 'm')}"
+            VARIANTS[name] = {"asset": "padboxes", "grasp_z_offset": off}
+            run_variant(args, name, VARIANTS[name], out)
+    doc = {"stage": "A", "decisions": decisions,
+           "attempts": [{"variant": t.get("variant"), "trial": t.get("trial"),
+                         "commanded_offset_m": t.get("commanded_offset_m"),
+                         "achieved_offset_m": t.get("achieved_offset_m"),
+                         "tags": V.trial_tags(t), "sep_end_m": (t.get("close") or {}).get("sep_end_m"),
+                         "cube_disp_m": (t.get("close") or {}).get("cube_disp_m")} for t in all_trials]}
+    write_json(out / "verdict_stage_a.json", doc)
+    try:
+        upload.upload_file(out / "verdict_stage_a.json", "arena/verdict_stage_a.json", args.r2_target)
+    except Exception as exc:  # noqa: BLE001
+        log(f"upload verdict_stage_a failed: {exc}")
+    log("stage A done")
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mode", choices=("real", "fake"), default="real")
@@ -254,13 +305,27 @@ def main(argv=None) -> int:
     ap.add_argument("--r2-target", default=None)
     ap.add_argument("--timeout", type=float, default=900.0)
     ap.add_argument("--only", default="", help="comma-separated variant names")
+    ap.add_argument("--stage", choices=("s1", "a"), default="s1")
+    ap.add_argument("--created-ts", default="", help="box create time (UTC ISO) for the spend rule")
+    ap.add_argument("--rate-usd-h", type=float, default=1.086559)
+    ap.add_argument("--base-hours", type=float, default=3.054)
+    ap.add_argument("--base-usd", type=float, default=3.319)
     args = ap.parse_args(argv)
     if args.r2_target:
         os.environ["Q3_R2_TARGET"] = args.r2_target
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    names = [n for n in (args.only.split(",") if args.only else VARIANTS) if n]
+    if args.stage == "a":
+        stage = {f"Z{str(o).replace('.', 'p').replace('-', 'm')}": {"asset": "patched", "grasp_z_offset": o}
+                 for o in (0.0, -0.012, -0.019, -0.024)}
+        VARIANTS.update(stage)
+        names = list(stage)
+    else:
+        names = [n for n in (args.only.split(",") if args.only else VARIANTS) if n]
     log(f"start mode={args.mode} variants={names} target={upload.target() or '(none)'}")
+
+    if args.stage == "a":
+        return run_stage_a(args, out, names)
 
     results = {}
     geometry = None

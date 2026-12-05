@@ -15,7 +15,7 @@ run() {
   local name="$1" cmd="$2"
   say "step $name start"
   docker run --rm --gpus all --ipc=host --entrypoint bash \
-    -e OMNI_KIT_ACCEPT_EULA -e CERBERUS_DRIVER -e LW_API_ENDPOINT -e CERBERUS_FUSED_USD \
+    -e OMNI_KIT_ACCEPT_EULA -e CERBERUS_DRIVER -e LW_API_ENDPOINT -e CERBERUS_FUSED_USD -e CERBERUS_GO2_ARX5_USD \
     -e RCLONE_CONFIG=/run/secrets/q3-rclone.conf -e Q3_R2_TARGET \
     -v "$BOX":/workspace/cerberus -v "$DATA":/workspace/cerberus-data/s17/q3 \
     -v "$RCLONE_CONF":/run/secrets/q3-rclone.conf:ro \

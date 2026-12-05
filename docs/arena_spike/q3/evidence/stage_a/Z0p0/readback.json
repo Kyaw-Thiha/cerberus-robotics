@@ -1,0 +1,175 @@
+{
+  "ok": true,
+  "variant": "Z0p0",
+  "requested": {
+    "grasp_z_offset": 0.0,
+    "asset": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd"
+  },
+  "observed": {
+    "sim": {
+      "dt": 0.01,
+      "decimation": 5,
+      "solver": {
+        "solver_position_iteration_count": null,
+        "solver_velocity_iteration_count": null
+      }
+    },
+    "robot": {
+      "usd_path": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd",
+      "stage_root_layer": "anon:0x5695e57702d0:World0.usd",
+      "layer": "anon:0x5695e57702d0:World0.usd"
+    },
+    "pads": {
+      "link7": {
+        "colliders": []
+      },
+      "link8": {
+        "colliders": []
+      }
+    },
+    "cube": {
+      "path": "/World/envs/env_0/dex_cube",
+      "colliders": [],
+      "mass": 0.2160000056028366
+    },
+    "drives": {
+      "base_legs": {
+        "stiffness": [
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0,
+          25.0
+        ],
+        "damping": [
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5,
+          0.5
+        ],
+        "effort": [
+          23.700000762939453,
+          23.700000762939453,
+          23.700000762939453,
+          23.700000762939453,
+          23.700000762939453,
+          23.700000762939453,
+          23.700000762939453,
+          23.700000762939453,
+          45.43000030517578,
+          45.43000030517578,
+          45.43000030517578,
+          45.43000030517578
+        ]
+      },
+      "arx5_joint1": {
+        "stiffness": [
+          50.0
+        ],
+        "damping": [
+          3.0
+        ],
+        "effort": [
+          20.0
+        ]
+      },
+      "arx5_joint2": {
+        "stiffness": [
+          50.0
+        ],
+        "damping": [
+          2.0
+        ],
+        "effort": [
+          20.0
+        ]
+      },
+      "arx5_joint3": {
+        "stiffness": [
+          80.0
+        ],
+        "damping": [
+          3.0
+        ],
+        "effort": [
+          20.0
+        ]
+      },
+      "arx5_joint4": {
+        "stiffness": [
+          30.0
+        ],
+        "damping": [
+          3.0
+        ],
+        "effort": [
+          7.0
+        ]
+      },
+      "arx5_joint5": {
+        "stiffness": [
+          30.0
+        ],
+        "damping": [
+          2.5
+        ],
+        "effort": [
+          5.0
+        ]
+      },
+      "arx5_joint6": {
+        "stiffness": [
+          20.0
+        ],
+        "damping": [
+          1.0
+        ],
+        "effort": [
+          5.0
+        ]
+      },
+      "arx5_gripper": {
+        "stiffness": [
+          1000.0,
+          1000.0
+        ],
+        "damping": [
+          100.0,
+          100.0
+        ],
+        "effort": [
+          50.0,
+          50.0
+        ]
+      }
+    },
+    "requested_asset": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd"
+  },
+  "checks": [
+    {
+      "check": "asset",
+      "ok": true,
+      "requested": "go2_arx5_patched.usd",
+      "observed": {
+        "usd_path": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd",
+        "layer": "anon:0x5695e57702d0:World0.usd"
+      }
+    }
+  ],
+  "problems": []
+}

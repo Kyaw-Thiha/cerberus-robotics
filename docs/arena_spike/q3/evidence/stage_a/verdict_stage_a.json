@@ -1,0 +1,42 @@
+{
+  "stage": "A",
+  "decisions": [
+    {
+      "after": "Z0p0",
+      "rule": "D",
+      "action": "stop",
+      "reason": "achieved offset +0.0259 m vs commanded +0.0000 m on attempt 0 of Z0p0: controller/IK finding",
+      "best_offset_m": null,
+      "beyond_reach_mismatch": []
+    }
+  ],
+  "attempts": [
+    {
+      "variant": "Z0p0",
+      "trial": 0,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": 0.025863744812239964,
+      "tags": [],
+      "sep_end_m": 0.05439,
+      "cube_disp_m": 9.999999999998899e-05
+    },
+    {
+      "variant": "Z0p0",
+      "trial": 1,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": 0.026589500764319984,
+      "tags": [],
+      "sep_end_m": 0.053,
+      "cube_disp_m": 0.0025
+    },
+    {
+      "variant": "Z0p0",
+      "trial": 2,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": 0.02381470317519996,
+      "tags": [],
+      "sep_end_m": 0.0569,
+      "cube_disp_m": 9.999999999998899e-05
+    }
+  ]
+}

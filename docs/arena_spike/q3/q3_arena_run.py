@@ -241,6 +241,10 @@ def main(argv=None) -> int:
     # The asset path must be set BEFORE importing the recorder: go2_arx5_cfg builds its module-level cfgs at import
     # and resolves CERBERUS_FUSED_USD then. (Control-cycle 1 failure, 2026-12-04.)
     if args.asset:
+        # The spec reads CERBERUS_GO2_ARX5_USD (go2_arx5_spec.GO2_ARX5_USD_ENV); older runners set
+        # CERBERUS_FUSED_USD, which the spec ignores. Set BOTH so no caller can silently miss it — the read-back
+        # gate caught exactly this on 2026-12-05 (requested patched, observed default).
+        os.environ["CERBERUS_GO2_ARX5_USD"] = args.asset
         os.environ["CERBERUS_FUSED_USD"] = args.asset
     global rec
     import scripts.arena_mimic_go2_arx5 as rec

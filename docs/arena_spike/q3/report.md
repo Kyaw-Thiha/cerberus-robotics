@@ -20,9 +20,9 @@ until the stack can build an env.
 | H5 | friction too low / combine mode differs | asset audit | both pad colliders carry **no physics material**, so the pad–cube pair uses the PhysX default and the average combine rule; the cube's own material is not in our tree | audit rows `collider.link7.material` | **OPEN** (static cause confirmed) |
 | H6 | solver iterations too low | S1 V5 | not executed | — | **NOT RUN** |
 | H7 | pose/frame error (mount z, TCP, yaw) | asset measurement + close-phase trace analysis | TCP is **3.15 mm** from the pad faces (6.4 cm claim refuted). At the **start** of the close the pads are **2.0–2.4 mm** above the cube and **0.25 mm** lateral — the pose is right. The arm then **rises during the 2 s close**: +2.4 cm at 1e3 drive, +0.8 cm at 3e2, +4.4 cm at 5e3. The 2.4 cm is a close-reaction drift, not a static offset | `artifact_audit_*.json`, `evidence/arena/trace_V0|P3|P4.jsonl` | **6.4 cm claim REFUTED**; **close-phase drift MEASURED**; z-offset sweep is the pre-registered test |
-| H8 | success metric/frame wrong | attach test (section 7) | not reached (no env) | — | **NOT RUN** |
+| H8 | success metric/frame wrong | attach test | not run: the attach test was gated on everything else being done, and Stage A ended on rule D | — | **NOT RUN** |
 | H9 | GA stack regression vs W2a | Stage 5 bisect (S1 harness on W2a) | **NOT RUN.** My S1 env-build failures were defects of *my* hand-built path and of this box session, not of the image: `v6-ga` is unchanged since 2026-10-25 (digest da1dc4cf…), and Q2 built Arena envs on it >40 times (R2 `s17/q/box-q8/q10/q12`). I did not run Q2's known-good one-attempt smoke as a control | `verdict_S1.json`, §3b | **NOT RUN** |
-| H10 | base moves/sags, self-collision distorts pose | S1 with free base; base drift log | not executed | — | **NOT RUN** |
+| H10 | base moves/sags, self-collision distorts pose | free-base run | not executed (Stage A is fixed-base) | — | **NOT RUN** |
 | H11 | contact sensor does not include the pads / reads nothing | read the task cfg; run the sensor | the task's sensor filters on `{ENV_REGEX_NS}/Object`, but the cubes are `Cube_1`/`Cube_2`; on GA the sensor also fails natively (`contact_view` None, warp-graph CUDA 700). Fixed the filter path in S1; the sensor stayed disabled because of the native fault | task cfg; `evidence/run8.log` | **CONFIRMED (config bug + native fault)**; pad-force measurement NOT RUN |
 
 ## 2. What my S1 path hit (MEASURED, but of the path, not of the image)
@@ -181,6 +181,34 @@ variant, and that is the correct outcome to report.
 **A control is the offset-0 variant on the patched asset with the read-back gate; it is not run separately, because
 Stage A's first variant is exactly that (3 attempts).** No duplicate smoke is run on the box.
 
+## 3h. Stage A result (MEASURED, box 1199984, 06:59–07:01Z)
+
+**Control = the offset-0 variant itself** (no duplicate run). Three attempts, patched asset, drive 1e3, read-back gate
+**passed** (asset confirmed as `go2_arx5_patched.usd`, gains 1e3/1e2/50).
+
+| attempt | commanded | achieved at close start | achieved at close end | drift | tip − support | finger margins (lower/upper) |
+|---|---|---|---|---|---|---|
+| 0 | 0 | +2.0 mm | **+25.9 mm** | +23.7 mm | +43.8 mm | 26.4 / 16.0 mm |
+| 1 | 0 | +2.4 mm | **+26.6 mm** | +24.2 mm | +44.2 mm | 25.7 / 16.7 mm |
+| 2 | 0 | +2.3 mm | **+23.8 mm** | +21.5 mm | +41.8 mm | 27.6 / 14.7 mm |
+
+Rule D fired on attempt 0 (|25.9 mm| > 5 mm at a within-reach command) and the driver **stopped** as pre-registered.
+No hold, no expulsion, no Stage B, no 10-attempt run. Separation ended at 0.053–0.057 m (cube 0.052) with the cube
+moving 0.1–2.5 mm.
+
+**Which limit binds.** The *commanded* z offset is bounded by the **counter**, not arm reach, joint limits or IK: the
+fingertips are 4.2–4.4 cm above the support at close end, so the geometric minimum is about **−0.019 m** before the tip
+presses the support; the fingers had 14.7–27.6 mm of margin to both joint limits, and the IK reaches the commanded
+pose at close start to 2 mm. What actually binds at the end of the close is neither a limit nor reach: the arm **drifts
+upward 2.2–2.4 cm during the 2 s close**, so the commanded offset is not the offset at the end of closing. That is the
+rule-D finding: a controller/IK behaviour, reproduced on a fresh box with the same magnitude as the archived runs
+(+2.4 cm at 1e3, +0.8 at 3e2, +4.4 at 5e3).
+
+**Reading.** The grasp pose is right when closing starts; the load path is lost while the fingers close because the
+arm yields. z offsets cannot fix that, and the pre-registered rule correctly stopped the sweep before spending on
+them. The next test, if any, should stiffen/compensate the arm during the close (joint-space hold or feed-forward
+contact compensation), not move the target.
+
 ## 4. Best config change
 
 **None validated.** No in-sim grasp was measured. The CPU evidence supports two changes to test first, in this order:
@@ -232,12 +260,13 @@ Control first, then two stages, same recipe (on-demand L40, driver 580, scoped r
 | box | created (UTC) | deleted (UTC) | hours | USD |
 |---|---|---|---|---|
 | cerberus-s17-q3-gpu (1198108) | 06:07:43 | 08:23:34 | 2.2642 | 2.4602 |
-| cerberus-s17-q3b-gpu (1198387) | 09:41:15 | 10:28:39 | 0.7900 | 0.8584 |
+| cerberus-s17-q3b-gpu (1198387) | 2026-12-04 09:41:15 | 2026-12-04 10:28:39 | 0.7900 | 0.8584 |
+| cerberus-s17-q3c-gpu (1199984) | 2026-12-05 06:43:40 | 2026-12-05 07:04:27 | 0.3464 | 0.3764 |
 
-Cumulative 3.0542 h / 3.3186 USD of the 5.0 USD / 4.5 h cap. The second box ran the control, five variants and one
-instrumented V0; setup ~15 min (driver 580, reboot, image pull, CUDA `True`). Two fix cycles were used: asset path set
-before import, and running the wrapper directly because the recorder hangs after writing its report. Both boxes and
-their firewall rules are deleted; `list-vms` returns `{"instances": []}`.
+Cumulative 3.4006 h / 3.6950 USD of the 5.0 USD / 4.5 h cap (80 % line 3.6 h / 4.0 USD, not crossed).
+Box 1199984 ran the control/variant Z0p0 only (rule D stopped it) in 0.35 h. One fix cycle on it: the asset env var
+was `CERBERUS_FUSED_USD` while the spec reads `CERBERUS_GO2_ARX5_USD`, and the **read-back gate caught it** before any
+attempt ran. All boxes and their firewall rules are deleted; `list-vms` returns `{"instances": []}`.
 
 ## 7. Unreviewed changes to shared code
 

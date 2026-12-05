@@ -62,3 +62,31 @@ def test_missing_offsets_do_not_trigger_d():
                "tags": ["EXPELLED"]}]
     out = ev(trials)
     assert out["rule"] == "B"
+
+
+# --- rule D scoping (coordinator decision, 2026-12-05) ---------------------------------------------------------
+
+def test_d_does_not_stop_on_the_beyond_reach_probe():
+    # -0.024 is the over-travel probe; its achieved offset cannot match by design.
+    out = ev([t(0.0, tags=("PENETRATION",)), t(-0.012, tags=("PENETRATION",)), t(-0.019, tags=()),
+              t(-0.024, ach=-0.005, tags=())], elapsed=0.2)
+    assert out.get("rule") != "D"
+    assert out["action"] == "stop"  # rule C (no movement within reach)
+    assert out["beyond_reach_mismatch"], "the over-travel mismatch must be recorded"
+
+
+def test_d_still_stops_on_a_within_reach_mismatch():
+    out = ev([t(0.0, ach=0.012, tags=())])
+    assert out["rule"] == "D" and out["action"] == "stop"
+
+
+def test_a_applies_even_when_the_probe_mismatches():
+    out = ev([t(0.0, tags=("HELD",)), t(-0.024, ach=-0.005, tags=())])
+    assert out["rule"] == "A" and out["action"] == "run10"
+    assert out["beyond_reach_mismatch"]
+
+
+def test_b_ignores_movement_only_at_the_probe():
+    out = ev([t(0.0, tags=("PENETRATION",)), t(-0.024, ach=-0.005, tags=("EXPELLED",))])
+    assert out["rule"] == "C"  # no within-reach movement
+    assert out["beyond_reach_mismatch"]

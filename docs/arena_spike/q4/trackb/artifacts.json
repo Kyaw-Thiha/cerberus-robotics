@@ -1,0 +1,143 @@
+{
+  "generated_utc": "2026-12-07T22:18:32Z",
+  "agent": "q4trackb",
+  "brief": "docs/arena_spike/q4/briefs/trackb.md item 3",
+  "question": "Do the W2a artefacts exist anywhere recoverable, in what format, how many demos per file, and which scripts produced them?",
+  "verdict": {
+    "seed_demos_hdf5": "NOT FOUND",
+    "annotated_hdf5": "NOT FOUND",
+    "generated_hdf5": "NOT FOUND",
+    "videos": "NOT FOUND",
+    "w2a_bytecode": "NOT FOUND",
+    "successor_scripts": "FOUND (repo, first committed 2026-11-06 or later, i.e. after W2a ran 2026-10-05; successors, not the exact W2a code)",
+    "summary": "No W2a demo file (seed, annotated or generated), video or W2a-era bytecode exists on this laptop. R2 could not be listed today (403 AccessDenied with the laptop rclone credential). The last recorded R2 inventory (2026-11-21, docs/storage_audit.md) lists every top-level prefix and contains no s17/ or W2a demo prefix, and no prefix large enough to hold them beyond what it itemises. The W2a artefacts lived on RunPod pod g3lsuv9jse9of4 under data/reports/overnight/<session>/ and were never committed (docs/arena_integration_log.md:299: 'Nothing was committed or pushed')."
+  },
+  "search": {
+    "laptop_roots": ["/home/kevin (whole home, hidden dirs included)", "/tmp", "/mnt", "/run/media", "/opt", "/srv", "/var/tmp", "/usr/local"],
+    "commands": [
+      "fd -t f -H -E .git -E site-packages '\\.(hdf5|h5)$' /home/kevin /tmp /mnt  -> 2 hits, both upstream Arena test fixtures (listed below)",
+      "fd -t f -H -E .git -E site-packages '\\.(mp4|mov|avi|webm)$' ~/Documents/Projects ~/cerberus-results /tmp /mnt  -> 6 hits, none from W2a (5 in Projects/reward-centering-vids, 1 ~/Downloads/project-demo.mp4)",
+      "fd -t f -H 'go2\\.log|pilot\\.log|lab_lift\\.log|versions\\.log' /home/kevin  -> 0 hits (the W2a box logs are only on R2)",
+      "fd -t f -H 'w2a.*|.*w2a.*' /home/kevin  -> 4 hits, none an artefact (2 q*_w2a_runs.sh scripts in this repo, 2 systemd timer stamps for the deleted boxes)",
+      "git log --all --diff-filter=A -- '*.hdf5' '*.h5'  -> 0 commits (no demo file was ever committed to this repo)",
+      "git log --all --diff-filter=A -- '*.mp4'  -> 0 commits",
+      "rg -l 'IsaacLabArenaManagerBasedRLMimicEnv' ~/Documents /home/kevin/cerberus-results /home/kevin/cerberus-q-scratch /tmp /mnt  -> code/docs only; no log files"
+    ],
+    "not_searched_or_blocked": [
+      "R2 bucket cerberus-robotics through the configured remote: BLOCKED (403 AccessDenied, see r2 section; listing only was attempted, nothing downloaded)",
+      "anything under ~/.ssh, any .env file, any rclone config: forbidden by the contract, not read"
+    ]
+  },
+  "r2": {
+    "remote_name": "r2remote (the brief says 'r2'; the configured remote on this laptop is 'r2remote' - rclone listremotes)",
+    "bucket": "cerberus-robotics (named in docs/arena_spike/q3/evidence/box_1204007/OPERATOR_NOTES.md:36 and session.log:1; bucket name is not a credential)",
+    "status": "BLOCKED",
+    "attempts": [
+      {"cmd": "rclone lsf r2remote:", "result": "S3 ListBuckets -> 403 AccessDenied"},
+      {"cmd": "rclone lsf --max-depth 1 r2remote:cerberus-robotics", "result": "S3 ListObjects -> 403 AccessDenied"},
+      {"cmd": "rclone lsf r2remote:cerberus-robotics/s17/q", "result": "S3 ListObjects -> 403 AccessDenied"}
+    ],
+    "error_text": "operation error S3: ListObjects, https response error StatusCode: 403, api error AccessDenied: Access Denied",
+    "interpretation": "The laptop rclone credential can no longer list this bucket (a bucket-scoped or rotated token; Q3's own box used a different scoped config). Nothing was read or copied.",
+    "prior_inventory_used_instead": {
+      "path": "docs/storage_audit.md (2026-11-21, method: rclone lsf -R --format sp + rclone size --fast-list, nothing downloaded)",
+      "top_level_prefixes_and_objects": {"backups/": 1, "cache/": 1, "jobs/": 596, "locomotion/": 465, "migration/": 308, "scene_admission/": 68, "slam/": 18, "spike/": 45, "worlds/": 22492},
+      "w2a_named_prefixes": [],
+      "note": "No 's17/' prefix existed on 2026-11-21 (the s17 runs are later). The only 2026-10-25-dated prefix is migration/ga_upgrade_2026-10-25/ (9 objects, 1.0 MiB - build logs, too small for a 3.37 MB HDF5). migration/ as a whole is 0.23 GiB of Phase-0.5/H4 evidence with no W2a demo file itemised."
+    }
+  },
+  "artifacts": [
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/docs/arena_integration_log.md",
+      "kind": "record (not a data artefact)",
+      "bytes": null,
+      "mtime": null,
+      "note": "W2a entry at :330-341: 'Scripted demos: 10 successes in 21 attempts. Auto-annotation: 7/10'; 'Mimic: 20 successes in 155 attempts (12.9%), HDF5 3.37 MB, 20 demos, first action shape (216, 7)'; EA rerun 10/10 source, 7/7 annotated, 20/20 generated (3.36 MB). :299 'Raw reports are under data/reports/overnight/<session>/ ... Nothing was committed or pushed.'",
+      "evidence": "measured (file:line)"
+    },
+    {
+      "path": "/home/kevin/cerberus-q-scratch/arena-min/isaaclab_arena/tests/test_data/test_demo_gr1_open_microwave.hdf5",
+      "kind": "upstream Arena test fixture (NOT W2a)",
+      "bytes": 365180,
+      "mtime": "2026-12-02T04:04:43-05:00",
+      "note": "shipped in the IsaacLab-Arena repo at 311d0f0f; unrelated GR1 microwave demo used by Arena's own tests",
+      "evidence": "measured (stat)"
+    },
+    {
+      "path": "/home/kevin/cerberus-q-scratch/arena-min/isaaclab_arena/tests/test_data/test_sequential_task_mimic_data_generation.hdf5",
+      "kind": "upstream Arena test fixture (NOT W2a)",
+      "bytes": 835528,
+      "mtime": "2026-12-02T04:04:43-05:00",
+      "note": "shipped upstream test data for Arena's sequential-task mock generation test",
+      "evidence": "measured (stat)"
+    },
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/scripts/record_scripted_demos_go2_arx5.py",
+      "kind": "script (successor, not the exact W2a bytecode)",
+      "bytes": 20671,
+      "mtime": "2026-12-01T12:45:02-05:00",
+      "first_commit": "77d9083 2026-11-06",
+      "note": "W2a's scripted seed-demo recorder; the file in this repo was first committed 2026-11-06, a month after the 2026-10-05 W2a run, so it is a reconstruction, not the file the pod ran",
+      "evidence": "measured (stat, git log --follow)"
+    },
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/scripts/arena_mimic_go2_arx5.py",
+      "kind": "script (successor)",
+      "bytes": 80660,
+      "mtime": "2026-12-05T01:35:55-05:00",
+      "first_commit": "fbfdc88 2026-12-01",
+      "note": "Arena-path recorder/annotate/generate driver used by Q2/Q3; contains the in-process annotate port of Lab annotate_demos.py (arena_mimic_go2_arx5.py:1442) and shells out to generate_dataset.py (:417)",
+      "evidence": "measured (stat, git log)"
+    },
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/policy/manipulation/go2_arx5_stack/waypoints.py",
+      "kind": "script (successor)",
+      "bytes": 10283,
+      "mtime": "2026-12-01T12:45:02-05:00",
+      "first_commit": "c3f0714 2026-11-06",
+      "note": "ScriptedPickPlace state machine; the W2a entry names it as the seed-demo controller",
+      "evidence": "measured"
+    },
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/policy/manipulation/go2_arx5_stack/{mimic_env.py,env_cfg.py,register.py}",
+      "kind": "script (successor)",
+      "bytes": null,
+      "mtime": null,
+      "first_commit": "mimic_env.py 5d55828 2026-11-21; env_cfg.py 94eb243 2026-12-02; register.py c3f0714 2026-11-06",
+      "note": "the Mimic task registration/EnvCfg the record/annotate/generate path needs",
+      "evidence": "measured"
+    },
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/docs/arena_spike/kitchen_go2_arx5_pick_place.yaml",
+      "kind": "config (draft)",
+      "bytes": 3809,
+      "mtime": "2026-12-01T12:45:07-05:00",
+      "first_commit": "fbfdc88 2026-12-01",
+      "note": "W2b-era kitchen task draft, not a W2a demo config",
+      "evidence": "measured"
+    },
+    {
+      "path": "/home/kevin/Documents/Projects/cerberus-q2/data/assets/go2_arx5/go2_arx5.usd",
+      "kind": "asset (current URDF-converted robot, NOT the W2a assembler asset)",
+      "bytes": 7805106,
+      "mtime": "2026-12-04T00:47:29-05:00",
+      "note": "docs/embodiment_asset_composition.md:3 names the W2a asset as legacy/go2_arx5_assembler.usd, 31.5 MB; that path does not exist anywhere on this laptop (fd 'legacy' under data/ -> 0 hits)",
+      "evidence": "measured"
+    },
+    {
+      "path": "data/reports/overnight/",
+      "kind": "directory (absent)",
+      "bytes": null,
+      "mtime": null,
+      "note": "the W2a raw-report root named in docs/arena_integration_log.md:299; the repo has data/assets/ only (ls data/ -> assets), and no worktree on this laptop has data/reports/ (fd -t d 'overnight|reports' over ~/Documents/Projects -> 10 hits, all repo docs/reports/ or another project)",
+      "evidence": "measured"
+    }
+  ],
+  "producer_chain": {
+    "seed": "scripts/record_scripted_demos_go2_arx5.py (ScriptedPickPlace in policy/manipulation/go2_arx5_stack/waypoints.py) -> HDF5 in Isaac Lab demo format",
+    "annotate": "Lab annotate_demos.py auto mode, run through the in-process port in scripts/arena_mimic_go2_arx5.py (Lab's own script reads args_cli.headless, absent on the Lab 3.0 line) -> *_annotated.hdf5",
+    "generate": "scripts/arena_mimic_go2_arx5.py generate -> Lab generate_dataset.py through the Arena interop callback -> *_generated_N.hdf5",
+    "commands_recorded": "docs/arena_mimic_check.md:345-361 (Arena's documented commands) and docs/arena_integration_log.md:330-341 (W2a results). No pod log with the exact W2a command line survives locally.",
+    "evidence": "measured (docs) / the exact per-run command line: NOT FOUND"
+  }
+}

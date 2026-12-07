@@ -1,6 +1,6 @@
 # q4ctrl status
 
-Updated: 2026-12-07T23:50Z
+Updated: 2026-12-08T00:05Z
 
 Owner of: `Q4/TRACE_SCHEMA.md`, `Q4/q4_run.py`, `Q4/q4_rigid.py`, `Q4/q4_hold.py`, `Q4/q4_kin.py`, `Q4/q4_trace.py`,
 `Q4/tests/test_ctrl_*.py`, this file. Shared edits (logged in `SHARED_CHANGES.md`): `waypoints.py`,
@@ -34,9 +34,24 @@ Owner of: `Q4/TRACE_SCHEMA.md`, `Q4/q4_run.py`, `Q4/q4_rigid.py`, `Q4/q4_hold.py
   (patched `_compose_env` + `gym.make`, its `STATE`/`install_step_probe`/`physics_dump` seam) and adds the Q4 trace
   extras, `arm_error.jsonl`, and stills at the phase boundaries. `ik_mode=absolute` and `mount_z_m != 0.07` are
   documented NOT SUPPORTED (exit 3, reason in `readback.json`); `mount_z_m=0.07` is accepted (the baked value).
-- Tests: `python3 -m pytest docs/arena_spike/q4/tests/test_ctrl_*.py -q` → **53 passed**
-  (`test_ctrl_kin.py` 15, `test_ctrl_hold.py` 14, `test_ctrl_rigid.py` 14, `test_ctrl_run.py` 10).
+- Tests: `python3 -m pytest docs/arena_spike/q4/tests/test_ctrl_*.py -q` → **57 passed**
+  (`test_ctrl_kin.py` 15, `test_ctrl_hold.py` 14, `test_ctrl_rigid.py` 14, `test_ctrl_run.py` 14).
   `ruff check docs/arena_spike/q4/q4_*.py docs/arena_spike/q4/tests/test_ctrl_*.py` → clean.
+
+## Mount z and pick_center_dz (brief item 5)
+
+- **mount_z_m — NOT SUPPORTED except the baked value.** The arm base is the *fixed* joint `arm_mount_joint` at
+  `(0, 0, 0.07)` in `data/assets/go2_arx5/go2_arx5.urdf` (joint origin), baked into the fused USD by
+  `scripts/convert_go2_arx5_urdf_to_usd.py`; `layout.ARM_BASE_Z = ROBOT_BASE_Z + GO2_ARX5_MOUNT_XYZ[2]`
+  (`layout.py:35-37`) repeats it. The robot root sits at `ROBOT_BASE_POS = (0, 0, 0.335)` (`layout.py:36`) with identity
+  yaw, which is why FK in the base frame plus 0.335 reproduces the recorded `eef_z` (0.5615 at q=0). PhysX fixed joints
+  cannot be re-posed after the stage is built, so `mount_z_m=0.0` needs a rebuilt asset (q4phys). `q4_run` accepts
+  `mount_z_m=0.07` (it equals the baked value, recorded in `readback.json`) and refuses anything else with
+  `NOT SUPPORTED: mount_z_m` + exit 3, so the driver marks `R3_mount0.0` NOT RUN with the reason instead of running a
+  variant that silently did nothing.
+- **pick_center_dz — supported.** It shifts the grasp target z (`scripts/arena_mimic_go2_arx5.py:1212` in the pick
+  pipeline; `plan_grasp(pick_center_dz=...)` in the rigid path) and is threaded through `q4_run --pick_center_dz`.
+  `grasp_z_offset` (a further TCP z offset inside `PickPlaceConfig`) is also passed through when present.
 
 ## Attribute chains (for the preflight)
 

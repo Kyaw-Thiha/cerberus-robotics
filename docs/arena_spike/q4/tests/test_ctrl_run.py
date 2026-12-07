@@ -178,10 +178,11 @@ def test_stills_labels_follow_the_phase_boundaries():
     assert labels == ["pregrasp", "close_end", "lift_top"]
 
 
-def test_runner_does_not_import_isaaclab_at_module_scope():
+@pytest.mark.parametrize("name", ["q4_run.py", "q4_rigid.py", "q4_kin.py", "q4_trace.py", "q4_hold.py"])
+def test_runner_modules_do_not_import_isaaclab_at_module_scope(name):
     import ast
 
-    tree = ast.parse((_Q4 / "q4_run.py").read_text())
+    tree = ast.parse((_Q4 / name).read_text())
     top_level = []
     for node in tree.body:
         if isinstance(node, ast.Import):
@@ -189,4 +190,4 @@ def test_runner_does_not_import_isaaclab_at_module_scope():
         elif isinstance(node, ast.ImportFrom):
             top_level.append(node.module or "")
     banned = ("isaaclab", "isaaclab_arena", "omni", "pxr", "torch", "gymnasium")
-    assert not [m for m in top_level if m.split(".")[0] in banned], top_level
+    assert not [m for m in top_level if m.split(".")[0] in banned], (name, top_level)

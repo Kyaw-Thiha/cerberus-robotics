@@ -491,7 +491,7 @@ class RigidRunner:
             self._set_targets(plan["q"], [target, target])
             step += 1
             self._step(index, step, "close", "", k * self.control_dt, plan["q"], [target, target],
-                       ik_error_m=plan["ik"]["pos_err_m"], offset=(offset_doc["cube_minus_face_mid_m"] if k == 0 else None))
+                       ik_error_m=plan["ik"]["pos_err_m"], offset=(offset_doc.get("cube_minus_face_mid_m") if k == 0 else None))
         attempt["phases"].append({"phase": "close", "subphase": "", "steps": total,
                                   "start_step": step - total + 1})
         close_end_tcp, _ = self._tcp()
@@ -532,8 +532,11 @@ class RigidRunner:
         top_end_cube, _ = self._entity_pose(self.cube)
         pads_top, pads_top_q = self._pads()
         approach = kin.matrix_from_quat(self._tcp()[1])[:, 0]
-        face_mid = [sum(pads_top[i][j] for i in range(len(pads_top))) / len(pads_top) + PAD_FACE_OFFSET_M * approach[j]
-                    for j in range(3)]
+        if pads_top:
+            face_mid = [sum(p[j] for p in pads_top) / len(pads_top) + PAD_FACE_OFFSET_M * approach[j]
+                        for j in range(3)]
+        else:
+            face_mid = list(self._tcp()[0])
         attempt["top"] = {
             "cube_z_rise_m": round(top_end_cube[2] - close_end_cube[2], 5),
             "pad_mid_dist_top_m": round(math.dist(top_end_cube, face_mid), 5),
@@ -549,6 +552,8 @@ class RigidRunner:
     def _offset_doc(self, tcp, tcp_quat, cube_pos) -> dict:
         """Cube centre minus the pad-face midpoint, and its projection on the closing / approach axes."""
         pads_w, _ = self._pads()
+        if len(pads_w) != 2:
+            return {"error": f"pad bodies {PAD_BODY_NAMES} not found in body_names"}
         rot = kin.matrix_from_quat(tcp_quat)
         approach = rot[:, 0]
         close_axis = rot[:, 1]

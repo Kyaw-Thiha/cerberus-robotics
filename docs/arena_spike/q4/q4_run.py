@@ -48,7 +48,8 @@ from policy.manipulation.go2_arx5_stack.waypoints import HOLD_MODES
 
 MOUNT_Z_URDF = 0.07  # data/assets/go2_arx5/go2_arx5.urdf, arm_mount_joint origin xyz
 PROCEDURES = ("pick_pipeline", "rung1_rigid", "lab_reference")
-EXIT_OK, EXIT_NOT_RUN, EXIT_BUILD = 0, 3, 4
+EXIT_OK, EXIT_NOT_RUN, EXIT_BUILD, EXIT_BAD_SPEC = 0, 3, 4, 2
+ROBOT_SCENE_KEY = "robot"
 _EXIT_FN = None  # tests replace this to observe a documented refusal without killing pytest
 _KIT_APP = None  # keep the SimulationApp alive: dropping the last reference closes Kit
 
@@ -81,6 +82,58 @@ def _runtime_spec(spec: dict) -> dict:
     return {k: v for k, v in dict(spec or {}).items() if k not in drop}
 
 
+def exit_code_for(reason: str | None) -> int:
+    """A malformed spec is a driver bug (exit 2); a legitimate refusal is NOT RUN (exit 3). Review L5."""
+    return EXIT_BAD_SPEC if (reason or "").startswith("BAD SPEC:") else EXIT_NOT_RUN
+
+
+def seed_random_and_torch(seed: int, torch_module=None) -> dict:
+    """The recorder's seeding for the rigid path too (review M1): `random` for the reset events, torch for the rest."""
+    import random
+
+    random.seed(seed)
+    torch_module = torch_module if torch_module is not None else q4_rigid._import_torch()
+    if torch_module is not None:
+        torch_module.manual_seed(seed)
+    return {"seed": int(seed), "torch": torch_module is not None}
+
+
+def arm_tracking_from_env(env, joint_names=None) -> dict:
+    """Arm joint error read straight from the articulation (review L4 fallback when the Q3 probe is missing)."""
+    names = list(joint_names or ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"])
+    try:
+        robot = env.scene[ROBOT_SCENE_KEY]
+        ids, _ = robot.find_joints(names, preserve_order=True)
+        ids = [int(i) for i in q4_rigid.to_list(ids)]
+        pos = q4_rigid.to_list(robot.data.joint_pos)
+        target = q4_rigid.to_list(robot.data.joint_pos_target)
+        pos = pos[0] if pos and isinstance(pos[0], (list, tuple)) else pos
+        target = target[0] if target and isinstance(target[0], (list, tuple)) else target
+        err = [float(pos[i]) - float(target[i]) for i in ids]
+        return {"per_joint_rad": [round(e, 5) for e in err],
+                "max_abs_rad": round(max(abs(e) for e in err), 5) if err else None,
+                "source": "direct"}
+    except Exception as exc:  # noqa: BLE001 - diagnostics only
+        return {"error": f"{type(exc).__name__}: {exc}", "source": "direct"}
+
+
+def _asset_check(spec: dict) -> str | None:
+    """M6: a missing USD or URDF must be a NOT RUN before any Kit launch, not a build failure."""
+    physics = _physics_module()
+    if physics is not None:
+        try:
+            path = Path(physics.asset_for(spec))
+        except Exception as exc:  # noqa: BLE001 - an unknown asset key is a bad spec
+            return f"BAD SPEC: asset {spec.get('asset')!r} has no build ({exc})"
+        if not path.is_file():
+            return f"NOT SUPPORTED: USD asset missing at {path} (ship it with the box; BOX_HANDOFF_Q4.md section 2)"
+    if (spec or {}).get("procedure") == "rung1_rigid":
+        urdf = Path((spec or {}).get("urdf_path") or q4_rigid.kin.DEFAULT_URDF)
+        if not urdf.is_file():
+            return f"NOT SUPPORTED: URDF missing at {urdf} (rung 1 solves IK from it)"
+    return None
+
+
 def unsupported_reason(spec: dict) -> str | None:
     """Documented NOT SUPPORTED cases, decided before any env is built (no spend on a knob we cannot apply)."""
     spec = spec or {}
@@ -102,18 +155,18 @@ def unsupported_reason(spec: dict) -> str | None:
         return f"BAD SPEC: hold={spec.get('hold')!r} is not one of {HOLD_MODES}"
     if spec.get("procedure") not in (None, *PROCEDURES):
         return f"BAD SPEC: unknown procedure {spec.get('procedure')!r}"
-    return None
+    return _asset_check(spec)
 
 
 def refuse(out_dir, reason: str, *, variant: str = "", spec: dict | None = None,
            extra: dict | None = None) -> int:
-    """Write the refusal where the contract puts it (readback.json) and return exit 3."""
+    """Write the refusal where the contract puts it (readback.json); exit 3, or 2 for a malformed spec (L5)."""
     doc = {"ok": False, "not_run": True, "reason": reason, "variant": variant,
            "requested": spec or {}, "checked_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     doc.update(extra or {})
     _write_json(Path(out_dir) / "readback.json", doc)
     print(f"[q4] NOT RUN: {reason}", flush=True)
-    return EXIT_NOT_RUN
+    return exit_code_for(reason)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -137,9 +190,16 @@ def _recorder_args(args, spec: dict) -> list[str]:
             "--lift_speed_scale", str(float(spec.get("lift_speed_scale", 1.0))),
             "--settle_delay_s", str(float(spec.get("settle_delay_s", 0.0))),
             "--pick_center_dz", str(float(spec.get("pick_center_dz", 0.0) or 0.0))]
-    if spec.get("stills", True):
+    capture_dir = spec.get("capture_dir")
+    if capture_dir:
+        # PLAN section 7 video launch (q4_video.py): one attempt, close-up + wide view, slowed later. The recorder
+        # writes <capture_dir>/attempt_XX.mp4 and the still_*.png files q4_video uploads.
+        argv += ["--capture-dir", str(capture_dir), "--capture-attempts", str(attempts),
+                 "--capture-every", str(int(spec.get("capture_every", 3))),
+                 "--capture-fps", str(int(spec.get("capture_fps", 10)))]
+    elif spec.get("stills", True):
         # Cameras are an AppLauncher flag: the recorder's rig is what turns them on. capture_attempts 0 keeps the
-        # recorder from filming MP4s (video is a separate launch, PLAN section 7); the stills come from q4_stills.
+        # recorder from filming MP4s; the stills come from q4_stills (one rig per run, review M3).
         argv += ["--capture-dir", str(out / "stills_video"), "--capture-attempts", "0"]
     for key, flag in (("close_pause_steps", "--close_pause_steps"),
                       ("max_episode_steps", "--max_episode_steps"),
@@ -224,6 +284,81 @@ def stills_labels_for(previous, phase: str) -> tuple[str, ...]:
     return ()
 
 
+class _NullStills:
+    def capture(self, label):
+        return {"ok": False, "skipped": True, "reason": "stills unavailable", "label": label}
+
+    def summary(self):
+        return {"enabled": False, "captured": [], "errors": []}
+
+
+class SharedStills:
+    """ONE camera rig for the whole run (review M3); the attempt number only changes the PNG filename."""
+
+    def __init__(self, factory):
+        self.factory = factory
+        self.recorder = None
+        self.error = None
+
+    def __call__(self, env, out_dir, attempt):
+        if self.recorder is None:
+            try:
+                self.recorder = self.factory(env, out_dir, attempt)
+            except BaseException as exc:  # noqa: BLE001 - stills must never cost a trial
+                self.error = f"{type(exc).__name__}: {exc}"
+                return _NullStills()
+        self.recorder.attempt = int(attempt)
+        return self.recorder
+
+    def summary(self):
+        if self.recorder is None:
+            return {"enabled": True, "captured": [], "errors": [{"error": self.error}] if self.error else []}
+        try:
+            return self.recorder.summary()
+        except BaseException as exc:  # noqa: BLE001
+            return {"enabled": True, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def _stills_factory():
+    try:
+        from q4_stills import StillsRecorder
+
+        return SharedStills(StillsRecorder)
+    except Exception as exc:  # noqa: BLE001 - stills are optional evidence
+        print(f"[q4] stills unavailable: {type(exc).__name__}: {exc}", flush=True)
+        return None
+
+
+def _video_factory(spec: dict, out: Path, env, opts):
+    """PLAN section 7 capture for the rigid procedure: one MP4 + first/middle/last PNGs per attempt.
+
+    The same rig q3_video uses (`q3_capture.build_rig`: close side view + wide view, stacked; `single` after an RTX
+    OOM), built ONCE per run. Returns ``None`` when no ``capture_dir`` was requested.
+    """
+    capture_dir = spec.get("capture_dir")
+    if not capture_dir:
+        return None
+    try:
+        import q3_capture
+    except Exception as exc:  # noqa: BLE001 - capture is evidence, never a gate
+        print(f"[q4] capture unavailable: {type(exc).__name__}: {exc}", flush=True)
+        return None
+    width = int(spec.get("capture_width", 640))
+    height = int(spec.get("capture_height", 360))
+    single = bool(spec.get("capture_single", False))
+    fps = int(spec.get("capture_fps", 10))
+    rig_cache: dict = {}
+
+    def factory(index: int):
+        rig = rig_cache.get("rig")
+        if rig is None:
+            rig = rig_cache["rig"] = q3_capture.build_rig(env, opts, width=width, height=height, single=single)
+        writer = q3_capture.StillsVideo(Path(capture_dir) / f"attempt_{int(index):02d}.mp4", fps)
+        return writer, (lambda: rig.capture("work"))
+
+    return factory
+
+
 # ---------------------------------------------------------------------------------------------------------
 # rung 1
 # ---------------------------------------------------------------------------------------------------------
@@ -235,14 +370,21 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
     _write_json(out / "report.json", {"variant": args.variant, "procedure": "rung1_rigid", "status": "starting",
                                       "requested": spec, "attempts_requested": max(1, args.attempts)})
     try:
-        env, applied = build(args, spec, out, physics)
+        built = build(args, spec, out, physics)
     except BaseException as exc:  # noqa: BLE001 - a build failure is exit 4
         traceback.print_exc()
         _write_json(out / "report.json", {"variant": args.variant, "procedure": "rung1_rigid", "status": "build_failed",
                                           "error": f"{type(exc).__name__}: {exc}",
                                           "traceback": traceback.format_exc()})
         return EXIT_BUILD
-    doc = _readback_doc(env, spec, args.variant, applied, physics)
+    env, applied = built[0], built[1]
+    opts = built[2] if len(built) > 2 else None
+    try:  # L3: an observer that raises is a FAILED gate (exit 3), never a build failure (exit 4)
+        doc = _readback_doc(env, spec, args.variant, applied, physics)
+    except BaseException as exc:  # noqa: BLE001
+        doc = {"ok": False, "variant": args.variant, "requested": spec, "observed": {},
+               "error": f"{type(exc).__name__}: {exc}",
+               "failures": ["read-back observer raised"], "checks": []}
     if spec.get("mount_z_m") is not None and abs(float(spec["mount_z_m"]) - MOUNT_Z_URDF) <= 1e-9:
         doc["mount_z_m"] = {"requested": float(spec["mount_z_m"]), "baked_urdf": MOUNT_Z_URDF,
                             "note": "accepted: equals the baked value"}
@@ -260,13 +402,11 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
     except BaseException as exc:  # noqa: BLE001 - the dump is evidence, never a gate
         _write_json(out / "physics_dump.json", {"error": f"{type(exc).__name__}: {exc}", "applied": applied})
     writer = q4_trace.TraceWriter(out / "trace.jsonl", out / "arm_error.jsonl", out / "contact_normals.jsonl")
-    if stills_factory is None:
-        try:
-            from q4_stills import StillsRecorder
-
-            stills_factory = StillsRecorder
-        except Exception as exc:  # noqa: BLE001 - stills are optional evidence
-            print(f"[q4] stills unavailable: {type(exc).__name__}: {exc}", flush=True)
+    if stills_factory is None and not spec.get("capture_dir"):
+        # The video launch writes its own first/middle/last PNGs (q3_capture.StillsVideo); a second, stills-only rig
+        # would double the camera count in the one launch where VRAM is already the retry risk.
+        stills_factory = _stills_factory()
+    video_factory = _video_factory(spec, out, env, opts)
     probe = None
     net = None
     if probe_factory is not None:
@@ -280,9 +420,15 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
         except Exception as exc:  # noqa: BLE001 - contact logging must never fail a trial
             print(f"[q4] contact probe unavailable: {type(exc).__name__}: {exc}", flush=True)
     runner = runner_cls(env, spec, writer, out_dir=out, attempts=max(1, args.attempts), variant=args.variant,
-                        stills_factory=stills_factory, contact_probe=probe, cube_net_force_fn=net)
+                        stills_factory=stills_factory, contact_probe=probe, cube_net_force_fn=net,
+                        video_factory=video_factory,
+                        capture_every=int(spec.get("capture_every", 3)))
     report = runner.run()
     report["readback_ok"] = True
+    report["attempts_requested"] = max(1, args.attempts)
+    report["capture"] = {"dir": str(spec.get("capture_dir") or ""), "wanted": bool(spec.get("capture_dir"))}
+    if probe is None:
+        report.setdefault("metrics", {})["contact_probe"] = "unavailable"
     _write_json(out / "report.json", report)
     print(f"[q4] rigid done: attempts_done={report.get('attempts_done')} status={report.get('status')}", flush=True)
     if report.get("status") == "not_run":
@@ -294,18 +440,23 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
 
 def _build_env_rigid(args, spec: dict, out: Path, physics):
     """The real build: Arena compose, Q4 overrides, gym.make. Runs only on the box."""
+    # M5: the USD path must be in the environment BEFORE the recorder is imported — go2_arx5_cfg builds its module-level
+    # articulation cfgs at import and resolves the fused USD then (the same failure q3 hit, q3_arena_run.py:266-274).
+    asset = physics.asset_for(spec) if physics is not None else str(spec.get("asset", ""))
+    if asset:
+        os.environ["CERBERUS_GO2_ARX5_USD"] = asset
+        os.environ["CERBERUS_FUSED_USD"] = asset
     import gymnasium as gym
     import q3_arena_run
 
     import scripts.arena_mimic_go2_arx5 as rec
 
-    asset = physics.asset_for(spec) if physics is not None else str(spec.get("asset", ""))
-    if asset:
-        os.environ["CERBERUS_GO2_ARX5_USD"] = asset
-        os.environ["CERBERUS_FUSED_USD"] = asset
     rec_args = rec.build_parser().parse_args(_recorder_args(args, spec))
-    if spec.get("stills", True):
-        rec_args.capture_dir = str(Path(out) / "stills_video")  # camera enable flag for _launch_app only
+    if spec.get("capture_dir") or spec.get("stills", True):
+        # AppLauncher(enable_cameras=True) is keyed off capture_dir (`_launch_app`, arena_mimic:682); for the rigid
+        # procedure nothing else reads it, so both stills and video need it set.
+        rec_args.capture_dir = str(spec.get("capture_dir") or Path(out) / "stills_video")
+    seed_random_and_torch(int(getattr(rec_args, "seed", 1)))  # M1: the rig must repeat the pick path's poses
     plan = rec.resolve_plan(rec_args)
     rec.registry.get_backend(rec.BACKEND).prepare_scene_env(plan["scene_id"])
     global _KIT_APP
@@ -321,7 +472,7 @@ def _build_env_rigid(args, spec: dict, out: Path, physics):
         applied = q3_arena_run.apply_overrides(env_cfg, spec)
     print(f"[q4] overrides applied: {json.dumps(applied)[:800]}", flush=True)
     env = gym.make(name, cfg=env_cfg)
-    return env.unwrapped, applied
+    return env.unwrapped, applied, rec.emb.options_from_namespace(rec_args)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -330,16 +481,16 @@ def _build_env_rigid(args, spec: dict, out: Path, physics):
 def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
     """The real Arena record path with the configured hold mode and the Q4 gates. Hard-exits through the recorder."""
     physics = physics if physics is not None else _physics_module()
+    # M5: the USD path must be in the environment BEFORE the recorder import (go2_arx5_cfg resolves it at module scope;
+    # the measured failure is recorded in q3_arena_run.py:266-274). The cfg-level override still runs as well.
+    asset = physics.asset_for(spec) if physics is not None else str(spec.get("asset", ""))
+    if asset:
+        os.environ["CERBERUS_GO2_ARX5_USD"] = asset
+        os.environ["CERBERUS_FUSED_USD"] = asset
     import gymnasium as gym
     import q3_arena_run
 
     import scripts.arena_mimic_go2_arx5 as rec
-
-    asset = physics.asset_for(spec) if physics is not None else str(spec.get("asset", ""))
-    # The recorder resolves the USD path at import time (go2_arx5_cfg builds its cfgs at module scope).
-    if asset:
-        os.environ["CERBERUS_GO2_ARX5_USD"] = asset
-        os.environ["CERBERUS_FUSED_USD"] = asset
 
     rec.TRACE_META = {"procedure": "pick_pipeline", "variant": args.variant,
                       "hold_mode": str(spec.get("hold", "as_run"))}
@@ -349,7 +500,9 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
     _write_json(out / "report.json", {"variant": args.variant, "procedure": "pick_pipeline", "status": "starting",
                                       "requested": spec})
 
-    state: dict = {"applied": {}, "gate": None}
+    state: dict = {"applied": {}, "gate": None, "env": None, "probe_error": None, "capture": {},
+                   "diagnostics": {"procedure": "pick_pipeline", "variant": args.variant,
+                                   "hold": str(spec.get("hold", "as_run"))}}
     original_compose = rec._compose_env
 
     def compose_with_q4(rec_args, mimic):
@@ -403,47 +556,79 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
             Path(_q3.STATE["contact_path"]).write_text("")
             _q3.install_step_probe(env, cube_key)
         except BaseException as exc:  # noqa: BLE001 - the probe must never block the run
-            print(f"[q4] contact probe install failed: {type(exc).__name__}: {exc}", flush=True)
+            state["probe_error"] = f"{type(exc).__name__}: {exc}"
+            state["diagnostics"]["contact_probe"] = state["probe_error"]
+            print(f"[q4] contact probe install failed: {state['probe_error']}", flush=True)
+        else:
+            state["diagnostics"]["contact_probe"] = "installed"
         try:
             cube_edge = (doc.get("observed", {}).get("cube") or {}).get("edge_m")
             if cube_edge:
                 env._probe_cube_edge_m = float(cube_edge)
             _write_json(out / "physics_dump.json", q3_arena_run.physics_dump(env, state["applied"]))
         except BaseException as exc:  # noqa: BLE001
-            print(f"[q4] physics dump failed: {type(exc).__name__}: {exc}", flush=True)
+            state["diagnostics"]["physics_dump_error"] = f"{type(exc).__name__}: {exc}"
+            print(f"[q4] physics dump failed: {state['diagnostics']['physics_dump_error']}", flush=True)
         return wrapped
 
     gym.make = make_with_gate
 
+    # --- capture (H5) / stills (M3) ---------------------------------------------------------------------
+    capture_dir = spec.get("capture_dir")
+    # One camera ownership per launch: the video rig already saves first/middle/last PNGs, so a video run does not
+    # also build the stills rig (VRAM; see DECISIONS).
+    stills = _stills_factory() if (spec.get("stills", True) and not capture_dir) else None
+    if capture_dir or stills is not None:
+        import q3_capture
+
+        width = int(spec.get("capture_width", 640))
+        height = int(spec.get("capture_height", 360))
+        single = bool(spec.get("capture_single", False))
+
+        def make_capture_rig(env, opts):
+            if not capture_dir:
+                # Cameras are on for the stills only: do not build a second rig that films nothing.
+                return None, "stills-only: the Q4 stills recorder owns the cameras"
+            try:
+                return q3_capture.build_rig(env, opts, width=width, height=height, single=single), None
+            except BaseException as exc:  # noqa: BLE001 - capture is evidence, never a gate
+                state["capture"] = {"error": f"{type(exc).__name__}: {exc}"}
+                return None, state["capture"]["error"]
+
+        rec._make_capture_rig = make_capture_rig
+        rec._AttemptVideo = q3_capture.StillsVideo
+        state["capture"] = {"dir": str(capture_dir or ""), "width": width, "height": height,
+                           "single": single, "fps": int(spec.get("capture_fps", 10))}
+        state["diagnostics"]["capture"] = state["capture"]
+
+    original_write_report = rec._write_report
+
+    def write_report_with_q4(path, report):
+        """L4: the runner's own diagnostics ride along in the recorder's report.json (probe/capture/dump failures)."""
+        try:
+            report.setdefault("metrics", {})["q4"] = dict(state["diagnostics"])
+        except BaseException:  # noqa: BLE001 - never block the report
+            pass
+        return original_write_report(path, report)
+
+    rec._write_report = write_report_with_q4
+
     arm_error_path = out / "arm_error.jsonl"
     arm_error_path.write_text("")
     original_trace_row = rec._trace_row
-    stills_by_attempt: dict = {}
     prev_phase: dict = {}
-    stills_factory = None
-    if spec.get("stills", True):
-        try:
-            from q4_stills import StillsRecorder
-
-            stills_factory = StillsRecorder
-        except Exception as exc:  # noqa: BLE001 - stills are optional evidence
-            print(f"[q4] stills unavailable: {type(exc).__name__}: {exc}", flush=True)
 
     def _capture(attempt: int, label: str) -> None:
-        if stills_factory is None or state.get("env") is None:
+        if stills is None or state.get("env") is None:
             return
-        recorder = stills_by_attempt.get(attempt)
-        if recorder is None:
-            try:
-                recorder = stills_by_attempt[attempt] = stills_factory(state["env"], out, attempt)
-            except BaseException as exc:  # noqa: BLE001 - a stills failure must never stop a trial
-                print(f"[q4] stills recorder failed: {type(exc).__name__}: {exc}", flush=True)
-                return
-        recorder.capture(label)
+        try:  # one rig per run (M3): SharedStills sets .attempt for the filename
+            stills(state["env"], out, attempt).capture(label)
+        except BaseException as exc:  # noqa: BLE001 - a stills failure must never stop a trial
+            state["diagnostics"]["stills_error"] = f"{type(exc).__name__}: {exc}"
 
     def trace_row_with_q4(**kwargs):
         row = original_trace_row(**kwargs)
-        if stills_factory is not None:
+        if stills is not None:
             # Phase boundaries read off the row stream (the row carries the phase the action was computed for):
             # first close row = pregrasp, leaving close = close_end, leaving lift = lift_top.
             attempt = int(row.get("attempt", 0) or 0)
@@ -457,6 +642,11 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
             row["pad_cube_contacts"] = sample.get("pad_cube_contacts")
             row["cube_net_force_w"] = sample.get("cube_net_force")
             row["control_step"] = sample.get("step")
+        if row.get("arm_joint_tracking_err_rad") is None and state.get("env") is not None:
+            # L4: no probe sample (e.g. the contact view failed) — read the arm error straight from the articulation
+            row["arm_joint_tracking_err_rad"] = arm_tracking_from_env(state["env"])
+            row["arm_joint_tracking_source"] = "direct"
+        try:  # CONTRACT 3.3: one arm_error row per control step, probe or no probe
             with arm_error_path.open("a", encoding="utf-8") as fh:
                 fh.write(json.dumps(q4_trace.arm_error_row(
                     attempt=int(row.get("attempt", 0) or 0), step=int(row.get("step", 0) or 0),
@@ -465,6 +655,8 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
                     action_pos=row.get("arm_action_pos"), action_rot=row.get("arm_action_rot"),
                     target_pose=row.get("target_pose"), command_delta=row.get("command_delta"),
                     variant=str(row.get("variant", "")))) + "\n")
+        except BaseException as exc:  # noqa: BLE001
+            state["diagnostics"]["arm_error_write"] = f"{type(exc).__name__}: {exc}"
         return row
 
     rec._trace_row = trace_row_with_q4

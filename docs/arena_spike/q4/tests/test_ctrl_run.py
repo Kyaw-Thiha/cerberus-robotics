@@ -191,3 +191,225 @@ def test_runner_modules_do_not_import_isaaclab_at_module_scope(name):
             top_level.append(node.module or "")
     banned = ("isaaclab", "isaaclab_arena", "omni", "pxr", "torch", "gymnasium")
     assert not [m for m in top_level if m.split(".")[0] in banned], (name, top_level)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review M6 / L5: refusals decided before any Kit launch, and the right exit code
+# ---------------------------------------------------------------------------------------------------------
+def test_missing_urdf_is_exit_3_not_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(q4_run.q4_rigid.kin, "DEFAULT_URDF", Path("/nonexistent/go2_arx5.urdf"))
+    reason = q4_run.unsupported_reason({"procedure": "rung1_rigid", "asset": "patched"})
+    assert reason and reason.startswith("NOT SUPPORTED: URDF missing")
+    assert "/nonexistent/go2_arx5.urdf" in reason
+    rc = q4_run.main(["--variant", "G0", "--out-dir", str(tmp_path),
+                      "--spec-json", json.dumps({"procedure": "rung1_rigid"})])
+    assert rc == q4_run.EXIT_NOT_RUN
+
+
+def test_missing_asset_is_exit_3_not_run(tmp_path, monkeypatch):
+    import q4_physics
+
+    monkeypatch.setattr(q4_physics, "asset_for", lambda spec: "/nonexistent/go2_arx5_x.usd")
+    reason = q4_run.unsupported_reason({"procedure": "pick_pipeline"})
+    assert reason and "USD asset missing" in reason
+    rc = q4_run.main(["--variant", "K1", "--out-dir", str(tmp_path),
+                      "--spec-json", json.dumps({"procedure": "pick_pipeline"})])
+    assert rc == q4_run.EXIT_NOT_RUN
+
+
+def test_a_malformed_hold_is_exit_2(tmp_path):
+    rc = q4_run.main(["--variant", "K9", "--out-dir", str(tmp_path),
+                      "--spec-json", json.dumps({"procedure": "pick_pipeline", "hold": "nope"})])
+    assert rc == q4_run.EXIT_BAD_SPEC == 2
+    assert json.loads((tmp_path / "readback.json").read_text())["reason"].startswith("BAD SPEC:")
+
+
+def test_an_unknown_asset_key_is_exit_2(tmp_path):
+    rc = q4_run.main(["--variant", "G0", "--out-dir", str(tmp_path),
+                      "--spec-json", json.dumps({"procedure": "rung1_rigid", "asset": "nonsense"})])
+    assert rc == q4_run.EXIT_BAD_SPEC
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review M5: the USD env vars must be set BEFORE the recorder import
+# ---------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("function", ["run_pick", "_build_env_rigid"])
+def test_usd_env_vars_are_set_before_the_recorder_import(function):
+    import ast
+
+    tree = ast.parse((_Q4 / "q4_run.py").read_text())
+    fn = next(n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == function)
+    env_lines = [n.lineno for n in ast.walk(fn)
+                 if isinstance(n, ast.Assign)
+                 and any(isinstance(t, ast.Subscript) for t in n.targets)]
+    import_lines = [n.lineno for n in ast.walk(fn)
+                    if isinstance(n, ast.Import) and any(a.name == "scripts.arena_mimic_go2_arx5"
+                                                         for a in n.names)]
+    assert import_lines, f"{function} no longer imports the recorder"
+    assert env_lines, f"{function} sets no os.environ keys"
+    assert min(env_lines) < min(import_lines)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review M1: seeding for the rigid path
+# ---------------------------------------------------------------------------------------------------------
+def test_seed_random_and_torch_seeds_both():
+    import random
+
+    class StubTorch:
+        def __init__(self):
+            self.seeds = []
+
+        def manual_seed(self, value):
+            self.seeds.append(value)
+
+    stub = StubTorch()
+    out = q4_run.seed_random_and_torch(7, torch_module=stub)
+    assert out == {"seed": 7, "torch": True}
+    assert stub.seeds == [7]
+    first = [random.random() for _ in range(3)]
+    q4_run.seed_random_and_torch(7, torch_module=stub)
+    assert [random.random() for _ in range(3)] == first
+    assert q4_run.seed_random_and_torch(1, torch_module=None)["torch"] in (True, False)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review L4: the arm-error fallback and the stills sharing
+# ---------------------------------------------------------------------------------------------------------
+def test_arm_tracking_from_env_reads_the_articulation_directly():
+    robot = FIX.FakeRobot()
+    for jid, value in zip([0, 1, 2, 3, 4, 5], [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]):
+        robot.data.joint_pos[jid] = value
+        robot.data.joint_pos_target[jid] = value - 0.01
+    env = FIX.FakeEnv(robot, FIX.FakeCube())
+    out = q4_run.arm_tracking_from_env(env)
+    assert out["source"] == "direct"
+    assert out["per_joint_rad"] == pytest.approx([0.01] * 6, abs=1e-9)
+    assert out["max_abs_rad"] == pytest.approx(0.01)
+
+
+def test_shared_stills_builds_one_recorder_for_the_whole_run(tmp_path):
+    made = []
+
+    class Recorder:
+        def __init__(self, env, out_dir, attempt):
+            self.attempt = attempt
+            made.append(self)
+
+        def capture(self, label):
+            return {"ok": True, "label": label, "attempt": self.attempt}
+
+        def summary(self):
+            return {"enabled": True, "attempt": self.attempt}
+
+    shared = q4_run.SharedStills(Recorder)
+    for attempt in (0, 1, 2):
+        shared(None, tmp_path, attempt).capture("pregrasp")
+    assert len(made) == 1  # one rig per run (M3)
+    assert made[0].attempt == 2  # the attempt only changes the filename
+    assert shared.summary()["attempt"] == 2
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review H5: the capture keys q4_video.py needs
+# ---------------------------------------------------------------------------------------------------------
+def test_capture_keys_reach_the_recorder(tmp_path):
+    spec = {"procedure": "pick_pipeline", "capture_dir": str(tmp_path / "video"),
+            "capture_width": 480, "capture_height": 270, "capture_single": True,
+            "capture_every": 2, "capture_fps": 12}
+    argv = q4_run._recorder_args(_args(tmp_path), spec)
+    assert argv[argv.index("--capture-dir") + 1] == str(tmp_path / "video")
+    assert argv[argv.index("--capture-every") + 1] == "2"
+    assert argv[argv.index("--capture-fps") + 1] == "12"
+    assert argv[argv.index("--capture-attempts") + 1] == "1"
+    assert spec["capture_single"] is True  # applied by the _make_capture_rig patch, not a recorder flag
+
+
+def test_stills_only_uses_no_video_directory(tmp_path):
+    argv = q4_run._recorder_args(_args(tmp_path), {"procedure": "pick_pipeline"})
+    assert argv[argv.index("--capture-dir") + 1].endswith("stills_video")
+    assert argv[argv.index("--capture-attempts") + 1] == "0"
+
+
+def test_report_carries_attempts_requested(tmp_path):
+    args = _args(tmp_path, attempts=2)
+    spec = {"procedure": "rung1_rigid", "cube_start": "pad_midpoint"}
+    rc = q4_run.run_rigid(args, spec, tmp_path, build=_fake_build(), physics=FakePhysics(ok=True))
+    assert rc == q4_run.EXIT_OK
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["attempts_requested"] == 2
+    assert report["attempts_done"] == 2
+
+
+def test_exit_3_when_the_readback_observer_raises(tmp_path):
+    """Review L3: an observer exception is a FAILED gate (exit 3, readback.json), not a build failure (exit 4)."""
+    class RaisingPhysics(FakePhysics):
+        def observe_physics(self, env, stage, spec):
+            raise RuntimeError("stage traversal exploded")
+
+    rc = q4_run.run_rigid(_args(tmp_path), {"procedure": "rung1_rigid"}, tmp_path,
+                          build=_fake_build(), physics=RaisingPhysics())
+    assert rc == q4_run.EXIT_NOT_RUN
+    doc = json.loads((tmp_path / "readback.json").read_text())
+    assert doc["ok"] is False
+    assert "read-back observer raised" in doc["failures"]
+    assert json.loads((tmp_path / "report.json").read_text())["status"] == "readback_failed"
+
+
+def test_video_factory_only_when_capture_is_requested(tmp_path):
+    assert q4_run._video_factory({}, tmp_path, None, None) is None
+    factory = q4_run._video_factory({"capture_dir": str(tmp_path / "v")}, tmp_path, None, None)
+    assert callable(factory)  # the rig is built lazily inside, on the box
+
+
+def test_run_rigid_wires_the_video_factory_into_the_runner(tmp_path, monkeypatch):
+    made = []
+
+    class FakeVideo:
+        def __init__(self, path, fps):
+            self.path = path
+            self.fps = fps
+            self.frames = 0
+            self.stills = []
+            made.append(self)
+
+        def add(self, frame):
+            self.frames += 1
+
+        def close(self):
+            pass
+
+    def build3(args, spec, out, physics):
+        env, applied = _fake_build()(args, spec, out, physics)
+        return env, applied, None
+
+    monkeypatch.setattr(q4_run, "_video_factory",
+                        lambda spec, out, env, opts: (lambda index: (FakeVideo(out / f"attempt_{index:02d}.mp4", 10),
+                                                                    lambda: "frame")))
+    spec = {"procedure": "rung1_rigid", "cube_start": "pad_midpoint", "capture_dir": str(tmp_path / "v")}
+    rc = q4_run.run_rigid(_args(tmp_path), spec, tmp_path, build=build3, physics=FakePhysics(ok=True))
+    assert rc == q4_run.EXIT_OK
+    assert made and made[0].frames > 0
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["attempts"][0]["video"]["frames"] == made[0].frames
+
+
+def test_run_rigid_keeps_the_report_when_an_attempt_crashes(tmp_path):
+    """Review M2: a crash inside an attempt must leave the runner's report.json (status error), not a crash stub."""
+    def build(args, spec, out, physics):
+        env, applied = _fake_build()(args, spec, out, physics)
+
+        def boom(dt=None):
+            raise RuntimeError("physics exploded")
+
+        env.scene.update = boom
+        return env, applied
+
+    rc = q4_run.run_rigid(_args(tmp_path), {"procedure": "rung1_rigid"}, tmp_path,
+                          build=build, physics=FakePhysics(ok=True))
+    assert rc == q4_run.EXIT_BUILD
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["status"] == "error"
+    assert "physics exploded" in report["error"]
+    assert report["attempts_requested"] == 1
+    assert report["attempts_done"] == 0

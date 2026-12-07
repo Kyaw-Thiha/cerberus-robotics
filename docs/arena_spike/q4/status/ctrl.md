@@ -1,6 +1,6 @@
 # q4ctrl status
 
-Updated: 2026-12-08T00:05Z
+Updated: 2026-12-08T01:30Z
 
 Owner of: `Q4/TRACE_SCHEMA.md`, `Q4/q4_run.py`, `Q4/q4_rigid.py`, `Q4/q4_hold.py`, `Q4/q4_kin.py`, `Q4/q4_trace.py`,
 `Q4/tests/test_ctrl_*.py`, this file. Shared edits (logged in `SHARED_CHANGES.md`): `waypoints.py`,
@@ -37,6 +37,48 @@ Owner of: `Q4/TRACE_SCHEMA.md`, `Q4/q4_run.py`, `Q4/q4_rigid.py`, `Q4/q4_hold.py
 - Tests: `python3 -m pytest docs/arena_spike/q4/tests/test_ctrl_*.py -q` → **57 passed**
   (`test_ctrl_kin.py` 15, `test_ctrl_hold.py` 14, `test_ctrl_rigid.py` 14, `test_ctrl_run.py` 14).
   `ruff check docs/arena_spike/q4/q4_*.py docs/arena_spike/q4/tests/test_ctrl_*.py` → clean.
+
+## Review fixes (`review/review_ctrlphys.md`, `review/review_driver.md` H5)
+
+| item | fix | test |
+|---|---|---|
+| **C1** lists into Lab joint writes | `q4_rigid.make_write_batch`: `torch.tensor([values], dtype=torch.float32, device=env.device)`; used by `_set_targets`, `write_joint_position_to_sim_index`, `write_joint_velocity_to_sim_index`; `report.write_kind` says which path ran | `test_ctrl_rigid::test_joint_writes_are_float32_tensors_on_the_env_device` (stub torch: dtype/device/shape (1,8)/(1,20)), `::test_make_write_batch_values_and_fallback` |
+| **H2** planned from the spawn pose | `PRE_SETTLE_STEPS = 10` physics steps with the arm held at its reset targets BEFORE reading the cube pose (the recorder's `--pre_settle_steps`); `pre_settle_steps` spec key; offset gate now on the approach axis as well as the closing axis (8 mm each) and a refusal status `offset_out_of_tolerance` | `::test_plans_from_the_settled_cube_pose`, `::test_offset_gate_covers_the_approach_axis` |
+| **H4** empty trace looked fresh | `TraceWriter` creates `trace.jsonl` on the first row only | `::test_trace_file_appears_only_with_the_first_row`, `::test_fk_mismatch_refuses_to_run` |
+| **M1** rigid path unseeded | `seed_random_and_torch(seed)` in `_build_env_rigid` (random + torch, the recorder's `--seed`) | `test_ctrl_run::test_seed_random_and_torch_seeds_both` |
+| **M2** crash lost the report | `RigidRunner.run` returns `status="error"` + `traceback` instead of re-raising; `report.json` carries `attempts_requested`/`attempts_done` so a partial trace is detectable | `test_ctrl_rigid::test_a_crash_inside_an_attempt_returns_the_report`, `test_ctrl_run::test_run_rigid_keeps_the_report_when_an_attempt_crashes`, `::test_report_carries_attempts_requested` |
+| **M3** one rig per attempt | `q4_run.SharedStills`: one `StillsRecorder` per run, `.attempt` swapped per attempt; pick path patches `_make_capture_rig` to a no-op when the launch is stills-only | `test_ctrl_run::test_shared_stills_builds_one_recorder_for_the_whole_run` |
+| **M4** lift scale inert for as_run | `limit_scale` on `relative_ik_action`/`closed_loop_action`, applied during LIFT only for every mode (1.0 byte-identical) | `test_ctrl_hold::test_lift_speed_scale_slows_the_command_limit_for_as_run_too`, `::test_lift_speed_scale_does_not_touch_the_close_phase`, `::test_zero_delta_stays_zero_at_half_speed` |
+| **M5** env vars after the import | both build paths set `CERBERUS_GO2_ARX5_USD`/`CERBERUS_FUSED_USD` before `import scripts.arena_mimic_go2_arx5`; cfg-level override kept | `test_ctrl_run::test_usd_env_vars_are_set_before_the_recorder_import[run_pick|_build_env_rigid]` |
+| **M6** missing URDF/asset = exit 4 | `unsupported_reason` checks `q4_kin.DEFAULT_URDF` (rung 1) and `q4_physics.asset_for(spec)` before any Kit launch → exit 3 with the path | `::test_missing_urdf_is_exit_3_not_run`, `::test_missing_asset_is_exit_3_not_run`, `::test_an_unknown_asset_key_is_exit_2` |
+| **L1** no mirrored-yaw retry | `plan_grasp` retries `-grasp_yaw_deg` on non-convergence and reports `mirrored` | `test_ctrl_rigid::test_plan_grasp_retries_the_mirrored_yaw_when_plus90_fails`, `::test_first_lift_command_for_a_y_negative_cube_is_reachable` |
+| **L3** unguarded read-back in run_rigid | same try/except as the pick path → failed gate, exit 3, `readback.json` | `test_ctrl_run::test_exit_3_when_the_readback_observer_raises` |
+| **L4** empty arm_error.jsonl without the probe | `arm_tracking_from_env` direct read for every row; probe/dump/capture failures go into `report.json.metrics.q4` (via a `_write_report` wrapper) | `test_ctrl_run::test_arm_tracking_from_env_reads_the_articulation_directly` |
+| **L5** malformed spec was exit 3 | `BAD SPEC:` → exit 2 (`exit_code_for`) | `::test_a_malformed_hold_is_exit_2` |
+| **H5** video keys | see the capture block below | `test_ctrl_run::test_capture_keys_reach_the_recorder`, `::test_video_factory_only_when_capture_is_requested`, `::test_run_rigid_wires_the_video_factory_into_the_runner`, `test_ctrl_rigid::test_video_frames_are_added_every_n_steps_and_the_writer_is_closed`, `::test_a_raising_camera_never_costs_the_trial` |
+
+Review items **not** fixed here because they belong to q4phys: H1 (solver read-back reads `arts[0]`, possibly the
+kitchen door), H3 (`PhysxCollisionCfg` fallback changes scope), L2 (engine material check), L6 (fake pad geometry),
+L7 (1.0 s float accumulation). My code does not depend on their internals; the `_readback_doc` call sits behind the
+same gate either way.
+
+## Capture keys implemented (**for q4driver / q4_video.py**, review H5)
+
+`q4_run.py` now reads these spec keys: `capture_dir` (str), `capture_width` (default 640), `capture_height` (360),
+`capture_single` (bool), `capture_every` (default 3), `capture_fps` (default 10).
+
+* `pick_pipeline`: the recorder gets `--capture-dir <capture_dir> --capture-attempts <attempts> --capture-every
+  <n> --capture-fps <fps>`, and `rec._make_capture_rig` is patched to `q3_capture.build_rig(env, opts, width=…,
+  height=…, single=…)` with `rec._AttemptVideo = q3_capture.StillsVideo` — the same rig and writer `q3_video.py` used.
+  Output: `attempt_XX.mp4` per attempt plus `still_NNN.png` (first/middle/last), both directly in `capture_dir`.
+* `rung1_rigid`: the same rig is built once per run; a frame every `capture_every` control steps; writes
+  `attempt_XX.mp4` + `still_NNN.png` in `capture_dir`; `attempt["video"] = {requested, frames, path, stills, errors}`.
+* Cameras are enabled at launch (`AppLauncher(enable_cameras=True)`, keyed off the recorder's `capture_dir`) whenever a
+  capture OR stills is requested. With `capture_dir` set, the stills recorder is NOT built: the video writer already
+  saves the three PNGs, so there is one camera owner per launch (VRAM).
+* A camera exception never fails a trial or changes the exit code; `q4_video.py`'s `capture_supported` /
+  `failure_kind` logic then sees "no video" instead of a crash. The three stills for a normal experiment run come from
+  `q4_stills` as before, one rig per run.
 
 ## Mount z and pick_center_dz (brief item 5)
 

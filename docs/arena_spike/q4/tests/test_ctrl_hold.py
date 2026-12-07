@@ -233,3 +233,54 @@ def test_hold_mode_validation():
         wp.PickPlaceConfig(settle_delay_s=-0.1)
     with pytest.raises(ValueError):
         wp.PickPlaceConfig(lift_speed_scale=0.0)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# 4. lift_speed_scale applies to every hold mode (Q4 review M4)
+# ---------------------------------------------------------------------------------------------------------
+def _machine_in_lift(mode: str, scale: float):
+    machine = wp.ScriptedPickPlace(cfg(mode, lift_speed_scale=scale))
+    machine.reset(PICK, PLACE)
+    for _ in range(4000):
+        if machine.phase is wp.Phase.LIFT:
+            return machine
+        pos = machine.target if machine.phase is not wp.Phase.CLOSE else machine.command_target
+        machine.step(pos, (0.0, 0.0, 0.0))
+    raise RuntimeError("never reached LIFT")
+
+
+def test_lift_speed_scale_slows_the_command_limit_for_as_run_too():
+    """Before the M4 fix the scale was inert for as_run: both commands were 15 mm. It now scales the limit."""
+    full = _machine_in_lift("as_run", 1.0)
+    half = _machine_in_lift("as_run", 0.5)
+    eef = PICK  # the grasp pose: a 10 cm error to the hover target, i.e. well past the command limit
+    act_full = full.step(eef, (0.0, 0.0, 0.0))
+    act_half = half.step(eef, (0.0, 0.0, 0.0))
+    delta_full = math.sqrt(sum(v * v for v in wp.commanded_delta(act_full.pos, 0.5)))
+    delta_half = math.sqrt(sum(v * v for v in wp.commanded_delta(act_half.pos, 0.5)))
+    assert delta_full == pytest.approx(0.015, abs=1e-12)
+    assert delta_half == pytest.approx(0.0075, abs=1e-12)
+
+
+def test_lift_speed_scale_does_not_touch_the_close_phase():
+    """The scale is a LIFT-only limit: the same CLOSE step at 1.0 and 0.5 must be identical."""
+    far = (PICK[0] - 0.10, PICK[1], PICK[2])
+    for mode in ("as_run", "closed_loop"):
+        acts = []
+        for scale in (1.0, 0.5):
+            machine = wp.ScriptedPickPlace(cfg(mode, lift_speed_scale=scale))
+            machine.reset(PICK, PLACE)
+            for _ in range(4000):
+                if machine.phase is wp.Phase.CLOSE:
+                    break
+                machine.step(machine.target, (0.0, 0.0, 0.0))
+            acts.append(machine.step(far, (0.0, 0.0, 0.0)))
+        assert acts[0].pos == pytest.approx(acts[1].pos, abs=1e-12)
+        assert acts[0].rot == pytest.approx(acts[1].rot, abs=1e-12)
+        assert acts[0].gripper == wp.GRIPPER_ACTION_CLOSE
+
+
+def test_zero_delta_stays_zero_at_half_speed():
+    machine = _machine_in_lift("zero_delta", 0.5)
+    act = machine.step(PICK, (0.0, 0.0, 0.0))
+    assert act.pos == (0.0, 0.0, 0.0)

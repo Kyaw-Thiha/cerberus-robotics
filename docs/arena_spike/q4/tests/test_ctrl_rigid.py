@@ -27,6 +27,7 @@ import q4_rigid as rigid
 import q4_trace as q4trace
 
 BASE_Z = 0.335  # layout.ROBOT_BASE_POS z
+DEVICE = "cuda:0"  # what the real env reports; the write tensors must go there
 N_JOINTS = 20
 ARM_IDS = list(range(6))
 GRIP_IDS = [18, 19]
@@ -73,22 +74,34 @@ class FakeRobot:
             resolved.append(name)
         return ids, resolved
 
+    @staticmethod
+    def _rows(obj):
+        """Rows of a batched write: a plain nested list, or a tensor-like object with `.data`."""
+        if hasattr(obj, "data") and not isinstance(obj, (list, tuple)):
+            return obj.data
+        return obj
+
     def set_joint_position_target_index(self, *, target, joint_ids=None, env_ids=None, full_data=False):
         ids = list(range(N_JOINTS)) if joint_ids is None else list(joint_ids)
+        rows = self._rows(target)
         for col, jid in enumerate(ids):
-            self.data.joint_pos_target[jid] = float(target[0][col])
-        self.target_writes.append({"ids": ids, "values": [float(v) for v in target[0]]})
+            self.data.joint_pos_target[jid] = float(rows[0][col])
+        self.target_writes.append({"ids": ids, "values": [float(v) for v in rows[0]], "raw": target})
 
     def write_joint_position_to_sim_index(self, *, position, joint_ids=None, env_ids=None):
-        ids = list(range(len(position[0]))) if joint_ids is None else list(joint_ids)
-        for jid, value in zip(ids, position[0]):
+        rows = self._rows(position)
+        ids = list(range(len(rows[0]))) if joint_ids is None else list(joint_ids)
+        for jid, value in zip(ids, rows[0]):
             self.data.joint_pos[jid] = float(value)
-        self.teleports.append({"ids": ids, "values": [float(v) for v in position[0]]})
+        self.teleports.append({"ids": ids, "values": [float(v) for v in rows[0]], "raw": position})
 
     def write_joint_velocity_to_sim_index(self, *, velocity, joint_ids=None, env_ids=None):
-        ids = list(range(len(velocity[0]))) if joint_ids is None else list(joint_ids)
-        for jid, value in zip(ids, velocity[0]):
+        rows = self._rows(velocity)
+        ids = list(range(len(rows[0]))) if joint_ids is None else list(joint_ids)
+        for jid, value in zip(ids, rows[0]):
             self.data.joint_vel[jid] = float(value)
+        self.velocity_writes = getattr(self, "velocity_writes", [])
+        self.velocity_writes.append({"ids": ids, "raw": velocity})
 
     # -- fake physics ----------------------------------------------------------------------------------
     def servo(self, rate=1.0):
@@ -114,8 +127,17 @@ class FakeRobot:
 
 
 class FakeCube:
-    def __init__(self, pos=(0.34, 0.10, 0.324), quat=(0.0, 0.0, 0.0, 1.0)):
+    """Rigid fake object. `rest_z` (when given) models the spawn drop: z falls by 1 mm per physics step."""
+
+    def __init__(self, pos=(0.34, 0.10, 0.324), quat=(0.0, 0.0, 0.0, 1.0), rest_z=None):
         self.data = SimpleNamespace(root_pos_w=[list(pos)], root_quat_w=[list(quat)])
+        self.rest_z = rest_z
+
+    def step(self):
+        if self.rest_z is not None:
+            z = self.data.root_pos_w[0][2]
+            if z > self.rest_z:
+                self.data.root_pos_w[0][2] = max(self.rest_z, z - 0.001)
 
 
 class FakeScene:
@@ -138,6 +160,7 @@ class FakeScene:
     def update(self, dt=None):
         self.updates += 1
         self.robot.servo(rate=1.0 / 5.0)
+        self.cube.step()
 
 
 class FakeSim:
@@ -163,6 +186,7 @@ class FakeEnv:
         self.scene = FakeScene(robot, cube)
         self.sim = FakeSim()
         self.num_envs = 1
+        self.device = DEVICE
 
 
 class FakeStills:
@@ -180,7 +204,28 @@ class FakeStills:
         return {"enabled": True, "attempt": self.attempt, "captured": [], "errors": [], "ok": True}
 
 
-def make_runner(tmp_path, spec=None, attempts=1, robot=None, cube=None):
+class StubTensor:
+    def __init__(self, data, dtype=None, device=None):
+        self.data = data
+        self.dtype = dtype
+        self.device = device
+        self.shape = (len(data), len(data[0]))
+
+
+class StubTorch:
+    """Just enough of torch to prove WHAT the runner hands to the articulation."""
+
+    float32 = "torch.float32"
+
+    def __init__(self):
+        self.calls = []
+
+    def tensor(self, data, dtype=None, device=None):
+        self.calls.append({"data": data, "dtype": dtype, "device": device})
+        return StubTensor(data, dtype, device)
+
+
+def make_runner(tmp_path, spec=None, attempts=1, robot=None, cube=None, torch_module=None):
     robot = robot or FakeRobot()
     cube = cube or FakeCube()
     env = FakeEnv(robot, cube)
@@ -190,13 +235,15 @@ def make_runner(tmp_path, spec=None, attempts=1, robot=None, cube=None):
                                  tmp_path / "contact_normals.jsonl")
     FakeStills.calls = []
     runner = rigid.RigidRunner(env, base, writer, out_dir=tmp_path, attempts=attempts,
-                               variant="G0", stills_factory=None,
+                               variant="G0", stills_factory=None, torch_module=torch_module,
                                reset_fn=lambda e: (e.sim.reset(), e.scene.robot.reset_fake()))
     return runner, env, robot, writer
 
 
 def rows(path):
-    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    if not Path(path).exists():
+        return []
+    return [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
 
 
 def phases_of(data):
@@ -253,8 +300,8 @@ def test_targets_are_absolute_and_never_derived_from_the_measured_pose(tmp_path)
     report = runner.run()
     planned = report["attempts"][0]["grasp"]["q"]
     # every arm target written during settle/close (the arm does not move there) is the planned configuration
-    # one target write before the settle phase, then one per close step (the arm target never changes)
-    settle_close_targets = [w["values"][:6] for w in robot.target_writes[: 1 + 40]]
+    # writes: pre-settle (reset pose), one grasp write before the settle phase, then one per close step
+    settle_close_targets = [w["values"][:6] for w in robot.target_writes[1: 1 + 1 + 40]]
     for values in settle_close_targets:
         assert values == pytest.approx(planned, abs=1e-12)
     # ... and it does not equal the measured pose: bias the observation and the targets must not change
@@ -262,7 +309,7 @@ def test_targets_are_absolute_and_never_derived_from_the_measured_pose(tmp_path)
     robot2.bias = (0.0006, -0.0004, 0.0008)  # 1.1 mm: below the 2 mm FK gate
     report2 = runner2.run()
     assert report2["attempts"][0]["status"] == "done"
-    for a, b in zip(robot2.target_writes[:20], robot.target_writes[:20], strict=True):
+    for a, b in zip(robot2.target_writes[1:21], robot.target_writes[1:21], strict=True):
         assert a["values"][:6] == pytest.approx(b["values"][:6], abs=1e-12)
 
 
@@ -280,14 +327,16 @@ def test_close_ramps_or_steps(tmp_path):
     runner, env, robot, writer = make_runner(tmp_path, spec={"close_ramp_s": 0.5})
     report = runner.run()
     assert report["attempts"][0]["status"] == "done"
-    close_targets = [w["values"][6] for w in robot.target_writes[1:41]]
+    first_close = next(i for i, w in enumerate(robot.target_writes) if w["values"][6] != 0.044)
+    close_targets = [w["values"][6] for w in robot.target_writes[first_close:first_close + 40]]
     assert close_targets[0] == pytest.approx(0.044 - 0.044 / 10.0)  # first ramp step (10 steps over 0.5 s)
     assert close_targets[9] == pytest.approx(0.0)  # ramp complete after 0.5 s
     assert all(v == 0.0 for v in close_targets[10:])
 
     runner2, env2, robot2, _ = make_runner(tmp_path / "step")
     runner2.run()
-    stepped = [w["values"][6] for w in robot2.target_writes[1:41]]
+    first_close2 = next(i for i, w in enumerate(robot2.target_writes) if w["values"][6] != 0.044)
+    stepped = [w["values"][6] for w in robot2.target_writes[first_close2:first_close2 + 40]]
     assert all(v == 0.0 for v in stepped)
 
 
@@ -317,6 +366,46 @@ def test_offset_vector_is_logged_at_close_start(tmp_path):
     assert math.sqrt(sum(v * v for v in with_offset[0]["pad_cube_offset"])) < 0.010
 
 
+def test_plans_from_the_settled_cube_pose(tmp_path):
+    """H2: the plan must use the settled cube, not the 6 mm-high spawn pose (the recorder's pre-settle)."""
+    cube = FakeCube(pos=(0.34, 0.10, 0.330), rest_z=0.324)
+    runner, env, robot, writer = make_runner(tmp_path, cube=cube)
+    report = runner.run()
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "done", attempt
+    assert attempt["pre_settle"]["steps"] == rigid.PRE_SETTLE_STEPS
+    # the plan is in the base frame: settled 0.324 world - 0.335 base = -0.011 (the spawn pose would give -0.005)
+    assert attempt["grasp"]["pos_des"][2] == pytest.approx(0.324 - BASE_Z, abs=1e-6)
+    assert abs(attempt["offset"]["approach_axis_mm"]) <= 8.0
+
+
+def test_offset_gate_covers_the_approach_axis(tmp_path, monkeypatch):
+    """H2: a 12 mm approach-axis pad offset refuses the trial instead of running it silently."""
+    original = rigid.RigidRunner._pads
+
+    def shifted_pads(self):
+        pads, quats = original(self)
+        rot = kin.matrix_from_quat(self._tcp()[1])
+        return ([[pads[i][j] + 0.012 * rot[j][0] for j in range(3)] for i in range(len(pads))], quats)
+
+    monkeypatch.setattr(rigid.RigidRunner, "_pads", shifted_pads)
+    runner, env, robot, writer = make_runner(tmp_path)
+    report = runner.run()
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "offset_out_of_tolerance", attempt.get("offset")
+    assert not attempt["offset"]["gates"]["approach_axis_ok"]
+    assert not [r for r in rows(tmp_path / "trace.jsonl") if r["phase"] == "close"]
+    assert report["status"] == "not_run"
+
+
+def test_trace_file_appears_only_with_the_first_row(tmp_path):
+    writer = q4trace.TraceWriter(tmp_path / "trace.jsonl", tmp_path / "arm_error.jsonl")
+    assert not (tmp_path / "trace.jsonl").exists()
+    writer.write({"attempt": 0, "step": 1, "phase": "settle"})
+    assert (tmp_path / "trace.jsonl").is_file()
+    assert len(rows(tmp_path / "trace.jsonl")) == 1
+
+
 def test_ik_failure_is_recorded_not_silently_run(tmp_path):
     cube = FakeCube(pos=(2.0, 2.0, 0.9))  # far outside the arm's reach
     runner, env, robot, writer = make_runner(tmp_path, cube=cube)
@@ -332,7 +421,8 @@ def test_fk_mismatch_refuses_to_run(tmp_path):
     report = runner.run()
     assert report["status"] == "not_run"
     assert "FK disagrees" in report["not_run"]
-    assert not rows(tmp_path / "trace.jsonl")
+    # an empty trace must not exist at all: an empty file looks like a fresh artefact to the launcher (H4)
+    assert not (tmp_path / "trace.jsonl").exists()
 
 
 def test_multiple_attempts_reset_and_restart_step_numbering(tmp_path):
@@ -370,3 +460,136 @@ def test_lift_schedule_scales_with_speed():
     assert full["steps"] == 20 and half["steps"] == 40
     assert full["monotone_z"] and half["monotone_z"]
     assert full["z_end"] - full["z_start"] == pytest.approx(0.10, abs=1e-3)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review C1: the writes must be float32 tensors on the env device, not lists
+# ---------------------------------------------------------------------------------------------------------
+def test_joint_writes_are_float32_tensors_on_the_env_device(tmp_path):
+    stub = StubTorch()
+    runner, env, robot, writer = make_runner(tmp_path, torch_module=stub)
+    report = runner.run()
+    assert report["status"] == "done"
+    assert report["write_kind"] == "torch.Tensor"
+    assert robot.target_writes and robot.teleports and robot.velocity_writes
+    for write in robot.target_writes:
+        raw = write["raw"]
+        assert isinstance(raw, StubTensor), type(raw)
+        assert raw.dtype == "torch.float32"
+        assert raw.device == DEVICE
+        assert raw.shape == (1, 8)  # 6 arm joints + 2 fingers, in one batched write
+        assert write["ids"] == [0, 1, 2, 3, 4, 5, 18, 19]
+    for entry in robot.teleports + robot.velocity_writes:
+        raw = entry["raw"]
+        assert isinstance(raw, StubTensor)
+        assert raw.dtype == "torch.float32" and raw.device == DEVICE
+        assert raw.shape == (1, N_JOINTS)
+
+
+def test_make_write_batch_values_and_fallback(monkeypatch):
+    stub = StubTorch()
+    batch = rigid.make_write_batch([1, 2.5, -3], "cuda:1", torch_module=stub)
+    assert stub.calls == [{"data": [[1.0, 2.5, -3.0]], "dtype": "torch.float32", "device": "cuda:1"}]
+    assert isinstance(batch, StubTensor) and batch.shape == (1, 3)
+    # laptop / no torch: the fake env sees a nested list and the report says so (write_kind == "list")
+    monkeypatch.setattr(rigid, "_import_torch", lambda: None)
+    assert rigid.make_write_batch([1, 2], "cpu") == [[1.0, 2.0]]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review L1: the mirrored grasp retry
+# ---------------------------------------------------------------------------------------------------------
+def test_plan_grasp_retries_the_mirrored_yaw_when_plus90_fails():
+    cube_quat = (0.0, 0.0, 0.0, 1.0)
+    eef_quat = (0.0, 0.0, 0.0, 1.0)
+    plus = rigid.plan_grasp(CHAIN, (0.34, 0.10, -0.011), cube_quat, eef_quat)
+    assert plus["ik"]["converged"] and plus["mirrored"] is False
+    # y < 0: the +90 solve pins joint6 at its limit; the mirror is the same pair of faces and must be used
+    minus = rigid.plan_grasp(CHAIN, (0.34, -0.10, -0.011), cube_quat, eef_quat)
+    assert minus["ik"]["converged"], minus["ik"]
+    assert minus["mirrored"] is True
+    assert minus["grasp_yaw_rad"] == pytest.approx(-math.pi / 2.0)
+
+
+def test_first_lift_command_for_a_y_negative_cube_is_reachable(tmp_path):
+    cube = FakeCube(pos=(0.34, -0.10, 0.324))
+    runner, env, robot, writer = make_runner(tmp_path, cube=cube)
+    report = runner.run()
+    assert report["attempts"][0]["status"] == "done", report["attempts"][0].get("errors")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review M2: a crash inside an attempt keeps the runner report
+# ---------------------------------------------------------------------------------------------------------
+def test_a_crash_inside_an_attempt_returns_the_report(tmp_path):
+    runner, env, robot, writer = make_runner(tmp_path)
+
+    def boom(dt=None):
+        raise RuntimeError("physics exploded")
+
+    env.scene.update = boom
+    report = runner.run()
+    assert report["status"] == "error"
+    assert "physics exploded" in report["error"]
+    assert "traceback" in report
+    assert report["attempts_requested"] == 1
+    assert report["attempts_done"] == 0
+
+
+# ---------------------------------------------------------------------------------------------------------
+# video capture (review driver H5)
+# ---------------------------------------------------------------------------------------------------------
+class FakeVideo:
+    def __init__(self, path, fps):
+        self.path = path
+        self.fps = fps
+        self.frames = 0
+        self.stills = []
+        self.closed = False
+        self.added = []
+
+    def add(self, frame):
+        self.frames += 1
+        self.added.append(frame)
+
+    def close(self):
+        self.closed = True
+
+
+def test_video_frames_are_added_every_n_steps_and_the_writer_is_closed(tmp_path):
+    runner, env, robot, writer = make_runner(tmp_path)
+    made = {}
+
+    def factory(index):
+        video = made[index] = FakeVideo(tmp_path / f"attempt_{index:02d}.mp4", 10)
+        return video, lambda: "frame"
+
+    runner.video_factory = factory
+    runner.capture_every = 5
+    report = runner.run()
+    attempt = report["attempts"][0]
+    assert attempt["status"] == "done"
+    video = made[0]
+    assert video.closed is True
+    total_steps = rigid.DEFAULT_SETTLE_STEPS + 40 + 20 + 20
+    assert video.frames == math.ceil(total_steps / 5)
+    assert attempt["video"]["frames"] == video.frames
+    assert attempt["video"]["path"].endswith("attempt_00.mp4")
+
+
+def test_a_raising_camera_never_costs_the_trial(tmp_path):
+    runner, env, robot, writer = make_runner(tmp_path)
+    video = FakeVideo(tmp_path / "attempt_00.mp4", 10)
+
+    def factory(index):
+        def boom():
+            raise RuntimeError("RTX out of memory")
+
+        return video, boom
+
+    runner.video_factory = factory
+    runner.capture_every = 1
+    report = runner.run()
+    assert report["attempts"][0]["status"] == "done"
+    assert video.closed
+    assert report["attempts"][0]["video"]["errors"]

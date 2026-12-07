@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import time
+import traceback
 from pathlib import Path
 
 from common.cerberus_description.go2_arx5_spec import (
@@ -59,6 +60,8 @@ PAD_BODY_NAMES = ("link7", "link8")
 CUBE_SCENE_KEYS = ("dex_cube", "pick_box")  # the two Arena pick kinds (q3_arena_run.py:88)
 PAD_FACE_OFFSET_M = 0.0636  # TCP/eef primitive sits this far beyond the pad body origins (q3_arena_driver.py:44)
 DEFAULT_SETTLE_STEPS = 20  # 1 s at the 0.05 s control step: a teleported arm stops ringing well inside this
+PRE_SETTLE_STEPS = 10  # the recorder's --pre_settle_steps: zero-target steps so the cube stops falling first
+OFFSET_TOL_M = 0.008  # PLAN rung 1: the cube centre within 8 mm of the pad midpoint, both axes
 TOP_HOLD_S = 1.0  # PLAN HELD: "stays within 1 cm ... for 1 s"
 LIFT_SOLVE_STEPS = 20  # DLS increments used to solve the vertical lift once
 
@@ -82,6 +85,32 @@ def _extract(value):
     if data and isinstance(data[0], (list, tuple)):
         data = data[0]
     return data
+
+
+def _import_torch():
+    try:
+        import torch
+
+        return torch
+    except Exception:  # noqa: BLE001 - the laptop has no torch; the box always does
+        return None
+
+
+def make_write_batch(values, device="cpu", torch_module=None):
+    """The batched tensor every Lab joint write expects: shape (1, len(values)), float32, on ``device``.
+
+    Review C1: `set_joint_position_target_index` / `write_joint_*_to_sim_index` are declared
+    ``torch.Tensor | wp.array`` (`base_articulation.py:997,1051,1641`) and their shape/dtype guard
+    (`asset_base.py:263-286`) only checks those two types — a Python list falls through silently, so passing lists
+    would only fail (or silently mis-coerce) on the box. ``torch_module`` is injectable so the CPU test can assert the
+    dtype/device/shape without torch; with no torch at all (laptop) it returns the nested list, which only the fake
+    env sees.
+    """
+    values = [float(v) for v in values]
+    torch_module = torch_module if torch_module is not None else _import_torch()
+    if torch_module is None:
+        return [values]
+    return torch_module.tensor([values], dtype=torch_module.float32, device=device)
 
 
 def pick_key(env, spec: dict) -> str:
@@ -136,16 +165,29 @@ def plan_grasp(
 ) -> dict:
     """Solve the grasp joint configuration for the cube's current pose (base frame)."""
     yaw = aligned_yaw(cube_quat, snap_quarter_turn)
-    quat_des = grasp_orientation(eef_quat, yaw + math.radians(grasp_yaw_deg), pitch_rad)
     pos_des = (float(cube_pos[0]), float(cube_pos[1]), float(cube_pos[2]) + float(pick_center_dz))
-    q, info = kin.solve_ik(chain, pos_des, quat_des, q0=q0, lam=lam)
+
+    def solve(yaw_rad: float):
+        quat = grasp_orientation(eef_quat, yaw_rad, pitch_rad)
+        q, info = kin.solve_ik(chain, pos_des, quat, q0=q0, lam=lam)
+        return quat, q, info
+
+    quat_des, q, info = solve(yaw + math.radians(grasp_yaw_deg))
+    mirrored = False
+    # L1: the +90 grasp pins joint6 at its limit for cubes with y < 0 (review, measured with q4_kin); the -90 mirror
+    # is the same pair of faces and converges. Retry only on non-convergence, so nothing changes otherwise.
+    if not info["converged"] and abs(grasp_yaw_deg) > 1e-9:
+        quat_alt, q_alt, info_alt = solve(yaw - math.radians(grasp_yaw_deg))
+        if info_alt["converged"] or info_alt["pos_err_m"] < info["pos_err_m"]:
+            quat_des, q, info, mirrored = quat_alt, q_alt, info_alt, True
     return {
         "q": list(q),
         "pos_des": list(pos_des),
         "quat_des": list(quat_des),
         "cube_yaw_rad": yaw,
-        "grasp_yaw_rad": yaw + math.radians(grasp_yaw_deg),
+        "grasp_yaw_rad": (yaw - math.radians(grasp_yaw_deg)) if mirrored else (yaw + math.radians(grasp_yaw_deg)),
         "snapped_quarter_turn": bool(snap_quarter_turn),
+        "mirrored": bool(mirrored),
         "ik": info,
     }
 
@@ -211,7 +253,8 @@ class RigidRunner:
 
     def __init__(self, env, spec: dict, writer=None, *, out_dir=None, attempts: int = 1,
                  variant: str = "", stills_factory=None, contact_probe=None,
-                 cube_net_force_fn=None, reset_fn=None, chain=None, clock=time.time):
+                 cube_net_force_fn=None, reset_fn=None, chain=None, clock=time.time,
+                 torch_module=None, video_factory=None, capture_every: int = 3):
         self.env = env
         self.spec = dict(spec or {})
         self.writer = writer
@@ -224,6 +267,14 @@ class RigidRunner:
         self.reset_fn = reset_fn
         self.clock = clock
         self.chain = chain or kin.load_chain()
+        self._torch = torch_module if torch_module is not None else _import_torch()
+        self.write_kind = "torch.Tensor" if self._torch is not None else "list"
+        # video_factory(index) -> (writer, capture_frame): writer.add(frame) / writer.close(), capture_frame() -> frame
+        self.video_factory = video_factory
+        self.capture_every = max(1, int(capture_every))
+        self._video = None
+        self._capture_frame = None
+        self.video_errors: list[str] = []
 
         self.robot = env.scene[ROBOT_SCENE_KEY]
         self.cube_key = pick_key(env, self.spec)
@@ -308,18 +359,36 @@ class RigidRunner:
         target = _extract(self.robot.data.joint_pos_target)
         return [float(target[i]) for i in self.arm_ids]
 
+    def _batch(self, values):
+        return make_write_batch(values, getattr(self.env, "device", "cpu"), self._torch)
+
     def _set_targets(self, arm_q, finger_q):
         ids = list(self.arm_ids) + list(self.grip_ids)
         values = [float(v) for v in arm_q] + [float(v) for v in finger_q]
-        self.robot.set_joint_position_target_index(target=[values], joint_ids=ids)
+        self.robot.set_joint_position_target_index(target=self._batch(values), joint_ids=ids)
 
     def _teleport_arm(self, arm_q):
         pos, _ = self._joint_state()
         for j, joint_id in enumerate(self.arm_ids):
             pos[joint_id] = float(arm_q[j])
         n = len(pos)
-        self.robot.write_joint_position_to_sim_index(position=[pos], joint_ids=list(range(n)))
-        self.robot.write_joint_velocity_to_sim_index(velocity=[[0.0] * n], joint_ids=list(range(n)))
+        self.robot.write_joint_position_to_sim_index(position=self._batch(pos), joint_ids=list(range(n)))
+        self.robot.write_joint_velocity_to_sim_index(velocity=self._batch([0.0] * n), joint_ids=list(range(n)))
+
+    def _record_frame(self, step: int) -> None:
+        """One video frame every `capture_every` control steps. A render failure never costs a trial."""
+        if self._video is None or self._capture_frame is None:
+            return
+        if (int(step) - 1) % self.capture_every != 0:
+            return
+        try:
+            frame = self._capture_frame()
+            if frame is not None:
+                self._video.add(frame)
+        except BaseException as exc:  # noqa: BLE001
+            message = f"frame {step}: {type(exc).__name__}: {exc}"
+            if message not in self.video_errors:
+                self.video_errors.append(message)
 
     def _physics_steps(self):
         """The substep loop `env.step` runs, without the action manager, terminations or resets.
@@ -374,6 +443,7 @@ class RigidRunner:
     def _step(self, attempt: int, step: int, phase: str, subphase: str, elapsed_s: float,
               arm_target, finger_target, ik_error_m=None, offset=None) -> dict:
         self._physics_steps()
+        self._record_frame(step)
         tcp_pos, tcp_quat = self._tcp()
         pads_w, pads_q = self._pads()
         cube_pos, cube_quat = self._entity_pose(self.cube)
@@ -420,6 +490,17 @@ class RigidRunner:
         stills = self._stills(index)
         attempt = {"index": index, "status": "running", "phases": [], "errors": [],
                    "stills": None, "cube_key": self.cube_key}
+        self._video = None
+        self._capture_frame = None
+        attempt["video"] = {"requested": self.video_factory is not None}
+        if self.video_factory is not None:
+            try:
+                self._video, self._capture_frame = self.video_factory(index)
+            except BaseException as exc:  # noqa: BLE001 - video is evidence, never a gate
+                attempt["errors"].append(f"video: {type(exc).__name__}: {exc}")
+                self._video = None
+                self._capture_frame = None
+        self._video_start_errors = len(self.video_errors)
         step = 0
 
         def run_phase(name, n, arm_q, finger_q, *, subphase="", ik_error_m=None, offset=None):
@@ -434,6 +515,15 @@ class RigidRunner:
             return rows
 
         self._reset()
+        # H2: let the object settle BEFORE reading its pose and planning. The pick recorder does the same
+        # (`--pre_settle_steps`, default 10 zero-action steps, scripts/arena_mimic_go2_arx5.py:145,1215-1216); the cube
+        # spawns ~6 mm above its resting height, so planning from the spawn pose put the pads 6 mm high.
+        pre_settle = max(0, int(self.spec.get("pre_settle_steps", PRE_SETTLE_STEPS)))
+        if pre_settle:
+            self._set_targets(self._arm_q(), self._finger_target())
+            for _ in range(pre_settle):
+                self._physics_steps()
+        attempt["pre_settle"] = {"steps": pre_settle}
         q_live = self._arm_q()
         tcp0, quat0 = self._tcp()
         fk0 = kin.check_against_live(self.chain, q_live, self._to_base(tcp0), quat0)
@@ -457,6 +547,7 @@ class RigidRunner:
             attempt["errors"].append(f"IK did not converge: {plan['ik']}")
             attempt["seconds"] = round(self.clock() - started, 3)
             attempt["stills"] = stills.summary() if hasattr(stills, "summary") else None
+            self._finish_video(attempt)
             return attempt
 
         # 1. settle at the grasp configuration
@@ -480,9 +571,26 @@ class RigidRunner:
                 f"FK disagrees with the live TCP at the grasp pose: {fk['delta_norm_m'] * 1000:.2f} mm "
                 f"> {fk['tol_m'] * 1000:.2f} mm")
 
-        # 3. the offset vector the plan wants within 8 mm along the closing axis
+        # 3. the offset vector the plan wants within 8 mm, on BOTH axes (H2: the approach axis was never gated)
         offset_doc = self._offset_doc(tcp, tcp_quat, cube_pos)
         attempt["offset"] = offset_doc
+        if "close_axis_mm" in offset_doc:
+            gates = {
+                "close_axis_ok": bool(abs(offset_doc["close_axis_mm"]) <= OFFSET_TOL_M * 1000.0),
+                "approach_axis_ok": bool(abs(offset_doc["approach_axis_mm"]) <= OFFSET_TOL_M * 1000.0),
+                "tol_mm": OFFSET_TOL_M * 1000.0,
+            }
+            gates["ok"] = bool(gates["close_axis_ok"] and gates["approach_axis_ok"])
+            offset_doc["gates"] = gates
+            if not gates["ok"]:
+                attempt["status"] = "offset_out_of_tolerance"
+                attempt["errors"].append(f"pad/cube offset out of tolerance: {offset_doc}")
+                attempt["seconds"] = round(self.clock() - started, 3)
+                attempt["stills"] = stills.summary() if hasattr(stills, "summary") else None
+                self._finish_video(attempt)
+                return attempt
+        else:
+            offset_doc["gates"] = {"ok": False, "skipped": "pad bodies not measurable"}
 
         stills.capture("pregrasp")
 
@@ -551,7 +659,22 @@ class RigidRunner:
         attempt["status"] = "done"
         attempt["seconds"] = round(self.clock() - started, 3)
         attempt["stills"] = stills.summary() if hasattr(stills, "summary") else None
+        self._finish_video(attempt)
         return attempt
+
+    def _finish_video(self, attempt: dict) -> None:
+        if self._video is not None:
+            try:
+                self._video.close()
+            except BaseException as exc:  # noqa: BLE001
+                attempt["errors"].append(f"video close: {type(exc).__name__}: {exc}")
+            frames = int(getattr(self._video, "frames", 0) or 0)
+            attempt["video"] = {"requested": True, "frames": frames,
+                                "path": str(getattr(self._video, "path", "")),
+                                "stills": list(getattr(self._video, "stills", []) or []),
+                                "errors": self.video_errors[self._video_start_errors:]}
+            self._video = None
+            self._capture_frame = None
 
     def _offset_doc(self, tcp, tcp_quat, cube_pos) -> dict:
         """Cube centre minus the pad-face midpoint, and its projection on the closing / approach axes."""
@@ -561,15 +684,18 @@ class RigidRunner:
         rot = kin.matrix_from_quat(tcp_quat)
         approach = rot[:, 0]
         close_axis = rot[:, 1]
-        mid = [sum(p[j] for p in pads_w) / len(pads_w) for j in range(3)]
-        face_mid = [mid[j] + PAD_FACE_OFFSET_M * approach[j] for j in range(3)]
-        delta = [cube_pos[i] - face_mid[i] for i in range(3)]
+        mid = [float(sum(p[j] for p in pads_w) / len(pads_w)) for j in range(3)]
+        face_mid = [mid[j] + PAD_FACE_OFFSET_M * float(approach[j]) for j in range(3)]
+        delta = [float(cube_pos[i]) - face_mid[i] for i in range(3)]
+        close_m = float(sum(delta[i] * float(close_axis[i]) for i in range(3)))
+        approach_m = float(sum(delta[i] * float(approach[i]) for i in range(3)))
         return {
+            # plain python floats/bools: report.json and the trace are JSON, numpy scalars would be stringified
             "cube_minus_face_mid_m": [round(v, 5) for v in delta],
-            "norm_mm": round(math.sqrt(sum(v * v for v in delta)) * 1000.0, 2),
-            "close_axis_mm": round(sum(delta[i] * close_axis[i] for i in range(3)) * 1000.0, 2),
-            "approach_axis_mm": round(sum(delta[i] * approach[i] for i in range(3)) * 1000.0, 2),
-            "within_8mm_close_axis": abs(sum(delta[i] * close_axis[i] for i in range(3))) <= 0.008,
+            "norm_mm": round(float(math.sqrt(sum(v * v for v in delta))) * 1000.0, 2),
+            "close_axis_mm": round(close_m * 1000.0, 2),
+            "approach_axis_mm": round(approach_m * 1000.0, 2),
+            "within_8mm_close_axis": bool(abs(close_m) <= OFFSET_TOL_M),
         }
 
     # -- attempts ---------------------------------------------------------------------------------------------
@@ -579,6 +705,9 @@ class RigidRunner:
             "cube_key": self.cube_key, "control_dt": self.control_dt,
             "physics_dt": self.physics_dt, "decimation": self.decimation,
             "chain": {"dof": list(self.chain.dof_names), "urdf": str(kin.DEFAULT_URDF)},
+            "attempts_requested": self.attempts,
+            "write_kind": self.write_kind,
+            "offset_tol_mm": OFFSET_TOL_M * 1000.0,
             "attempts": [], "errors": [], "status": "running",
             "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
@@ -589,14 +718,23 @@ class RigidRunner:
                 if attempt["status"] != "done":
                     report["errors"].append({index: attempt.get("errors")})
             report["status"] = "done"
+            refused = [a for a in report["attempts"] if a.get("status") != "done"]
+            if report["attempts"] and len(refused) == len(report["attempts"]):
+                # every attempt was refused by a gate (IK / FK / offset): this is a NOT RUN, not a bad run
+                report["status"] = "not_run"
+                report["not_run"] = "; ".join(
+                    sorted({str(a.get("status")) for a in refused})) + f" on all {len(refused)} attempts"
         except RigidAbort as exc:
             report["status"] = "not_run"
             report["not_run"] = str(exc)
             report["errors"].append(str(exc))
-        except BaseException as exc:  # the report is evidence; never let it vanish
+        except BaseException as exc:  # noqa: BLE001 - the report is evidence; never let it vanish
+            # M2: keep and RETURN the report (never re-raise): the caller writes report.json, and attempts_requested
+            # vs attempts_done tells the driver that the trace is partial.
             report["status"] = "error"
-            report["errors"].append(f"{type(exc).__name__}: {exc}")
-            raise
+            report["error"] = f"{type(exc).__name__}: {exc}"
+            report["traceback"] = traceback.format_exc()
+            report["errors"].append(report["error"])
         finally:
             report["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             report["attempts_done"] = sum(1 for a in report["attempts"] if a.get("status") == "done")

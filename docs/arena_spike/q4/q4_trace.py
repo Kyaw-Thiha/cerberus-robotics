@@ -136,7 +136,8 @@ class TraceWriter:
                 path.parent.mkdir(parents=True, exist_ok=True)
         if self.contact_path is not None:
             self.contact_path.write_text("")  # the contract requires the file even with no contact
-        self.trace_path.write_text("")
+        # trace.jsonl is created by the FIRST row, never here: an empty file written during a launch looks like a
+        # fresh artefact to q3_launch's success test (review H4), which would hide a crash.
         self.rows = 0
 
     @staticmethod

@@ -167,11 +167,15 @@ class Waypoint:
 
 
 def relative_ik_action(
-    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig
+    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig, limit_scale: float = 1.0
 ) -> tuple[Vec3, Vec3]:
-    """Clipped relative-IK position/rotation action for the given errors (target minus current)."""
-    pos = clip_norm(_scale(err_pos, cfg.gain_pos), cfg.max_pos_action)
-    rot = clip_norm(_scale(err_rot, cfg.gain_rot), cfg.max_rot_action)
+    """Clipped relative-IK position/rotation action for the given errors (target minus current).
+
+    ``limit_scale`` shrinks the per-step command limit (used by ``lift_speed_scale`` during LIFT only, Q4 M4).
+    ``1.0`` multiplies by exactly one, so the default path is unchanged.
+    """
+    pos = clip_norm(_scale(err_pos, cfg.gain_pos), cfg.max_pos_action * limit_scale)
+    rot = clip_norm(_scale(err_rot, cfg.gain_rot), cfg.max_rot_action * limit_scale)
     return pos, rot
 
 
@@ -181,7 +185,7 @@ def commanded_delta(action_part: Vec3, ik_scale: float) -> Vec3:
 
 
 def closed_loop_action(
-    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig
+    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig, limit_scale: float = 1.0
 ) -> tuple[Vec3, Vec3]:
     """PLAN C1 servo: the commanded pose delta IS the error, clipped to the per-step command limit.
 
@@ -191,8 +195,8 @@ def closed_loop_action(
     servo whose steady-state error under a constant external push is `F / (K * ik_scale)` instead of `F / K`.
     This mode is therefore strictly stiffer and can never command a zero delta while the error is nonzero.
     """
-    delta = clip_norm(err_pos, cfg.max_command_step_m)
-    delta_rot = clip_norm(err_rot, cfg.max_command_rot_rad)
+    delta = clip_norm(err_pos, cfg.max_command_step_m * limit_scale)
+    delta_rot = clip_norm(err_rot, cfg.max_command_rot_rad * limit_scale)
     return (_scale(delta, 1.0 / cfg.ik_scale), _scale(delta_rot, 1.0 / cfg.ik_scale))
 
 
@@ -357,11 +361,14 @@ class ScriptedPickPlace:
         self._phase_steps += 1
         self.total_steps += 1
         cmd_err = _sub(self._command_target(wp), eef)
+        # Q4 M4: the lift speed scale shrinks the per-step command limit during LIFT for EVERY hold mode, so rung 3's
+        # "lift at half speed" is not a silent no-op when the adopted mode is as_run or zero_delta.
+        limit_scale = self.cfg.lift_speed_scale if wp.phase is Phase.LIFT else 1.0
         if self.cfg.hold_mode == "zero_delta" and wp.phase in (Phase.CLOSE, Phase.LIFT):
             # CONTRACT 3.1: the literal zero pose command (a joint-space hold in Lab's action term).
             pos_action, rot_action = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
         elif self.cfg.hold_mode == "closed_loop" and wp.phase in (Phase.CLOSE, Phase.LIFT):
-            pos_action, rot_action = closed_loop_action(cmd_err, rot, self.cfg)
+            pos_action, rot_action = closed_loop_action(cmd_err, rot, self.cfg, limit_scale)
         else:
-            pos_action, rot_action = relative_ik_action(cmd_err, rot, self.cfg)
+            pos_action, rot_action = relative_ik_action(cmd_err, rot, self.cfg, limit_scale)
         return ScriptedAction(pos_action, rot_action, wp.gripper, wp.phase)

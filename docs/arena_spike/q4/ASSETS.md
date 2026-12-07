@@ -28,7 +28,8 @@ the USD crate export numbers the flattened prototypes in a different order each 
 
 * an md5 identifies **which build ran**, it cannot be a reproduction gate;
 * the reproduction gate used by `tests/test_phys_assets_usd.py` is semantic (`q4_assets.compare`): the same collider
-  set, the same box size and pose, the same four deactivated prims. The rebuilt 5 mm asset passes it against the
+  set, the same box size and pose, and the same four hull prim states (absent in the built file: the crate export
+  drops inactive prims). The rebuilt 5 mm asset passes it against the
   committed file (MEASURED, `test_builder_reproduces_the_5mm_asset_semantically`);
 * a numeric md5 table must be regenerated whenever a file is rebuilt; the 5 mm md5 above is the Q3 build and is
   unchanged.

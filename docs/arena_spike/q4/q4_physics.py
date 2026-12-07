@@ -261,20 +261,25 @@ def _apply_pad_material(cfg, spec) -> dict:
         return _result(False, None, f"{type(exc).__name__}: {exc}")
 
 
-def _apply_collision_offsets(cfg, spec) -> dict:
-    """G6: contact/rest offset on the robot's colliders.
+FINGER_COLLIDER_PATTERN = "/.*/link[78](/.*)?"
 
-    The value is authored by the spawner's nested writer, which skips instance prims (prims.py:622-625); with
-    ``make_uninstanceable`` on, the finger hulls are authorable and receive it. It is a full-robot request (the
-    legacy ``CollisionPropertiesCfg`` has no per-prim targeting); the gate checks the finger colliders.
+
+def _apply_collision_offsets(cfg, spec) -> dict:
+    """G6: contact/rest offset on the FINGER colliders only.
+
+    The plan asks for the finger colliders. Lab's legacy ``CollisionPropertiesCfg`` is a whole-asset request with no
+    per-prim targeting, and applying contact_offset 0.01 to the Go2 feet would lift the standing robot by up to
+    1 cm - an extra change G6 must not make. Lab's spawner accepts a ``{regex: [fragment]}`` mapping instead
+    (from_files_cfg.py:145-162 / props_expr), so this authors a ``PhysxCollisionCfg`` fragment on the finger
+    subtree. The spawner's writers skip instance prims (prims.py:622-625), so ``make_uninstanceable`` must be on
+    for this spec (``_apply_uninstanceable`` sets it). If the fragment class cannot be imported, it falls back to
+    the whole-robot legacy cfg and says so, so the gate still runs and the scope is visible in the result.
     """
     if spec.get("contact_offset") is None and spec.get("rest_offset") is None:
         return {"requested": None}
     entity = _scene_entity(cfg, _is_articulation)
     if entity is None:
         return _result(False, None, "no ArticulationCfg in the scene")
-    import isaaclab.sim as sim_utils
-
     name, rcfg = entity
     kwargs = {}
     if spec.get("contact_offset") is not None:
@@ -282,9 +287,21 @@ def _apply_collision_offsets(cfg, spec) -> dict:
     if spec.get("rest_offset") is not None:
         kwargs["rest_offset"] = float(spec["rest_offset"])
     try:
+        from isaaclab_physx.sim.schemas import PhysxCollisionCfg
+
+        fragment = PhysxCollisionCfg(**kwargs)
+        _replace_entity(cfg, name, rcfg.replace(spawn=rcfg.spawn.replace(
+            collision_props={FINGER_COLLIDER_PATTERN: [fragment]})))
+        return _result(True, {"scope": "finger_colliders", "pattern": FINGER_COLLIDER_PATTERN, **kwargs})
+    except Exception as exc:  # noqa: BLE001
+        fragment_error = f"{type(exc).__name__}: {exc}"
+    try:
+        import isaaclab.sim as sim_utils
+
         _replace_entity(cfg, name, rcfg.replace(spawn=rcfg.spawn.replace(
             collision_props=sim_utils.CollisionPropertiesCfg(**kwargs))))
-        return _result(True, kwargs)
+        return _result(True, {"scope": "all_robot_colliders", **kwargs},
+                       f"finger-scoped fragment unavailable ({fragment_error}); whole-robot fallback used")
     except Exception as exc:  # noqa: BLE001
         return _result(False, None, f"{type(exc).__name__}: {exc}")
 

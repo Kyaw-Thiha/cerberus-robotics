@@ -107,14 +107,17 @@ def finger_state(path: Path | str) -> dict:
                 })
         out[link]["colliders"].sort(key=lambda item: item["path"])
         out[link]["inactive_known"].sort(key=lambda item: item["path"])
-    out["deactivated"] = sorted(
-        str(path_item).split("/link7/")[-1] if "/link7/" in str(path_item) else str(path_item).split("/link8/")[-1]
-        for path_item in _deactivated_paths(path))
+    out["deactivated"] = _deactivated_paths(path)
     return out
 
 
-def _deactivated_paths(path: Path | str) -> list[str]:
-    """Inactive collision prims under the two finger bodies, by absolute path."""
+def _deactivated_paths(path: Path | str) -> list[dict]:
+    """State of the four known hull collider prims per finger.
+
+    The crate export drops inactive prims, so a successful deactivation usually shows up as ``present: false``
+    (MEASURED on both pad-box files). An *active* hull would show up here and, more importantly, in the collider
+    census the gate checks.
+    """
     from pxr import Usd, UsdPhysics
 
     stage = Usd.Stage.Open(str(path))
@@ -125,9 +128,10 @@ def _deactivated_paths(path: Path | str) -> list[str]:
             continue
         for suffix in (f"{link}_1", f"colliders/{link}_collision"):
             prim = stage.GetPrimAtPath(f"{body.GetPath()}/{suffix}")
-            if prim and prim.IsValid() and not prim.IsActive():
-                found.append(f"{link}/{suffix}")
-    return sorted(found)
+            present = bool(prim and prim.IsValid())
+            found.append({"path": f"{link}/{suffix}", "present": present,
+                          "active": bool(prim.IsActive()) if present else None})
+    return sorted(found, key=lambda item: item["path"])
 
 
 def compare(a: Path | str, b: Path | str) -> dict:

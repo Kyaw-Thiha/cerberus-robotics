@@ -27,7 +27,7 @@ this laptop, the Lab 3.0 source, or a unit test.
 | knob | old path | verdict (Lab 3.0 evidence) | what Q4 does instead |
 |---|---|---|---|
 | `physics_material` on the robot spawn | `spawn.replace(physics_material=RigidBodyMaterialCfg(...))` | **No.** `bind_physics_material` is `@apply_nested`, and that traversal **skips instance prims** (`isaaclab/sim/utils/prims.py:622-625`). The patched asset keeps each finger hull inside `<link>/<link>_1` (an instance proxy) — MEASURED: 2 colliders per finger, one `instance_proxy=True` (`test_phys_assets_usd.py::test_patched_finger_colliders_are_inside_an_instanceable_reference`). | `make_uninstanceable=True` (the spawner's own field, applied **before** overrides at `from_files.py:711-712`) and keep the spawner material. |
-| `collision_props` (contact/rest offset) | same spawner field | **No**, same traversal (`modify_collision_properties` is `@apply_nested`, `schemas.py:1180-1190`). | same: un-instance first, then author. |
+| `collision_props` (contact/rest offset) | same spawner field | **No**, same traversal (`modify_collision_properties` is `@apply_nested`, `schemas.py:1180-1190`). | same: un-instance first, then author — **finger-scoped** with a `PhysxCollisionCfg` fragment mapping on `/.*/link[78](/.*)?` (`FINGER_COLLIDER_PATTERN`), because a whole-robot 0.01 contact offset would lift the standing robot's feet and move the arm base. Whole-robot fallback only if the fragment import fails, and then it says so in `applied["collision_offsets"]`. |
 | pad friction / combine | as above | **No** on the hull colliders. | as above; gate reads `material:binding:physics` on the collider prims. |
 | `solver` | sets `cfg.sim.physics.solver_position_iteration_count` (does not exist on `PhysxCfg`) and min/max | **Half.** `PhysxCfg` has only `min/max_{position,velocity}_iteration_count` (`physx_manager_cfg.py:102-134`); the attributes the Q3 read-back reads are `None` — MEASURED in `E4/physics_dump.json` (`observed.sim.solver = {null, null}`). The articulation root carries 4/0 (`isaaclab_assets/robots/unitree.py:167-172`). | set scene min/max to 64/64/16/16 **and** rewrite the `PhysxArticulationCfg` fragment to 64/16; gate checks both plus the effective clamp. |
 | `ccd` | not implemented | **Cannot apply on GPU.** `enable_ccd = cfg.enable_ccd and not is_gpu` with a warning (`isaaclab_physx/physics/physx_manager.py:838-843`); Lab's `PhysxRigidBodyPropertiesCfg` has no `enable_ccd` field, so the per-body attribute the Isaac Sim 6 skill documents (`PhysxRigidBodyAPI.CreateEnableCCDAttr`) is not reachable from the cfg. | set `PhysxCfg.enable_ccd` anyway, read `physxScene:enableCCD` back, and **fail** the gate with reason `ccd_unsupported_on_gpu` when it reads False under GPU dynamics. |
@@ -97,6 +97,13 @@ this laptop, the Lab 3.0 source, or a unit test.
   on them. CPU evidence: the field exists and runs before overrides (`from_files.py:711-712`), and `apply_nested`
   skips instances (prims.py:622-625). Box evidence needed: `readback.json` `pad_*_friction` and
   `contact_offset` rows, plus `instance_proxy` flags in the observed collider census.
+* **Side effect to watch**: un-instancing also makes the robot's other instance-proxied rigid bodies visible to the
+  spawner, so `activate_contact_sensors` (on in `UNITREE_GO2_CFG`) may attach the contact-report API to more bodies
+  than before. The pad sensor filters by body name, so the sensor's own columns should not change — check
+  `contact_sensor` bodies in `physics_dump.json` on the first run with `make_uninstanceable` on (G3/G6 variants).
+* The finger-scoped `PhysxCollisionCfg` mapping reached exactly the finger colliders and not the feet: check
+  `contact_offset` on a foot collider is unchanged in `readback.json` (the gate only requires the finger colliders
+  to carry 0.01).
 * The articulation-root rewrite reaching the built articulation (`physxArticulation:solver*IterationCount` = 64/16 on
   the box's spawned root). The raw asset has no articulation API prim — MEASURED — so this can only be checked after
   spawn.
@@ -160,5 +167,20 @@ python3 docs/arena_spike/q4/q4_assets.py --audit data/assets/go2_arx5/go2_arx5_p
 python3 docs/arena_spike/q4/q4_assets.py --state data/assets/go2_arx5/go2_arx5_padboxes10.usd
 ```
 
-Last run at this milestone: **133 passed** (27 readback + 13 apply + 16 assets/10 mm USD + 14 stills + the split-scale
-additions), `ruff` clean. The Q3 read-back tests still pass (19 passed) after the shared-code change.
+Last run at this milestone: **72 passed** across my four files (28 readback, 14 apply, 16 assets/USD, 14 stills),
+`ruff check` clean on every file I touched. The Q3 read-back tests still pass (19 passed) after the shared-code
+change. (An earlier line in this file said 133; that number was the whole `Q4/tests` directory, including q4driver's
+tests, which are not mine.)
+
+## Commits
+
+* `6279b2b6b8` — "s17 Q4 q4phys: physics knobs, read-back gate, 10 mm pad boxes, stills" (the deliverables above).
+* a follow-up commit for the finger-scoped G6 change, the `deactivated` state reporting and the status corrections
+  (hash at the end of this file once made).
+
+**Contract deviation, disclosed:** that commit also contains `docs/arena_spike/q4/DECISIONS.md` (+7 lines, mine) and
+`docs/arena_spike/q4/SHARED_CHANGES.md` (+2 lines, mine). CONTRACT 1.2 says no agent commits those two files. The
+cause: `commit.draft().only(...)` is a coroutine and my call did not `await` it, so the de-selection never applied and
+the draft's preselection stood. Nothing was lost or rewritten (both files remain append-only, and other agents'
+lines that were already there before mine are untouched); the coordinator can treat those two hunks as already
+committed and only commit later appends. No other agent's file is in that commit.

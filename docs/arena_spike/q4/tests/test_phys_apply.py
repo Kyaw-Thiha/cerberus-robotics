@@ -94,10 +94,24 @@ def fake_sim_utils(monkeypatch):
     mod.CollisionPropertiesCfg = CollisionPropertiesCfg
     mod.MassPropertiesCfg = MassPropertiesCfg
     mod.spawn_physics_material = lambda *a, **k: None
+    class PhysxCollisionCfg(Cfg):
+        pass
+
+    schemas = types.ModuleType("isaaclab_physx.sim.schemas")
+    schemas.PhysxCollisionCfg = PhysxCollisionCfg
+    physx_pkg = types.ModuleType("isaaclab_physx")
+    physx_pkg.__path__ = []
+    physx_sim = types.ModuleType("isaaclab_physx.sim")
+    physx_sim.__path__ = []
+    physx_sim.schemas = schemas
+    physx_pkg.sim = physx_sim
     pkg = types.ModuleType("isaaclab")
     pkg.sim = mod
     monkeypatch.setitem(sys.modules, "isaaclab", pkg)
     monkeypatch.setitem(sys.modules, "isaaclab.sim", mod)
+    monkeypatch.setitem(sys.modules, "isaaclab_physx", physx_pkg)
+    monkeypatch.setitem(sys.modules, "isaaclab_physx.sim", physx_sim)
+    monkeypatch.setitem(sys.modules, "isaaclab_physx.sim.schemas", schemas)
     return mod
 
 
@@ -138,8 +152,11 @@ def test_full_spec_applies_every_layer(fake_sim_utils):
     assert cfg.scene.dex_cube.spawn.physics_material.static_friction == 2.0
     assert cfg.scene.dex_cube.spawn.physics_material.friction_combine_mode == "max"
 
-    assert robot.spawn.collision_props.contact_offset == 0.01
-    assert robot.spawn.collision_props.rest_offset == 0.0
+    # G6 is finger-scoped: a fragment mapping, not a whole-robot legacy cfg
+    assert isinstance(robot.spawn.collision_props, dict)
+    assert list(robot.spawn.collision_props) == [Q.FINGER_COLLIDER_PATTERN]
+    fragment = robot.spawn.collision_props[Q.FINGER_COLLIDER_PATTERN][0]
+    assert fragment.contact_offset == 0.01 and fragment.rest_offset == 0.0
 
     assert cfg.sim.physics.min_position_iteration_count == 64
     assert cfg.sim.physics.max_position_iteration_count == 64
@@ -187,6 +204,17 @@ def test_missing_asset_file_is_reported_not_raised(fake_sim_utils):
     applied = Q.apply_physics_overrides(_scene_cfg(), {"asset": "padboxes", "pad_box_thickness_mm": 7.5})
     assert applied["asset"]["ok"] is False
     assert "no pad-box asset for thickness 7.5" in applied["asset"]["error"]
+
+
+def test_finger_offset_falls_back_to_the_whole_robot_when_the_fragment_is_missing(fake_sim_utils, monkeypatch):
+    # Simulate a Lab build without the PhysX fragment: the fallback must be visible, not silent.
+    monkeypatch.setitem(sys.modules, "isaaclab_physx.sim.schemas", types.ModuleType("isaaclab_physx.sim.schemas"))
+    cfg = _scene_cfg()
+    applied = Q.apply_physics_overrides(cfg, {"contact_offset": 0.01, "rest_offset": 0.0})
+    assert applied["collision_offsets"]["ok"] is True
+    assert applied["collision_offsets"]["value"]["scope"] == "all_robot_colliders"
+    assert "whole-robot fallback" in applied["collision_offsets"]["error"]
+    assert cfg.scene.robot.spawn.collision_props.contact_offset == 0.01
 
 
 def test_no_recursive_override_leaves_instancing_alone(fake_sim_utils):

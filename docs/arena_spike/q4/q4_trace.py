@@ -134,6 +134,8 @@ class TraceWriter:
         for path in (self.trace_path, self.arm_error_path, self.contact_path):
             if path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
+        if self.contact_path is not None:
+            self.contact_path.write_text("")  # the contract requires the file even with no contact
         self.trace_path.write_text("")
         self.rows = 0
 

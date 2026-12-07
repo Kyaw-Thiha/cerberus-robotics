@@ -71,12 +71,13 @@ The `pad_cube_*` keys are absent on runs where the cube's PhysX view has no cont
 | `command_delta` | [3], m | both | the pose delta this step will command (`ik_scale * action`, or the rigid-mode target minus the previous target) |
 | `cube_quat_xyzw` | [4] | both | live pick-object orientation (needed for the close-axis alignment check; `pick_xy`/`pick_z` already carry position) |
 | `pad_mid_w` | [3], m, world | both | midpoint of `link7`/`link8` body origins (redundant with `pad_w`, written for the rung-1 offset vector) |
-| `pad_cube_offset` | [3], m | rung1_rigid | cube centre minus pad midpoint, world, at close start (PLAN rung 1 wants it within 8 mm along the closing axis) |
+| `pad_cube_offset` | [3], m | rung1_rigid | cube centre minus the **pad-face** midpoint (`mid(link7,link8) + 0.0636 m` along the approach axis — the `parse_trace` convention, `q3_arena_driver.py:44,169-184`), world, written on the first close row only (PLAN rung 1 wants it within 8 mm along the closing axis; the projections are in `report.json`) |
 | `lift_target_z` | float, m | both | the lift command target z (env-local) |
 | `phase_elapsed_s` | float, s | both | time since the current phase started |
 | `subphase` | str | rung1_rigid | `"ramp"` / `"top"` during the lift, `""` elsewhere |
 | `ik_error_m` | float, m | rung1_rigid | residual FK position error of the solved joint target at this step |
-| `stills` | str (only on a failed capture) | both | `stills_error` reason, copied from `report.json`; a capture never adds latency per step |
+
+A failed still capture is recorded in `report.json` (`attempts[i].stills`, `stills_error`), never as a trace row.
 
 `command_delta` is informational in `pick_pipeline` (the action term re-anchors at `process_actions`, so the effective
 delta is `scale * action` from the pose at the start of the step — `isaaclab/envs/mdp/actions/task_space_actions.py:198-208`).

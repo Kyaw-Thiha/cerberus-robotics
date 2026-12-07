@@ -73,7 +73,7 @@ def to_list(value):
         value = value.cpu()
     if hasattr(value, "tolist"):
         return value.tolist()
-    return [float(v) for v in value]
+    return list(value)
 
 
 def _extract(value):
@@ -260,6 +260,19 @@ class RigidRunner:
         quat = _extract(entity.data.root_quat_w)
         return ([float(pos[i]) - origin[i] for i in range(3)], [float(v) for v in quat])
 
+    def _base_pos(self):
+        """The robot root (`base`) in env-local coordinates. The FK chain is base-relative; the sim poses are not."""
+        try:
+            p = to_list(self.robot.data.root_pos_w)[0]
+        except Exception:  # noqa: BLE001 - a fake or an odd backend: fall back to the placement constant
+            return list(layout.ROBOT_BASE_POS)
+        origin = self._origin()
+        return [float(p[i]) - origin[i] for i in range(3)]
+
+    def _to_base(self, pos):
+        base = self._base_pos()
+        return [float(pos[i]) - base[i] for i in range(3)]
+
     def _tcp(self):
         origin = self._origin()
         pos = to_list(self.robot.data.body_pos_w)[0]
@@ -326,6 +339,10 @@ class RigidRunner:
     def _reset(self):
         if self.reset_fn is not None:
             self.reset_fn(self.env)
+            return
+        hook = getattr(self.env, "reset_fn", None)  # a fake env may carry its own reset
+        if callable(hook):
+            hook(self.env)
             return
         from common.cerberus_compat.reset import reset_all
 
@@ -415,7 +432,7 @@ class RigidRunner:
         self._reset()
         q_live = self._arm_q()
         tcp0, quat0 = self._tcp()
-        fk0 = kin.check_against_live(self.chain, q_live, tcp0, quat0)
+        fk0 = kin.check_against_live(self.chain, q_live, self._to_base(tcp0), quat0)
         attempt["fk_check_reset"] = fk0
         if not fk0["ok"]:
             raise RigidAbort(
@@ -425,7 +442,7 @@ class RigidRunner:
         cube_pos, cube_quat = self._entity_pose(self.cube)
         snap = self.spec.get("cube_start", "pad_midpoint") != "spawn"
         plan = plan_grasp(
-            self.chain, cube_pos, cube_quat, quat0,
+            self.chain, self._to_base(cube_pos), cube_quat, quat0,
             grasp_yaw_deg=float(self.spec.get("grasp_yaw_deg", 90.0)),
             pick_center_dz=float(self.spec.get("pick_center_dz", 0.0) or 0.0),
             snap_quarter_turn=snap,
@@ -447,10 +464,11 @@ class RigidRunner:
         # 2. the FK gate that matters: the arm is where the IK said, and this model says where the TCP is
         q_live = self._arm_q()
         tcp, tcp_quat = self._tcp()
-        fk = kin.check_against_live(self.chain, q_live, tcp, tcp_quat)
+        tcp_base = self._to_base(tcp)
+        fk = kin.check_against_live(self.chain, q_live, tcp_base, tcp_quat)
         attempt["fk_check_grasp"] = fk
         target_tcp = self.chain.fk(plan["q"])[0]
-        placement = [float(tcp[i]) - float(target_tcp[i]) for i in range(3)]
+        placement = [float(tcp_base[i]) - float(target_tcp[i]) for i in range(3)]
         attempt["placement_error_m"] = round(math.sqrt(sum(v * v for v in placement)), 5)
         attempt["placement_error_vec_m"] = [round(v, 5) for v in placement]
         if not fk["ok"]:
@@ -473,7 +491,7 @@ class RigidRunner:
             self._set_targets(plan["q"], [target, target])
             step += 1
             self._step(index, step, "close", "", k * self.control_dt, plan["q"], [target, target],
-                       ik_error_m=plan["ik"]["pos_err_m"], offset=None)
+                       ik_error_m=plan["ik"]["pos_err_m"], offset=(offset_doc["cube_minus_face_mid_m"] if k == 0 else None))
         attempt["phases"].append({"phase": "close", "subphase": "", "steps": total,
                                   "start_step": step - total + 1})
         close_end_tcp, _ = self._tcp()

@@ -107,6 +107,10 @@ def apply_overrides(cfg, spec: dict) -> dict:
                         done[field] = f"failed: {exc}"
             applied["solver"] = done or "unavailable"
         if spec.get("drive_stiffness") or spec.get("drive_damping") or spec.get("drive_effort"):
+            # Re-read the entity: a previous block in this function may already have replaced it. Both the drive
+            # block and the arm-gain block below rebuild `actuators` from whatever they read here, so reading the
+            # stale `rcfg` twice silently discarded the first change (found by Q4: drive x3 + arm x3 lost the drive).
+            rcfg = cfg.scene.__dict__.get(name, rcfg)
             groups = dict(rcfg.actuators)
             key = next((k for k in groups if "grip" in k.lower()), None)
             if key:
@@ -126,6 +130,7 @@ def apply_overrides(cfg, spec: dict) -> dict:
         # E3: arm-joint drive gains x scale. Only the `arx5_joint*` groups; the gripper stays at its own value.
         if spec.get("arm_drive_scale") is not None:
             scale = float(spec["arm_drive_scale"])
+            rcfg = cfg.scene.__dict__.get(name, rcfg)  # keep any drive_* change made just above
             groups = dict(rcfg.actuators)
             changed = {}
             for key in list(groups):

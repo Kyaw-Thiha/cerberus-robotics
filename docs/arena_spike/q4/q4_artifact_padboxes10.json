@@ -1,0 +1,130 @@
+{
+  "usd": "/home/kevin/Documents/Projects/cerberus-q2/data/assets/go2_arx5/go2_arx5_patched.usd",
+  "out": "data/assets/go2_arx5/go2_arx5_padboxes10.usd",
+  "pads": {
+    "link7": {
+      "prim": "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/colliders/link7_pad_box/box",
+      "structure": "split_translate_scale",
+      "centre_finger_frame": [
+        0.0635,
+        -0.026898,
+        -0.001057
+      ],
+      "size_m": [
+        0.015,
+        0.01,
+        0.018328
+      ],
+      "inner_face_y": -0.021898,
+      "pad_face_y": -0.021898,
+      "faces_y_finger_frame": [
+        -0.031898,
+        -0.021898
+      ],
+      "replaced_hull": {
+        "approximation": "convexHull of the whole finger STL",
+        "slice_at_pad_tip_m": {
+          "x_m": 0.07,
+          "y_min": -0.0255,
+          "y_max": -0.0229,
+          "thickness_m": 0.0026
+        },
+        "slice_15mm_back_m": {
+          "x_m": 0.055,
+          "y_min": -0.0344,
+          "y_max": -0.0153,
+          "thickness_m": 0.0191
+        },
+        "inner_face_slope_note": "inner face recedes 3.4 mm over 1.5 cm (~31 deg from the closing axis)"
+      },
+      "mesh": "/home/kevin/Documents/Projects/cerberus-robotics/third_party/arx-model/X5/X5A/meshes/link7.STL",
+      "pad_region": {
+        "x_min": 0.056,
+        "x_max": 0.071,
+        "y_min": -0.024898,
+        "y_max": -0.021898,
+        "z_min": -0.010221,
+        "z_max": 0.008107
+      }
+    },
+    "link8": {
+      "prim": "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/colliders/link8_pad_box/box",
+      "structure": "split_translate_scale",
+      "centre_finger_frame": [
+        0.0635,
+        0.026898,
+        -0.001057
+      ],
+      "size_m": [
+        0.015,
+        0.01,
+        0.018328
+      ],
+      "inner_face_y": 0.021898,
+      "pad_face_y": 0.021898,
+      "faces_y_finger_frame": [
+        0.021898,
+        0.031898
+      ],
+      "replaced_hull": {
+        "approximation": "convexHull of the whole finger STL",
+        "slice_at_pad_tip_m": {
+          "x_m": 0.07,
+          "y_min": -0.0255,
+          "y_max": -0.0229,
+          "thickness_m": 0.0026
+        },
+        "slice_15mm_back_m": {
+          "x_m": 0.055,
+          "y_min": -0.0344,
+          "y_max": -0.0153,
+          "thickness_m": 0.0191
+        },
+        "inner_face_slope_note": "inner face recedes 3.4 mm over 1.5 cm (~31 deg from the closing axis)"
+      },
+      "mesh": "/home/kevin/Documents/Projects/cerberus-robotics/third_party/arx-model/X5/X5A/meshes/link8.STL",
+      "pad_region": {
+        "x_min": 0.056,
+        "x_max": 0.071,
+        "y_min": 0.021898,
+        "y_max": 0.024898,
+        "z_min": -0.010221,
+        "z_max": 0.008107
+      }
+    }
+  },
+  "deactivated": [
+    "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/colliders/link7_collision",
+    "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/link7_1",
+    "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/colliders/link8_collision",
+    "/go2_arx5/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/link8_1"
+  ],
+  "wedge_hull_slices": [
+    {
+      "x_m": 0.07,
+      "y_min": -0.0255,
+      "y_max": -0.0229,
+      "thickness_m": 0.0026
+    },
+    {
+      "x_m": 0.065,
+      "y_min": -0.0285,
+      "y_max": -0.0204,
+      "thickness_m": 0.0081
+    },
+    {
+      "x_m": 0.06,
+      "y_min": -0.0314,
+      "y_max": -0.0178,
+      "thickness_m": 0.0136
+    },
+    {
+      "x_m": 0.055,
+      "y_min": -0.0344,
+      "y_max": -0.0153,
+      "thickness_m": 0.0191
+    }
+  ],
+  "box_thickness_m": 0.01,
+  "split_translate_scale": true
+}

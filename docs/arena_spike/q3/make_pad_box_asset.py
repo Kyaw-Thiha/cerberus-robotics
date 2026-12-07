@@ -101,7 +101,8 @@ def pad_geometry(mesh_path: Path) -> dict:
     }
 
 
-def make_padboxes(usd_path: Path, urdf: Path, out_path: Path) -> dict:
+def make_padboxes(usd_path: Path, urdf: Path, out_path: Path, thickness_m: float = PAD_BOX_THICKNESS_M,
+                  split_translate_scale: bool = False) -> dict:
     from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
     stage = Usd.Stage.Open(str(usd_path))
@@ -109,7 +110,8 @@ def make_padboxes(usd_path: Path, urdf: Path, out_path: Path) -> dict:
         raise SystemExit(f"cannot open {usd_path}")
     bodies = {p.GetName(): p for p in stage.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)}
     report: dict = {"usd": str(usd_path), "out": str(out_path), "pads": {}, "deactivated": [],
-                    "wedge_hull_slices": WEDGE_HULL_SLICES, "box_thickness_m": PAD_BOX_THICKNESS_M}
+                    "wedge_hull_slices": WEDGE_HULL_SLICES, "box_thickness_m": float(thickness_m),
+                    "split_translate_scale": bool(split_translate_scale)}
 
     for link in ("link7", "link8"):
         body = bodies.get(link)
@@ -137,22 +139,40 @@ def make_padboxes(usd_path: Path, urdf: Path, out_path: Path) -> dict:
         mesh = urdf_mesh_for(urdf, link)
         pad = pad_geometry(mesh)
         face_y = pad["pad_face_y"]
-        thickness = PAD_BOX_THICKNESS_M
+        thickness = float(thickness_m)
         # The inner face is the pad face; the box grows away from the gripper centreline.
         centre_y = face_y + (thickness / 2.0 if face_y > 0 else -thickness / 2.0)
         centre_x = pad["pad_region"]["x_max"] - pad["pad_depth_m"] / 2.0
         centre_z = (pad["pad_region"]["z_min"] + pad["pad_region"]["z_max"]) / 2.0
         size = (pad["pad_depth_m"], thickness, pad["pad_height_m"])
-        prim_path = f"{body.GetPath()}/colliders/{link}_pad_box"
-        cube = UsdGeom.Cube.Define(stage, prim_path)
-        cube.CreateSizeAttr(1.0)
-        xf = UsdGeom.Xformable(cube.GetPrim())
-        xf.AddTranslateOp().Set(Gf.Vec3d(centre_x, centre_y, centre_z))
-        xf.AddScaleOp().Set(Gf.Vec3f(*size))
-        UsdGeom.Imageable(cube.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
-        UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+        if split_translate_scale:
+            # Isaac Sim 6 guidance (physics-simulation skill, "Static Colliders with Scale"): translate on a
+            # parent xform, scale on the child mesh. A translate AND scale authored on the same prim that carries
+            # CollisionAPI is the pattern the guidance warns makes PhysX use the wrong collision bounds.
+            holder_path = f"{body.GetPath()}/colliders/{link}_pad_box"
+            holder = UsdGeom.Xform.Define(stage, holder_path)
+            UsdGeom.Xformable(holder.GetPrim()).AddTranslateOp().Set(Gf.Vec3d(centre_x, centre_y, centre_z))
+            UsdGeom.Imageable(holder.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
+            prim_path = f"{holder_path}/box"
+            cube = UsdGeom.Cube.Define(stage, prim_path)
+            cube.CreateSizeAttr(1.0)
+            UsdGeom.Xformable(cube.GetPrim()).AddScaleOp().Set(Gf.Vec3f(*size))
+            UsdGeom.Imageable(cube.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+            structure = "split_translate_scale"
+        else:
+            prim_path = f"{body.GetPath()}/colliders/{link}_pad_box"
+            cube = UsdGeom.Cube.Define(stage, prim_path)
+            cube.CreateSizeAttr(1.0)
+            xf = UsdGeom.Xformable(cube.GetPrim())
+            xf.AddTranslateOp().Set(Gf.Vec3d(centre_x, centre_y, centre_z))
+            xf.AddScaleOp().Set(Gf.Vec3f(*size))
+            UsdGeom.Imageable(cube.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+            structure = "single_prim_translate_and_scale"
         report["pads"][link] = {
             "prim": prim_path,
+            "structure": structure,
             "centre_finger_frame": [round(centre_x, 6), round(centre_y, 6), round(centre_z, 6)],
             "size_m": [round(v, 6) for v in size],
             "inner_face_y": round(centre_y - (thickness / 2.0 if face_y > 0 else -thickness / 2.0), 6),
@@ -183,8 +203,14 @@ def main(argv=None) -> int:
     ap.add_argument("--urdf", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--json", default="")
+    ap.add_argument("--thickness-mm", type=float, default=PAD_BOX_THICKNESS_M * 1000.0,
+                    help="pad box thickness along the closing axis (default 5.0, reproduces the original build)")
+    ap.add_argument("--split-scale", action="store_true",
+                    help="author translate on a parent xform and scale on the Cube (Isaac Sim 6 guidance); "
+                         "default keeps the original single-prim authoring")
     args = ap.parse_args(argv)
-    report = make_padboxes(Path(args.usd), Path(args.urdf), Path(args.out))
+    report = make_padboxes(Path(args.usd), Path(args.urdf), Path(args.out), thickness_m=args.thickness_mm / 1000.0,
+                           split_translate_scale=args.split_scale)
     text = json.dumps(report, indent=2)
     if args.json:
         Path(args.json).write_text(text)

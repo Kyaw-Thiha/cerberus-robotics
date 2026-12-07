@@ -189,3 +189,4 @@ and does not depend on the answer. Do not assume it either way until the audit h
 ## Changelog (append only: `<UTC> [<agent>] <change> — <why>`)
 
 2026-12-07 coordinator: initial contract.
+2026-12-07 coordinator: hold audit (cpu_findings/c0_hold_audit.md) refutes the plan premise that the close hold is a zero command. Rung 2 variants redefined: K0=as_run (control), K0z=zero_delta (plan literal), K1=closed_loop, K2=closed_loop+gains x3, K3=as_run+gains x3, K3z=zero_delta+gains x3; rule text in briefs/driver.md COORDINATOR UPDATE.

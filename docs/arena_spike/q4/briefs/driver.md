@@ -1,5 +1,29 @@
 # Brief — q4driver (plan item C7: the ladder driver, rules, budget, fake run, box session, preflight)
 
+## COORDINATOR UPDATE 2026-12-07 (hold audit result; read before continuing; supersedes the K-variant text below)
+
+`cpu_findings/c0_hold_audit.md` (q4reads, MEASURED with file:line) shows the plan's premise is false for the real pipeline:
+between the first `close` step and the last `lift` step the recorder sends `relative_ik_action(target - eef)` every step
+(`waypoints.py:260-291`, `arena_mimic_go2_arx5.py:1248-1253`); the literal zero `hold` is used only in pre-settle. In E4 the
+arm is commanded DOWN by 11.8-14.2 mm per step (commanded = `ik_scale 0.5` x error, error 24-28 mm) through the close and still rises
+21-26 mm. A zero command in Lab relative mode is a JOINT-space hold (targets = current joint positions), so literal `zero_delta` is
+a different control from E4, not a reproduction of it. Plan C1's `closed_loop` (full error as commanded delta, clip 15 mm per step)
+differs from `as_run` only by the gain (1.0 vs 0.5) and saturates at nearly the same 15 mm in the regime that matters, so K1 is
+PREDICTED (INFERRED) to behave like E4; K2 (arm gains x3) and the as-run-with-x3 control are the genuine stiffness tests.
+
+Consequences, decided by the coordinator (logged in DECISIONS.md; PLAN.md is untouched):
+* Rung 2 variants become: `K0` = `hold="as_run"` (the control that must reproduce E4's 21-26 mm; this is what the plan means by
+  "the current behaviour"), `K0z` = `hold="zero_delta"` (the plan's literal K0), `K1` = `closed_loop`, `K2` = `closed_loop` +
+  `arm_drive_scale=3`, `K3` = `hold="as_run"` + `arm_drive_scale=3` (E3's intent), `K3z` = `hold="zero_delta"` + `arm_drive_scale=3`
+  (the plan's literal K3). Plus `K_absIK` only on the plan's branch 3. The "two extra variants per rung" limit is met by `K0z`
+  and `K3z` being the literal-plan versions; `K_absIK` is explicitly allowed by the plan.
+* Rule changes for rung 2: the stop rule "K0 under 10 mm: failure not stable" applies to `K0` (as_run). If `K0` reproduces but
+  `K0z` or `K3z` rises under 10 mm, that is a FINDING to report (a joint hold avoids the rise), not a stop. Adoption: any rung-2
+  variant with mean rise under 5 mm AND HELD in at least 2 of 3 is the fix (prefer K1/K2 as the plan names them, then by HELD count,
+  then lowest rise); rule 3 (K1 and K2 both >= 15 mm while rung-1 G0 held -> `K_absIK`, report, STOP) is unchanged.
+* `q4ctrl`: implement all three hold modes as the brief says; the `as_run` path must stay byte-identical to today's behaviour.
+  `zero_delta` must be the literal zero pose command with the gripper command of the phase (no other change).
+
 You are `q4driver`. Read `PLAN.md` (all of it; sections 4, 5 and 7 are your spec) and `CONTRACT.md` (all of it) first. You
 own the orchestration: the table of named variants, the branch rules between rungs, the budget, the result writers and
 uploads, the fake end-to-end run, the box session script, the preflight. `Q4` = `docs/arena_spike/q4`. You depend on

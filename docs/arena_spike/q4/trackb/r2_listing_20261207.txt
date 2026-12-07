@@ -1,0 +1,46 @@
+# R2 listing, listing only, run by the coordinator 2026-12-07 with a scoped config (R2 remote only, values not shown)
+# command: rclone --config <scoped> lsf -R --format spt --s3-no-check-bucket [--filter ...] r2:cerberus-robotics/<prefix>
+## top-level prefixes
+archive/
+backups/
+embodiment/
+jobs/
+locomotion/
+migration/
+s12/
+s13/
+s14/
+s15/
+s16/
+s17/
+scene_admission/
+showcase/
+slam/
+spike/
+worlds/
+## embodiment/ (size;path;modtime)
+17181;go2_arx5/go2_arx5.usd.convert.json;2026-10-05 23:21:48
+7805106;go2_arx5/go2_arx5.usd;2026-10-05 23:21:48
+1479;go2_arx5/legacy/go2_arx5_assembler.usd.compose.json;2026-10-05 02:24:58
+31556740;go2_arx5/legacy/go2_arx5_assembler.usd;2026-10-05 02:24:58
+38203534;go2_arx5/legacy/go2_arx5_sdkX5_assembler.usd;2026-10-05 02:24:58
+3187;go2_arx5/urdf/go2_arx5.urdf.build.json;2026-10-05 14:16:51
+25965;go2_arx5/urdf/go2_arx5.urdf;2026-10-05 14:16:51
+## every .hdf5/.h5 object in the bucket (size;path;modtime)
+6176;s17/q/box-q4/hdf5_q4_base.hdf5;2026-12-02 03:11:17
+6176;s17/q/box-q4/hdf5_q4_z0574.hdf5;2026-12-02 03:14:38
+6176;s17/q/box-q4/hdf5_q4_z0574dz.hdf5;2026-12-02 03:17:01
+6176;s17/q/box-q5/hdf5_q5_hold.hdf5;2026-12-02 03:36:07
+6176;s17/q/box-session-q3/demos/fixed.hdf5;2026-12-01 23:34:52
+6176;s17/q/box-session-q3/demos/video.hdf5;2026-12-01 23:32:49
+6176;s17/q/box-session-q3b/demos/off_dz2.hdf5;2026-12-02 01:36:20
+6176;s17/q/box-session-q3b/demos/off_mid.hdf5;2026-12-02 01:16:34
+6176;s17/q/box-session-q3b/demos/off_neg.hdf5;2026-12-02 01:07:17
+6176;s17/q/box-session-q3b/demos/off_pads.hdf5;2026-12-02 01:26:14
+6176;s17/q/box-session-q3b/demos/off_pos.hdf5;2026-12-02 01:12:02
+6176;s17/q/box-session/demos/dz_run.hdf5;2026-12-01 16:36:45
+6176;s17/q/box-session/demos/dzn_run.hdf5;2026-12-01 16:42:43
+6176;s17/q/box-session/demos/low_run.hdf5;2026-12-01 16:44:45
+96;s17/q/box-session/demos/s17q_kitchen_arena_scripted.hdf5;2026-12-01 16:15:00
+6176;s17/q/box-session/demos/trace_run.hdf5;2026-12-01 16:22:43
+6176;s17/q/box-session/demos/yaw_run.hdf5;2026-12-01 16:46:37

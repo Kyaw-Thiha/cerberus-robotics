@@ -93,6 +93,9 @@ DEFAULT_NUM_ENVS = {"smoke": 1, "record": 1, "annotate": 1, "generate": 4}
 SMOKE_BASE_Z_TOL_M = 0.01  # fixed base: the root must not move
 SMOKE_ARM_DRIFT_TOL_RAD = 0.05  # zero relative-IK command must hold the stowed arm
 SMOKE_OBJECT_Z_BAND_M = (-0.02, 0.15)  # pick/plate z relative to the support top after settling
+# Q4: per-run trace metadata written into every trace row (TRACE_SCHEMA.md §C). The Q4 runner sets it before calling
+# `main`; defaults keep a plain recorder run labelled correctly.
+TRACE_META: dict = {"procedure": "pick_pipeline", "variant": "", "hold_mode": "as_run"}
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -172,6 +175,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--open_pause_steps", type=int, default=PickPlaceConfig.open_pause_steps)
     p.add_argument("--max_phase_steps", type=int, default=PickPlaceConfig.max_phase_steps)
+    # Q4 hold modes (PLAN C1, CONTRACT 3.1). Defaults reproduce the pre-Q4 behaviour exactly.
+    p.add_argument(
+        "--hold_mode",
+        choices=("as_run", "zero_delta", "closed_loop"),
+        default="as_run",
+        help="servo during close/lift: as_run (pre-Q4), zero_delta (literal zero pose command), "
+             "closed_loop (command the full clipped error every step)",
+    )
+    p.add_argument("--lift_speed_m_s", type=float, default=PickPlaceConfig.lift_speed_m_s,
+                   help="closed_loop: commanded z rate of the grasp target during lift (m/s)")
+    p.add_argument("--lift_speed_scale", type=float, default=1.0, help="0.5 = half-speed lift")
+    p.add_argument("--settle_delay_s", type=float, default=0.0,
+                   help="zero-speed wait between the end of close and the start of lift (s)")
     # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
     # AppLauncher(enable_cameras=True), which costs VRAM and slows the loop.
     p.add_argument("--capture-dir", type=str, default="", help="write one MP4 per attempt here (empty: no capture)")
@@ -262,7 +278,7 @@ def attempt_budget(args: argparse.Namespace) -> int:
     return args.max_attempts if args.max_attempts > 0 else 3 * args.num_demos + 5
 
 
-def pick_place_config(args: argparse.Namespace) -> PickPlaceConfig:
+def pick_place_config(args: argparse.Namespace, control_dt: float | None = None) -> PickPlaceConfig:
     opts = emb.options_from_namespace(args)
     return PickPlaceConfig(
         cube_size=opts.object_height_m,
@@ -272,6 +288,11 @@ def pick_place_config(args: argparse.Namespace) -> PickPlaceConfig:
         close_pause_steps=args.close_pause_steps,
         open_pause_steps=args.open_pause_steps,
         max_phase_steps=args.max_phase_steps,
+        hold_mode=getattr(args, "hold_mode", "as_run"),
+        lift_speed_m_s=getattr(args, "lift_speed_m_s", PickPlaceConfig.lift_speed_m_s),
+        lift_speed_scale=getattr(args, "lift_speed_scale", 1.0),
+        settle_delay_s=getattr(args, "settle_delay_s", 0.0),
+        control_dt=(PickPlaceConfig.control_dt if control_dt is None else float(control_dt)),
     )
 
 
@@ -1172,7 +1193,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         report["metrics"]["capture_rig_error"] = rig_error
         print(f"[INFO] capture rig: {'ok' if rig is not None else 'FAILED: ' + str(rig_error)}", flush=True)
     videos: dict[int, _AttemptVideo] = {}
-    machine = ScriptedPickPlace(pick_place_config(args))
+    # The LIFT ramp and the settle delay are step based: use the env's own control period, not a default.
+    _control_dt = float(env.cfg.sim.dt) * int(env.cfg.decimation)
+    machine = ScriptedPickPlace(pick_place_config(args, control_dt=_control_dt))
     pitch = torch.tensor([math.radians(args.grasp_pitch_deg)], dtype=torch.float32, device=env.device)
     pitch_axis = torch.tensor([[0.0, 1.0, 0.0]], device=env.device)
     yaw_axis = torch.tensor([[0.0, 0.0, 1.0]], device=env.device)
@@ -1347,6 +1370,27 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                         round(float(v), 4) for v in _t(_robot.data.joint_effort_limits)[0, _gids].tolist()
                     ]
                 except Exception:  # noqa: BLE001
+                    pass
+                # --- Q4 trace additions (TRACE_SCHEMA.md §C): what the servo was commanded this step ------------
+                _close_extra["procedure"] = TRACE_META.get("procedure", "pick_pipeline")
+                _close_extra["variant"] = TRACE_META.get("variant", "")
+                _close_extra["hold_mode"] = getattr(args, "hold_mode", "as_run")
+                _close_extra["arm_action_pos"] = [round(float(v), 5) for v in act.pos]
+                _close_extra["arm_action_rot"] = [round(float(v), 5) for v in act.rot]
+                _close_extra["arm_action_norm_pos"] = round(math.sqrt(sum(float(v) ** 2 for v in act.pos)), 6)
+                _close_extra["arm_action_norm_rot"] = round(math.sqrt(sum(float(v) ** 2 for v in act.rot)), 6)
+                _close_extra["command_delta"] = [round(float(v) * machine.cfg.ik_scale, 5) for v in act.pos]
+                _close_extra["gripper_action"] = float(act.gripper)
+                _command_target = machine.command_target
+                _close_extra["target_pose"] = (
+                    [round(float(v), 5) for v in _command_target] if _command_target else None
+                )
+                _close_extra["phase_elapsed_s"] = round(machine.phase_elapsed_s, 3)
+                try:
+                    _close_extra["finger_target_m"] = [
+                        round(float(v), 5) for v in _t(_robot.data.joint_pos_target)[0, _gids].tolist()
+                    ]
+                except Exception:  # noqa: BLE001 - a target buffer read is diagnostics only
                     pass
                 trace_rows.append(
                     _trace_row(

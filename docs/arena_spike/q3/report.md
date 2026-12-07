@@ -6,8 +6,9 @@ Branch `s17-q3`, worktree `/home/kevin/Documents/Projects/cerberus-q2`, 2026-12-
 
 **Headline: the E-series did not run and produced no measurement.** Box `cerberus-s17-q3e-gpu` (id 1204007) started
 the first variant (E4) twice and Isaac Kit died in both attempts at app startup with **exit 139 (SIGSEGV)** in the
-known OpenBLAS thread-shutdown/fork path (`libscipy_openblas64_ blas_thread_shutdown_ -> __libc_fork ->
-libomni.platforminfo.plugin`). E4 has **0 trials**, no trace and no `readback.json`; E5, E0, E1, E2 and E3 were never
+recurrent, intermittent OpenBLAS thread-shutdown/fork path (`libscipy_openblas64_ blas_thread_shutdown_ ->
+__libc_fork -> libomni.platforminfo.plugin`); the same signature hit the 2026-12-04 S0 smoke and that launch
+succeeded on a retry. E4 has **0 trials**, no trace and no `readback.json`; E5, E0, E1, E2 and E3 were never
 launched; no video exists. The CPU work before the box is intact and is the only evidence in this report: it fixed the
 quaternion order in the recorder's geometry, corrected a wrong asset-audit conclusion (the shipped asset was never
 collider-less), rebuilt the pad-box asset and made its read-back gate pass on the real USD, and prepared/validated the
@@ -37,22 +38,35 @@ The E-series existed to test H1, H2, H5, H6, H7 and H10 in one launch. None of t
 
 - Box `cerberus-s17-q3e-gpu` (1204007), created **2026-12-07T17:51:26Z**, deleted **18:06:35Z** (15 m 09 s).
 - `prep` passed at 18:04:12Z (assets md5-verified, `torch cuda True NVIDIA L40`). It also printed `pxr None` and
-  `PhysxSchema absent: cannot import name 'PhysxSchema' from 'pxr'`; `prep` still returned `PREP_OK`, which is a
-  warning to check before the next run.
+  `PhysxSchema absent`, yet returned `PREP_OK`: that was a misleading pass. `pxr.__file__ = None` is normal for a
+  namespace package and the schema is registered by the omni.physx extension at Kit startup, so the absence is
+  **likely a bare-interpreter artefact, not verified**; prep now checks `pxr.Usd`/`UsdPhysics` as fatal and reports
+  `PREP_OK_WITH_WARNINGS` when `PhysxSchema` is absent.
 - `experiments` 18:04:14Z-18:04:50Z: the driver launched E4, the recorder wrote its plan/versions report, then Kit
-  crashed ~11 s into startup. Both configured attempts show `rc=1 without report/trace` in the driver log; the
-  crashreporter records **exit 139 (SIGSEGV)**, `appState=startup`, `buildVersion 110.4.0`, `graphicsApi=vulkan`,
-  uptime 11 s, with the top frames
+  crashed ~11 s into startup. The driver revision on the box made **two launch attempts** (it had no crash-signature
+  retry) and both show `rc=1 without report/trace`; the crashreporter records **exit 139 (SIGSEGV)**,
+  `appState=startup`, `buildVersion 110.4.0`, `graphicsApi=vulkan`, uptime 11 s, with the top frames
   `libscipy_openblas64_-fdde5778.so!blas_thread_shutdown_+0xdf -> __libc_fork+0x41 ->
   libomni.platforminfo.plugin.so`.
 - The driver then logged `E4 READ-BACK NOT OK: readback.json missing`, `E4 read-back failed: no control, stopping`,
   and stopped the session. E5, E0, E1, E2, E3 were never launched.
 
-**Cause (measured):** the OpenBLAS thread-shutdown/fork crash. This repo already carries the remedy —
-`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` at `scripts/host/kit_retry.py:218` and
-`scripts/host/s17d_queue.sh:27` — but `docs/arena_spike/q3/box_session.sh` passed none of them, so the box could not be
-retried without editing the script. **Fixed after the run:** `box_session.sh` now passes those three variables (plus
-`PYTHONFAULTHANDLER=1`) to every container, and `BOX_HANDOFF.md` names the crash and the remedy.
+**Cause — measured, inferred, unknown.** **MEASURED:** the startup crash signature above, twice in a row on box
+1204007. The same signature hit the S0 smoke on **2026-12-04** (box 1198108): two crash dumps,
+`evidence/S0_smoke/groups/smoke/launch/attempt_2/core_dumps/crash_2026-12-04_06-27-11_35.txt` (and
+`..._06-29-14_402.txt`), both `appState='startup'`, uptime 11 s, build 110.4.0 — and that launch then **succeeded on a
+retry**. Boxes 1198387, 1198108 and 1199984 ran Arena-path launches with the same bare launcher and no BLAS variables.
+So the crash is **recurrent and intermittent**, not new. **INFERRED:** that
+`OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` prevents it — from the repo's own note at
+`scripts/host/kit_retry.py:218` (2 crashes in 6 launches with default BLAS threads, 0 in 6 with them set; n=6, not
+proof). **NOT KNOWN:** why box 1204007 crashed twice in a row when the earlier boxes did not.
+
+**Fixed after the run:** `box_session.sh` passes those three variables (plus `PYTHONFAULTHANDLER=1`) to every
+container; every Kit launch site (both driver launches and `q3_video.py`) now relaunches a startup crash **up to 3
+times per logical attempt, 5 s apart**, without counting the relaunch as a trial, logging each launch (index, rc,
+seconds, signature) into `launches.json`/`summary.json`, and charging the real time against the budget gate. Three
+crashes mark the variant **NOT RUN** (`kit_startup_crash x3`) and the series **continues** to the next variant, except
+E4 (no control -> stop). A non-crash failure is not retried.
 
 ### Results table (every variant, every trial)
 
@@ -77,8 +91,9 @@ These validate the code paths that the box would have used; they say nothing abo
 
 | check | result | evidence |
 |---|---|---|
-| `pytest docs/arena_spike/q3/tests common/cerberus_compat/tests` | **196 passed, 2 skipped** | `evidence/session_prep/tests.txt` |
+| `pytest docs/arena_spike/q3/tests common/cerberus_compat/tests` | **206 passed, 2 skipped** | `evidence/session_prep/tests.txt` |
 | full fake driver, default scenario | R4 does not fire, R5 = H1 support, R2 path runs PZ_m12/PZ_m19/BEST10 (10 trials), verdict `WEDGE_CONFIRMED`, video plan E4+BEST10 | `evidence/session_prep/verdict_E_fake_default.json`, `gate_default.log` |
+| startup-crash retry | crash then success (2 launches, trials still 3), crash x3 -> NOT RUN, non-crash failure not retried, budget stops the relaunch, E4 crash x3 stops / others continue | `tests/test_q3_launch.py`, `tests/test_e_crash_handling.py` |
 | fake branches | R4 stop, R5 not-primary, R1 arm chain, R3 flat-pad, "anything else" stop, E5 readback failure -> E5B, budget exhausted | `tests/test_e_rules.py`, `tests/test_e_driver_gate.py` |
 | pad-box read-back gate on the real USD | passes; fails on a 4 mm box, a 3 mm-shifted box, a re-activated hull | `tests/test_readback_padboxes.py`, `artifact_padboxes.json` |
 | attribute preflight | 24/24 chains (shared script), 25/25 including the q3 files | `evidence/preflight_ga_api{,_q3}.txt` |
@@ -139,11 +154,12 @@ overlay cap was respected), collision shapes as a diagnostic overlay, or anythin
 ## 5. Ranked open hypotheses and the cheapest next test (ARX5 only)
 
 Nothing was measured, so rank by blocker-then-information per dollar. Rate 1.086559 USD/h; a box needs ~0.15-0.20 h
-of setup/pull before experiments. Track headroom at the end of this session: **0.7079 h / 0.8796 USD**.
+of setup/pull before experiments. The **next session cap is 0.6 h / 0.65 USD**; the track has **0.7079 h / 0.8796 USD**
+left, so after that box about **0.108 h** remains — one box, no second attempt at a six-variant run.
 
 | rank | open question | cheapest next test | box h | USD | note |
 |---|---|---|---|---|---|
-| 0 | **launch blocker** (not a physics hypothesis) | rerun **E4 only** with `OPENBLAS/OMP/MKL=1` (fix already in `box_session.sh`) | 0.22-0.28 | 0.24-0.30 | must pass before anything else; also re-check `PhysxSchema` in the Kit interpreter |
+| 0 | **launch blocker** (not a physics hypothesis) | rerun **E4 only**; the startup crash is intermittent and now retried 3x per attempt, with the BLAS vars set | 0.22-0.28 | 0.24-0.30 | one unlucky launch no longer ends the session; E4 crash x3 still stops it |
 | 1 | H1 vs H7: is the close rise the wedge or the arm? | **E4 + E0 + E2**, 3 trials each (control, no cube, flat pads) | 0.32-0.40 | 0.35-0.43 | the pre-registered discriminator; E0 < 5 mm and E2 < 5 mm confirms the wedge |
 | 2 | H5: pad friction / combine | **PF** (pad boxes + friction 2.0 + combine max), gated | +0.06 | +0.07 | only meaningful after rank 1 |
 | 3 | H6: solver iterations | one variant with 64/16 position/velocity iterations, gated | +0.06 | +0.07 | cheap add-on to the same launch |
@@ -170,7 +186,8 @@ Rate 1.086559 USD/h. Times UTC.
 * **This session (2026-12-07): q3d + q3e = 0.3915 h / 0.4254 USD of the 0.7 h / 0.8 USD cap.** q3d (0.139 h) failed
   provisioning with an SSH key mismatch and ran nothing; q3e (0.2525 h) ran prep and two crashed E4 launches.
 * **Track total: 3.7921 h / 4.1204 USD of the 4.5 h / 5.0 USD cap** — 84.3 % of the hours, 82.4 % of the dollars,
-  past Kevin's 80 % line. Remaining: 0.7079 h / 0.8796 USD.
+  past Kevin's 80 % line. Remaining: 0.7079 h / 0.8796 USD. The next session is capped at 0.6 h / 0.65 USD, leaving
+  about 0.108 h after it.
 * The driver was invoked with `--session-budget-h 0.56`, not 0.7 (the operator's accounting); its own budget record is
   `started_epoch 1796665886, budget_h 0.56, elapsed 0.2229, remaining 0.3371, spent 0.2422`. The ledger measure of the
   whole session (both boxes) is the one to use against the cap: 0.3915 h / 0.4254 USD.
@@ -233,6 +250,6 @@ repeatedly.
 
 ### 9e. CPU checks that the next launch will rely on
 
-`196 passed, 2 skipped` for the q3 + compat suites; the pad-box gate passes on the real USD; the fake driver runs the
+`206 passed, 2 skipped` for the q3 + compat suites; the pad-box gate passes on the real USD; the fake driver runs the
 full tree through the real writers/read-back/rclone; preflight 24/24 and 25/25. Commands and outputs are in
 `evidence/session_prep/tests.txt`, `evidence/preflight_ga_api{,_q3}.txt`, and `BOX_HANDOFF.md` §10.

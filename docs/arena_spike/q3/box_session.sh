@@ -67,24 +67,43 @@ sweep() {
 step_prep() {
   run prep "cd /workspace/cerberus && /isaac-sim/python.sh - <<'PY'
 import hashlib, pathlib, sys
-ok = True
+fatal = False
+warnings = []
 for name in ('go2_arx5_patched.usd', 'go2_arx5_padboxes.usd', 'go2_arx5.urdf'):
     p = pathlib.Path('data/assets/go2_arx5') / name
     if not p.is_file():
-        print('MISSING', p); ok = False; continue
+        print('MISSING', p); fatal = True; continue
     print('asset', name, p.stat().st_size, hashlib.md5(p.read_bytes()).hexdigest()[:12])
 try:
-    import torch; print('torch cuda', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')
+    import torch
+    cuda = torch.cuda.is_available()
+    print('torch cuda', cuda, torch.cuda.get_device_name(0) if cuda else '')
+    if not cuda:
+        fatal = True
 except Exception as exc:
-    print('torch check failed', exc); ok = False
-import pxr; print('pxr', pxr.__file__)
+    print('torch check failed', exc); fatal = True
+# The read-back gate needs pxr.Usd/UsdPhysics; PhysxSchema is only registered by the omni.physx extension at Kit
+# startup, so its absence in this bare interpreter is a warning, not a failure (box 1204007 printed it yet launched).
+try:
+    from pxr import Usd, UsdPhysics  # noqa: F401
+    print('pxr.Usd/UsdPhysics import ok')
+except Exception as exc:
+    print('pxr.Usd/UsdPhysics import FAILED', exc); fatal = True
 try:
     from pxr import PhysxSchema  # noqa: F401
-    print('PhysxSchema present')
+    print('PhysxSchema present (bare interpreter)')
 except Exception as exc:
-    print('PhysxSchema absent', exc)
-print('PREP_OK' if ok else 'PREP_FAILED')
-sys.exit(0 if ok else 1)
+    warnings.append('PhysxSchema absent in this bare interpreter: ' + str(exc))
+if fatal:
+    print('PREP_FAILED')
+    sys.exit(1)
+for w in warnings:
+    print('WARN', w)
+if warnings:
+    print('PREP_OK_WITH_WARNINGS (assets+torch+Usd ok; PhysxSchema unverified outside Kit)')
+else:
+    print('PREP_OK')
+sys.exit(0)
 PY"
 }
 

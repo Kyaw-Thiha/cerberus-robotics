@@ -26,7 +26,6 @@ import argparse
 import json
 import math
 import os
-import subprocess
 import sys
 import time
 import traceback
@@ -36,6 +35,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
 import q3_e_rules
+import q3_launch
 import q3_stage_a
 import upload
 import verdicts as V
@@ -214,6 +214,7 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
     trace = vdir / "trace.jsonl"
     report = vdir / "report.json"
     dump = vdir / "physics_dump.json"
+    launch_info: dict = {"mode": "fake"}
     if args.mode == "fake":
         import q3_arena_fake
 
@@ -230,22 +231,26 @@ def run_variant(args, name: str, spec: dict, out: Path) -> dict:
         if spec.get("grasp_z_offset") is not None:
             cmd += ["--grasp-z-offset", str(float(spec["grasp_z_offset"]))]
         log(f"launch {name} ({asset})")
-        # Run directly: the recorder writes its report and trace, then hangs in SimulationApp shutdown on this image
-        # (measured 10:03Z). A written report is success; a timeout with no report is a real failure and is retried
-        # once. kit_launch is not used here because with no startup marker it waits for a process that never exits.
-        for attempt in (1, 2):
-            with (vdir / "run.log").open("w") as fh:
-                try:
-                    rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT,
-                                        timeout=args.timeout, check=False).returncode
-                except subprocess.TimeoutExpired:
-                    rc = 124
-            if report.is_file() and trace.is_file():
-                log(f"{name} rc={rc}, report+trace present (attempt {attempt})")
-                break
-            log(f"{name} attempt {attempt} rc={rc} without report/trace")
-            if attempt == 2:
-                log(f"{name} FAILED before writing results; leaving rc={rc}")
+        # The recorder writes its report and trace, then may hang in SimulationApp shutdown on this image (measured
+        # 10:03Z), so artefacts are the success test. A Kit startup crash is retried by the shared policy (3 launches,
+        # 5 s apart); it is not a trial attempt.
+        launch_info = q3_launch.launch_with_crash_retry(
+            cmd, log_path=vdir / "run.log", timeout=args.timeout,
+            required_artifacts=(report, trace), max_launches=q3_launch.MAX_LAUNCHES,
+            pause_s=q3_launch.PAUSE_S)
+        rc = launch_info["rc"]
+        log(f"{name} launches={launch_info['launch_count']} crashes={launch_info['crash_count']} success={launch_info['success']}")
+        if launch_info["crashed_all"] or (launch_info["retry_stopped_by_budget"] and launch_info["crash_count"]):
+            summary = q3_launch.not_run_summary(name, spec, args.attempts, launch_info)
+            write_json(vdir / "summary.json", summary)
+            for f in (vdir / "summary.json", vdir / "run.log", vdir / "launches.json"):
+                if f.is_file():
+                    try:
+                        upload.upload_file(f, f"arena/{name}/{f.name}", args.r2_target)
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"upload {f.name} failed: {exc}")
+            log(f"{name} NOT RUN: {summary['reason']}")
+            return summary
 
     # Read-back gate: an override that did not apply invalidates the variant (and the whole run).
     rb_path = vdir / "readback.json"
@@ -470,7 +475,7 @@ def asset_path_for(spec: dict, asset_dir: str) -> str:
 
 def _upload_variant(args, vdir: Path, name: str) -> None:
     for fname in ("summary.json", "readback.json", "physics_dump.json", "trace.jsonl", "report.json",
-                  "contact_normals.jsonl", "run.log"):
+                  "contact_normals.jsonl", "run.log", "launches.json"):
         f = vdir / fname
         if f.is_file():
             try:
@@ -479,7 +484,7 @@ def _upload_variant(args, vdir: Path, name: str) -> None:
                 log(f"upload {name}/{fname} failed: {exc}")
 
 
-def run_variant_e(args, name: str, spec: dict, out: Path) -> dict:
+def run_variant_e(args, name: str, spec: dict, out: Path, budget=None) -> dict:
     vdir = out / name
     vdir.mkdir(parents=True, exist_ok=True)
     asset_path = asset_path_for(spec, args.asset_dir)
@@ -490,6 +495,7 @@ def run_variant_e(args, name: str, spec: dict, out: Path) -> dict:
     readback_path = vdir / "readback.json"
     overrides = runtime_spec(spec)
     attempts = int(spec.get("attempts") or args.attempts)
+    launch_info: dict = {"mode": "fake"}
     if args.mode == "fake":
         import q3_arena_fake
 
@@ -512,19 +518,20 @@ def run_variant_e(args, name: str, spec: dict, out: Path) -> dict:
         if spec.get("grasp_z_offset") is not None:
             cmd += ["--grasp-z-offset", str(float(spec["grasp_z_offset"]))]
         log(f"launch {name} ({Path(asset_path).name})")
-        for attempt in (1, 2):
-            with (vdir / "run.log").open("w") as fh:
-                try:
-                    rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT,
-                                        timeout=args.timeout, check=False).returncode
-                except subprocess.TimeoutExpired:
-                    rc = 124
-            if report.is_file() and trace.is_file():
-                log(f"{name} rc={rc}, report+trace present (attempt {attempt})")
-                break
-            log(f"{name} attempt {attempt} rc={rc} without report/trace")
-            if attempt == 2:
-                log(f"{name} FAILED before writing results; leaving rc={rc}")
+        launch_info = q3_launch.launch_with_crash_retry(
+            cmd, log_path=vdir / "run.log", timeout=args.timeout,
+            required_artifacts=(report, trace), max_launches=q3_launch.MAX_LAUNCHES,
+            pause_s=q3_launch.PAUSE_S, budget=budget)
+        rc = launch_info["rc"]
+        log(f"{name} launches={launch_info['launch_count']} crashes={launch_info['crash_count']} "
+            f"success={launch_info['success']} seconds={[item['seconds'] for item in launch_info['launches']]}")
+        if launch_info["crashed_all"] or (launch_info["retry_stopped_by_budget"] and launch_info["crash_count"]):
+            summary = q3_launch.not_run_summary(name, spec, attempts, launch_info,
+                                                asset=Path(asset_path).name)
+            write_json(vdir / "summary.json", summary)
+            _upload_variant(args, vdir, name)
+            log(f"{name} NOT RUN: {summary['reason']}")
+            return summary
 
     readback = {}
     if readback_path.is_file():
@@ -537,7 +544,7 @@ def run_variant_e(args, name: str, spec: dict, out: Path) -> dict:
         log(f"{name} READ-BACK NOT OK: {detail}")
         summary = {"variant": name, "spec": spec, "attempts": attempts, "trials": 0, "held": 0,
                    "tags": {}, "metrics": {}, "trials_detail": [], "readback_failed": True,
-                   "readback_error": detail, "returncode": rc}
+                   "readback_error": detail, "returncode": rc, "launch": launch_info}
         write_json(vdir / "summary.json", summary)
         _upload_variant(args, vdir, name)
         return summary
@@ -563,6 +570,7 @@ def run_variant_e(args, name: str, spec: dict, out: Path) -> dict:
         "contact": _merge_contacts(trials),
         "arm_drive_scale": spec.get("arm_drive_scale"),
         "asset": Path(asset_path).name,
+        "launch": launch_info,
     })
     write_json(vdir / "summary.json", {"variant": name, "spec": spec, "attempts": attempts,
                                        "returncode": rc, "summary": summary})
@@ -599,7 +607,8 @@ def _merge_contacts(trials: list[dict]) -> dict:
 
 def _series_entry(summary: dict) -> dict:
     return {k: summary.get(k) for k in ("trials", "held", "tags", "metrics", "trials_detail", "readback_failed",
-                                        "readback_error", "eef_rise_mm", "rise_spread", "contact", "readback")}
+                                        "readback_error", "eef_rise_mm", "rise_spread", "contact", "readback",
+                                        "not_run", "reason", "launch")}
 
 
 def _run_checked(args, name: str, spec: dict, out: Path, budget: Budget, series: dict,
@@ -607,7 +616,7 @@ def _run_checked(args, name: str, spec: dict, out: Path, budget: Budget, series:
     if not budget.can_start(est_h):
         log(f"budget stop before {name}: remaining {budget.remaining_h():.3f} h < {est_h:.3f} h")
         return None
-    summary = run_variant_e(args, name, spec, out)
+    summary = run_variant_e(args, name, spec, out, budget=budget)
     series[name] = dict(_series_entry(summary), spec=spec)
     return summary
 
@@ -629,6 +638,11 @@ def run_e_series(args, out: Path) -> int:
     if e4 is None:
         stopped = True
         missing.append("E4")
+    elif e4.get("not_run"):
+        log(f"E4 NOT RUN ({e4.get('reason')}): no control, stopping")
+        stopped = True
+        events.append({"rule": "R4", "fired": False,
+                       "reason": f"E4 {e4.get('reason')}; no control data, stopping"})
     elif e4.get("readback_failed"):
         log("E4 read-back failed: no control, stopping")
         stopped = True
@@ -678,7 +692,8 @@ def run_e_series(args, out: Path) -> int:
             if summary is None:
                 stopped = True
                 break
-            extras_run.append(screen["name"])
+            if not summary.get("not_run"):
+                extras_run.append(screen["name"])
             spread = summary.get("rise_spread") or {}
             high = spread.get("max_mm")
             if high is not None and float(high) < action["stop_below_mm"]:
@@ -691,36 +706,41 @@ def run_e_series(args, out: Path) -> int:
                     name = f"CUBE_A{int(scale)}_{suffix}"
                     spec = {"asset": "patched", "cube": "normal", "arm_drive_scale": scale,
                             "grasp_z_offset": offset, **DRIVE}
-                    if _run_checked(args, name, spec, out, budget, series, est_h=0.06) is None:
+                    repeat_summary = _run_checked(args, name, spec, out, budget, series, est_h=0.06)
+                    if repeat_summary is None:
                         stopped = True
                         break
-                    extras_run.append(name)
+                    if not repeat_summary.get("not_run"):
+                        extras_run.append(name)
                 break
     elif action["action"] == "wedge_confirmed" and not stopped:
         for offset in action["offsets"]:
             suffix = f"m{abs(offset) * 1000:.0f}"
             name = f"PZ_{suffix}"
             spec = {"asset": "padboxes", "cube": "normal", "grasp_z_offset": offset, **DRIVE}
-            if _run_checked(args, name, spec, out, budget, series, est_h=0.06) is None:
+            pz_summary = _run_checked(args, name, spec, out, budget, series, est_h=0.06)
+            if pz_summary is None:
                 stopped = True
                 break
-            extras_run.append(name)
+            if not pz_summary.get("not_run"):
+                extras_run.append(name)
         if not stopped:
             best_name, best_offset = _best_offset(series, ["E2", "PZ_m12", "PZ_m19"],
                                                   [0.0, -0.012, -0.019])
             log(f"best pad-box offset: {best_offset:+.3f} m ({best_name}); 10 attempts")
             best = {"asset": "padboxes", "cube": "normal", "grasp_z_offset": best_offset,
                     "attempts": 10, **DRIVE}
-            if _run_checked(args, "BEST10", best, out, budget, series, est_h=0.20) is None:
+            best_summary = _run_checked(args, "BEST10", best, out, budget, series, est_h=0.20)
+            if best_summary is None:
                 stopped = True
-            else:
+            elif not best_summary.get("not_run"):
                 extras_run.append("BEST10")
     elif action["action"] == "flat_pad_contact" and not stopped:
         pf = action["variant"]
         summary = _run_checked(args, pf["name"], pf["spec"], out, budget, series, est_h=0.06)
         if summary is None:
             stopped = True
-        else:
+        elif not summary.get("not_run"):
             extras_run.append(pf["name"])
         # "check the cube's collision approximation": read it back from E2's observed stage, never inferred.
         approx = ((series.get("E2") or {}).get("readback") or {}).get("observed", {}).get("cube", {}).get("approximation")

@@ -7,16 +7,17 @@ deletes or SSHes into one. Read §1 and §8 before starting; the whole run is on
 
 ```bash
 cd ~/cerberus-q3                      # the s17-q3 checkout, with the assets copied in (§2)
-bash docs/arena_spike/q3/box_session.sh <R2_BUCKET> <R2_PREFIX> <SESSION_START_EPOCH> 0.7
+bash docs/arena_spike/q3/box_session.sh <R2_BUCKET> <R2_PREFIX> <SESSION_START_EPOCH> 0.6
 ```
 
 * `<R2_BUCKET>` and `<R2_PREFIX>` are the bucket name and prefix. Both are **required positional arguments with no
   defaults**; neither is a secret. Everything lands under `<PREFIX>/…` (§5).
 * `<SESSION_START_EPOCH>` is the box **create** time in epoch seconds, e.g.
   `$(date -d '2026-12-07T12:00:00Z' +%s)`. The driver subtracts it from `time.time()` and stops before a variant (and
-  before the video) when the 0.7 h budget is gone. Passing the script start instead of the create time overstates the
+  before the video) when the 0.6 h budget is gone. Passing the script start instead of the create time overstates the
   remaining budget by the setup minutes; pass the create time.
-* `0.7` is the session budget in hours (the cap). Override only with a logged reason.
+* `0.6` is the next session budget in hours (the cap; the previous session used 0.7). Override only with a
+  logged reason.
 
 The only credential is the rclone remote **`r2`** in `~/.config/rclone/rclone.conf` (mode 600), installed by the
 coordinator. The script exports `RCLONE_CONFIG=/run/secrets/q3-rclone.conf` (a read-only mount of that file) and
@@ -55,8 +56,12 @@ kevinkyawthiha/cerberus-remote-v6:v6-ga
 
 ```bash
 docker pull kevinkyawthiha/cerberus-remote-v6:v6-ga
-docker run --rm --gpus all kevinkyawthiha/cerberus-remote-v6:v6-ga nvidia-smi   # one-line GPU gate
+# The image entrypoint is /start.sh, so a plain `docker run IMG nvidia-smi` HANGS; override the entrypoint:
+docker run --rm --gpus all --entrypoint nvidia-smi kevinkyawthiha/cerberus-remote-v6:v6-ga -L
 ```
+
+Operator finding (box 1204007): the image pull is interrupted by the driver reboot; **re-run `docker pull` after the
+reboot** before the GPU gate. The first pull is not resumable across the reboot.
 
 Host GPU setup is unchanged from the previous Q3 boxes: the same driver/reboot procedure that produced a working
 `nvidia-smi` and `--gpus all` (the q3_box_run*.sh sessions used 580 + one reboot). This session adds **no** install
@@ -75,8 +80,8 @@ The container runs as:
 
 | step | what runs | expected | notes |
 |---|---|---|---|
-| image pull | `docker pull` (if not cached) | 3–8 min | biggest variance; count it against the 42 min |
-| `prep` | asset md5s, torch CUDA, `pxr`/`PhysxSchema` | 1–2 min | **stops the session** (exit 3) if an asset or the GPU is missing |
+| image pull | `docker pull` (if not cached), re-run after the reboot | 3–8 min | biggest variance; count it against the 36 min |
+| `prep` | asset md5s, torch CUDA, `pxr.Usd`/`UsdPhysics`, `PhysxSchema` | 1–2 min | **stops the session** (exit 3) on `PREP_FAILED`; `PREP_OK_WITH_WARNINGS` means assets+torch+Usd are fine and only the bare-interpreter PhysxSchema check is unverified |
 | `experiments` | `q3_arena_driver.py --mode real --stage e` | 18–24 min | six fixed variants × 3 trials, one process each, upload after each |
 | `video` | `q3_video.py`, one process per planned recording | 3–9 min | only if ≥ 0.15 h remains; up to 3 entries, one retry each |
 | `sweep` | `rclone copy` of the host data dir | < 1 min | runs after **every** step, so logs are never lost |
@@ -185,23 +190,41 @@ libscipy_openblas64_-fdde5778.so!blas_thread_shutdown_+0xdf -> __libc_fork+0x41 
 ```
 
 `appState=startup`, uptime 11 s, build 110.4.0, `isaacsim: null`. This is the known OpenBLAS thread-shutdown/fork
-crash; the repo's remedy is `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` (`scripts/host/kit_retry.py:218`,
-`scripts/host/s17d_queue.sh:27`). **`box_session.sh` now passes those three variables plus `PYTHONFAULTHANDLER=1` to
-every container**; the previous revision did not, which is why the box could not be retried. `prep` also printed
-`pxr None` / `PhysxSchema absent` on that box while returning `PREP_OK` — check that the KIT interpreter
-(`/isaac-sim/python.sh`) can `import pxr` and `from pxr import PhysxSchema` before trusting a clean prep; the contact
-probe does not need PhysxSchema, but the asset/readback path uses pxr.
+crash. It is **intermittent, not new**: the same signature hit the S0 smoke on 2026-12-04
+(`evidence/S0_smoke/groups/smoke/launch/attempt_2/core_dumps/crash_2026-12-04_06-27-11_35.txt`, `appState='startup'`,
+uptime 11 s) and that launch succeeded on a retry; boxes 1198387/1198108/1199984 ran Arena launches with the same bare
+launcher and no BLAS variables. The repo's remedy is `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`
+(`scripts/host/kit_retry.py:218`, `scripts/host/s17d_queue.sh:27`); its own note is 2 crashes in 6 launches with
+default BLAS threads and 0 in 6 with them set (n=6, not proof), so **prevention is INFERRED**. Why 1204007 crashed
+twice in a row when earlier boxes did not is **NOT KNOWN**.
+
+What is now fixed in code:
+* `box_session.sh` passes those three variables plus `PYTHONFAULTHANDLER=1` to every container.
+* Every Kit launch site (both driver launches and `q3_video.py`) uses `q3_launch.launch_with_crash_retry`: a
+  non-zero exit with the startup-crash signature and no artefacts is relaunched, **up to 3 launches per logical
+  attempt, 5 s apart**. A relaunch is not a trial. Every launch (index, rc, seconds, signature) is in `launches.json`
+  and the variant `summary.json`; crashes count against the budget before a relaunch.
+* Three crashes mark the variant **NOT RUN** with reason `kit_startup_crash x3`; the series continues to the next
+  variant, except E4 (no control -> stop) as before.
+
+`prep` on 1204007 printed `pxr None` / `PhysxSchema absent` yet `PREP_OK`. `pxr.__file__ = None` is normal for a
+namespace package; `PhysxSchema` is registered by the omni.physx extension at Kit startup, so its absence in the bare
+`/isaac-sim/python.sh` prep interpreter is **likely a prep artefact**, not proof of a broken image (not verified on
+this laptop). Prep now checks `pxr.Usd`/`UsdPhysics` (the readback's real dependency) as fatal and reports
+`PREP_OK_WITH_WARNINGS` instead of a bare `PREP_OK` when `PhysxSchema` is absent.
 
 Consequence: E4 had 0 trials, no `readback.json`, no trace; E5-E3 never ran; the video plan was `run:false` and no
 video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
 
 ## 8. First five minutes on the box (what to watch)
 
-1. `prep` prints `asset … <md5>`, `torch cuda True <gpu>`, `pxr …`, `PhysxSchema present`, `PREP_OK`. If
-   `PREP_FAILED`, do not start the experiments. If `pxr` is `None` or `PhysxSchema` is absent (as on 1204007), note it
-   and proceed only if the E4 attempt actually reaches Kit startup without a SIGSEGV.
-2. `experiments` logs `E4: rise [...] mm held …` within ~5 min of Kit starting. E4 is the control; the R4 line right
-   after it tells you whether Stage A repeated.
+1. `prep` prints the asset md5s, `torch cuda True <gpu>`, `pxr.Usd/UsdPhysics import ok`, and either `PREP_OK` or
+   `PREP_OK_WITH_WARNINGS` (PhysxSchema absent in the bare interpreter) or `PREP_FAILED`. Only `PREP_FAILED` means do
+   not start. A warning is expected on this image and is not a reason to stop.
+2. `experiments` logs `launch E4 (...)` then `E4 launches=N crashes=M success=...`; a startup crash is relaunched
+   automatically (up to 3 per attempt, 5 s apart) and is not a trial. E4 logs `rise [...] mm held …` within ~5 min of
+   Kit starting; the R4 line right after it tells you whether Stage A repeated. Three crashes in a row are NOT RUN
+   (`kit_startup_crash x3`); for E4 that stops the session, for any other variant the series continues.
 3. Each variant logs `READ-BACK NOT OK: …` if an override did not apply. That variant is marked NOT RUN; the series
    continues (except E4, which stops it — there is no control).
 4. The contact probe logs into `physics_dump.json`/the trace only via `pad_cube_contacts`. If it says
@@ -211,11 +234,14 @@ video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
 
 ## 9. Budget
 
-* Session cap: **0.7 h / 0.8 USD**. Track so far: **3.7921 h / 4.1204 USD** of 4.5 h / 5.0 USD (boxes 1198108,
-  1198387, 1199984, 1203985, 1204007), i.e. **0.7079 h / 0.8796 USD left**. A full six-variant rerun plus setup fits
-  that only if the image is cached and nothing retries; a minimal E4/E0/E2 rerun fits comfortably.
+* **Next session cap: 0.6 h / 0.65 USD of box time.** Track so far: **3.7921 h / 4.1204 USD** of 4.5 h / 5.0 USD
+  (boxes 1198108, 1198387, 1199984, 1203985, 1204007). The track has **0.7079 h / 0.8796 USD** until its cap, so after a
+  0.6 h session about **0.108 h remains (0.8796 USD in USD terms)** — there is no room for a second box after this one.
+  A full six-variant run plus setup fits 0.6 h only with a cached image and no long retry chain; a minimal E4/E0/E2
+  rerun fits comfortably.
 * The script's `remaining_h` and the driver's checks use `now − <SESSION_START_EPOCH>`. The driver estimates 0.06 h
-  per fixed variant, 0.05–0.06 h per extra, 0.15 h for the 10-attempt run, and the video gate is 0.15 h.
+  per fixed variant, 0.05–0.06 h per extra, 0.20 h for the 10-attempt run, and the video gate is 0.15 h. A crash
+  chain costs its real seconds and is checked against this gate before every relaunch.
 * After the box: record its create/delete timestamps and add the row to `spend.md`, `status.md`, `report.md` §6.
 * One box, one experiment launch. Do not create a second box without checking the 4.5 h / 5.0 USD cap.
 
@@ -223,7 +249,7 @@ video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
 
 ```bash
 python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests -q
-# 196 passed, 2 skipped (2026-12-07, laptop)
+# 206 passed, 2 skipped (2026-12-07, laptop)
 python3 docs/arena_spike/q3/recompute_geometry.py \
   --trace docs/arena_spike/q3/evidence/arena/trace_V0.jsonl \
   --trace docs/arena_spike/q3/evidence/stage_a/Z0p0/trace.jsonl

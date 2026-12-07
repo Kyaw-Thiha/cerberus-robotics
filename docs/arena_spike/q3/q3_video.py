@@ -33,6 +33,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(HERE))
 
+import q3_launch
+
 ASSET_FILES = {"patched": "go2_arx5_patched.usd", "padboxes": "go2_arx5_padboxes.usd"}
 
 
@@ -113,14 +115,15 @@ def main(argv=None) -> int:
     if spec.get("grasp_z_offset") is not None:
         cmd += ["--grasp-z-offset", str(float(spec["grasp_z_offset"]))]
     log(f"record {args.name} asset={Path(asset).name} single={args.single_camera}")
-    rc = 124
-    with (out / "run.log").open("w") as fh:
-        try:
-            rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, timeout=args.timeout,
-                                check=False).returncode
-        except subprocess.TimeoutExpired:
-            log(f"timeout after {args.timeout:.0f}s (the recorder hangs in SimulationApp shutdown on this image; "
-                f"a written MP4/readback still counts)")
+    # A Kit startup crash is retried by the shared policy (3 launches, 5 s apart); a written MP4 counts as success
+    # even if the recorder then hangs in SimulationApp shutdown and is timed out.
+    launch_info = q3_launch.launch_with_crash_retry(
+        cmd, log_path=out / "run.log", timeout=args.timeout,
+        required_artifacts=(out / "attempt_00.mp4",), max_launches=q3_launch.MAX_LAUNCHES,
+        pause_s=q3_launch.PAUSE_S)
+    rc = launch_info["rc"]
+    log(f"record launches={launch_info['launch_count']} crashes={launch_info['crash_count']} "
+        f"success={launch_info['success']} rc={rc}")
 
     videos = sorted(out.glob("attempt_*.mp4"))
     stills = sorted(out.glob("still_*.png"))
@@ -129,14 +132,15 @@ def main(argv=None) -> int:
     try:
         import upload as up
 
-        for f in videos + stills + [Path(p) for p in slowed if p]:
+        extra = [out / "launches.json"] if (out / "launches.json").is_file() else []
+        for f in videos + stills + [Path(p) for p in slowed if p] + extra:
             up.upload_file(f, f"video/{args.name}/{f.name}", args.r2_target or None)
     except Exception as exc:  # noqa: BLE001
         upload = f"upload failed: {type(exc).__name__}: {exc}"
     summary = {"name": args.name, "spec": spec, "asset": asset, "returncode": rc,
                "videos": [str(v) for v in videos], "stills": [str(s) for s in stills], "slowed": slowed,
                "upload": upload, "single_camera": bool(args.single_camera),
-               "resolution": [args.width, args.height]}
+               "resolution": [args.width, args.height], "launch": launch_info}
     (out / "video_summary.json").write_text(json.dumps(summary, indent=2))
     log(json.dumps(summary))
     return 0 if videos else 4

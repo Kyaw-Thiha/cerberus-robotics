@@ -43,7 +43,8 @@ Final state 2026-12-07 after box 1204007 (E-series NOT RUN: Kit launch crash). N
 
 Cumulative **3.7921 h / 4.1204 USD** of 4.5 h / 5.00 USD (84.3 % / 82.4 %, past the 80 % line). This session
 (2026-12-07, q3d + q3e) used **0.3915 h / 0.4254 USD of the 0.7 h / 0.8 USD cap**. No VM remains (`list-vms` →
-`{"instances": []}`); every firewall rule went with its box. Track cap left: **0.7079 h / 0.8796 USD**.
+`{"instances": []}`); every firewall rule went with its box. Track cap left: **0.7079 h / 0.8796 USD**; the next
+session is capped at **0.6 h / 0.65 USD**, leaving about **0.108 h** after it.
 
 ## Continuation result (box 1198387, Q2's Arena path)
 
@@ -80,9 +81,14 @@ is the measured pad face and a CPU read-back gate that passes on the real USD, t
 
 The E-series box (`cerberus-s17-q3e-gpu`, 1204007) launched E4 twice; Isaac Kit died at startup with **exit 139
 (SIGSEGV)** in the OpenBLAS thread-shutdown/fork path (`libscipy_openblas64_ blas_thread_shutdown_ -> __libc_fork ->
-libomni.platforminfo.plugin`). E4 has 0 trials, no readback and no trace; E5-E3 never ran; no video. This is a
-launch-environment fault; `box_session.sh` now passes `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`
-(the repo's existing remedy). Evidence: `evidence/box_1204007/`; report §2.
+libomni.platforminfo.plugin`). E4 has 0 trials, no readback and no trace; E5-E3 never ran; no video. The crash is
+**recurrent and intermittent**: the same signature hit the 2026-12-04 S0 smoke (two core dumps) and that launch
+succeeded on a retry; the earlier boxes ran with the bare launcher and no BLAS variables. What is measured is the
+signature; that the BLAS variables prevent it is inferred from the repo's n=6 note; why 1204007 crashed twice is not
+known. `box_session.sh` now passes `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1`, prep reports
+`PREP_OK_WITH_WARNINGS` instead of a misleading PASS, and every Kit launch site retries a startup crash up to 3 times
+(5 s apart, not a trial) before marking the variant `kit_startup_crash x3` and continuing (E4 still stops).
+Evidence: `evidence/box_1204007/`; report §2.
 
 ## Decisions taken cheaply / reversibly (logged per the brief)
 

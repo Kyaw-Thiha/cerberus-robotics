@@ -1,6 +1,6 @@
 {
   "stage": "E",
-  "generated": "2026-12-07T17:37:48.867173+00:00",
+  "generated": "2026-12-07T18:28:59.587695+00:00",
   "variants": {
     "E4": {
       "trials": 3,
@@ -308,6 +308,11 @@
           }
         ],
         "problems": []
+      },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
       },
       "spec": {
         "asset": "patched",
@@ -631,6 +636,11 @@
         ],
         "problems": []
       },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
+      },
       "spec": {
         "asset": "patched",
         "cube": "resized",
@@ -882,6 +892,11 @@
           }
         ],
         "problems": []
+      },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
       },
       "spec": {
         "asset": "patched",
@@ -1204,6 +1219,11 @@
           }
         ],
         "problems": []
+      },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
       },
       "spec": {
         "asset": "padboxes",
@@ -1591,6 +1611,11 @@
         ],
         "problems": []
       },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
+      },
       "spec": {
         "asset": "padboxes",
         "cube": "normal",
@@ -1958,6 +1983,11 @@
           }
         ],
         "problems": []
+      },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
       },
       "spec": {
         "asset": "patched",
@@ -2347,6 +2377,11 @@
         ],
         "problems": []
       },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
+      },
       "spec": {
         "asset": "padboxes",
         "cube": "normal",
@@ -2734,6 +2769,11 @@
           }
         ],
         "problems": []
+      },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
       },
       "spec": {
         "asset": "padboxes",
@@ -3129,6 +3169,11 @@
           }
         ],
         "problems": []
+      },
+      "not_run": null,
+      "reason": null,
+      "launch": {
+        "mode": "fake"
       },
       "spec": {
         "asset": "padboxes",
@@ -3729,11 +3774,11 @@
   "not_run": [],
   "stopped": false,
   "budget": {
-    "started_epoch": 1796665065.0,
+    "started_epoch": 1796668136.0,
     "budget_h": 0.7,
-    "elapsed_h": 0.0011,
-    "remaining_h": 0.6989,
-    "spent_usd": 0.0012
+    "elapsed_h": 0.001,
+    "remaining_h": 0.699,
+    "spent_usd": 0.0011
   },
   "verdict_tag": "WEDGE_CONFIRMED",
   "contact": {
@@ -4489,7 +4534,7 @@
         "attempts": 1
       }
     ],
-    "remaining_h": 0.6989,
+    "remaining_h": 0.699,
     "reason": "ok"
   }
 }

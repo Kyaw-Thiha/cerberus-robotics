@@ -55,6 +55,12 @@ def observed(**over) -> dict:
                   "layer": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_padboxes10.usd",
                   "md5": "c531fc60c9efea74d05192dbbd3e27b8"},
         "sim": {"dt": 0.005, "decimation": 10, "control_dt": 0.05, "device": "cuda:0",
+                "robot_prim": "/World/envs/env_0/Robot",
+                "articulation_prims": ["/World/envs/env_0/Geometry/door", "/World/envs/env_0/Robot"],
+                "robot_articulation_prims": ["/World/envs/env_0/Robot"],
+                "other_articulation_prims": ["/World/envs/env_0/Geometry/door"],
+                "articulation_selection": "robot",
+                "articulation_prim": "/World/envs/env_0/Robot",
                 "scene_solver": {"min_position_iteration_count": 64, "max_position_iteration_count": 64,
                                  "min_velocity_iteration_count": 16, "max_velocity_iteration_count": 16},
                 "articulation_solver": {"solver_position_iteration_count": 64,
@@ -68,6 +74,11 @@ def observed(**over) -> dict:
                  "colliders": [{"path": "/World/envs/env_0/dex_cube/geometry/mesh", "type": "Mesh",
                                 "material": _material(2.0), "collision_enabled": True}]},
         "drives": _drives(),
+        "collision_offsets_scope": "finger_colliders",
+        "robot_other_colliders": [
+            {"path": "/World/envs/env_0/Robot/.../link6/colliders/link6_collision", "type": "Mesh",
+             "contact_offset": None, "rest_offset": None},
+        ],
         "engine": {},
     }
     doc.update(over)
@@ -240,6 +251,70 @@ def test_ccd_true_when_observed_true_passes():
     assert out["ok"], out["failures"]
 
 
+def test_solver_gate_accepts_the_robot_root_with_a_door_beside_it():
+    doc = observed()
+    out = R.verify({"solver": True}, doc)
+    assert out["ok"], out["failures"]
+    row = next(row for row in out["checks"] if row["name"] == "solver_articulation_root")
+    assert row["ok"] is True
+    assert row["observed"]["all"][0].endswith("/door")  # the door IS in the stage; it just is not the gate's target
+
+
+def test_solver_gate_fails_when_no_root_belongs_to_the_robot():
+    doc = observed()
+    doc["sim"]["articulation_selection"] = "no_robot_root"
+    doc["sim"]["robot_articulation_prims"] = []
+    doc["sim"]["articulation_solver"] = {}
+    out = R.verify({"solver": True}, doc)
+    assert not out["ok"]
+    failed = {row["name"] for row in out["checks"] if not row["ok"]}
+    assert {"solver_articulation_root", "solver_articulation"} <= failed
+
+
+def test_solver_gate_fails_with_two_robot_roots():
+    doc = observed()
+    doc["sim"]["articulation_selection"] = "multiple_robot_roots"
+    doc["sim"]["robot_articulation_prims"] = ["/World/envs/env_0/Robot", "/World/envs/env_0/Robot/go2_arx5"]
+    out = R.verify({"solver": True}, doc)
+    failed = {row["name"] for row in out["checks"] if not row["ok"]}
+    assert "solver_articulation_root" in failed
+
+
+def test_non_finger_collider_carrying_the_requested_offset_fails():
+    """H3: a whole-robot fallback puts 0.01 on the feet; the pads still match, so only this check catches it."""
+    doc = observed()
+    doc["robot_other_colliders"][0]["contact_offset"] = 0.01
+    out = R.verify({"contact_offset": 0.01, "rest_offset": 0.0}, doc)
+    assert not out["ok"]
+    row = next(row for row in out["checks"] if row["name"] == "collision_offsets_scope")
+    assert row["ok"] is False
+    assert row["observed"]["offenders"]
+
+
+def test_missing_non_finger_census_fails_an_offset_request():
+    doc = observed()
+    doc.pop("robot_other_colliders")
+    out = R.verify({"contact_offset": 0.01}, doc)
+    assert not out["ok"]
+    assert not next(row for row in out["checks"] if row["name"] == "collision_offsets_scope")["ok"]
+
+
+def test_runner_recorded_whole_robot_scope_fails():
+    doc = observed()
+    doc["collision_offsets_scope"] = "all_robot_colliders"
+    out = R.verify({"contact_offset": 0.01}, doc)
+    assert not out["ok"]
+    assert not next(row for row in out["checks"] if row["name"] == "collision_offsets_scope")["ok"]
+
+
+def test_offset_requests_do_not_add_a_scope_check_when_not_asked():
+    doc = observed()
+    doc.pop("robot_other_colliders")
+    out = R.verify({"cube_mass": 0.2}, doc)
+    assert out["ok"], out["failures"]
+    assert "collision_offsets_scope" not in {row["name"] for row in out["checks"]}
+
+
 def test_pad_box_thickness_five_mm_fails_a_ten_mm_request():
     doc = observed()
     for link in ("link7", "link8"):
@@ -311,12 +386,40 @@ def test_cube_mass_off_by_tolerance_fails():
 
 
 def test_engine_material_values_are_checked_when_present():
+    # get_material_properties rows are [static, dynamic, restitution] per body.
     doc = observed()
-    doc["engine"] = {"pad_friction": {"values": [1.0, 1.0]}, "cube_friction": {"values": [2.0]}}
+    doc["engine"] = {"pad_friction": {"values": [1.0, 1.0, 0.0]},
+                     "cube_friction": {"values": [2.0, 2.0, 0.0]}}
     out = R.verify({"pad_friction": 2.0, "cube_friction": 2.0}, doc)
     failed = {row["name"] for row in out["checks"] if not row["ok"]}
     assert "engine_pad_friction" in failed
     assert "engine_cube_friction" not in failed
+
+
+def test_engine_material_ignores_restitution():
+    """L2: a correct friction pair with a non-zero restitution must pass (restitution is not friction)."""
+    doc = observed()
+    doc["engine"] = {"pad_friction": {"values": [2.0, 2.0, 0.6]},
+                     "cube_friction": {"values": [2.0, 2.0, 0.3]}}
+    out = R.verify({"pad_friction": 2.0, "cube_friction": 2.0}, doc)
+    assert out["ok"], out["failures"]
+
+
+def test_engine_material_dynamic_column_mismatch_fails():
+    doc = observed()
+    doc["engine"] = {"pad_friction": {"values": [2.0, 1.0, 0.0]}}
+    out = R.verify({"pad_friction": 2.0}, doc)
+    failed = {row["name"] for row in out["checks"] if not row["ok"]}
+    assert "engine_pad_friction" in failed
+
+
+def test_engine_material_uninterpretable_shape_fails():
+    doc = observed()
+    doc["engine"] = {"pad_friction": {"values": [2.0, 2.0]}}
+    out = R.verify({"pad_friction": 2.0}, doc)
+    row = next(row for row in out["checks"] if row["name"] == "engine_pad_friction")
+    assert not row["ok"]
+    assert "cannot interpret" in (row.get("detail") or "")
 
 
 def test_engine_material_unavailable_is_informational_not_a_pass_of_the_knob():

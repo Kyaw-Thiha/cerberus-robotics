@@ -186,6 +186,14 @@ def verify(spec: dict, observed: dict) -> dict:
     if spec.get("solver"):
         art = sim.get("articulation_solver") or {}
         scene = sim.get("scene_solver") or {}
+        root_selection = sim.get("articulation_selection")
+        _check(checks, failures, "solver_articulation_root",
+               root_selection in ("robot", "only_articulation"),
+               "exactly one articulation root belonging to the robot",
+               {"selection": root_selection, "robot": sim.get("robot_articulation_prims"),
+                "all": sim.get("articulation_prims"), "robot_prim": sim.get("robot_prim")},
+               "the kitchen background has its own articulation (door joint); the first root in traversal order "
+               "is not necessarily the robot's")
         art_pos = art.get("solver_position_iteration_count")
         art_vel = art.get("solver_velocity_iteration_count")
         scene_min_pos = scene.get("min_position_iteration_count")
@@ -221,6 +229,31 @@ def verify(spec: dict, observed: dict) -> dict:
         if gpu:
             checks.append({"name": "ccd_gpu", "ok": True, "requested": "n/a", "observed": "gpu dynamics on",
                            "detail": "CCD cannot be enabled with GPU dynamics in Lab 3.0; G7 must run without it"})
+
+    # --- offsets must stay finger-scoped: a robot-wide fallback lifts the standing feet ------------------------
+    if spec.get("contact_offset") is not None or spec.get("rest_offset") is not None:
+        scope = observed.get("collision_offsets_scope")
+        others = observed.get("robot_other_colliders")
+        want_c = _f(spec.get("contact_offset"))
+        want_r = _f(spec.get("rest_offset"))
+        offenders = [c for c in (others or [])
+                     if (want_c is not None and _f(c.get("contact_offset")) is not None
+                         and abs(_f(c.get("contact_offset")) - want_c) <= TOL_OFFSET_M)
+                     or (want_r is not None and _f(c.get("rest_offset")) is not None
+                         and abs(_f(c.get("rest_offset")) - want_r) <= TOL_OFFSET_M)]
+        if scope == "all_robot_colliders":
+            _check(checks, failures, "collision_offsets_scope", False, "finger_colliders",
+                   scope, "the runner recorded a whole-robot fallback; the standing base height changed")
+        elif others is None:
+            _check(checks, failures, "collision_offsets_scope", False,
+                   "non-finger colliders observed at their baseline",
+                   "not observed",
+                   "without the non-finger census a robot-wide fallback cannot be excluded")
+        else:
+            _check(checks, failures, "collision_offsets_scope", not offenders,
+                   "no non-finger collider carries the requested offset",
+                   {"checked": len(others), "offenders": [c.get("path") for c in offenders]},
+                   "contact/rest offsets are a finger-only request; a whole-robot application lifts the feet")
 
     # --- pad-box asset gate: exact thickness, inner face, no active hull --------------------------------------
     wants_pad_box = spec.get("asset") == "padboxes" or "pad_box_thickness_mm" in spec
@@ -320,8 +353,17 @@ def verify(spec: dict, observed: dict) -> dict:
         values = (engine.get(key) or {}).get("values") if isinstance(engine.get(key), dict) else None
         want = float(spec[want_key])
         if values:
-            _check(checks, failures, f"engine_{key}", all(abs(float(v) - want) <= 1e-6 for v in values), want,
-                   values, "material values read from the PhysX tensors view")
+            pairs = _material_friction_pairs(values)
+            if pairs is None:
+                _check(checks, failures, f"engine_{key}", False,
+                       {"static": want, "dynamic": want},
+                       {"values": values, "error": "expected [static, dynamic, restitution] rows"},
+                       "the tensors view returned a shape the gate cannot interpret as friction")
+            else:
+                _check(checks, failures, f"engine_{key}",
+                       all(abs(s - want) <= 1e-6 and abs(d - want) <= 1e-6 for s, d in pairs),
+                       {"static": want, "dynamic": want}, pairs,
+                       "friction columns only (0 static, 1 dynamic); restitution is not friction")
         else:
             checks.append({"name": f"engine_{key}", "ok": True, "requested": want,
                            "observed": (engine.get(key) or {}).get("error", "unavailable")
@@ -337,6 +379,20 @@ def verify(spec: dict, observed: dict) -> dict:
     if not requested_any:
         failures.append("nothing was requested: the gate has nothing to verify")
     return {"ok": not failures, "checks": checks, "failures": failures}
+
+
+def _material_friction_pairs(values):
+    """``get_material_properties`` rows are [static_friction, dynamic_friction, restitution].
+
+    Returns [(static, dynamic), ...] per body, or None when the data cannot be split into triples.
+    """
+    try:
+        nums = [float(v) for v in values]
+    except (TypeError, ValueError):
+        return None
+    if not nums or len(nums) % 3:
+        return None
+    return [(nums[i], nums[i + 1]) for i in range(0, len(nums), 3)]
 
 
 def _gripper_baseline() -> dict:
@@ -392,14 +448,55 @@ def _physx_cfg(sim_cfg):
     return physics
 
 
+def _has_schema_or_namespace(prim, schema: str, namespace: str) -> bool:
+    """True when the prim carries the PhysX schema or an attribute in its namespace.
+
+    ``GetAppliedSchemas`` only reports *registered* schemas, and plain usd-core (the laptop gate, a stage opened
+    without the PhysX plugin) registers none -- so the namespace check keeps the reader usable there and on any
+    stage assembled without the schema applied.
+    """
+    try:
+        if schema in prim.GetAppliedSchemas():
+            return True
+        return any(attr.GetName().startswith(namespace) for attr in prim.GetAttributes())
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _find_scene_prim(stage):
     try:
         for prim in stage.Traverse():
-            if "PhysxSceneAPI" in prim.GetAppliedSchemas():
+            if _has_schema_or_namespace(prim, "PhysxSceneAPI", "physxScene:"):
                 return prim
     except Exception:  # noqa: BLE001
         pass
     return None
+
+
+def _robot_prim(stage):
+    """The robot's spawn prim on the built stage, by the name Lab gives it. None off-stage or on a raw asset."""
+    try:
+        for prim in stage.Traverse():
+            if prim.GetName() in ("Robot", "go2_arx5"):
+                return prim
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _select_articulation_roots(arts, robot_path: str | None) -> dict:
+    """Split the articulation roots into the ROBOT's and everything else (the kitchen door is an articulation too).
+
+    A root belongs to the robot when it IS the robot prim or a descendant of it. With no robot prim on the stage,
+    an exact ``/Robot`` path segment is the fallback filter.
+    """
+    if robot_path:
+        robot = [p for p in arts
+                 if str(p.GetPath()) == robot_path or str(p.GetPath()).startswith(robot_path.rstrip("/") + "/")]
+    else:
+        robot = [p for p in arts if "/Robot" in str(p.GetPath())]
+    return {"robot": robot, "others": [p for p in arts if p not in robot],
+            "all": [str(p.GetPath()) for p in arts]}
 
 
 def _find_articulation_prims(stage):
@@ -408,7 +505,7 @@ def _find_articulation_prims(stage):
         from pxr import Usd
 
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-            if "PhysxArticulationAPI" in prim.GetAppliedSchemas():
+            if _has_schema_or_namespace(prim, "PhysxArticulationAPI", "physxArticulation:"):
                 out.append(prim)
     except Exception:  # noqa: BLE001
         pass
@@ -532,11 +629,26 @@ def _enrich_sim_from_stage(sim: dict, stage) -> None:
     sim["gpu_dynamics"] = bool(gpu) if gpu is not None else None
     sim["scene_prim"] = str(scene_prim.GetPath()) if scene_prim is not None else None
     arts = _find_articulation_prims(stage)
+    robot_prim = _robot_prim(stage)
+    robot_path = str(robot_prim.GetPath()) if robot_prim is not None else None
+    selection = _select_articulation_roots(arts, robot_path)
     sim["articulation_prim_count"] = len(arts)
-    art = arts[0] if arts else None
+    sim["articulation_prims"] = selection["all"]
+    sim["robot_prim"] = robot_path
+    sim["robot_articulation_prims"] = [str(p.GetPath()) for p in selection["robot"]]
+    sim["other_articulation_prims"] = [str(p.GetPath()) for p in selection["others"]]
+    if len(selection["robot"]) == 1:
+        art, sim["articulation_selection"] = selection["robot"][0], "robot"
+    elif not selection["robot"] and robot_path is None and len(arts) == 1:
+        # no robot prim on the stage (a synthetic or stripped stage): the single root can only be the robot's
+        art, sim["articulation_selection"] = arts[0], "only_articulation"
+    elif not selection["robot"]:
+        art, sim["articulation_selection"] = None, "no_robot_root"
+    else:
+        art, sim["articulation_selection"] = None, "multiple_robot_roots"
     sim["articulation_solver"] = {
         key: _attr(art, f"physxArticulation:{_camel(key)}") for key in ARTICULATION_SOLVER_BASELINE
-    }
+    } if art is not None else {}
     sim["articulation_prim"] = str(art.GetPath()) if art is not None else None
 
 
@@ -576,6 +688,32 @@ def _enrich_stage_census(observed: dict, stage) -> None:
         pad["hull_paths"] = _hull_path_states(stage, robot_prim, link)
     for collider in (observed.get("cube", {}) or {}).get("colliders", []) or []:
         collider.update(flags.get(collider.get("path"), {}))
+    observed["robot_other_colliders"] = _other_robot_colliders(stage, robot_prim)
+
+
+def _other_robot_colliders(stage, robot_prim) -> list[dict] | None:
+    """Every robot collider outside the two fingers, with its contact/rest offsets (the fallback detector)."""
+    if robot_prim is None:
+        return None
+    try:
+        import q3_readback
+        from pxr import UsdPhysics
+
+        out = []
+        for prim in q3_readback._prims_under(robot_prim):
+            if prim == robot_prim or not prim.HasAPI(UsdPhysics.CollisionAPI):
+                continue
+            path = str(prim.GetPath())
+            if "/link7" in path or "/link8" in path:
+                continue
+            contact = prim.GetAttribute("physxCollision:contactOffset")
+            rest = prim.GetAttribute("physxCollision:restOffset")
+            out.append({"path": path, "type": str(prim.GetTypeName()),
+                        "contact_offset": _f(contact.Get()) if contact and contact.Get() is not None else None,
+                        "rest_offset": _f(rest.Get()) if rest and rest.Get() is not None else None})
+        return out
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def _enrich_engine(observed: dict, env) -> None:

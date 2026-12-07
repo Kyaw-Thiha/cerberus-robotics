@@ -556,14 +556,14 @@ def install_runtime_physics(env, spec: dict) -> dict:
         except Exception as exc:  # noqa: BLE001
             report["offsets"] = {"error": f"{type(exc).__name__}: {exc}"}
 
-    # Record (and best-effort write) the per-articulation solver counts on the built root prim.
+    # Record (and best-effort write) the per-articulation solver counts on the ROBOT's root prim only.
     if spec.get("solver"):
         try:
             from pxr import Sdf
 
-            roots = _articulation_root_prims(stage)
-            written = []
-            for prim in roots:
+            selection = _solver_roots_to_write(stage)
+            written, skipped = [], []
+            for prim in selection["write"]:
                 try:
                     prim.CreateAttribute("physxArticulation:solverPositionIterationCount",
                                          Sdf.ValueTypeNames.Int).Set(64)
@@ -572,9 +572,13 @@ def install_runtime_physics(env, spec: dict) -> dict:
                     written.append({"path": str(prim.GetPath()), "ok": True})
                 except Exception as exc:  # noqa: BLE001
                     written.append({"path": str(prim.GetPath()), "ok": False, "why": str(exc)})
-            report["solver"] = {"roots": written,
+            for prim in selection["skip"]:
+                skipped.append(str(prim.GetPath()))
+            report["solver"] = {"roots_written": written, "roots_skipped": skipped,
+                                "selection": selection["selection"], "robot_prim": selection["robot_prim"],
                                 "note": "the cfg-level fragment is authoritative; a post-reset write may not "
-                                        "reach the created PhysX articulation"}
+                                        "reach the created PhysX articulation. Only the robot's root is written: "
+                                        "the kitchen door is an articulation too and must not be retuned."}
         except Exception as exc:  # noqa: BLE001
             report["solver"] = {"error": f"{type(exc).__name__}: {exc}"}
 
@@ -594,13 +598,36 @@ def install_runtime_physics(env, spec: dict) -> dict:
     return report
 
 
+def _solver_roots_to_write(stage) -> dict:
+    """Which articulation roots the runtime solver write targets: the ROBOT's, never another articulation's.
+
+    The kitchen background carries its own articulation (door joint), so "write every root" would retune it and the
+    read-back could then confirm a door prim instead of the robot. Ambiguous stages write nothing and say why.
+    """
+    import q4_readback
+
+    roots = _articulation_root_prims(stage)
+    robot = q4_readback._robot_prim(stage)
+    robot_path = str(robot.GetPath()) if robot is not None else None
+    selection = q4_readback._select_articulation_roots(roots, robot_path)
+    if len(selection["robot"]) == 1:
+        return {"write": selection["robot"], "skip": selection["others"],
+                "robot_prim": robot_path, "selection": "robot"}
+    if not selection["robot"] and robot_path is None and len(roots) == 1:
+        return {"write": roots, "skip": [], "robot_prim": None, "selection": "only_articulation"}
+    return {"write": [], "skip": roots, "robot_prim": robot_path,
+            "selection": "no_robot_root" if not selection["robot"] else "multiple_robot_roots"}
+
+
 def _articulation_root_prims(stage):
+    import q4_readback
+
     out = []
     try:
         from pxr import Usd
 
         for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
-            if "PhysxArticulationAPI" in prim.GetAppliedSchemas():
+            if q4_readback._has_schema_or_namespace(prim, "PhysxArticulationAPI", "physxArticulation:"):
                 out.append(prim)
     except Exception:  # noqa: BLE001
         pass

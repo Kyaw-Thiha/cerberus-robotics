@@ -321,12 +321,18 @@ def test_apply_then_verify_round_trips_on_a_synthetic_perfect_build(fake_sim_uti
                                  "min_velocity_iteration_count": 16, "max_velocity_iteration_count": 16},
                 "articulation_solver": {"solver_position_iteration_count": 64,
                                         "solver_velocity_iteration_count": 16},
+                "articulation_selection": "robot",
+                "robot_articulation_prims": ["/World/envs/env_0/Robot"],
+                "articulation_prims": ["/World/envs/env_0/Geometry/door", "/World/envs/env_0/Robot"],
                 "enable_ccd": False, "gpu_dynamics": True},
         "pads": {link: {"colliders": [collider(link)], "hull_paths": []} for link in ("link7", "link8")},
         "cube": {"mass": 0.2, "edge_m": 0.048, "kinematic": False,
                  "colliders": [{"material": material, "collision_enabled": True,
                                 "path": "/World/envs/env_0/dex_cube/geometry/mesh"}]},
         "drives": drives,
+        "collision_offsets_scope": "finger_colliders",
+        "robot_other_colliders": [{"path": "/World/envs/env_0/Robot/.../link6/colliders/link6_collision",
+                                   "type": "Mesh", "contact_offset": None, "rest_offset": None}],
     }
     no_ccd = {k: v for k, v in FULL_SPEC.items() if k != "ccd"}
     out = Q.verify_physics(no_ccd, observed)
@@ -336,3 +342,8 @@ def test_apply_then_verify_round_trips_on_a_synthetic_perfect_build(fake_sim_uti
     out = Q.verify_physics(no_ccd, observed)
     assert not out["ok"]
     assert "solver_articulation" in {row["name"] for row in out["checks"] if not row["ok"]}
+    # and a runner-recorded whole-robot offset fallback must fail even when every observed value matches
+    observed["sim"]["articulation_solver"]["solver_position_iteration_count"] = 64
+    assert Q.verify_physics(no_ccd, observed)["ok"]
+    observed["collision_offsets_scope"] = "all_robot_colliders"
+    assert not Q.verify_physics(no_ccd, observed)["ok"]

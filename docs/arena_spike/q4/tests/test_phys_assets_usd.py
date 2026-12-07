@@ -207,3 +207,109 @@ def test_builder_makes_a_10mm_asset_with_the_face_plane_fixed(tmp_path):
     assert len(report["deactivated"]) == 4
     observed = _observe(out)
     assert Q.verify_physics({"asset": "padboxes", "pad_box_thickness_mm": 10.0}, observed)["ok"]
+
+
+# --- H1: the robot's articulation root, not the first one in traversal order -----------------------------------
+def _synthetic_stage(roots: dict, robot_prim: bool = True) -> Usd.Stage:
+    """A stage with articulation roots authored by attribute namespace (usd-core registers no PhysX schemas)."""
+    from pxr import Sdf, UsdGeom
+
+    stage = Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World/envs/env_0")
+    if robot_prim:
+        UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot")
+    for path, (pos, vel) in roots.items():
+        prim = UsdGeom.Xform.Define(stage, path).GetPrim()
+        prim.CreateAttribute("physxArticulation:solverPositionIterationCount", Sdf.ValueTypeNames.Int).Set(pos)
+        prim.CreateAttribute("physxArticulation:solverVelocityIterationCount", Sdf.ValueTypeNames.Int).Set(vel)
+    scene = UsdGeom.Xform.Define(stage, "/physicsScene").GetPrim()
+    for name, value in (("minPositionIterationCount", 64), ("maxPositionIterationCount", 64),
+                        ("minVelocityIterationCount", 16), ("maxVelocityIterationCount", 16)):
+        scene.CreateAttribute(f"physxScene:{name}", Sdf.ValueTypeNames.Int).Set(value)
+    scene.CreateAttribute("physxScene:enableCCD", Sdf.ValueTypeNames.Bool).Set(False)
+    scene.CreateAttribute("physxScene:enableGPUDynamics", Sdf.ValueTypeNames.Bool).Set(True)
+    return stage
+
+
+DOOR = "/World/envs/env_0/Geometry/door"
+ROBOT = "/World/envs/env_0/Robot"
+
+
+def test_solver_readback_selects_the_robot_root_not_the_first_articulation():
+    """The kitchen door is an articulation spawned before the robot; the gate must read the robot's root."""
+    stage = _synthetic_stage({DOOR: (4, 0), ROBOT: (64, 16)})
+    observed = R.observe_stage_physics(stage)
+    sim = observed["sim"]
+    assert sim["articulation_prim_count"] == 2
+    assert sim["articulation_selection"] == "robot"
+    assert sim["articulation_prim"] == ROBOT
+    assert sim["robot_articulation_prims"] == [ROBOT]
+    assert sim["other_articulation_prims"] == [DOOR]
+    assert sim["articulation_solver"] == {"solver_position_iteration_count": 64,
+                                          "solver_velocity_iteration_count": 16}
+    out = Q.verify_physics({"solver": True}, observed)
+    assert out["ok"], out["failures"]
+
+
+def test_solver_readback_fails_with_two_robot_roots():
+    stage = _synthetic_stage({ROBOT: (64, 16), f"{ROBOT}/go2_arx5": (64, 16)})
+    observed = R.observe_stage_physics(stage)
+    assert observed["sim"]["articulation_selection"] == "multiple_robot_roots"
+    out = Q.verify_physics({"solver": True}, observed)
+    assert not out["ok"]
+    assert not next(row for row in out["checks"] if row["name"] == "solver_articulation_root")["ok"]
+
+
+def test_solver_readback_fails_when_no_root_belongs_to_the_robot():
+    stage = _synthetic_stage({DOOR: (64, 16)}, robot_prim=True)
+    observed = R.observe_stage_physics(stage)
+    assert observed["sim"]["articulation_selection"] == "no_robot_root"
+    out = Q.verify_physics({"solver": True}, observed)
+    assert not out["ok"]
+
+
+def test_runtime_solver_write_targets_only_the_robot_root():
+    stage = _synthetic_stage({DOOR: (4, 0), ROBOT: (4, 0)})
+    selection = Q._solver_roots_to_write(stage)
+    assert selection["selection"] == "robot"
+    assert [str(p.GetPath()) for p in selection["write"]] == [ROBOT]
+    assert [str(p.GetPath()) for p in selection["skip"]] == [DOOR]
+
+
+def test_runtime_solver_write_writes_nothing_when_the_robot_root_is_ambiguous():
+    stage = _synthetic_stage({DOOR: (4, 0), ROBOT: (64, 16), f"{ROBOT}/go2_arx5": (64, 16)})
+    selection = Q._solver_roots_to_write(stage)
+    assert selection["selection"] == "multiple_robot_roots"
+    assert selection["write"] == []
+
+
+# --- H3: a robot-wide offset fallback must fail, a finger-scoped one must pass --------------------------------
+@requires_assets
+def test_real_robot_colliders_outside_the_fingers_are_observed_at_baseline():
+    observed = _observe(PATCHED)
+    others = observed.get("robot_other_colliders")
+    assert others, "the non-finger census is what makes a robot-wide fallback detectable"
+    assert len(others) >= 10
+    assert all(c["contact_offset"] is None and c["rest_offset"] is None for c in others)
+    assert not any("/link7" in c["path"] or "/link8" in c["path"] for c in others)
+
+
+@requires_assets
+def test_real_patched_asset_distinguishes_scoped_from_whole_robot_offsets():
+    observed = _observe(PATCHED)
+    for link in ("link7", "link8"):
+        for collider in observed["pads"][link]["colliders"]:
+            collider["contact_offset"] = 0.01
+            collider["rest_offset"] = 0.0
+    spec = {"contact_offset": 0.01, "rest_offset": 0.0}
+    # finger-scoped: every non-finger collider stays at the PhysX default -> pass
+    out = Q.verify_physics(spec, observed)
+    assert out["ok"], out["failures"]
+    # whole-robot fallback: the same 0.01 lands on the feet -> the pads still match, only the scope check fails
+    for collider in observed["robot_other_colliders"]:
+        collider["contact_offset"] = 0.01
+        collider["rest_offset"] = 0.0
+    out = Q.verify_physics(spec, observed)
+    assert not out["ok"]
+    row = next(row for row in out["checks"] if row["name"] == "collision_offsets_scope")
+    assert row["ok"] is False and len(row["observed"]["offenders"]) == len(observed["robot_other_colliders"])

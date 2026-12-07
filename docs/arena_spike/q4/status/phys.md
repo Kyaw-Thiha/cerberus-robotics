@@ -169,7 +169,7 @@ python3 docs/arena_spike/q4/q4_assets.py --audit data/assets/go2_arx5/go2_arx5_p
 python3 docs/arena_spike/q4/q4_assets.py --state data/assets/go2_arx5/go2_arx5_padboxes10.usd
 ```
 
-Last run at this milestone: **72 passed** across my four files (28 readback, 14 apply, 16 assets/USD, 14 stills),
+Last run at this milestone: **89 passed** across my four files (38 readback, 14 apply, 23 assets/USD, 14 stills),
 `ruff check` clean on every file I touched. The Q3 read-back tests still pass (19 passed) after the shared-code
 change. (An earlier line in this file said 133; that number was the whole `Q4/tests` directory, including q4driver's
 tests, which are not mine.)
@@ -189,3 +189,51 @@ cause: `commit.draft().only(...)` is a coroutine and my call did not `await` it,
 the draft's preselection stood. Nothing was lost or rewritten (both files remain append-only, and other agents'
 lines that were already there before mine are untouched); the coordinator can treat those two hunks as already
 committed and only commit later appends. No other agent's file is in that commit.
+
+
+## Review fixes (2026-12-08, from `review/review_ctrlphys.md`)
+
+### H1 — the solver read-back read the first articulation, not the robot's: FIXED
+`~/cerberus-results/q3_e/E4/run.log` has `door_joint`/`door_handle`, so the kitchen background is an articulation and
+can precede the robot in traversal order. `observe_*` now records **all** roots and selects the robot's:
+
+* `sim["articulation_prims"]` (all), `robot_articulation_prims`, `other_articulation_prims`,
+  `sim["articulation_selection"]` in `robot` / `only_articulation` / `no_robot_root` / `multiple_robot_roots`,
+  `sim["robot_prim"]`; `articulation_solver` and `articulation_prim` come from the selected root only.
+* new gate row `solver_articulation_root` passes only for exactly one root under the robot prim; zero or two fail.
+* `install_runtime_physics` now writes **only the robot's** root and reports `roots_written`, `roots_skipped`,
+  `selection`, `robot_prim` (the door must not be retuned).
+* The reader also accepts a PhysX *attribute namespace* when the schema is not registered (`_has_schema_or_namespace`),
+  which is what makes this testable with plain usd-core and tolerant of a stage built without the PhysX plugin.
+
+Pre-fix evidence (old module from HEAD, same observed doc): old `verify` returned `ok=True` while the selected prim
+was the door's; new returns `False` on `solver_articulation_root`. Tests:
+`test_solver_readback_selects_the_robot_root_not_the_first_articulation` (synthetic door+robot stage),
+`test_solver_readback_fails_with_two_robot_roots`, `test_solver_readback_fails_when_no_root_belongs_to_the_robot`,
+`test_runtime_solver_write_targets_only_the_robot_root`, its ambiguous variant, and the three verify-level tests.
+
+### H3 — a robot-wide offset fallback could pass the gate: FIXED
+`observe_*` now records `robot_other_colliders`: every robot collider outside `link7`/`link8` with its
+`physxCollision:contactOffset` / `restOffset`. The gate adds `collision_offsets_scope`, which FAILS when
+
+* any non-finger collider carries the requested contact/rest offset (a foot at 0.01 means the whole-robot fallback ran),
+* the observation has no non-finger census at all (a fallback cannot then be excluded), or
+* the runner recorded `collision_offsets_scope == "all_robot_colliders"`.
+
+Pre-fix evidence: old `verify` returned `ok=True` for a doc whose feet carry 0.01 (with and without the scope key);
+new returns `False`. Tests: `test_non_finger_collider_carrying_the_requested_offset_fails`,
+`test_missing_non_finger_census_fails_an_offset_request`, `test_runner_recorded_whole_robot_scope_fails`,
+`test_contact_offset...` (unchanged), and the real-asset
+`test_real_patched_asset_distinguishes_scoped_from_whole_robot_offsets` (scoped passes, fallback fails on the feet).
+
+### L2 — the engine material check compared restitution to friction: FIXED
+`_material_friction_pairs` splits `get_material_properties` into `[static, dynamic, restitution]` rows and the gate
+compares columns 0 and 1 only. A shape that cannot be split into triples is a FAILURE (unverified is not a pass).
+Pre-fix evidence: old `verify` failed a correct request of 2.0 when restitution was 0.0 or 0.6; new passes both and
+fails a dynamic-column mismatch. Tests: `test_engine_material_ignores_restitution`,
+`test_engine_material_dynamic_column_mismatch_fails`, `test_engine_material_uninterpretable_shape_fails`.
+
+### Observation keys added for these gates (for `q4ctrl`/`q4driver`)
+`sim.articulation_prims|robot_articulation_prims|other_articulation_prims|articulation_selection|robot_prim`,
+`robot_other_colliders`, and the optional `collision_offsets_scope` (set it when the runner knows which scope it
+applied; the collider census is the primary evidence).

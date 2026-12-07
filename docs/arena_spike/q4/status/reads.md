@@ -34,9 +34,13 @@ Nothing.
 
 ## Needs from others
 
-* **`q4ctrl`** — `hold="as_run"` must mean the C0 servo (fixed grasp pose, `target − eef`, gain from the action
-  scale), not a zero command. If `as_run` is implemented as `zero_delta`, K0 and K1 swap meanings and PLAN §4's
-  branch rule ("K1 rise under 5 mm → the hold was the bug") will fire for the wrong reason.
+* **`q4ctrl`** — checked after their commit `18905fc`: `q4_hold.py` implements `as_run` as the relative-IK law at
+  gain `ik_scale` (0.5) and `closed_loop` at gain 1.0, which matches C0 — good, K0/K1 do **not** swap meanings.
+  Consequence to expect from their own fixed-point model (`q4_hold.py:131-133`: `e* = d/g` for a per-step
+  displacement `d`): K1 halves the 21–26 mm rise to ~11–13 mm, still above the 5 mm branch threshold, and K2
+  (arm ×3) is what shrinks `d` itself. So "K1 helps but does not pass" must not be read as "the hold was not the
+  bug" — under a *constant* force the steady-state error is `F/K_c` and gain alone cannot fix it at all
+  (c0_hold_audit.md §5).
 * **`q4ctrl` (trace schema)** — the Q3 trace has no `eef_x/eef_y` and no live cube pose (`pick_xy`/`pick_z` are the
   *planned* cube pose, constant per attempt). C0 could only use the z component of `target − eef`, and C6 could not
   measure cube displacement over time. Add `eef_xyz` and `cube_xyz` per row.

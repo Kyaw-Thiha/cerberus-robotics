@@ -105,15 +105,16 @@ class PadCubeContacts:
                         score = (2 if prim.HasAPI(UsdPhysics.RigidBodyAPI) else 0) + (1 if has_col else 0)
                         if best is None or score > best[0]:
                             best = (score, prim)
-                    return best[1] if best else None
+                    if best:
+                        return best[1]
             else:
                 base = env.scene[name].cfg.prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
                 prim = stage.GetPrimAtPath(base)
                 if prim:
                     return prim
-        except Exception:  # noqa: BLE001
-            return None
-        return None
+        except Exception:  # noqa: BLE001 - fall through to the name scan
+            pass
+        return _scan_stage(stage, name)
 
     def sample(self) -> dict:
         if not self.ok:
@@ -147,6 +148,28 @@ class PadCubeContacts:
             self.error = f"{type(exc).__name__}: {exc}"
             self.ok = False
             return {"available": False, "error": self.error, "pairs": []}
+
+
+def _scan_stage(stage, name: str):
+    """Fallback lookup by prim name under /World/envs. Needed because an Arena entity's cfg.prim_path can be
+    unresolved at runtime (box 1204088: the probe returned cube=None and pads=[None, None])."""
+    try:
+        from pxr import Usd, UsdPhysics
+
+        best = None
+        for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+            if prim.GetName() != name or not prim.IsActive():
+                continue
+            if not str(prim.GetPath()).startswith("/World/envs/"):
+                continue
+            has_col = any(q.HasAPI(UsdPhysics.CollisionAPI)
+                          for q in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()))
+            score = (2 if prim.HasAPI(UsdPhysics.RigidBodyAPI) else 0) + (1 if has_col else 0)
+            if best is None or score > best[0]:
+                best = (score, prim)
+        return best[1] if best else None
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def cube_net_force(env, cube_name: str) -> dict:

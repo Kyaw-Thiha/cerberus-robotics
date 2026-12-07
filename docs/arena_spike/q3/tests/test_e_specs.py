@@ -37,11 +37,12 @@ def test_asset_files_are_the_audited_ones():
 
 
 def test_cube_resize_scale_from_the_measured_edge():
-    # Arena's dex_cube UsdFileCfg carries scale=(0.8, 0.8, 0.8) and measures 0.052 m (report §3c, rest height).
-    new = _scaled((0.8, 0.8, 0.8), 0.040 / 0.052)
+    # Arena's dex_cube UsdFileCfg carries scale=(0.8, 0.8, 0.8); the built stage measured a 0.048 m z extent on box
+    # 1204088 (E4/E5 read-back), so 0.040 m needs 0.040/0.048 of the current scale, not 0.040/0.052.
+    new = _scaled((0.8, 0.8, 0.8), 0.040 / 0.048)
     assert new[0] == new[1] == new[2]
-    assert abs(new[0] * 0.052 / 0.8 - 0.040) < 1e-12
-    assert abs(_scaled(0.8, 0.040 / 0.052) - 0.6153846) < 1e-6
+    assert abs(new[0] * 0.048 / 0.8 - 0.040) < 1e-12
+    assert abs(_scaled(0.8, 0.040 / 0.048) - 0.6666666) < 1e-6
 
 
 def test_relocated_no_cube_variant_keeps_the_same_arm_plan():

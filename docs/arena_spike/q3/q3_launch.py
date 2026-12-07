@@ -9,6 +9,8 @@ This module is the one retry policy used by `q3_arena_driver.py` (both launch si
 
 * a relaunch happens ONLY when the child exited non-zero, did not produce its required artefacts, and its log shows a
   startup-crash signature;
+* an artefact counts only if it was written **during this launch** (newer than the launch start), so a rerun in a
+  reused directory cannot mistake the previous run's report/trace for a success (found on box 1204088);
 * at most 3 launches per logical attempt, 5 s apart (a launch is not a trial: the recorder's `--attempts` and the
   trial counts are untouched);
 * every launch (index, rc, seconds, signature) is written to the run log and returned for `summary.json`;
@@ -88,6 +90,7 @@ def launch_with_crash_retry(
 
     for index in range(1, max_launches + 1):
         started = time.time()
+        started_wall = started
         with log_path.open("ab") as fh:
             header = f"=== launch {index}/{max_launches} {time.strftime(ISO, time.gmtime())} ===\n".encode()
             fh.write(header)
@@ -101,7 +104,9 @@ def launch_with_crash_retry(
         last_rc = rc
         text = _read_from(log_path, offset)
         signature = startup_crash_signature(text)
-        wrote = all(p.is_file() for p in artifacts) if artifacts else rc == 0
+        # Artefacts from an earlier run in the same directory must not count as this launch's success.
+        wrote = all(p.is_file() and p.stat().st_mtime >= started_wall - 1.0 for p in artifacts) \
+            if artifacts else rc == 0
         launches.append({"index": index, "rc": rc, "seconds": round(seconds, 2),
                          "signature": signature, "artifacts": wrote})
         if wrote:

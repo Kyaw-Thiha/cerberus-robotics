@@ -63,11 +63,11 @@
         }
       ],
       "kinematic": false,
-      "edge_m": 0.052,
+      "edge_m": 0.048,
       "extents_m": [
-        0.052,
-        0.052,
-        0.052
+        0.048,
+        0.048,
+        0.048
       ],
       "mass": null,
       "approximation": "convexHull"

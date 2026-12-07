@@ -1,0 +1,29 @@
+{
+  "run": true,
+  "entries": [
+    {
+      "name": "E4",
+      "spec": {
+        "asset": "patched",
+        "cube": "normal",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      },
+      "attempts": 1
+    },
+    {
+      "name": "E2",
+      "spec": {
+        "asset": "padboxes",
+        "cube": "normal",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      },
+      "attempts": 1
+    }
+  ],
+  "remaining_h": 0.1559,
+  "reason": "ok"
+}

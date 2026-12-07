@@ -555,7 +555,7 @@ def run_variant_e(args, name: str, spec: dict, out: Path, budget=None) -> dict:
         width = float(observed_cube["edge_m"])
     elif spec.get("cube_edge_m") is not None:
         width = float(spec["cube_edge_m"])
-    trials = parse_trace(trace, cube_width_m=width or spec.get("cube_edge_m") or 0.052)
+    trials = parse_trace(trace, cube_width_m=width or spec.get("cube_edge_m") or 0.048)
     for t in trials:
         t["variant"] = name
         t["commanded_offset_m"] = float(spec.get("grasp_z_offset", 0.0))
@@ -632,29 +632,34 @@ def run_e_series(args, out: Path) -> int:
     extras_run: list[str] = []
     stopped = False
     missing: list[str] = []
+    requested = [n for n in (getattr(args, "only", "") or "").split(",") if n]
+    fixed = [n for n in E_FIXED if not requested or n in requested]
+    if requested:
+        log(f"only={requested}: fixed variants this invocation = {fixed}")
 
     # E4 first: the R4 gate decides whether Stage A repeats at all.
-    e4 = _run_checked(args, "E4", E_VARIANTS["E4"], out, budget, series, est_h=0.06)
-    if e4 is None:
-        stopped = True
-        missing.append("E4")
-    elif e4.get("not_run"):
-        log(f"E4 NOT RUN ({e4.get('reason')}): no control, stopping")
-        stopped = True
-        events.append({"rule": "R4", "fired": False,
-                       "reason": f"E4 {e4.get('reason')}; no control data, stopping"})
-    elif e4.get("readback_failed"):
-        log("E4 read-back failed: no control, stopping")
-        stopped = True
-        events.append({"rule": "R4", "fired": False, "reason": "E4 read-back failed; no control data"})
-    else:
-        decision = q3_e_rules.rule_after_e4(series)
-        events.append(decision)
-        log(f"R4: fired={decision.get('fired')} {decision.get('reason')}")
-        if decision.get("action") == "stop":
+    if "E4" in fixed:
+        e4 = _run_checked(args, "E4", E_VARIANTS["E4"], out, budget, series, est_h=0.06)
+        if e4 is None:
             stopped = True
+            missing.append("E4")
+        elif e4.get("not_run"):
+            log(f"E4 NOT RUN ({e4.get('reason')}): no control, stopping")
+            stopped = True
+            events.append({"rule": "R4", "fired": False,
+                           "reason": f"E4 {e4.get('reason')}; no control data, stopping"})
+        elif e4.get("readback_failed"):
+            log("E4 read-back failed: no control, stopping")
+            stopped = True
+            events.append({"rule": "R4", "fired": False, "reason": "E4 read-back failed; no control data"})
+        else:
+            decision = q3_e_rules.rule_after_e4(series)
+            events.append(decision)
+            log(f"R4: fired={decision.get('fired')} {decision.get('reason')}")
+            if decision.get("action") == "stop":
+                stopped = True
 
-    if not stopped:
+    if not stopped and "E5" in fixed:
         e5 = _run_checked(args, "E5", E_VARIANTS["E5"], out, budget, series, est_h=0.06)
         if e5 is None:
             stopped = True
@@ -672,7 +677,7 @@ def run_e_series(args, out: Path) -> int:
             log(f"R5: {decision.get('tag')} {decision.get('reason')}")
 
     if not stopped:
-        for name in ("E0", "E1", "E2", "E3"):
+        for name in [n for n in ("E0", "E1", "E2", "E3") if n in fixed]:
             summary = _run_checked(args, name, E_VARIANTS[name], out, budget, series, est_h=0.06)
             if summary is None:
                 stopped = True
@@ -764,7 +769,7 @@ def run_e_series(args, out: Path) -> int:
                    for name in series for t in (series[name].get("trials_detail") or [])],
         "rule_events": events,
         "extras_run": extras_run,
-        "missing": [n for n in E_FIXED if n not in series],
+        "missing": [n for n in fixed if n not in series],
         "not_run": [n for n, v in series.items() if v.get("readback_failed") or not v.get("trials")],
         "stopped": stopped,
         "budget": budget.doc(),

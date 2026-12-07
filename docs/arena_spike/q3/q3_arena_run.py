@@ -37,7 +37,9 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
-ASSUMED_CUBE_EDGE_M = 0.052  # Arena dex_cube at scale 0.8, measured from its rest height (report §3c)
+ASSUMED_CUBE_EDGE_M = 0.048  # Arena dex_cube at scale 0.8: the built stage's collider is a 0.06 Cube x 0.8 and the
+# read-back measured a 0.048 m z extent on box 1204088 (E4/E5). The earlier 0.052 was inferred from the rest height
+# and was wrong; with 0.052 the E5 resize over-shrank to 0.0369 m and the gate refused it.
 PICK_KEYS = ("dex_cube", "pick_box")  # scene keys of the pick object on the two Arena pick kinds
 
 STATE: dict = {"applied": {}, "dump_path": None, "env": None, "sample": None, "step": 0,

@@ -12,7 +12,7 @@ import math
 from pathlib import Path
 
 CUBE = (0.40, 0.0, 0.324)
-CUBE_EDGE = 0.052
+CUBE_EDGE = 0.048
 Q_PITCH = (0.0, 0.7071068, 0.0, 0.7071068)  # 90 deg about +y in xyzw
 APPROACH = (0.0, 0.0, -1.0)
 PAD_OFFSET = 0.0636

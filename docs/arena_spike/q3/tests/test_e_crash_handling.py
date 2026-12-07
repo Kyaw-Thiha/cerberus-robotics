@@ -38,6 +38,25 @@ def args_for(tmp_path: Path) -> SimpleNamespace:
                            rate_usd_h=1.086559, fake_scenario="default")
 
 
+def test_only_runs_the_requested_variant(tmp_path, monkeypatch):
+    calls = []
+
+    def fake_run(args, name, spec, out, budget=None):
+        calls.append(name)
+        return normal(name, 1.5)
+
+    monkeypatch.setattr(D, "run_variant_e", fake_run)
+    out = tmp_path / "out"
+    out.mkdir()
+    args = args_for(tmp_path)
+    args.only = "E2"
+    D.run_e_series(args, out)
+    verdict = json.loads((out / "verdict_E.json").read_text())
+    assert calls == ["E2"]
+    assert list(verdict["variants"]) == ["E2"]
+    assert verdict["missing"] == []
+
+
 def test_e4_crash_x3_stops_the_series(tmp_path, monkeypatch):
     calls = []
 

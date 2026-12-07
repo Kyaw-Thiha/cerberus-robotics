@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO))
 
 from common.cerberus_compat.contact_geometry import pad_cube_geometry
 
-CUBE_EDGE_M = 0.052  # Arena dex_cube at scale 0.8, measured from its rest height on the 0.298 m support
+CUBE_EDGE_M = 0.048  # Arena dex_cube at scale 0.8: read-back z extent on box 1204088 (was 0.052, inferred from rest height)
 
 
 def attempts(path: Path) -> list[list[dict]]:

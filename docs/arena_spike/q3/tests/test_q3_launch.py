@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -97,6 +99,29 @@ def test_non_crash_failure_is_not_retried(tmp_path):
     record, _, _ = launch(tmp_path, "plain_fail")
     assert record["launch_count"] == 1 and record["crash_count"] == 0
     assert record["crashed_all"] is False
+
+
+def test_stale_artifacts_do_not_count_as_success(tmp_path):
+    cmd, report, trace, _ = child(tmp_path, "always_crash")
+    for p in (report, trace):
+        p.write_text("stale")
+        os.utime(p, (time.time() - 1000, time.time() - 1000))
+    record = q3_launch.launch_with_crash_retry(
+        cmd, log_path=tmp_path / "run.log", timeout=30, required_artifacts=(report, trace),
+        max_launches=3, sleep=lambda _s: None)
+    assert record["success"] is False and record["crashed_all"] is True
+    assert record["launch_count"] == 3
+
+
+def test_stale_artifacts_then_a_fresh_success_still_relaunches(tmp_path):
+    cmd, report, trace, _ = child(tmp_path, "crash_then_ok")
+    for p in (report, trace):
+        p.write_text("stale")
+        os.utime(p, (time.time() - 1000, time.time() - 1000))
+    record = q3_launch.launch_with_crash_retry(
+        cmd, log_path=tmp_path / "run.log", timeout=30, required_artifacts=(report, trace),
+        max_launches=3, sleep=lambda _s: None)
+    assert record["success"] is True and record["launch_count"] == 2
 
 
 def test_clean_exit_without_artifacts_is_not_retried(tmp_path):

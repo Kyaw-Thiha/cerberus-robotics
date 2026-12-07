@@ -93,7 +93,7 @@ are ordered E4, E5, E0, E1, E2, E3. R4 is evaluated after E4 and can stop the se
 
 | name | asset | cube | other knobs | question |
 |---|---|---|---|---|
-| E4 | patched | normal (0.052 m) | drive 1e3/1e2/50, offset 0 | control; repeats Stage A |
+| E4 | patched | normal (0.048 m measured) | drive 1e3/1e2/50, offset 0 | control; repeats Stage A |
 | E5 | patched | **4.0 cm** (in-process scale) | same | does W2a's cube size change the wedge interaction? |
 | E0 | patched | **none** | colliders disabled + kinematic | is the rise an arm/controller effect, not contact? |
 | E1 | pad boxes | **none** | — | same, flat pads |
@@ -108,9 +108,11 @@ of producing a number. Caveat, logged in the verdict: the frozen cube stays at i
 E4 cube settles), so E0/E1 close at a slightly different absolute workspace height; the rise is still the arm's close
 reaction, which is what the variant isolates.
 
-E5 resize: Arena's `dex_cube` is a `UsdFileCfg` with `scale=(0.8, 0.8, 0.8)` and a measured 0.052 m edge. The driver
-replaces the spawn scale with `0.8 × 0.040/0.052 = 0.6153846` **before `gym.make`** (in-process, no re-import) and the
-read-back gate measures the built cube's z extent (must be 0.040 ± 3 mm). If it cannot, E5 is marked NOT RUN and the
+E5 resize: Arena's `dex_cube` is a `UsdFileCfg` with `scale=(0.8, 0.8, 0.8)` and a **measured 0.048 m** built z extent
+(box 1204088 read-back; the earlier 0.052 came from rest-height inference and was wrong — with it the E5 gate saw
+0.036923 m and correctly refused). The driver now replaces the spawn scale with `0.8 × 0.040/0.048 = 0.6666667`
+**before `gym.make`** (in-process, no re-import) and the read-back gate measures the built cube's z extent (must be
+0.040 ± 3 mm). If it cannot, E5 is marked NOT RUN and the
 driver runs **E5B**, a procedural 4.0 cm box (`--pick_kind box --pick_box_size_m 0.04`), labelled as the substitute in
 `verdict_E.json`. E5B is the closest cube that can be built in-process without the STL tree.
 
@@ -216,11 +218,41 @@ this laptop). Prep now checks `pxr.Usd`/`UsdPhysics` (the readback's real depend
 Consequence: E4 had 0 trials, no `readback.json`, no trace; E5-E3 never ran; the video plan was `run:false` and no
 video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
 
+## 7b. Postmortem of box 1204088 (2026-12-07, q3f) — read before the next launch
+
+`prep` printed `PREP_OK_WITH_WARNINGS` as intended; there was **no Kit startup crash** (the v2 retry never fired).
+
+* **E4 ran and repeated Stage A:** rise 23.7 / 26.0 / 21.3 mm, mean 23.67, 0/3 held, no tags; close-end pad-face
+  offsets numerically identical to `evidence/stage_a/Z0p0/`.
+* **E0 ran (no cube):** rise 2.4 / 2.4 / 1.4 mm, mean 2.07, 0/3 held; read-back confirms a kinematic 0.923 mm cube.
+  The rise needs cube contact.
+* **E5** was refused by the gate: observed cube edge **0.036923** for a requested 0.04. The built default edge is
+  **0.048 m**, so the scale override worked but used the old 0.052 base. Fixed (0.048). E5B failed the procedural-box
+  contact-sensor check (`pick_box` has no contact reporter); do not chase it.
+* **E1/E2/E3** each died in ~2.3 s with `torch.cuda.init() -> RuntimeError: No CUDA GPUs are available`, reproduced in
+  a second invocation. At 18:58:33Z `nvidia-smi` was healthy (L40, 41 C, 926 MiB/46068 MiB, 1 %, ECC on, persistence
+  on) and `dmesg` had no Xid and no bus-drop; the only NVRM line was the 18:38:55 module load. The GPU answered
+  nvidia-smi, but a fresh container's torch saw no device. **Cause unknown.** Before the next experiment, run in the
+  same container:
+  `docker run --rm --gpus all --entrypoint /isaac-sim/python.sh IMG -c "import torch;print(torch.cuda.is_available())"`.
+  If it prints False, stop and recreate the container/host state instead of burning the headroom on Kit launches.
+* **Contact normals NOT RUN:** the probe returned `prims not found (cube=None, pads=[None, None])`; every
+  `contact_normals.jsonl` is 0 bytes. The lookup now falls back to a stage-wide name scan (CPU-tested).
+* **Video:** E4 started 18:50:13Z, hit RTX `ERROR_OUT_OF_DEVICE_MEMORY` (`vkAllocateMemory failed`,
+  `RM-Pooled Buffer Memory`) and produced no mp4/png; it was killed at the coordinator's instruction and not retried.
+  Do not spend headroom on video.
+* **Second invocation defect:** `--only E2,E3` reran the whole series because `--only` was ignored, and E4/E0 counted
+  as successful because the first run's report/trace were already on disk. Both are fixed: `--only` filters the fixed
+  list, and an artefact counts only if written during the launch (mtime). The results directory's `verdict_E.json` is
+  from that second invocation; the E4/E0 numbers in it are the first run's trace, not new physics.
+
 ## 8. First five minutes on the box (what to watch)
 
 1. `prep` prints the asset md5s, `torch cuda True <gpu>`, `pxr.Usd/UsdPhysics import ok`, and either `PREP_OK` or
    `PREP_OK_WITH_WARNINGS` (PhysxSchema absent in the bare interpreter) or `PREP_FAILED`. Only `PREP_FAILED` means do
    not start. A warning is expected on this image and is not a reason to stop.
+1b. In the same container, before `experiments`: `nvidia-smi -L` **and** `python -c "import torch; print(torch.cuda.is_available())"`.
+   If torch reports False while nvidia-smi is healthy, stop; this is the box 1204088 failure.
 2. `experiments` logs `launch E4 (...)` then `E4 launches=N crashes=M success=...`; a startup crash is relaunched
    automatically (up to 3 per attempt, 5 s apart) and is not a trial. E4 logs `rise [...] mm held …` within ~5 min of
    Kit starting; the R4 line right after it tells you whether Stage A repeated. Three crashes in a row are NOT RUN
@@ -234,11 +266,10 @@ video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
 
 ## 9. Budget
 
-* **Next session cap: 0.6 h / 0.65 USD of box time.** Track so far: **3.7921 h / 4.1204 USD** of 4.5 h / 5.0 USD
-  (boxes 1198108, 1198387, 1199984, 1203985, 1204007). The track has **0.7079 h / 0.8796 USD** until its cap, so after a
-  0.6 h session about **0.108 h remains (0.8796 USD in USD terms)** — there is no room for a second box after this one.
-  A full six-variant run plus setup fits 0.6 h only with a cached image and no long retry chain; a minimal E4/E0/E2
-  rerun fits comfortably.
+* **Track headroom: 0.2201 h / 0.3496 USD.** Track so far: **4.2799 h / 4.6504 USD** of 4.5 h / 5.0 USD (boxes
+  1198108, 1198387, 1199984, 1203985, 1204007, 1204088). There is no separate next-session cap: the whole remaining
+  headroom is **0.2201 h**, enough for one short box with setup and **one** experiment (E2 first). A full six-variant
+  run, a bisect or a video does not fit.
 * The script's `remaining_h` and the driver's checks use `now − <SESSION_START_EPOCH>`. The driver estimates 0.06 h
   per fixed variant, 0.05–0.06 h per extra, 0.20 h for the 10-attempt run, and the video gate is 0.15 h. A crash
   chain costs its real seconds and is checked against this gate before every relaunch.
@@ -249,7 +280,7 @@ video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
 
 ```bash
 python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests -q
-# 206 passed, 2 skipped (2026-12-07, laptop)
+# 211 passed, 2 skipped (2026-12-07, laptop)
 python3 docs/arena_spike/q3/recompute_geometry.py \
   --trace docs/arena_spike/q3/evidence/arena/trace_V0.jsonl \
   --trace docs/arena_spike/q3/evidence/stage_a/Z0p0/trace.jsonl

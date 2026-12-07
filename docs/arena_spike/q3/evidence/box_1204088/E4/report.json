@@ -1,0 +1,235 @@
+{
+  "gate": "W2b arena kitchen go2_arx5: record",
+  "command": "record",
+  "passed": false,
+  "failure_reasons": [
+    "exception outside the runner: AcceleratorError(\"CUDA error: CUDA-capable device(s) is/are busy or unavailable\\nSearch for `cudaErrorDevicesUnavailable' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\\nCUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.\\nFor debugging consider passing CUDA_LAUNCH_BLOCKING=1\\nCompile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.\\n\")"
+  ],
+  "plan": {
+    "command": "record",
+    "backend": "arena",
+    "backend_class": "ArenaBackend",
+    "scene_id": "lightwheel_kitchen_one_wall_coastal",
+    "scene": {
+      "scene_id": "lightwheel_kitchen_one_wall_coastal",
+      "kind": "lightwheel",
+      "arena_asset": "lightwheel_kitchen_one_wall_coastal"
+    },
+    "embodiment": {
+      "name": "go2_arx5",
+      "arena_asset": "go2_arx5",
+      "joint_groups": {
+        "legs": [
+          "FL_hip_joint",
+          "FL_thigh_joint",
+          "FL_calf_joint",
+          "FR_hip_joint",
+          "FR_thigh_joint",
+          "FR_calf_joint",
+          "RL_hip_joint",
+          "RL_thigh_joint",
+          "RL_calf_joint",
+          "RR_hip_joint",
+          "RR_thigh_joint",
+          "RR_calf_joint"
+        ],
+        "arm": [
+          "joint1",
+          "joint2",
+          "joint3",
+          "joint4",
+          "joint5",
+          "joint6"
+        ],
+        "gripper": [
+          "joint7",
+          "joint8"
+        ]
+      },
+      "fixed_base": true,
+      "action_dim": 7,
+      "arm_action": {
+        "asset_name": "robot",
+        "joint_names": [
+          "joint1",
+          "joint2",
+          "joint3",
+          "joint4",
+          "joint5",
+          "joint6"
+        ],
+        "body_name": "eef_link",
+        "scale": 0.5,
+        "body_offset_xyz": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "controller": {
+          "command_type": "pose",
+          "use_relative_mode": true,
+          "ik_method": "dls"
+        }
+      },
+      "gripper_action": {
+        "asset_name": "robot",
+        "joint_names": [
+          "joint7",
+          "joint8"
+        ],
+        "open_command_expr": {
+          "joint7": 0.044,
+          "joint8": 0.044
+        },
+        "close_command_expr": {
+          "joint7": 0.0,
+          "joint8": 0.0
+        }
+      },
+      "leg_action_term": null,
+      "observation_terms": [
+        "actions",
+        "joint_pos",
+        "joint_vel",
+        "eef_pos",
+        "eef_quat",
+        "gripper_pos"
+      ],
+      "subtask_terms": [
+        "grasp_1"
+      ],
+      "ee_frame": {
+        "name": "ee_frame",
+        "source": "{ENV_REGEX_NS}/Robot/Geometry/base",
+        "target": "{ENV_REGEX_NS}/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/eef_link"
+      },
+      "control": {
+        "sim_dt": 0.01,
+        "decimation": 5
+      }
+    },
+    "environment": {
+      "name": "go2_arx5_kitchen_pick_and_place",
+      "factory": "common.cerberus_worlds.arena_assets.go2_arx5_embodiment:Go2Arx5KitchenPickAndPlaceEnvironment",
+      "options": {
+        "kitchen_scene": "lightwheel:1:1",
+        "pick_object": "dex_cube",
+        "pick_kind": "arena",
+        "pick_box_size_m": 0.05,
+        "robot_xy": [
+          1.5,
+          -2.6
+        ],
+        "riser_height_m": 0.3,
+        "object_height_m": 0.04,
+        "plate_size_m": [
+          0.1,
+          0.1
+        ],
+        "plate_thickness_m": 0.01,
+        "episode_length_s": 30.0
+      },
+      "geometry": {
+        "robot_pos": [
+          1.5,
+          -2.6,
+          0.335
+        ],
+        "robot_yaw_rad": 0.0,
+        "support_top_z": 0.3,
+        "riser": {
+          "size": [
+            0.34,
+            0.6,
+            0.3
+          ],
+          "center": [
+            1.93,
+            -2.6,
+            0.15
+          ]
+        },
+        "pick_range_min": [
+          1.82,
+          -2.54,
+          0.33
+        ],
+        "pick_range_max": [
+          1.86,
+          -2.48,
+          0.33
+        ],
+        "pick_yaw_range": [
+          -0.3,
+          -0.3
+        ],
+        "pick_object_footprint": [
+          0.08,
+          0.08
+        ],
+        "plate_size": [
+          0.1,
+          0.1,
+          0.01
+        ],
+        "plate_range_min": [
+          1.82,
+          -2.72,
+          0.306
+        ],
+        "plate_range_max": [
+          1.86,
+          -2.68,
+          0.306
+        ]
+      }
+    },
+    "num_envs": 1,
+    "seed": 1,
+    "device": "cuda:0",
+    "headless": true,
+    "report": "/workspace/cerberus-data/s17/q3/E4/report.json",
+    "watchdog_s": 900.0,
+    "problems": [],
+    "warnings": [],
+    "output": "data/demos/arena_go2_arx5_kitchen_scripted.hdf5",
+    "attempt_budget": 3,
+    "num_demos": 1,
+    "waypoints": {
+      "cube_size": 0.04,
+      "hover_height": 0.1,
+      "grasp_z_offset": 0.0,
+      "place_margin": 0.004,
+      "ik_scale": 0.5,
+      "max_command_step_m": 0.015,
+      "max_command_rot_rad": 0.04,
+      "gain_pos": 1.0,
+      "gain_rot": 1.0,
+      "hover_pos_tol": 0.015,
+      "fine_pos_tol": 0.006,
+      "rot_tol": 0.08,
+      "close_pause_steps": 40,
+      "open_pause_steps": 12,
+      "max_phase_steps": 300
+    },
+    "grasp_pitch_deg": 90.0,
+    "grasp_yaw_offset_deg": 90.0,
+    "grasp_yaw_mode": "object_yaw_plus_offset"
+  },
+  "versions": {
+    "python": "3.12.14",
+    "isaaclab": "28.0.0",
+    "isaaclab_mimic": "2.0.12",
+    "isaaclab_tasks": "25.2.0",
+    "isaacsim": null,
+    "isaaclab_arena": "0.3.0",
+    "lightwheel-sdk": "1.0.3",
+    "torch": "2.11.0+cu130",
+    "h5py": "3.16.0"
+  },
+  "progress": {
+    "stage": "start"
+  },
+  "metrics": {},
+  "error": "Traceback (most recent call last):\n  File \"/workspace/cerberus/scripts/arena_mimic_go2_arx5.py\", line 627, in main\n    simulation_app = _launch_app(args)\n                     ^^^^^^^^^^^^^^^^^\n  File \"/workspace/cerberus/scripts/arena_mimic_go2_arx5.py\", line 673, in _launch_app\n    return AppLauncher(app_args).app\n           ^^^^^^^^^^^^^^^^^^^^^\n  File \"/workspace/isaaclab/source/isaaclab/isaaclab/app/app_launcher.py\", line 58, in __init__\n    _RUNTIME.enter_context(launch_simulation(None, args))\n  File \"/isaac-sim/kit/python/lib/python3.12/contextlib.py\", line 526, in enter_context\n    result = _enter(cm)\n             ^^^^^^^^^^\n  File \"/isaac-sim/kit/python/lib/python3.12/contextlib.py\", line 137, in __enter__\n    return next(self.gen)\n           ^^^^^^^^^^^^^^\n  File \"/workspace/isaaclab/source/isaaclab/isaaclab/app/sim_launcher.py\", line 661, in launch_simulation\n    launchers = [string_to_callable(launcher_type)(args) for launcher_type in dict.fromkeys(launcher_types)]\n                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/workspace/isaaclab/source/isaaclab_physx/isaaclab_physx/app/kit_launcher.py\", line 203, in __init__\n    set_cuda_device(self._deferred_cuda_device_id)\n  File \"/workspace/isaaclab/source/isaaclab/isaaclab/utils/device.py\", line 29, in set_cuda_device\n    torch.cuda.set_device(device)\n  File \"/isaac-sim/kit/python/lib/python3.12/site-packages/torch/cuda/__init__.py\", line 638, in set_device\n    torch._C._cuda_setDevice(device)\ntorch.AcceleratorError: CUDA error: CUDA-capable device(s) is/are busy or unavailable\nSearch for `cudaErrorDevicesUnavailable' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\nCUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.\nFor debugging consider passing CUDA_LAUNCH_BLOCKING=1\nCompile with `TORCH_USE_CUDA_DSA` to enable device-side assertions.\n\n"
+}

@@ -1,12 +1,12 @@
 {
   "stage": "E",
-  "generated": "2026-12-07T18:28:59.587695+00:00",
+  "generated": "2026-12-07T19:09:56.920260+00:00",
   "variants": {
     "E4": {
       "trials": 3,
       "held": 0,
       "tags": {
-        "BLOCKED": 3,
+        "BLOCKED": 0,
         "PENETRATION": 0,
         "EXPELLED": 0,
         "ONE_FINGER": 0,
@@ -204,11 +204,11 @@
               }
             ],
             "kinematic": false,
-            "edge_m": 0.052,
+            "edge_m": 0.048,
             "extents_m": [
-              0.052,
-              0.052,
-              0.052
+              0.048,
+              0.048,
+              0.048
             ],
             "mass": null,
             "approximation": "convexHull"
@@ -1237,7 +1237,7 @@
       "trials": 3,
       "held": 3,
       "tags": {
-        "BLOCKED": 3,
+        "BLOCKED": 0,
         "PENETRATION": 0,
         "EXPELLED": 0,
         "ONE_FINGER": 0,
@@ -1452,11 +1452,11 @@
               }
             ],
             "kinematic": false,
-            "edge_m": 0.052,
+            "edge_m": 0.048,
             "extents_m": [
-              0.052,
-              0.052,
-              0.052
+              0.048,
+              0.048,
+              0.048
             ],
             "mass": null,
             "approximation": "convexHull"
@@ -1628,7 +1628,7 @@
       "trials": 3,
       "held": 0,
       "tags": {
-        "BLOCKED": 3,
+        "BLOCKED": 0,
         "PENETRATION": 0,
         "EXPELLED": 0,
         "ONE_FINGER": 0,
@@ -1827,11 +1827,11 @@
               }
             ],
             "kinematic": false,
-            "edge_m": 0.052,
+            "edge_m": 0.048,
             "extents_m": [
-              0.052,
-              0.052,
-              0.052
+              0.048,
+              0.048,
+              0.048
             ],
             "mass": null,
             "approximation": "convexHull"
@@ -2002,7 +2002,7 @@
       "trials": 3,
       "held": 3,
       "tags": {
-        "BLOCKED": 3,
+        "BLOCKED": 0,
         "PENETRATION": 0,
         "EXPELLED": 0,
         "ONE_FINGER": 0,
@@ -2218,11 +2218,11 @@
               }
             ],
             "kinematic": false,
-            "edge_m": 0.052,
+            "edge_m": 0.048,
             "extents_m": [
-              0.052,
-              0.052,
-              0.052
+              0.048,
+              0.048,
+              0.048
             ],
             "mass": null,
             "approximation": "convexHull"
@@ -2395,7 +2395,7 @@
       "trials": 3,
       "held": 3,
       "tags": {
-        "BLOCKED": 3,
+        "BLOCKED": 0,
         "PENETRATION": 0,
         "EXPELLED": 0,
         "ONE_FINGER": 0,
@@ -2611,11 +2611,11 @@
               }
             ],
             "kinematic": false,
-            "edge_m": 0.052,
+            "edge_m": 0.048,
             "extents_m": [
-              0.052,
-              0.052,
-              0.052
+              0.048,
+              0.048,
+              0.048
             ],
             "mass": null,
             "approximation": "convexHull"
@@ -2788,7 +2788,7 @@
       "trials": 10,
       "held": 10,
       "tags": {
-        "BLOCKED": 10,
+        "BLOCKED": 0,
         "PENETRATION": 0,
         "EXPELLED": 0,
         "ONE_FINGER": 0,
@@ -3011,11 +3011,11 @@
               }
             ],
             "kinematic": false,
-            "edge_m": 0.052,
+            "edge_m": 0.048,
             "extents_m": [
-              0.052,
-              0.052,
-              0.052
+              0.048,
+              0.048,
+              0.048
             ],
             "mass": null,
             "approximation": "convexHull"
@@ -3199,9 +3199,7 @@
       "arm_joint_tracking_err_rad": {
         "max_abs_rad": 0.002
       },
-      "tags": [
-        "BLOCKED"
-      ]
+      "tags": []
     },
     {
       "variant": "E4",
@@ -3215,9 +3213,7 @@
       "arm_joint_tracking_err_rad": {
         "max_abs_rad": 0.002
       },
-      "tags": [
-        "BLOCKED"
-      ]
+      "tags": []
     },
     {
       "variant": "E4",
@@ -3231,9 +3227,7 @@
       "arm_joint_tracking_err_rad": {
         "max_abs_rad": 0.002
       },
-      "tags": [
-        "BLOCKED"
-      ]
+      "tags": []
     },
     {
       "variant": "E5",
@@ -3383,7 +3377,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3400,7 +3393,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3417,7 +3409,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3433,9 +3424,7 @@
       "arm_joint_tracking_err_rad": {
         "max_abs_rad": 0.002
       },
-      "tags": [
-        "BLOCKED"
-      ]
+      "tags": []
     },
     {
       "variant": "E3",
@@ -3449,9 +3438,7 @@
       "arm_joint_tracking_err_rad": {
         "max_abs_rad": 0.002
       },
-      "tags": [
-        "BLOCKED"
-      ]
+      "tags": []
     },
     {
       "variant": "E3",
@@ -3465,9 +3452,7 @@
       "arm_joint_tracking_err_rad": {
         "max_abs_rad": 0.002
       },
-      "tags": [
-        "BLOCKED"
-      ]
+      "tags": []
     },
     {
       "variant": "PZ_m12",
@@ -3482,7 +3467,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3499,7 +3483,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3516,7 +3499,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3533,7 +3515,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3550,7 +3531,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3567,7 +3547,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3584,7 +3563,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3601,7 +3579,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3618,7 +3595,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3635,7 +3611,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3652,7 +3627,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3669,7 +3643,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3686,7 +3659,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3703,7 +3675,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3720,7 +3691,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     },
@@ -3737,7 +3707,6 @@
         "max_abs_rad": 0.002
       },
       "tags": [
-        "BLOCKED",
         "HELD"
       ]
     }
@@ -3774,11 +3743,11 @@
   "not_run": [],
   "stopped": false,
   "budget": {
-    "started_epoch": 1796668136.0,
+    "started_epoch": 1796670594.0,
     "budget_h": 0.7,
-    "elapsed_h": 0.001,
-    "remaining_h": 0.699,
-    "spent_usd": 0.0011
+    "elapsed_h": 0.0008,
+    "remaining_h": 0.6992,
+    "spent_usd": 0.0009
   },
   "verdict_tag": "WEDGE_CONFIRMED",
   "contact": {
@@ -4534,7 +4503,7 @@
         "attempts": 1
       }
     ],
-    "remaining_h": 0.699,
+    "remaining_h": 0.6992,
     "reason": "ok"
   }
 }

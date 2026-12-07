@@ -356,6 +356,10 @@ class RigidRunner:
         return {"per_joint_rad": [round(e, 5) for e in err],
                 "max_abs_rad": round(max(abs(e) for e in err), 5) if err else None}
 
+    def _hold_mode(self) -> str:
+        """The spec uses `hold` (CONTRACT 3.1); `hold_mode` is the older spelling. Rung 1 ignores the servo anyway."""
+        return str(self.spec.get("hold_mode") or self.spec.get("hold") or "as_run")
+
     def _contact(self):
         if self.contact_probe is None:
             return None
@@ -388,7 +392,7 @@ class RigidRunner:
             command_delta=delta, target_pose=target_pose, lift_target_z=target_pose[2],
             phase_elapsed_s=elapsed_s, ik_error_m=ik_error_m, offset=offset,
             contact_sample=contact, cube_net_force=net,
-            variant=self.variant, hold_mode=str(self.spec.get("hold_mode", "as_run")),
+            variant=self.variant, hold_mode=str(self._hold_mode()),
         )
         if self.writer is not None:
             self.writer.write(row)
@@ -396,7 +400,7 @@ class RigidRunner:
                 self.writer.write_contact(contact, attempt, step)
             self.writer.write_arm_error(trace.arm_error_row(
                 attempt=attempt, step=step, phase=phase,
-                hold_mode=str(self.spec.get("hold_mode", "as_run")),
+                hold_mode=str(self._hold_mode()),
                 arm_joint_tracking=row.get("arm_joint_tracking_err_rad"),
                 target_pose=target_pose, command_delta=delta, variant=self.variant))
         return row

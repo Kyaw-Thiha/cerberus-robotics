@@ -149,18 +149,30 @@ def test_early_stop_only_when_g0_holds():
     assert not R.rung1_can_stop_early(rung1_all())
 
 
-# --- rung 2 ----------------------------------------------------------------------------------------------------
+# --- rung 2 (coordinator update 2026-12-07: K0 = as_run) --------------------------------------------------------
 def k_series(**override):
-    out = {"K0": variant([23.0, 24.0, 22.0]), "K1": variant([23.0, 24.0, 22.0]),
-           "K2": variant([23.0, 24.0, 22.0]), "K3": variant([23.0, 24.0, 22.0])}
+    out = {name: variant([23.0, 24.0, 22.0]) for name in ("K0", "K0z", "K1", "K2", "K3", "K3z")}
     out.update(override)
     return out
 
 
-def test_k0_mean_under_10mm_stops_as_unstable():
+def test_k0_as_run_mean_under_10mm_stops_as_unstable():
     d = R.rung2_decision(k_series(K0=variant([9.0, 9.5, 9.0])), g0_held=False)
     assert d["decision"] == "STOP"
     assert "not stable" in d["reason"]
+
+
+def test_k0z_under_10mm_is_a_finding_not_a_stop():
+    d = R.rung2_decision(k_series(K0=variant([24.0, 24.0, 24.0]),
+                                  K0z=variant([4.0, 4.0, 4.0]),
+                                  K1=variant([2.0, 2.0, 2.0], held=2)), g0_held=True)
+    assert d["decision"] == "GOTO_RUNG4" and d["adopt"] == "K1"
+
+
+def test_k3z_under_10mm_is_also_only_a_finding():
+    d = R.rung2_decision(k_series(K3z=variant([3.0, 3.0, 3.0]),
+                                  K1=variant([2.0, 2.0, 2.0], held=2)), g0_held=True)
+    assert d["decision"] == "GOTO_RUNG4"
 
 
 def test_k0_exactly_10mm_is_stable_and_continues():
@@ -169,15 +181,30 @@ def test_k0_exactly_10mm_is_stable_and_continues():
     assert d["decision"] == "GOTO_RUNG4" and d["adopt"] == "K1"
 
 
-def test_k1_fixes_the_hold_and_goes_to_acceptance():
-    d = R.rung2_decision(k_series(K1=variant([1.0, 1.2, 0.8], held=2)), g0_held=True)
-    assert d["decision"] == "GOTO_RUNG4" and d["next"] == "rung4" and d["adopt"] == "K1"
+def test_any_rung2_variant_that_holds_is_adopted_with_k1_k2_preferred():
+    d = R.rung2_decision(k_series(K0=variant([24.0, 24.0, 24.0]),
+                                  K0z=variant([1.0, 1.0, 1.0], held=2),
+                                  K2=variant([2.0, 2.0, 2.0], held=2)), g0_held=True)
+    assert d["decision"] == "GOTO_RUNG4" and d["adopt"] == "K2"
+    d = R.rung2_decision(k_series(K0=variant([24.0, 24.0, 24.0]),
+                                  K0z=variant([1.0, 1.0, 1.0], held=2),
+                                  K1=variant([24.0, 24.0, 24.0]), K2=variant([24.0, 24.0, 24.0])), g0_held=True)
+    assert d["decision"] == "GOTO_RUNG4" and d["adopt"] == "K0z"
 
 
-def test_k2_also_counts_and_wins_on_held_trials():
+def test_k3_as_run_with_gains_x3_can_be_the_fix():
+    d = R.rung2_decision(k_series(K0=variant([24.0, 24.0, 24.0]),
+                                  K3=variant([1.0, 1.2, 0.8], held=2)), g0_held=True)
+    assert d["decision"] == "GOTO_RUNG4" and d["adopt"] == "K3"
+
+
+def test_k1_preferred_over_k2_on_held_then_lowest_rise():
     d = R.rung2_decision(k_series(K1=variant([1.0, 1.2, 0.8], held=2),
                                   K2=variant([0.5, 0.5, 0.5], held=3)), g0_held=True)
     assert d["adopt"] == "K2"
+    d = R.rung2_decision(k_series(K1=variant([1.0, 1.0, 1.0], held=2),
+                                  K2=variant([2.0, 2.0, 2.0], held=2)), g0_held=True)
+    assert d["adopt"] == "K1"
 
 
 def test_exactly_5mm_rise_is_not_gone_and_falls_in_the_gap():

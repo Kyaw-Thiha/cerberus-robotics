@@ -19,7 +19,7 @@ def control_dt(spec: dict) -> float:
 
 def test_fixed_names_from_the_plan_exist():
     assert S.RUNGS["1"] == ["G0", "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]
-    assert S.RUNGS["2"] == ["K0", "K1", "K2", "K3", "K0_as_run"]
+    assert S.RUNGS["2"] == ["K0", "K0z", "K1", "K2", "K3", "K3z"]
     assert S.RUNGS["3"] == ["R3_off0", "R3_off-0.012", "R3_off-0.019", "R3_timing", "R3_mount0.0",
                             "R3_mount0.07"]
     assert S.RUNGS["4"] == ["ACCEPT10"]
@@ -99,13 +99,16 @@ def test_rung1_extras_from_the_branch_table():
 
 
 def test_rung2_hold_values_and_arm_scale():
-    assert S.get("K0")["hold"] == "zero_delta"
-    assert S.get("K0_as_run")["hold"] == "as_run"
+    # Coordinator update 2026-12-07: K0 is the as_run control; K0z/K3z are the plan's literal zero hold.
+    assert S.get("K0")["hold"] == "as_run" and "arm_drive_scale" not in S.get("K0")
+    assert S.get("K0z")["hold"] == "zero_delta"
     assert S.get("K1")["hold"] == "closed_loop"
     k2 = S.get("K2")
     assert k2["hold"] == "closed_loop" and k2["arm_drive_scale"] == 3.0
     k3 = S.get("K3")
-    assert k3["hold"] == "zero_delta" and k3["arm_drive_scale"] == 3.0
+    assert k3["hold"] == "as_run" and k3["arm_drive_scale"] == 3.0
+    k3z = S.get("K3z")
+    assert k3z["hold"] == "zero_delta" and k3z["arm_drive_scale"] == 3.0
     assert all(S.get(n)["procedure"] == "pick_pipeline" for n in S.RUNGS["2"])
 
 

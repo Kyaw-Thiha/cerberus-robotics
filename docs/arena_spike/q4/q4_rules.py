@@ -34,6 +34,11 @@ RUNGR_HOLD = 5
 RUNGR_TRIALS = 10
 
 RUNG1_SINGLES = ["G1", "G2", "G3", "G4", "G5", "G6", "G7"]
+# COORDINATOR UPDATE 2026-12-07: K0 = as_run (the real control), K0z/K3z = the plan's literal zero hold.
+# The plan's "K0 under 10 mm is unstable" stop applies to K0 (as_run); a low K0z/K3z is a reported finding.
+# Any rung-2 variant under 5 mm AND HELD >= 2/3 is adopted, preferring K1/K2, then HELD count, then lowest rise.
+RUNG2_NAMES = ["K0", "K0z", "K1", "K2", "K3", "K3z"]
+RUNG2_ADOPT_PREFERRED = ("K1", "K2")
 RUNG1_PRIORITY_TAGS = ("PENETRATION", "EXPELLED", "BLOCKED")
 
 
@@ -230,12 +235,19 @@ def rung1_min_decision(series: dict) -> dict:
 
 
 # --- rung 2 ----------------------------------------------------------------------------------------------------
+def _rung2_key(series: dict, name: str):
+    stat = stats(trials_of(series, name))
+    return (1 if name in RUNG2_ADOPT_PREFERRED else 0, held_of(series, name),
+            -(stat["mean_mm"] if stat["mean_mm"] is not None else 1e9),
+            -RUNG2_NAMES.index(name))
+
+
 def rung2_decision(series: dict, g0_held: bool) -> dict:
-    """PLAN rung 2 branches, in order."""
-    evidence = {name: variant_stats(series, name) for name in ("K0", "K0_as_run", "K1", "K2", "K3")}
+    """PLAN rung 2 branches in order, with the coordinator's 2026-12-07 redefinition of the K variants."""
+    evidence = {name: variant_stats(series, name) for name in RUNG2_NAMES}
     if not available(series, "K0"):
-        return _result("STOP", "stop", None, "K0 (the zero-delta control) did not run: no reproduction to test",
-                       variants=evidence)
+        return _result("STOP", "stop", None,
+                       "K0 (the as_run control) did not run: no reproduction to test", variants=evidence)
     k0 = stats(trials_of(series, "K0"))
     if k0["mean_mm"] is None:
         return _result("STOP", "stop", None, "K0 produced no rise measurement", variants=evidence)
@@ -244,17 +256,15 @@ def rung2_decision(series: dict, g0_held: bool) -> dict:
                        f"K0 mean rise {k0['mean_mm']:.1f} mm < {K0_STABLE_MM:.0f} mm: the 21-26 mm rise does not "
                        f"reproduce, so the failure is not stable; spread {k0['min_mm']}-{k0['max_mm']} mm",
                        variants=evidence, k0=k0)
-    fixes = [name for name in ("K1", "K2")
+    fixes = [name for name in RUNG2_NAMES
              if available(series, name) and (stats(trials_of(series, name))["mean_mm"] or 1e9) < RISE_LOW_MM
              and _is_hold(held_of(series, name))]
     if fixes:
-        best = max(fixes, key=lambda n: (held_of(series, n),
-                                         -(stats(trials_of(series, n))["mean_mm"] or 1e9),
-                                         -("K1", "K2").index(n)))
+        best = max(fixes, key=lambda n: _rung2_key(series, n))
         return _result("GOTO_RUNG4", "rung4", best,
                        f"{best} mean rise {stats(trials_of(series, best))['mean_mm']:.1f} mm and HELD "
                        f"{held_of(series, best)}/3: the hold was the bug",
-                       variants=evidence)
+                       variants=evidence, fixes=fixes)
     high = [name for name in ("K1", "K2")
             if available(series, name) and (stats(trials_of(series, name))["mean_mm"] or 0.0) >= RISE_HIGH_MM]
     if len(high) == 2 and g0_held:
@@ -273,7 +283,7 @@ def rung2_decision(series: dict, g0_held: bool) -> dict:
                        f"{best} removed the rise but HELD only {held_of(series, best)}/3: pose and timing are next",
                        variants=evidence)
     numbers = {name: (stats(trials_of(series, name))["mean_mm"], held_of(series, name))
-               for name in ("K0", "K1", "K2", "K3")}
+               for name in RUNG2_NAMES}
     return _result("STOP_UNCOVERED", "stop", None,
                    f"K1/K2 fell in no pre-registered branch (mean rise, held): {numbers}; g0_held={g0_held}",
                    variants=evidence)

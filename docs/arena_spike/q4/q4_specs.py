@@ -81,7 +81,8 @@ def g7_fragment() -> tuple[dict, str]:
     mod = _PhysicsFragment.module()
     if mod is not None:
         try:
-            frag = dict(mod.g7_spec_fragment())
+            raw = dict(mod.g7_spec_fragment())
+            frag = {k: raw[k] for k in ("dt", "decimation") if k in raw}
             if {"dt", "decimation"} <= set(frag):
                 return frag, "q4_physics.g7_spec_fragment"
         except Exception:  # noqa: BLE001
@@ -149,10 +150,14 @@ RUNG1_EXTRA_NAMES = ["G2_10mm", "G2G3", "G34x10", "G34x10_half", "G8_min"]
 RUNG1_FOLLOW_UPS = RUNG1_LOO_NAMES + RUNG1_EXTRA_NAMES
 
 # --- rung 2: put the controller back ---------------------------------------------------------------------------
-RUNG2_HOLD = {"K0": "zero_delta", "K0_as_run": "as_run", "K1": "closed_loop", "K2": "closed_loop",
-              "K3": "zero_delta"}
-RUNG2_EXTRA = {"K2": {"arm_drive_scale": 3.0}, "K3": {"arm_drive_scale": 3.0}}
-RUNG2_NAMES = ["K0", "K1", "K2", "K3", "K0_as_run"]
+# COORDINATOR UPDATE 2026-12-07 (cpu_findings/c0_hold_audit.md): the real pipeline already sends a closed-loop
+# relative-IK servo every close/lift step, so K0 = as_run is the true control that must reproduce E4's 21-26 mm;
+# the plan's literal zero hold is kept as K0z (and as K3z with the arm gains). K3 is E3's intent (as_run + x3).
+RUNG2_HOLD = {"K0": "as_run", "K0z": "zero_delta", "K1": "closed_loop", "K2": "closed_loop",
+              "K3": "as_run", "K3z": "zero_delta"}
+RUNG2_EXTRA = {"K2": {"arm_drive_scale": 3.0}, "K3": {"arm_drive_scale": 3.0},
+               "K3z": {"arm_drive_scale": 3.0}}
+RUNG2_NAMES = ["K0", "K0z", "K1", "K2", "K3", "K3z"]
 # Only if q4ctrl documents that the action config supports absolute-mode IK (PLAN rung 2 branch 3).
 RUNG2_ABS_IK = {"K_absIK": {"ik_mode": "absolute"}}
 

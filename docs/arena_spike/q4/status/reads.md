@@ -56,6 +56,15 @@ Nothing.
   along the approach axis and 0.024398 m outboard of the pad-box centres. Anything reading `pad_w` as "the pads"
   will be ~6 cm high and ~5 cm too wide; `q3_arena_driver.py:43,172-174` is the correction to reuse.
 
+## Commit note (disclosed, repaired)
+
+My C6 commit (`e1e980b0`) accidentally committed `DECISIONS.md`: the commit helper recorded my three appended
+lines as mine and wrote them into a whole-file blob that also carried q4ctrl's two 23:05Z lines, while leaving out two
+q4phys 22:32/22:33Z lines. `58b7403` removes my three lines from the file in HEAD; the worktree now holds every
+agent's lines (23, uncommitted) and the only remaining difference from HEAD is +12 additions, no deletions. I did not
+touch anyone's line content, but `DECISIONS.md` in HEAD still carries q4ctrl's two lines from my commit — nothing lost,
+nothing altered; the coordinator's own commit will pick up the remaining 12 lines.
+
 ## How to verify
 
 ```bash

@@ -9,7 +9,8 @@
 #   sh <cmd...>         run a command on the box (hyperstack_ssh.sh)
 #   provision           driver provisioning (reboot loop), then docker pull AFTER the reboot, GPU gate, rclone conf, poweroff timer
 #   ship                git archive HEAD of the s17-q3 worktree + the gitignored assets (md5 checked) into ~/cerberus-q4 on the box
-#   launch              start q4_box_session.sh under nohup on the box
+#   launch              start q4_box_session.sh under nohup on the box (the session script resumes by itself when ladder_state.json exists)
+#   clock               compare the box clock with the laptop clock (budget is measured from the create epoch)
 #   status              tail the session log and the budget line
 #   pull                copy results from R2 to ~/cerberus-results/q4_ladder (laptop)
 #   down                delete the box and its firewall rule (hyperstack_down.sh), verify the VM list is empty
@@ -108,6 +109,7 @@ provision)
     say "scoped rclone config -> box (never printed)"
     cat "$SCOPED" | box 'mkdir -p ~/.config/rclone && chmod 700 ~/.config/rclone && cat > ~/.config/rclone/rclone.conf && chmod 600 ~/.config/rclone/rclone.conf'
     secs=$(python3 -c "import time;print(int($(epoch) + ($CAP_H)*3600 + 600 - time.time()))")
+    bash "$0" clock || exit 9
     box "sudo systemd-run --unit=q4-poweroff --on-active=${secs}s /usr/bin/systemctl poweroff" && say "box poweroff armed in ${secs}s (cap + 10 min)" ;;
 ship)
     say "git archive HEAD ($(git -C "$Q2" rev-parse --short HEAD), branch $(git -C "$Q2" branch --show-current)) -> ~/cerberus-q4"
@@ -117,7 +119,11 @@ ship)
     say "md5 (laptop vs box):"
     for f in "${ASSETS[@]}"; do l=$(md5sum "$Q2/data/assets/go2_arx5/$f" | cut -d' ' -f1); b=$(box "md5sum ~/cerberus-q4/data/assets/go2_arx5/$f" | cut -d' ' -f1)
         [[ $l == "$b" ]] && echo "  ok  $f $l" || { echo "  MISMATCH $f $l $b"; exit 8; }; done
+    printf '%s\n' "$(git -C "$Q2" rev-parse HEAD)" | box 'cat > ~/cerberus-q4/SOURCE_COMMIT'
     box 'cd ~/cerberus-q4 && git init -q && git add -A >/dev/null && git -c user.email=a@b -c user.name=q4 commit -qm box && git rev-parse --short HEAD' ;;
+clock)
+    b=$(box 'date -u +%s'); l=$(date -u +%s); d=$(( b - l ))
+    say "box clock - laptop clock = ${d}s"; [[ ${d#-} -le 20 ]] || { say "CLOCK SKEW over 20 s: fix before launching (budget uses the create epoch)"; exit 9; } ;;
 launch)
     box "cd ~/cerberus-q4 && mkdir -p ~/cerberus-data/s17/q4 && nohup bash docs/arena_spike/q4/q4_box_session.sh '$(bucket)' '$PREFIX' '$(epoch)' '$CAP_H' '$CAP_USD' > ~/box_session.out 2>&1 &" &&
         say "launched; prefix $PREFIX, start epoch $(epoch)" ;;

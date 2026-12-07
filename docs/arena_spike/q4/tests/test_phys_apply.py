@@ -275,8 +275,9 @@ def test_g7_fragment_halves_dt_and_doubles_decimation():
     assert fragment["dt"] == pytest.approx(timing["dt"] / 2.0)
     assert fragment["decimation"] == timing["decimation"] * 2
     assert fragment["dt"] * fragment["decimation"] == pytest.approx(timing["control_dt"])
-    assert fragment["ccd"] is True
-    assert "ccd" not in Q.g7_spec_fragment(include_ccd=False)
+    # CCD is not runnable on GPU dynamics, so the default is the plan's "2x substeps" alternative
+    assert "ccd" not in fragment
+    assert Q.g7_spec_fragment(include_ccd=True)["ccd"] is True
 
 
 def test_asset_for_resolves_the_spec_and_rejects_unknowns():

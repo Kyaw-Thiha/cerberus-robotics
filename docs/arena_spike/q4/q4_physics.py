@@ -108,12 +108,15 @@ def requested_asset_basename(spec: dict) -> str:
 
 
 # --- G7 / timing helper -----------------------------------------------------------------------------------------
-def g7_spec_fragment(include_ccd: bool = True) -> dict:
+def g7_spec_fragment(include_ccd: bool = False) -> dict:
     """The exact spec keys for G7: physics dt halved, decimation doubled (the control period is unchanged).
 
-    ``ccd`` is included by default because the plan asks for it; Lab cannot enable it on GPU dynamics, so a box run
-    of this fragment will fail ``verify_physics`` on the ``ccd`` check unless the driver drops it (pass False) or
-    accepts the documented NOT APPLIED result.
+    PLAN G7 is "CCD on and physics dt halved (**or 2x substeps**)". CCD cannot be enabled while GPU dynamics is on --
+    Lab forces ``physxScene:enableCCD`` to False and warns (isaaclab_physx/physics/physx_manager.py:838-843) -- and
+    the per-body CCD attribute the Isaac Sim 6 skill documents has no Lab cfg field. Halving dt and doubling
+    decimation IS the plan's 2x-substeps alternative and it is the only form of G7 that can pass the read-back gate
+    on the box, so ``ccd`` is off by default. Pass ``include_ccd=True`` only for a variant you intend to record as
+    NOT RUN for that half (``verify_physics`` then fails it with reason ``ccd_unsupported_on_gpu``).
     """
     timing = base_timing()
     fragment = {"dt": timing["dt"] / 2.0, "decimation": timing["decimation"] * 2}

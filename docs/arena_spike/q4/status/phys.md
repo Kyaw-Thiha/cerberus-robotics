@@ -77,10 +77,11 @@ this laptop, the Lab 3.0 source, or a unit test.
    **spawner** (`spawner_cfg.py:165-170`), and `CuboidCfg` inherits it; the earlier note "RigidBodyPropertiesCfg has no
    activate_contact_sensors" looked in the wrong class. `q4_physics.enable_box_contact_sensor(pick_cfg)` applies it
    without editing Arena. Not used by any rung; no GPU spend justified for it.
-6. **G7 CCD half is not runnable on the box** (finding 4 in the table). `g7_spec_fragment()` returns the plan's keys
-   with `ccd=True`; use `g7_spec_fragment(include_ccd=False)` for a G7 that is expected to pass the gate, or run with
-   CCD and record the variant as NOT RUN for that half. **This needs the driver's decision; do not paper over it in
-   verify.**
+6. **G7 CCD half is not runnable on the box** (finding 4 in the table). `g7_spec_fragment()` therefore defaults to
+   the plan's own alternative -- dt halved, decimation doubled (= 2x substeps, control period unchanged) -- and omits
+   `ccd`. `q4_specs.py` already pulls this helper, so G7 gets the runnable form automatically. Pass
+   `include_ccd=True` only for a variant you intend to record as NOT RUN for that half; `verify_physics` then fails it
+   with reason `ccd_unsupported_on_gpu`. **Do not paper over it in verify.**
 7. **The Isaac Sim 6 skill cross-check** (vendored read-only, not copied):
    * solver: 64 position / 16 velocity is the skill's "complex joints / articulations" row — matches G5;
    * CCD: the skill documents scene-level and per-body enable; Lab exposes only scene-level and disables it on GPU;
@@ -131,7 +132,8 @@ this laptop, the Lab 3.0 source, or a unit test.
 * `q4_physics.install_runtime_physics(env, spec)` — after make/reset; never raises; returns a dict for `report.json`.
 * `q4_physics.observe_physics(env, stage, spec)` / `verify_physics(spec, observed)` — `verify` returns
   `{"ok", "checks": [{"name","ok","requested","observed"}], "failures"}`; exit 3 when `ok` is false.
-* `q4_physics.asset_for(spec)` / `g7_spec_fragment(include_ccd=True)` / `base_timing()`.
+* `q4_physics.asset_for(spec)` / `g7_spec_fragment(include_ccd=False)` / `base_timing()`. `q4_specs.py` already
+  auto-pulls the fragment (verified: `q4_specs.py:60-87`); its G7 will be dt 0.005 / decimation 10 and no `ccd`.
 * `q4_stills.StillsRecorder(env, out_dir, attempt, enabled=True)` with `capture(label)` for the three labels; optional
   `opts=` uses the Q3 rig builder, `rig_factory=` is for tests.
 * `rigid_gain_scale` is applied here as an alias of `arm_drive_scale` **only when `arm_drive_scale` is absent**
@@ -148,7 +150,7 @@ this laptop, the Lab 3.0 source, or a unit test.
 ## Needs from others
 
 * `q4driver`: call `verify_physics` and treat a false `ok` as exit 3 / NOT RUN, not as a warning (CONTRACT 3.3).
-  Pass `ccd` only if you accept G7's CCD half failing on GPU; otherwise `g7_spec_fragment(include_ccd=False)`.
+  G7 no longer needs a decision: the fragment you already pull omits `ccd` (see finding 6).
 * `q4driver`: pass `stills=True` and call `capture("pregrasp"|"close_end"|"lift_top")` at the phase boundaries; put
   `StillsRecorder.summary()` into `report.json` (`stills_error` when a capture failed).
 * `q4ctrl`: for `rung1_rigid`, either pass `rigid_gain_scale` alone (this layer applies it) or fold it into

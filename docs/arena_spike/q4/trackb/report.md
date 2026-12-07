@@ -20,8 +20,8 @@ fixed the next run got much further — Kit smoke passed and three more version 
 
 ### Which pinned versions were installed (MEASURED, from the record)
 
-`outputs/s17_status/q.md:657-687` (box `cerberus-s17-q9-w2a`, id 1195009, created 2026-12-02T11:27:26Z, deleted
-12:16:33Z):
+`outputs/s17_status/q.md:657-687` (box `cerberus-s17-q9-w2a`, id 1195009, 11:27:26Z → 12:16:33Z; q.md gives box
+time only — the date 2026-12-02 is from the session's commit timestamps):
 
 - `docker build --build-arg ISAACSIM_VERSION=6.1.0 --build-arg ISAACLAB_REF=bb0c8e1b9… --build-arg
   ARENA_REF=311d0f0f…` finished in 31m45s (11:29:52 → 12:01:37 box time), image 56.8 GB `w2a-local`;
@@ -69,12 +69,26 @@ bounds.
 
 | run | result | evidence |
 |---|---|---|
-| q9 (1195009), 11:27-12:16Z | image built; every python step died; our import error; wrapper missing the GA env | `q.md:657-700`, `35a03e4`, `e2f051b` |
+| q9 (1195009), 11:27-12:16Z | image built; all 5 python launches exited 139. First read as a startup crash (`q.md:657-671`), corrected to "script raises, Kit exits via the crash reporter" (`q.md:689-700`); the python error behind it is the import below (`q.md:730-735`). The runner also passed only `-e DATA` | `q.md:657-700`, `35a03e4`, `e2f051b` |
 | q11 (1195097), 12:52-13:49Z | build 29m39s; **Kit-start smoke passed** (`KIT_SMOKE_OK True`, driver 570.195.03, isaaclab 16.4.0); then three named gaps, each fixed: (1) the Mimic-class import, (2) `backend=None` pre-GA `SimulationCfg` (accepted as `implicit-physx`), (3) `ArticulationView` has no `get_net_contact_forces` (gated behind `CERBERUS_REQUIRE_CONTACT`) | `q.md:761-786`, commit `085a771` |
 | q11, fourth blocker | **stopped the harness**: at `bb0c8e1b9` Lab's `lift_cube_sm.py` calls `parser.parse_args()` and constructs `AppLauncher` **at module import** (`scripts/environments/state_machine/lift_cube_sm.py:33,36` in the local Lab clone — MEASURED), so the instrumented harness cannot import Lab's state machine. The prepared fix (execute the file truncated at that line) is `q.md:791-817(iii)` / commit `10f074c`. Per the stop rule the window ended there | `q.md:778-786`; Lab source as above |
 
 **No pick was reached on the W2a pins in any run.** Whether the Go2 recorder step itself ran after the three fixes
 in q11 is not stated anywhere in the record — **NOT DETERMINED** (the q11 run log is on R2 only).
+
+### Sources read (and one that does not exist)
+
+Read: `outputs/s17_status/q.md` (1,284 lines; the W2a/q9/q10/q11 sections read in full, the rest covered by its
+section outline plus targeted greps), `docs/arena_spike/q9_w2a_runs.sh` and
+`q11_w2a_runs.sh` (the two W2a-pinned runners — `IMG=…:w2a-local` at `q11:5`), `q12_ga_runs.sh`, `q13_final.sh`,
+`q14_final.sh` (all three `IMG=…:v6-ga`, i.e. **GA-only**, not W2a), `kit_segfault_hypotheses.md`,
+`docs/arena_spike/q3/{status,report}.md`, the Q2 branch history (`git log origin/s17-q2`; head `52ff2ad`, plus the
+q9/q11 commits `35a03e4`, `e2f051b`, `085a771`, `2ea9bf4`, `10f074c`), the current embodiment and its fix
+(`git show 2ea9bf4`), and Arena/Lab source at the pins. **`outputs/s17_status/q2.md` does not exist** — the listing
+is `d.md e_gpu_check.md e_round5_main11.log f.md f2.md pp_house_build_dump.log pp_minimal_build.log q.md`. The box
+result directories under `~/cerberus-results/` (`hyperstack/`, `hyperstack-s12-b`, `hyperstack-s14`, `-s15`,
+`hyperstack_s16c`, `hyperstack_s17d`, `q3_e`, `q3_session`, the `bootstrap-*` dirs) hold no W2a session; the W2a
+box's own logs exist only on R2.
 
 ### Stack problem or operator problem? (VERDICT)
 
@@ -106,7 +120,7 @@ gone too (§3), so even a working W2a stack could not reproduce W2a's robot exac
 | **Arena `311d0f0fc6724eb953313f04765f76d947982c40`** | **YES** | same API on `isaac-sim/IsaacLab-Arena` → HTTP 200, committer date 2026-09-11T12:00:17Z; codeload HEAD → 200; **local clone is AT it**: `/home/kevin/cerberus-q-scratch/arena-min` `git rev-parse HEAD` = `311d0f0f…` (shallow, so this commit only) |
 | **Sim `6.1.0-rc.26`** | **NO** | Both channels checked today, independently: (a) NGC — anonymous pull token from `https://nvcr.io/proxy_auth?scope=repository:nvidia/isaac-sim:pull`, then `GET https://nvcr.io/v2/nvidia/isaac-sim/manifests/6.1.0-rc.26` → **HTTP 404**; same for `6.1.0-rc.25` → 404; controls `6.1.0` → **200**, `6.2.0` → **200**. The full tag list (`/v2/nvidia/isaac-sim/tags/list`, 127 tags) contains exactly one 6.1 tag: `6.1.0` — no `-rc.N` at all. (b) PyPI — `https://pypi.nvidia.com/isaacsim/` → HTTP 200, 5,528 B; versions listed are finals only (4.0.0.0 … 6.0.1.0, 6.1.0.0, 6.2.0.0); `grep -c rc26` → **0** |
 
-So **two of the three W2a pins are still fetchable today; the Sim pin is not.** This matches Q2's 2026-12-01 check
+So **two of the three W2a pins are still fetchable today; the Sim pin is not.** This matches Q2's 2026-12-02 check
 (`q.md:632-644`) and Q3's note (`q.md:643-645`) — re-verified here, not assumed. The nearest Sim for a W2a
 reconstruction is **6.1.0 final** (present on both channels).
 
@@ -117,7 +131,7 @@ The image is **not cached locally** (MEASURED: `docker images` → only `osrf/ro
 
 - Docker Hub tag API `https://hub.docker.com/v2/repositories/kevinkyawthiha/cerberus-remote-v6/tags/v6-ga` → HTTP
   200; amd64 digest **`sha256:da1dc4cf73cb1955f062921d35147bf8fc7519d8c7bca26dbde790a16367b19c`**, last pushed
-  **2026-10-25T18:31:19Z**, compressed size 17,255,793,873 B. The digest is the same one recorded when the image was
+  **2026-10-25T18:31:19Z**, Hub-reported size 17,255,793,873 B (compressed; the build log records 34.4 GB on disk). The digest is the same one recorded when the image was
   built (`docs/arena_integration_log.md:1176`).
 - Manifest (24 KB config blob + layer list) and config blob fetched; the **build ARGs substituted into the layer
   history** are (MEASURED from the config blob):
@@ -141,8 +155,8 @@ with the same digest, so every Q2/Q3 box ran this stack.
 
 **Short answer: no demo file, video or W2a-era bytecode survives on this laptop, and the object store could not be
 listed today (403). The W2a demos were produced on RunPod pod `g3lsuv9jse9of4` on 2026-10-05 under
-`data/reports/overnight/<session>/` and were never committed; the only surviving record of their contents is the
-integration log's summary line.** Full inventory with sizes and mtimes: `artifacts.json`.
+`data/reports/overnight/<session>/` (the path the W1 section names at `:299`; the W2a entry itself names no path)
+and were never committed; the only surviving record of their contents is the integration log's summary line.** Full inventory with sizes and mtimes: `artifacts.json`.
 
 ### What W2a produced (MEASURED, from the record, not from a file)
 
@@ -179,9 +193,9 @@ HDF5 files found, both upstream fixtures (MEASURED, `stat`):
 | `~/cerberus-q-scratch/arena-min/isaaclab_arena/tests/test_data/test_demo_gr1_open_microwave.hdf5` | 365,180 | 2026-12-02 04:04:43 -05:00 | Arena's own GR1 microwave test demo, shipped at `311d0f0f`; not ours |
 | `…/test_sequential_task_mimic_data_generation.hdf5` | 835,528 | 2026-12-02 04:04:43 -05:00 | Arena's own sequential-task mock-generation fixture |
 
-No `data/reports/` directory exists in this worktree or in any of the other seven `cerberus-*` worktrees
+No `data/reports/` directory exists in this worktree or in any of the other six `cerberus-*` worktrees
 (`ls data/` → `assets` only; `fd -t d 'overnight|reports'` over `~/Documents/Projects` returns only repo
-`docs/reports/` and another project's report dirs).
+`docs/reports/` directories and another project's report dirs).
 
 ### Object store (BLOCKED today; last recorded inventory used instead)
 
@@ -196,7 +210,7 @@ rclone lsf r2remote:cerberus-robotics/s17/q                 -> 403 AccessDenied 
 ```
 
 **MEASURED: the laptop's rclone credential can no longer list the bucket.** (Q3's box used its own scoped
-`rclone.conf`; Q3's status also records a 2026-12-05 key-rotation note.) This is why item 3 cannot be closed from
+`rclone.conf`; Q3's status records a rotation instruction for R2 and the other keys.) This is why item 3 cannot be closed from
 the store today.
 
 The last full R2 inventory on this laptop is **`docs/storage_audit.md`** (2026-11-21; method `rclone lsf -R
@@ -259,7 +273,7 @@ session layer that was never saved (`docs/arena_integration_log.md:715`, `:832`)
   is buildable in ~30 min and has already been built once; it does **not** reach a pick, and what stands in the way
   is our harness (Lab's `lift_cube_sm.py` runs `AppLauncher` at import) plus the missing W2a assembler asset, not a
   stack break. So Track B item 4 (the W2a revival box) can be *attempted*, but it cannot reproduce W2a exactly, and
-  its first cost is a harness fix, not a GPU hour. §5 of the plan's own rung R asks whether "this stack [can] grasp a
+  its first cost is a harness fix, not a GPU hour. Rung R of the plan asks whether "this stack [can] grasp a
   cube when nothing of ours is involved" — Sim 6.1.0 + Lab `bb0c8e1b9` + Arena `311d0f0f` is still the only tree that
   would answer that, and it is buildable today.
 - *Demos:* none of the 10 seed / 7 annotated / 20 generated HDF5s, no video, and no W2a-era bytecode exists on this

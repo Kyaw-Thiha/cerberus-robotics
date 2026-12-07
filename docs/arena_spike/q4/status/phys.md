@@ -175,8 +175,8 @@ tests, which are not mine.)
 ## Commits
 
 * `6279b2b6b8` — "s17 Q4 q4phys: physics knobs, read-back gate, 10 mm pad boxes, stills" (the deliverables above).
-* a follow-up commit for the finger-scoped G6 change, the `deactivated` state reporting and the status corrections
-  (hash at the end of this file once made).
+* `edd044325b` — "s17 Q4 q4phys: finger-scoped contact offsets, hull-state reporting, status corrections" (five
+  files, no DECISIONS/SHARED_CHANGES this time).
 
 **Contract deviation, disclosed:** that commit also contains `docs/arena_spike/q4/DECISIONS.md` (+7 lines, mine) and
 `docs/arena_spike/q4/SHARED_CHANGES.md` (+2 lines, mine). CONTRACT 1.2 says no agent commits those two files. The

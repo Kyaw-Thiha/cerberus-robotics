@@ -8,10 +8,12 @@ Updated: 2026-12-08 (pass 1). Reviewer: independent, read-only. Owns `Q4/review/
   (`/home/kevin/cerberus-q-scratch/lab/source`) with file:line for every API call on the box path; PLAN C1/C2/C8
   checked sentence by sentence; silent-pass table; box-only hazard table; test-quality table; rung-1 geometry
   arithmetic recomputed with the reviewed modules; five mutations in a `/tmp` copy (all killed).
-- **Tests run after the last edit (none to code):**
-  `python3 -m pytest docs/arena_spike/q4/tests -q` → **223 passed**;
+- **Tests run (no code or test edited by me):**
+  the 8 ctrlphys test files → **129 passed** (57 ctrl + 72 phys);
   `python3 -m pytest docs/arena_spike/q4/tests docs/arena_spike/q3/tests common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q`
-  → **473 passed, 2 skipped**; `ruff check docs/arena_spike/q4` → clean.
+  → **473 passed, 2 skipped** (at `2d190d8`); `ruff check` on the 20 ctrlphys/shared files → clean.
+  At the review commit `fb45c88` the Q4 directory is red only in `test_driver_gate.py` (21 failures from the driver
+  owner's uncommitted edit); no ctrlphys test fails.
 - No repo code or test was changed. Scratch copies only under `/tmp` (`/tmp/q4mut`, `/tmp/q4*.py`), the reviewed files
   were restored there after each mutation.
 

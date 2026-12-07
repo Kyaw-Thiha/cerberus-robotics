@@ -292,15 +292,20 @@ those two, and every other knob is read from the stage or the instantiated actua
 
 ## 6. Tests (brief item 5)
 
-**Run for this review (after the review copy was restored; no repo edits):**
+**Run for this review (no repo code or test was edited):**
 
 ```
-python3 -m pytest docs/arena_spike/q4/tests -q                        -> 223 passed
 python3 -m pytest docs/arena_spike/q4/tests docs/arena_spike/q3/tests \
     common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q -> 473 passed, 2 skipped
-    (q3 97, compat 114 passed + 2 skipped, waypoints 39)
-ruff check docs/arena_spike/q4                                        -> All checks passed!
+    (q3 97, compat 114 passed + 2 skipped, waypoints 39; q4 223 = ctrl 57 + phys 72 + driver 94)
+python3 -m pytest <the 8 ctrlphys test files> -q                      -> 129 passed (57 ctrl + 72 phys)
+ruff check docs/arena_spike/q4 (and the 20 ctrlphys/shared files)      -> All checks passed!
 ```
+
+*At the commit of this review (`fb45c88`) the Q4 directory is red only in `test_driver_gate.py` (21 failures,
+`gate_for() got an unexpected keyword argument 'call'`): that is the driver owner's uncommitted in-flight edit to
+`q4_ladder_driver.py`/`q4_rules.py`, not a ctrlphys file, and the same suite passed 473/2 at `2d190d8` minutes
+earlier. No ctrlphys test fails at any point I observed.*
 
 ### Ten most important tests: real code or trivial fake?
 

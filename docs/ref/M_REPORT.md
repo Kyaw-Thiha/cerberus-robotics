@@ -146,7 +146,8 @@ WRONG/WRONG-VERSION.
 ## 8. Commits
 
 - `ed4d74ce486e8637c22de16f18dd919e8d407769` — skills, tooling doc, decisions, test stub.
-- This report: `git log -1 --format=%H -- docs/ref/M_REPORT.md` on `s17-m`.
+- `47c59bb8d70162bd293148a050afce732a705153` — this report (a follow-up metadata commit
+  records these hashes).
 
 Push result is in the session reply; a failure is expected in this environment and the
 exact command is given there.

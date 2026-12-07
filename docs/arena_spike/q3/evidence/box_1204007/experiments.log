@@ -1,0 +1,11 @@
+[q3a 18:04:14] start mode=real variants=['V0', 'P1', 'P2', 'P3', 'P4'] target=r2:cerberus-robotics/s17/q3/e_series_20261207
+[q3a 18:04:14] E-series start: {'started_epoch': 1796665886.0, 'budget_h': 0.56, 'elapsed_h': 0.2135, 'remaining_h': 0.3465, 'spent_usd': 0.232}
+[q3a 18:04:14] launch E4 (go2_arx5_patched.usd)
+[q3a 18:04:30] E4 attempt 1 rc=1 without report/trace
+[q3a 18:04:46] E4 attempt 2 rc=1 without report/trace
+[q3a 18:04:46] E4 FAILED before writing results; leaving rc=1
+[q3a 18:04:46] E4 READ-BACK NOT OK: readback.json missing
+[q3a 18:04:48] E4 read-back failed: no control, stopping
+[q3a 18:04:48] post-fixed rule: NONE -> stop (E0 missing)
+[q3a 18:04:50] video skipped by the driver: session stopped before the fixed series (R4); no video
+[q3a 18:04:50] E-series done: STOPPED

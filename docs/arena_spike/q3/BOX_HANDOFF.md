@@ -176,10 +176,30 @@ Exact files to hand to Q3 afterwards: the whole tree above, in particular `verdi
 `video/<NAME>/*.mp4`. A tarball of the data dir also works:
 `tar -czf q3e.tgz -C ~/cerberus-data/s17/q3 .`.
 
+## 7a. Postmortem of box 1204007 (2026-12-07) — read before the next launch
+
+The E-series box launched E4 twice and Isaac Kit died at startup both times with **exit 139 (SIGSEGV)**:
+
+```
+libscipy_openblas64_-fdde5778.so!blas_thread_shutdown_+0xdf -> __libc_fork+0x41 -> libomni.platforminfo.plugin.so
+```
+
+`appState=startup`, uptime 11 s, build 110.4.0, `isaacsim: null`. This is the known OpenBLAS thread-shutdown/fork
+crash; the repo's remedy is `OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1` (`scripts/host/kit_retry.py:218`,
+`scripts/host/s17d_queue.sh:27`). **`box_session.sh` now passes those three variables plus `PYTHONFAULTHANDLER=1` to
+every container**; the previous revision did not, which is why the box could not be retried. `prep` also printed
+`pxr None` / `PhysxSchema absent` on that box while returning `PREP_OK` — check that the KIT interpreter
+(`/isaac-sim/python.sh`) can `import pxr` and `from pxr import PhysxSchema` before trusting a clean prep; the contact
+probe does not need PhysxSchema, but the asset/readback path uses pxr.
+
+Consequence: E4 had 0 trials, no `readback.json`, no trace; E5-E3 never ran; the video plan was `run:false` and no
+video was produced. Evidence: `evidence/box_1204007/`, `report.md` §2.
+
 ## 8. First five minutes on the box (what to watch)
 
 1. `prep` prints `asset … <md5>`, `torch cuda True <gpu>`, `pxr …`, `PhysxSchema present`, `PREP_OK`. If
-   `PREP_FAILED`, do not start the experiments.
+   `PREP_FAILED`, do not start the experiments. If `pxr` is `None` or `PhysxSchema` is absent (as on 1204007), note it
+   and proceed only if the E4 attempt actually reaches Kit startup without a SIGSEGV.
 2. `experiments` logs `E4: rise [...] mm held …` within ~5 min of Kit starting. E4 is the control; the R4 line right
    after it tells you whether Stage A repeated.
 3. Each variant logs `READ-BACK NOT OK: …` if an override did not apply. That variant is marked NOT RUN; the series
@@ -191,8 +211,9 @@ Exact files to hand to Q3 afterwards: the whole tree above, in particular `verdi
 
 ## 9. Budget
 
-* Session cap: **0.7 h / 0.8 USD**. Track before this session: **3.4006 h / 3.6950 USD** of 4.5 h / 5.0 USD
-  (ledger rows for boxes 1198108, 1198387, 1199984).
+* Session cap: **0.7 h / 0.8 USD**. Track so far: **3.7921 h / 4.1204 USD** of 4.5 h / 5.0 USD (boxes 1198108,
+  1198387, 1199984, 1203985, 1204007), i.e. **0.7079 h / 0.8796 USD left**. A full six-variant rerun plus setup fits
+  that only if the image is cached and nothing retries; a minimal E4/E0/E2 rerun fits comfortably.
 * The script's `remaining_h` and the driver's checks use `now − <SESSION_START_EPOCH>`. The driver estimates 0.06 h
   per fixed variant, 0.05–0.06 h per extra, 0.15 h for the 10-attempt run, and the video gate is 0.15 h.
 * After the box: record its create/delete timestamps and add the row to `spend.md`, `status.md`, `report.md` §6.

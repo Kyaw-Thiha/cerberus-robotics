@@ -1,0 +1,175 @@
+[q3] recorder argv: record --headless --overwrite --pick_kind arena --pick_object dex_cube --num_demos 1 --max_attempts 3 --close_pause_steps 40 --report /workspace/cerberus-data/s17/q3/E4/report.json --trace /workspace/cerberus-data/s17/q3/E4/trace.jsonl --trace-attempts 3
+[INFO] quaternion convention: xyzw (Isaac Lab 3.0 storage; all quaternion fields are labelled xyzw)
+AppLauncher is deprecated; use isaaclab.app.launch_simulation.
+2026-12-07T18:04:33Z [0ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:33Z [71ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:33Z [153ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:33Z [245ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:33Z [347ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:33Z [459ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [581ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [713ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [855ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [1,007ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [1,169ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [1,341ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:34Z [1,523ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:35Z [1,715ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:35Z [1,918ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:35Z [2,129ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:35Z [2,351ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:36Z [2,584ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:36Z [2,825ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:36Z [3,077ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:36Z [3,340ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:37Z [3,611ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:37Z [3,894ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:37Z [4,187ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:37Z [4,489ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:38Z [4,801ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:38Z [5,124ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:38Z [5,455ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:39Z [5,799ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:39Z [6,152ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+WARNING: All log messages before absl::InitializeLog() is called are written to STDERR
+E0000 00:00:1796666683.654605     228 descriptor_database.cc:633] File already exists in database: grpc/health/v1/health.proto
+W0000 00:00:1796666683.654679     228 message.cc:301] Protobuf GeneratedMessageFactory: File is already registered: grpc/health/v1/health.proto
+2026-12-07T18:04:39Z [6,513ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:40Z [6,886ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:40Z [7,267ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:41Z [7,659ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:41Z [8,061ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:41Z [8,472ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:42Z [8,895ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:42Z [9,326ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:43Z [9,768ms] [Warning] [carb.omniclient.plugin]  287: OmniHub: ThreadId(03) Hub encountered error. Trying to reconnect to Hub. retry_reason="Hub failed to launch: Io(\"child exited with exit status: 1 without writing file \\\"/tmp/hub-root-AB81F353.config.json\\\"\")"
+2026-12-07T18:04:44Z [11,067ms] [Warning] [omni.usd_config.extension] Enable omni.materialx.libs extension to use MaterialX
+2026-12-07T18:04:44Z [0ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] A crash has occurred.  If a debugger should be attached, please set the '/crashreporter/debuggerAttachTimeoutMs' setting to a timeout in milliseconds.  This can be used to allow the crash reporter to wait for up to that long for a debugger to attach before processing or sending the crash report.
+2026-12-07T18:04:44Z [5ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] compressing 3 files into '/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip' for upload.
+2026-12-07T18:04:44Z [371ms] [Warning] [carb.crashreporter-breakpad.plugin] failed to open the input file '/isaac-sim/kit/data/Kit/IsaacLab/3.0/$crashid.py.txt' for read.
+2026-12-07T18:04:44Z [374ms] [Error] [carb.crashreporter-breakpad.plugin] [crash] Wrote dump file '/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip'
+2026-12-07T18:04:44Z [375ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] Uploading minidump: file:'/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip' svr:'https://services.nvidia.com/submit'
+2026-12-07T18:04:44Z [376ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] Crash metadata for upload:
+2026-12-07T18:04:44Z [376ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'BuildGitlabJobID' = '472327030'
+2026-12-07T18:04:44Z [377ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'CarbSdkVersion' = '210.4.11+release.15522.174283e4.gl'
+2026-12-07T18:04:44Z [377ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'CrashTime' = 'Mon Dec  7 18:04:44 2026 GMT'
+2026-12-07T18:04:44Z [378ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'DumpId' = 'b1aa801d-a4d0-4595-d67e2790-e7fa256c'
+2026-12-07T18:04:44Z [378ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'GlibcVersion' = '2.39'
+2026-12-07T18:04:44Z [379ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'LastUploadStatus' = ''
+2026-12-07T18:04:44Z [380ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'ProductName' = 'OmniverseKit'
+2026-12-07T18:04:44Z [380ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'PythonTracebackStatus' = 'No traceback binary specified'
+2026-12-07T18:04:44Z [381ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'RetryCount' = '0'
+2026-12-07T18:04:44Z [381ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'StartupTime' = '1796666673'
+2026-12-07T18:04:44Z [382ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'UploadSuccessful' = '0'
+2026-12-07T18:04:44Z [382ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'UptimeSeconds' = '11'
+2026-12-07T18:04:44Z [383ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'UserEmail' = ''
+2026-12-07T18:04:44Z [384ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'UserStory' = ''
+2026-12-07T18:04:44Z [384ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'UserStoryStatus' = 'No user story tool binary specified'
+2026-12-07T18:04:44Z [385ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'Version' = '110.4.0+feature.386251.187cf21b.gl'
+2026-12-07T18:04:44Z [385ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'appName' = 'IsaacLab'
+2026-12-07T18:04:44Z [386ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'appState' = 'startup'
+2026-12-07T18:04:44Z [386ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'appVersion' = '3.0.0'
+2026-12-07T18:04:44Z [387ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'autoloadExts' = ''
+2026-12-07T18:04:44Z [388ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildBranch' = 'feature'
+2026-12-07T18:04:44Z [388ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildCi' = 'gl'
+2026-12-07T18:04:44Z [389ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildConfig' = 'release'
+2026-12-07T18:04:44Z [389ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildGitlabJobName' = 'kit-build-release-linux-x86_64'
+2026-12-07T18:04:44Z [390ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildGitlabJobStage' = 'kit-build'
+2026-12-07T18:04:44Z [391ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildGitlabPipelineID' = '71956269'
+2026-12-07T18:04:44Z [392ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildHash' = '187cf21b'
+2026-12-07T18:04:44Z [392ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildMajor' = '110'
+2026-12-07T18:04:44Z [393ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildMinor' = '4'
+2026-12-07T18:04:44Z [393ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildNumber' = '386251'
+2026-12-07T18:04:44Z [394ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildPatch' = '0'
+2026-12-07T18:04:44Z [394ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'buildVersion' = '110.4.0'
+2026-12-07T18:04:44Z [395ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'commandLine' = '/isaac-sim/kit/python/bin/python3 /workspace/cerberus/docs/arena_spike/q3/q3_arena_run.py --variant E4 --overrides {\"drive_stiffness\":\ 1000.0,\ \"drive_damping\":\ 100.0,\ \"drive_effort\":\ 50.0} --attempts 3 --out-dir /workspace/cerberus-data/s17/q3/E4 --trace /workspace/cerberus-data/s17/q3/E4/trace.jsonl --physics-dump /workspace/cerberus-data/s17/q3/E4/physics_dump.json --contact-normals /workspace/cerberus-data/s17/q3/E4/contact_normals.jsonl --asset /workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd --pick-kind arena'
+2026-12-07T18:04:44Z [396ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'environmentName' = 'Individual'
+2026-12-07T18:04:44Z [396ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'experience' = 'Isaac Sim'
+2026-12-07T18:04:44Z [397ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'externalBuild' = '1'
+2026-12-07T18:04:44Z [397ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'graphicsApi' = 'vulkan'
+2026-12-07T18:04:44Z [398ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'memoryStats' = '(avail/total) RAM: 53.9306/56.9779GB, Swap: 0/0GB, VM: 1.71799e+10/1.71799e+10GB'
+2026-12-07T18:04:44Z [398ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'portableMode' = '1'
+2026-12-07T18:04:44Z [399ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'runEnvironment' = 'Individual'
+2026-12-07T18:04:44Z [400ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'runningInContainer' = '1'
+2026-12-07T18:04:44Z [400ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'telemetrySessionId' = '14957721421603749211'
+2026-12-07T18:04:44Z [401ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'terminatedByAbort' = '0'
+2026-12-07T18:04:44Z [401ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'userId' = 'default'
+2026-12-07T18:04:44Z [402ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'workingDirectory' = '/workspace/cerberus'
+2026-12-07T18:04:44Z [402ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] Crash report files for upload:
+2026-12-07T18:04:44Z [403ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]   'upload_file_minidump' = '/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip'
+2026-12-07T18:04:45Z [1,101ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] uploaded minidump: file: '/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip', code:200, response:
+2026-12-07T18:04:45Z [1,101ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]     180bb588-c2e6-4ee6-9e92-41a7553a20ed
+2026-12-07T18:04:45Z [1,102ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] Deleting file: '/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip' (use setting "/crashreporter/preserveDump=true" to save)
+2026-12-07T18:04:45Z [1,103ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] Deleting file: '/isaac-sim/kit/data/Kit/IsaacLab/3.0/b1aa801d-a4d0-4595-d67e2790-e7fa256c.dmp.zip.toml'
+2026-12-07T18:04:45Z [1,103ms] [Error] [carb.crashreporter-breakpad.plugin] [crash]     dump file size is 0 bytes, file is readable.
+2026-12-07T18:04:45Z [1,105ms] [Fatal] [carb.crashreporter-breakpad.plugin] [crash] Crash detected in pid 228 thread 264
+2026-12-07T18:04:45Z [1,105ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash] Crash metadata:
+2026-12-07T18:04:45Z [1,106ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  BuildGitlabJobID = '472327030'
+2026-12-07T18:04:45Z [1,106ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  CarbSdkVersion = '210.4.11+release.15522.174283e4.gl'
+2026-12-07T18:04:45Z [1,107ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  CrashTime = 'Mon Dec  7 18:04:44 2026 GMT'
+2026-12-07T18:04:45Z [1,107ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  DumpId = 'b1aa801d-a4d0-4595-d67e2790-e7fa256c'
+2026-12-07T18:04:45Z [1,108ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  GlibcVersion = '2.39'
+2026-12-07T18:04:45Z [1,109ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  LastUploadStatus = '200'
+2026-12-07T18:04:45Z [1,109ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  ProductName = 'OmniverseKit'
+2026-12-07T18:04:45Z [1,110ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  PythonTracebackStatus = 'No traceback binary specified'
+2026-12-07T18:04:45Z [1,110ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  RetryCount = '0'
+2026-12-07T18:04:45Z [1,111ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  StartupTime = '1796666673'
+2026-12-07T18:04:45Z [1,112ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  UploadSuccessful = '0'
+2026-12-07T18:04:45Z [1,112ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  UptimeSeconds = '11'
+2026-12-07T18:04:45Z [1,113ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  UserEmail = ''
+2026-12-07T18:04:45Z [1,113ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  UserStory = ''
+2026-12-07T18:04:45Z [1,114ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  UserStoryStatus = 'No user story tool binary specified'
+2026-12-07T18:04:45Z [1,114ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  Version = '110.4.0+feature.386251.187cf21b.gl'
+2026-12-07T18:04:45Z [1,115ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  appName = 'IsaacLab'
+2026-12-07T18:04:45Z [1,115ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  appState = 'startup'
+2026-12-07T18:04:45Z [1,116ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  appVersion = '3.0.0'
+2026-12-07T18:04:45Z [1,117ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  autoloadExts = ''
+2026-12-07T18:04:45Z [1,117ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildBranch = 'feature'
+2026-12-07T18:04:45Z [1,118ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildCi = 'gl'
+2026-12-07T18:04:45Z [1,118ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildConfig = 'release'
+2026-12-07T18:04:45Z [1,119ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildGitlabJobName = 'kit-build-release-linux-x86_64'
+2026-12-07T18:04:45Z [1,119ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildGitlabJobStage = 'kit-build'
+2026-12-07T18:04:45Z [1,120ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildGitlabPipelineID = '71956269'
+2026-12-07T18:04:45Z [1,121ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildHash = '187cf21b'
+2026-12-07T18:04:45Z [1,121ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildMajor = '110'
+2026-12-07T18:04:45Z [1,122ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildMinor = '4'
+2026-12-07T18:04:45Z [1,122ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildNumber = '386251'
+2026-12-07T18:04:45Z [1,123ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildPatch = '0'
+2026-12-07T18:04:45Z [1,124ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  buildVersion = '110.4.0'
+2026-12-07T18:04:45Z [1,124ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  commandLine = '/isaac-sim/kit/python/bin/python3 /workspace/cerberus/docs/arena_spike/q3/q3_arena_run.py --variant E4 --overrides {\"drive_stiffness\":\ 1000.0,\ \"drive_damping\":\ 100.0,\ \"drive_effort\":\ 50.0} --attempts 3 --out-dir /workspace/cerberus-data/s17/q3/E4 --trace /workspace/cerberus-data/s17/q3/E4/trace.jsonl --physics-dump /workspace/cerberus-data/s17/q3/E4/physics_dump.json --contact-normals /workspace/cerberus-data/s17/q3/E4/contact_normals.jsonl --asset /workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd --pick-kind arena'
+2026-12-07T18:04:45Z [1,125ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  environmentName = 'Individual'
+2026-12-07T18:04:45Z [1,125ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  experience = 'Isaac Sim'
+2026-12-07T18:04:45Z [1,126ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  externalBuild = '1'
+2026-12-07T18:04:45Z [1,126ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  graphicsApi = 'vulkan'
+2026-12-07T18:04:45Z [1,127ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  memoryStats = '(avail/total) RAM: 53.9306/56.9779GB, Swap: 0/0GB, VM: 1.71799e+10/1.71799e+10GB'
+2026-12-07T18:04:45Z [1,128ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  portableMode = '1'
+2026-12-07T18:04:45Z [1,128ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  runEnvironment = 'Individual'
+2026-12-07T18:04:45Z [1,129ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  runningInContainer = '1'
+2026-12-07T18:04:45Z [1,130ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  telemetrySessionId = '14957721421603749211'
+2026-12-07T18:04:45Z [1,130ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  terminatedByAbort = '0'
+2026-12-07T18:04:45Z [1,131ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  userId = 'default'
+2026-12-07T18:04:45Z [1,131ms] [Warning] [carb.crashreporter-breakpad.plugin] [crash]  workingDirectory = '/workspace/cerberus'
+2026-12-07T18:04:45Z [1,132ms] [Fatal] [carb.crashreporter-breakpad.plugin] [crash] Thread 264 backtrace follows:
+2026-12-07T18:04:45Z [1,142ms] [Fatal] [carb.crashreporter-breakpad.plugin] 000: libcarb.crashreporter-breakpad.plugin.so!google_breakpad::ExceptionHandler::SignalHandler(int, siginfo_t*, void*)+0x17d ***
+2026-12-07T18:04:45Z [1,155ms] [Fatal] [carb.crashreporter-breakpad.plugin] 001: libc.so.6!__sigaction+0x50 ***
+2026-12-07T18:04:45Z [1,169ms] [Fatal] [carb.crashreporter-breakpad.plugin] 002: libc.so.6!pthread_join+0x6d ***
+2026-12-07T18:04:45Z [1,184ms] [Fatal] [carb.crashreporter-breakpad.plugin] 003: libscipy_openblas64_-fdde5778.so!blas_thread_shutdown_+0xdf ***
+2026-12-07T18:04:45Z [1,194ms] [Fatal] [carb.crashreporter-breakpad.plugin] 004: libc.so.6!__register_atfork+0x3df ***
+2026-12-07T18:04:45Z [1,207ms] [Fatal] [carb.crashreporter-breakpad.plugin] 005: libc.so.6!__libc_fork+0x41 ***
+2026-12-07T18:04:45Z [1,215ms] [Fatal] [carb.crashreporter-breakpad.plugin] 006: libomni.platforminfo.plugin.so!void std::vector<char, std::allocator<char> >::_M_realloc_insert<char const&>(__gnu_cxx::__normal_iterator<char*, std::vector<char, std::allocator<char> > >, char const&)+0xa7fa ***
+2026-12-07T18:04:45Z [1,222ms] [Fatal] [carb.crashreporter-breakpad.plugin] 007: libomni.platforminfo.plugin.so!void std::vector<char, std::allocator<char> >::_M_realloc_insert<char const&>(__gnu_cxx::__normal_iterator<char*, std::vector<char, std::allocator<char> > >, char const&)+0xc9b7 ***
+2026-12-07T18:04:45Z [1,224ms] [Fatal] [carb.crashreporter-breakpad.plugin] 008: libomni.platforminfo.plugin.so!+0x6f10 ***
+2026-12-07T18:04:45Z [1,231ms] [Fatal] [carb.crashreporter-breakpad.plugin] 009: libomni.platforminfo.plugin.so!std::mersenne_twister_engine<unsigned long, 64ul, 312ul, 156ul, 31ul, 13043109905998158313ul, 29ul, 6148914691236517205ul, 17ul, 8202884508482404352ul, 37ul, 18444473444759240704ul, 43ul, 6364136223846793005ul>::operator()()+0x3369 ***
+2026-12-07T18:04:45Z [1,237ms] [Fatal] [carb.crashreporter-breakpad.plugin] 010: libomni.platforminfo.plugin.so!std::mersenne_twister_engine<unsigned long, 64ul, 312ul, 156ul, 31ul, 13043109905998158313ul, 29ul, 6148914691236517205ul, 17ul, 8202884508482404352ul, 37ul, 18444473444759240704ul, 43ul, 6364136223846793005ul>::operator()()+0x36c5 ***
+2026-12-07T18:04:45Z [1,244ms] [Fatal] [carb.crashreporter-breakpad.plugin] 011: libomni.platforminfo.plugin.so!std::map<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >, std::less<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::allocator<std::pair<std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > > >::operator[](std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >&&)+0x46ad ***
+2026-12-07T18:04:45Z [1,253ms] [Fatal] [carb.crashreporter-breakpad.plugin] 012: libcarb.so!omniCoreStart+0x52721 ***
+2026-12-07T18:04:45Z [1,262ms] [Fatal] [carb.crashreporter-breakpad.plugin] 013: libcarb.so!omniCoreStart+0x5a99a ***
+2026-12-07T18:04:45Z [1,269ms] [Fatal] [carb.crashreporter-breakpad.plugin] 014: libomni.kit.telemetry.plugin.so!std::__detail::_Compiler<std::__cxx11::regex_traits<char> >::_M_assertion()+0x45a5 ***
+2026-12-07T18:04:45Z [1,275ms] [Fatal] [carb.crashreporter-breakpad.plugin] 015: libomni.kit.telemetry.plugin.so!std::bad_optional_access::~bad_optional_access()+0xa83 ***
+2026-12-07T18:04:45Z [1,284ms] [Fatal] [carb.crashreporter-breakpad.plugin] 016: libcarb.tasking.plugin.so!std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::_M_dispose()+0x75a7 ***
+2026-12-07T18:04:45Z [1,294ms] [Fatal] [carb.crashreporter-breakpad.plugin] 017: libcarb.tasking.plugin.so!std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::resize(unsigned long, char)+0x1104c ***
+2026-12-07T18:04:45Z [1,301ms] [Fatal] [carb.crashreporter-breakpad.plugin] 018: libcarb.tasking.plugin.so!std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >::resize(unsigned long, char)+0x1106f ***
+2026-12-07T18:04:45Z [1,308ms] [Fatal] [carb.crashreporter-breakpad.plugin] 019: libcarb.tasking.plugin.so!make_fcontext+0x39 ***
+2026-12-07T18:04:45Z [1,308ms] [Fatal] [carb.crashreporter-breakpad.plugin] [crash] NOTE: *** indicates a low-confidence frame, such as when symbols cannot be found
+2026-12-07T18:04:45Z [1,309ms] [Warning] [carb.crashreporter-breakpad.plugin] terminating this process with exit code 139.
+There was an error running python

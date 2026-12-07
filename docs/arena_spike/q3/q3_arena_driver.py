@@ -822,9 +822,9 @@ def _video_plan(series: dict, budget: Budget) -> dict:
     if nothing_held and "E2" in series and all(e["name"] != "E2" for e in entries):
         entries.append({"name": "E2", "spec": series.get("E2", {}).get("spec") or E_VARIANTS["E2"],
                         "attempts": 1})
-    if "E0" not in series:  # R4 stopped the session: the baseline did not fail, so there is nothing to film
+    if "E0" not in series:  # the control/fixed series produced no results; there is nothing to film
         return {"run": False, "entries": [], "remaining_h": round(budget.remaining_h(), 4),
-                "reason": "session stopped before the fixed series (R4); no video"}
+                "reason": "no fixed-series results (control missing); nothing to film"}
     run = budget.remaining_h() >= 0.15 and bool(entries)
     return {"run": run, "entries": entries, "remaining_h": round(budget.remaining_h(), 4),
             "reason": ("ok" if run else

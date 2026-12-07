@@ -11,6 +11,10 @@
 # checks them itself before every variant and before the video. Each variant writes and uploads its own files before
 # the next starts, so a crash loses one variant at most. The video is a SEPARATE docker run after all uploads.
 #
+# Launch environment: the image's OpenBLAS thread-shutdown/fork path crashes Kit at startup (box 1204007, exit 139,
+# libscipy_openblas64_ blas_thread_shutdown_ -> __libc_fork -> libomni.platforminfo). The repo's remedy is already in
+# scripts/host/kit_retry.py:218 and scripts/host/s17d_queue.sh:27; this script now passes the same three variables.
+#
 # Steps: prep -> experiments -> sweep -> video (only if >= 0.15 h of the session remains) -> sweep.
 set -uo pipefail
 
@@ -42,6 +46,7 @@ run() {  # run <step> <shell command inside the image>
   say "step $name start (remaining $(remaining_h) h)"
   docker run --rm --gpus all --ipc=host --entrypoint bash \
     -e OMNI_KIT_ACCEPT_EULA=YES -e CERBERUS_DRIVER=warp -e LW_API_ENDPOINT=https://api-dev.lightwheel.net \
+    -e OPENBLAS_NUM_THREADS=1 -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e PYTHONFAULTHANDLER=1 \
     -e RCLONE_CONFIG=/run/secrets/q3-rclone.conf -e Q3_R2_TARGET \
     -v "$REPO":/workspace/cerberus \
     -v "$DATA":/workspace/cerberus-data/s17/q3 \

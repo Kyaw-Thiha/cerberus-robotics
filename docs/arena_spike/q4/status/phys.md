@@ -179,6 +179,9 @@ tests, which are not mine.)
 * `6279b2b6b8` — "s17 Q4 q4phys: physics knobs, read-back gate, 10 mm pad boxes, stills" (the deliverables above).
 * `edd044325b` — "s17 Q4 q4phys: finger-scoped contact offsets, hull-state reporting, status corrections" (five
   files, no DECISIONS/SHARED_CHANGES this time).
+* `d21e3f3574` — status: record the follow-up hash.
+* `ac87574826` — G7 defaults to the substep form (CCD is not runnable on GPU dynamics); `q4_specs.py`'s own tests
+  still pass (17 passed).
 
 **Contract deviation, disclosed:** that commit also contains `docs/arena_spike/q4/DECISIONS.md` (+7 lines, mine) and
 `docs/arena_spike/q4/SHARED_CHANGES.md` (+2 lines, mine). CONTRACT 1.2 says no agent commits those two files. The

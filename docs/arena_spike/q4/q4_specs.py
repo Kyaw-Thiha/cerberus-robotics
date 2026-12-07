@@ -27,6 +27,9 @@ DRIVE = {"drive_stiffness": 1000.0, "drive_damping": 100.0, "drive_effort": 50.0
 # E4's built env (MEASURED, physics_dump.json above). Only the fallback fragment needs them.
 G7_BASE_DT_S = 0.01
 G7_BASE_DECIMATION = 5
+CCD_NOTE = ("CCD NOT APPLIED: Lab 3.0 disables CCD whenever GPU dynamics is on "
+            "(isaaclab_physx/physics/physx_manager.py:838-843, q4_physics.py:22-24); G7/G8 run the "
+            "physics-step half only")
 
 # Rung 1 removes the controller and the planner: no IK, no planner, absolute joint targets, stiff arm, cube placed
 # at the pad midpoint aligned with the closing axis.
@@ -47,7 +50,10 @@ FRAGMENTS: dict[str, dict] = {
     "G4": {"drive_stiffness": 3000.0, "drive_effort": 150.0},  # damping unchanged (100)
     "G5": {"solver": True},
     "G6": {"contact_offset": 0.01, "rest_offset": 0.0},
-    "G7": {"ccd": True},  # + the dt/decimation fragment from g7_fragment()
+    # G7 is the plan's "CCD on and physics dt halved". MEASURED by q4phys: Lab 3.0 disables CCD whenever GPU
+    # dynamics is on (q4_physics.py:22-24), so requesting it can only produce a NOT RUN variant and would also
+    # poison G8. The testable half (physics step halved, same control step) runs; CCD is recorded as NOT APPLIED.
+    "G7": {"ccd": False},  # + the dt/decimation fragment from g7_fragment()
 }
 
 

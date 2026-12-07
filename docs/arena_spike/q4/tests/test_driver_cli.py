@@ -1,0 +1,96 @@
+"""The driver's real-mode command, dry-run upload paths, pipeline conversion and video plan (no launch)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+Q4 = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Q4))
+sys.path.insert(0, str(Q4.parent / "q3"))
+
+import q4_ladder_driver as D
+import q4_specs as S
+
+
+def ladder(tmp_path, start_offset_h: float = 0.0, mode: str = "fake") -> D.Ladder:
+    args = argparse.Namespace(
+        mode=mode, fake_scenario="default", out=str(tmp_path / "out"), r2_target="r2:b/p",
+        only="", resume=False, cap_h=2.5, cap_usd=2.7,
+        session_start_epoch=time.time() + start_offset_h * 3600, stills=True,
+    )
+    return D.Ladder(args)
+
+
+def summary(name: str, spec: dict, held: int = 2, not_run: bool = False) -> dict:
+    return {"variant": name, "spec": spec, "held": held, "not_run": not_run,
+            "trials_detail": [{"trial": 0}] if not not_run else []}
+
+
+def test_real_runner_command_is_the_contract_3_3_cli(tmp_path):
+    ladder_ = ladder(tmp_path, mode="real")
+    spec = S.get("K1")
+    cmd = ladder_.runner_cmd("K1", spec, tmp_path / "K1", 3)
+    assert cmd[0] == "/isaac-sim/python.sh"
+    assert cmd[1].endswith("docs/arena_spike/q4/q4_run.py")
+    assert cmd[2:4] == ["--variant", "K1"]
+    assert cmd[4] == "--spec-json"
+    wire = json.loads(cmd[5])
+    assert wire["procedure"] == "pick_pipeline" and wire["hold"] == "closed_loop"
+    assert cmd[6:8] == ["--attempts", "3"]
+    assert cmd[8] == "--out-dir"
+
+
+def test_fake_runner_command_writes_the_same_artefacts_in_the_same_dir(tmp_path):
+    ladder_ = ladder(tmp_path)
+    cmd = ladder_.runner_cmd("G0", S.get("G0"), tmp_path / "G0", 3)
+    assert cmd[1].endswith("q4_fake_run.py")
+    assert "--scenario" in cmd and cmd[cmd.index("--out-dir") + 1] == str(tmp_path / "G0")
+
+
+def test_dry_run_upload_paths_follow_the_variant_layout(tmp_path):
+    ladder_ = ladder(tmp_path)
+    ladder_.dry = True
+    ladder_.run_variant("G0", S.get("G0"), 3)
+    plan = "\n".join(ladder_.dry_lines)
+    assert "LAUNCH G0" in plan
+    assert f"UPLOAD {tmp_path / 'out' / 'G0' / 'summary.json'} -> r2:b/p/G0/summary.json" in plan
+    assert "G0/readback.json" in plan and "G0/trace.jsonl" in plan
+
+
+def test_as_pipeline_strips_rung1_keys_and_defaults_the_hold():
+    spec = D.as_pipeline(S.get("G3"))
+    assert spec["procedure"] == "pick_pipeline"
+    assert "rigid_gain_scale" not in spec and "cube_start" not in spec
+    assert spec["hold"] == "as_run" and spec["pad_friction"] == 2.0
+
+
+def test_video_plan_picks_k0_and_the_best_variant_and_honours_the_budget(tmp_path):
+    ladder_ = ladder(tmp_path)
+    ladder_.series = {"K0": summary("K0", S.get("K0"), held=0),
+                      "K1": summary("K1", S.get("K1"), held=3),
+                      "K2": summary("K2", S.get("K2"), held=2)}
+    ladder_.state["commit_src"] = "K1"
+    plan = ladder_.video_plan()
+    assert plan["run"] is True
+    assert [e["name"] for e in plan["entries"]] == ["K0", "K1"]
+    assert plan["entries"][0]["attempts"] == 1
+    assert "640x360" in plan["views"]
+
+    tight = ladder(tmp_path, start_offset_h=-2.45)  # 0.05 h left: below the 0.15 h video gate
+    tight.series = ladder_.series
+    tight.state["commit_src"] = "K1"
+    assert tight.video_plan()["run"] is False
+
+
+def test_video_plan_skips_variants_that_did_not_run(tmp_path):
+    ladder_ = ladder(tmp_path)
+    ladder_.series = {"K0": summary("K0", S.get("K0"), not_run=True),
+                      "G0": {"variant": "G0", "spec": S.get("G0"), "held": 0, "not_run": False,
+                             "trials_detail": [{"trial": 0}]}}
+    ladder_.state["commit_src"] = "G0"
+    plan = ladder_.video_plan()
+    assert [e["name"] for e in plan["entries"]] == ["G0"]

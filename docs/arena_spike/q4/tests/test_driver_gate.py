@@ -86,7 +86,7 @@ def test_only_g8_holds_runs_leave_one_out_and_verifies_g8_min(tmp_path):
     assert verdict["commit_src"] == "K1"
     spec = summary(out, "G8_min")["spec"]
     assert "close_ramp_s" not in spec        # G1 was unnecessary
-    assert spec["ccd"] is True               # G7 was not: removing it lost the hold
+    assert spec["ccd"] is False              # G7 stays, but CCD is not applicable on this stack
     assert spec["pad_friction"] == 2.0       # G3 stayed
     for name in [f"G8-G{i}" for i in range(1, 8)]:
         assert (out / name / "summary.json").is_file(), name
@@ -271,6 +271,7 @@ def test_dry_run_prints_commands_and_executes_nothing(tmp_path):
     plan = (out / "dry_run_plan.txt").read_text()
     assert "LAUNCH G0" in plan and "UPLOAD" in plan and "GATE docker run" in plan
     assert "LAUNCH ACCEPT10" in plan
+    assert "DECISION GOTO_RUNG2" in plan and "DECISION ACCEPT_PASS" in plan
     assert not (out / "ladder_verdict.json").exists()
     assert not (out / "G0").exists()
     assert not any(r2_root.rglob("*"))

@@ -1,6 +1,6 @@
 # q4driver status
 
-Updated: 2026-12-07T22:55Z
+Updated: 2026-12-07T23:05Z
 
 ## Done
 - `Q4/q4_specs.py`: the fixed name table — rung 1 `G0..G8` built from seven knob fragments (so `G8` and the
@@ -34,14 +34,30 @@ Updated: 2026-12-07T22:55Z
 - Tests: `test_driver_specs.py`, `test_driver_rules.py`, `test_driver_budget.py`, `test_driver_gate.py` (end-to-end,
   real writers/verdict/upload to a local `r2` alias), `test_driver_box_session.py`.
 
-## In progress
-- Final sweep of the whole Q4 test tree + Q3 baseline + preflight after the other agents' last commits.
+## Verified (after the last code edit)
+- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **223 passed** (2026-12-07; includes the other agents'
+  129 tests plus this track's 94: specs 17, rules 36, budget 9, gate 23, box session 3, CLI 6 — the gate file runs
+  the real driver, writers, verdict code and rclone upload to a local `r2` alias).
+- `python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests -q` -> **211 passed, 2 skipped**.
+- `ruff check` on all `q4_*.py` and `tests/test_driver_*.py` -> clean.
+- `bash -n q4_box_session.sh` and its `--dry-run` -> rc 0, 18 `[dry-run]` command lines, no file created.
+- `q4_preflight_attrs.py` -> `Q4/evidence/preflight_ga_api_q4.txt`: **41 attribute chains, 0 missing** (now includes
+  `q4_run.py`, `q4_rigid.py`, `q4_hold.py`, `q4_kin.py`, `q4_trace.py`, `q4_physics.py`, `q4_readback.py`,
+  `q4_stills.py`, `q4_assets.py` and the ctrl/phys status sections).
+
+## Only proven with a fake (watch on the first box run)
+- The real `q4_run.py` build (`gym.make`, Lab 3.0) and the read-back on the built env; the fake passes the REAL
+  `q4_readback.verify` but with an echoed observed document.
+- Contact normals, stills and the capture/video path on a GPU.
+- The wall-clock budget (real Kit start + trial times); CPU tests inject a fake clock.
+- rclone over the network; the gate uses a local-directory alias remote named `r2` (same code path).
 
 ## Blocked / NOT RUN
 - Nothing started on a box (CONTRACT rule 4: CPU only, no spend). `REF_LAB` is NOT AVAILABLE by design
-  (`q4_specs.lab_reference()`): no unmodified Lab reference launcher is wired into this repo, so rung R stops and
-  reports. Video frames require `q4_run.py` to honour `capture_dir`/`capture_width`/`capture_height`/`capture_single`
-  spec keys — if q4ctrl does not, the video step is NOT RUN with that reason (stills still upload).
+  (`q4_specs.lab_reference()` and `q4_run.py::unsupported_reason` agree): rung R stops and reports.
+- MEASURED seam gaps in the runner that now exists: `q4_run.py` has **no capture keys**, so `q4_video.py` will report
+  NO VIDEO; `run_pick` (pick_pipeline) captures **no stills** (only `q4_rigid.py:402` honours `spec["stills"]`), so
+  K*/ACCEPT10 stills are NOT RUN. Both are reported, not faked; stills never cost a trial.
 
 ## Needs from others
 - `q4ctrl` / `q4_run.py` (not present yet): CLI per CONTRACT 3.3 (`--variant --spec-json --attempts --out-dir`), exit
@@ -49,6 +65,10 @@ Updated: 2026-12-07T22:55Z
   row; `procedure`, `hold`, `cube_start`, `rigid_gain_scale`, `close_ramp_s`, `lift_height_m`, `lift_speed_scale`,
   `settle_delay_s`, `pick_center_dz`, `mount_z_m`, `stills`; whether `mount_z_m` is supported (else NOT RUN); whether
   absolute-mode IK exists (`ik_mode="absolute"`; else `K_absIK` is NOT RUN); capture keys for the video.
+- `q4ctrl` (seam check against `q4_run.py` at 6fefb13): CLI matches; `refuse()` writes the reason in
+  `readback.json["reason"]` (the driver now reads it); `ik_mode=absolute`, `mount_z_m=0.0` and `lab_reference` return
+  exit 3 NOT SUPPORTED / NOT AVAILABLE as designed; `mount_z_m=0.07` (the baked URDF value) is accepted; the 1 s top
+  window is written as phase `lift` + `subphase="top"` and the driver's lift window includes it.
 - `q4phys`: `g7_spec_fragment()` now exists and is used; `q4_readback.verify` is used by the fake; the 10 mm asset is
   present (`go2_arx5_padboxes10.usd`, md5 `4c91c7da7077eea9b9bbd9bc5250b325`). Note `q4_readback.verify` fails `ccd`
   when GPU dynamics is on (Lab cannot enable CCD there) — G7/G8 will be NOT RUN on the box with that reason; that is a

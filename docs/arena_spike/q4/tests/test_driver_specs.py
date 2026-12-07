@@ -83,7 +83,7 @@ def test_g7_keeps_the_control_step_and_uses_the_physics_module_when_present():
     assert source in ("q4_physics.g7_spec_fragment", "fallback")
     assert set(frag) == {"dt", "decimation"}
     spec = S.get("G7")
-    assert spec["ccd"] is True
+    assert spec["ccd"] is False and "CCD NOT APPLIED" in S.CCD_NOTE
     assert abs(control_dt(spec) - 0.05) < 1e-9, (spec, source)
     if source == "fallback":  # the E4 built env measured dt 0.01 x decimation 5 (physics_dump.json)
         assert frag == {"dt": S.G7_BASE_DT_S / 2.0, "decimation": S.G7_BASE_DECIMATION * 2}

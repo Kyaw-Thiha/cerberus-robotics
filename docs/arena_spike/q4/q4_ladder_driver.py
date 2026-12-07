@@ -48,7 +48,7 @@ PAD_FACE_OFFSET_M = Q3D.PAD_FACE_OFFSET_M
 # Wall-clock estimates for the budget gate (Q3 notes: 3-5 min per variant + 35-60 s of Kit start per launch).
 EST_H = {"rung1": 0.06, "pipeline": 0.07, "accept10": 0.20, "video": 0.15}
 LAUNCH_TIMEOUT_S = 600.0
-UPLOAD_FILES = ("summary.json", "readback.json", "physics_dump.json", "trace.jsonl", "report.json",
+UPLOAD_FILES = ("spec.json", "summary.json", "readback.json", "physics_dump.json", "trace.jsonl", "report.json",
                 "contact_normals.jsonl", "arm_error.jsonl", "run.log", "launches.json")
 
 
@@ -467,6 +467,9 @@ class Ladder:
             return self._predict(name, spec, attempts)
         if not self.check_gate():
             return None
+        if name in ("G7", "G8") and not self.state.get("ccd_note"):
+            self.state["ccd_note"] = S.CCD_NOTE
+            log(S.CCD_NOTE)
         vdir = self.out / name
         vdir.mkdir(parents=True, exist_ok=True)
         write_json(vdir / "spec.json", {"variant": name, "spec": spec, "attempts": attempts})
@@ -488,9 +491,12 @@ class Ladder:
             except json.JSONDecodeError:
                 readback = {"ok": False, "error": "unreadable readback.json"}
         if not readback.get("ok"):
-            reason = readback.get("error") or ("; ".join(readback.get("failures") or [])) or (
-                f"build failed (exit {launch.get('rc')})" if launch.get("rc") == 4 else "readback.json missing")
-            summary = not_run_summary(name, spec, attempts, f"read-back failed: {reason}", launch=launch,
+            reason = (readback.get("reason") or readback.get("error")
+                      or "; ".join(readback.get("failures") or [])
+                      or (f"build failed (exit {launch.get('rc')})" if launch.get("rc") == 4
+                          else "readback.json missing"))
+            prefix = "" if readback.get("not_run") else "read-back failed: "
+            summary = not_run_summary(name, spec, attempts, f"{prefix}{reason}", launch=launch,
                                       readback=readback)
             write_json(vdir / "summary.json", summary)
             self.series[name] = summary
@@ -910,6 +916,7 @@ class Ladder:
             "phase": self.state.get("phase"), "stopped": self.state.get("stopped"),
             "reason": self.state.get("reason"), "budget": self.budget.doc(), "gate": self.state.get("gate"),
             "committed": self.committed, "commit_src": self.state.get("commit_src"),
+            "ccd_note": self.state.get("ccd_note"),
             "physics_src": self.state.get("physics_src"),
             "decisions": self.decisions,
             "variants": {name: {k: v for k, v in summary.items() if k != "trials_detail"}
@@ -925,6 +932,10 @@ class Ladder:
             "authorization": {"real_mode": self.mode == "real"},
         }
         if self.dry:
+            self.dry_lines.append(f"BUDGET {self.budget.describe()}")
+            self.dry_lines.extend(
+                f"DECISION {d.get('decision')} -> {d.get('next')} adopt={d.get('adopt')}: {d.get('reason')}"
+                for d in self.decisions)
             plan = self.out / "dry_run_plan.txt"
             plan.write_text("\n".join(self.dry_lines) + "\n")
             print("\n".join(self.dry_lines))

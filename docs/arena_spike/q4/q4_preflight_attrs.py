@@ -104,9 +104,7 @@ def status_chains(path: pathlib.Path) -> list[tuple[int, str, str]]:
                 if prefix in token:
                     out.append((number, klass, "usd-schema"))
                     break
-            else:
-                if re.fullmatch(r"[a-z_][a-z0-9_]*", token):
-                    out.append((number, token, "data"))
+            # A bare identifier in prose is a function/variable name, not a Lab attribute: not checked.
     return out
 
 

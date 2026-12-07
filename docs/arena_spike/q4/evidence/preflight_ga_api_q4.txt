@@ -1,5 +1,4 @@
 lab root: /home/kevin/cerberus-q-scratch/lab/source (1290 .py files)
-[skip] docs/arena_spike/q4/q4_run.py: absent
 ok   docs/arena_spike/q4/q4_rigid.py:259 tree :: entity.data.root_pos_w
 ok   docs/arena_spike/q4/q4_rigid.py:260 tree :: entity.data.root_quat_w
 ok   q4_stills.py:57 mapped :: root_pos_w
@@ -28,7 +27,9 @@ ok   arena_mimic_go2_arx5.py:1370 mapped :: joint_effort_limits
 ok   arena_mimic_go2_arx5.py:1391 mapped :: joint_pos_target
 ok   arena_mimic_go2_arx5.py:1352 mapped :: net_forces_w
 ok   scripts/arena_mimic_go2_arx5.py:1223 tree :: _obj.data.root_pos_w
-[status] docs/arena_spike/q4/status/ctrl.md: 0 chains in the attribute section
+[status] docs/arena_spike/q4/status/ctrl.md: 2 chains in the attribute section
+ok   docs/arena_spike/q4/status/ctrl.md:67 status[data] :: body_names
+ok   docs/arena_spike/q4/status/ctrl.md:74 status[data] :: root_pos_w
 [status] docs/arena_spike/q4/status/phys.md: 11 chains in the attribute section
 ok   docs/arena_spike/q4/status/phys.md:45 status[usd-schema] :: PhysxSceneAPI
 ok   docs/arena_spike/q4/status/phys.md:47 status[usd-schema] :: PhysxArticulationAPI
@@ -42,4 +43,4 @@ ok   docs/arena_spike/q4/status/phys.md:51 status[usd-schema] :: PhysxCollisionA
 ok   docs/arena_spike/q4/status/phys.md:51 status[usd-schema] :: PhysxCollisionAPI
 ok   docs/arena_spike/q4/status/phys.md:52 status[usd-schema] :: UsdPhysics
 
-checked 39 attribute chains, 0 missing
+checked 41 attribute chains, 0 missing

@@ -69,7 +69,7 @@ reboot before the GPU gate.
 | `gate` | `nvidia-smi -L` AND `torch.cuda.is_available()` in the image | <1 min | the GPU answers *and* torch sees it (the box 1204088 failure stops here) |
 | `ladder` | `q4_ladder_driver.py --mode real` | 40-110 min | the ladder (below), one Kit process per variant, upload after each |
 | `sweep` | `rclone copy` of the host data dir | <1 min | runs after every step, so logs survive a container death |
-| `video` | `q4_video.py`, one process per plan entry | 3-9 min | one attempt of K0 and one of the best variant, only if ≥ 0.15 h remain |
+| `video` | `q4_video.py`, one process per plan entry | 3-9 min | one attempt of K0 and one of the best variant, only if ≥ 0.15 h remain. MEASURED seam gap: `q4_run.py` has no capture keys and `run_pick` captures no stills, so today this step reports NO VIDEO (stills NOT RUN for pick_pipeline) instead of failing the ladder |
 
 `prep` stops the session (exit 3) on `PREP_FAILED`; `PREP_OK_WITH_WARNINGS` means assets+torch+Usd are fine and only
 the bare-interpreter `PhysxSchema` check (and possibly a missing optional 10 mm asset) is unverified.
@@ -90,7 +90,7 @@ joint targets absolute, arm stiffness+damping x10, read back):
 | G4 | gripper stiffness 3e3, effort 150 N |
 | G5 | solver position 64 / velocity 16 (scene + articulation) |
 | G6 | finger contact offset 0.01, rest offset 0 |
-| G7 | CCD + half physics dt (2x substeps), same 0.05 s control step |
+| G7 | half physics dt (2x substeps, same 0.05 s control step). CCD is NOT APPLIED: Lab 3.0 disables it with GPU dynamics (`q4_physics.py:22-24`); requesting it would make G7/G8 NOT RUN |
 | G8 | all seven together |
 
 Follow-ups, only as the rules ask (at most two per rung): `G8-G1..G8-G7` (leave-one-out), `G8_min`, `G2_10mm`, `G2G3`,
@@ -189,6 +189,10 @@ The fake gate runs the REAL driver, writers, verdict code and rclone upload (a l
 `r2`) through `q4_fake_run.py`, which writes the same artefact names and passes the REAL `q4_readback.verify`. The
 scenarios cover every branch in `q4_rules.py`, the budget jump/stop, Kit crash x1/x3, the fast CUDA relaunch, the
 torch-False stop, the stills OOM retry, the read-back NOT RUN and resume.
+
+Measured on the laptop at the last commit: `docs/arena_spike/q4/tests` **223 passed**; Q3 + `common/cerberus_compat`
+**211 passed, 2 skipped**; preflight **41 chains, 0 missing**; box-session dry run rc 0. The real Kit build, the
+contact probe, stills and video are NOT RUN until the box exists.
 
 ## 11. Post-acceptance work (clearly TODO; NOT part of the driver)
 

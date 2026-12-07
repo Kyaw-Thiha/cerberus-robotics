@@ -75,10 +75,12 @@ def _material(prim):
 
 
 def _colliders_under(prim):
+    """Descendants including instance proxies: the URDF converter's arm colliders live inside an instanceable
+    `<link>/<link>_1/<link>` prim, which a plain PrimRange does not traverse (corrected 2026-12-07)."""
     from pxr import Usd, UsdPhysics
 
     out = []
-    for p in Usd.PrimRange(prim):
+    for p in Usd.PrimRange(prim, Usd.TraverseInstanceProxies()):
         if p != prim and p.HasAPI(UsdPhysics.CollisionAPI):
             approx = p.GetAttribute("physics:approximation")
             contact = p.GetAttribute("physxCollision:contactOffset")

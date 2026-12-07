@@ -1,10 +1,37 @@
-"""Mock-based test: the geometry arithmetic the recorder runs on the box (no simulator)."""
+"""Mock-based tests for the pad/cube geometry arithmetic the recorder runs on the box (no simulator).
+
+Convention under test: quaternions are (x, y, z, w), the Isaac Lab 3.0 storage order and the order the recorder
+writes (`*_xyzw`). The module used to unpack (w, x, y, z); these tests pin the corrected order with a known rotation.
+"""
 
 import pytest
 
 from common.cerberus_compat.contact_geometry import pad_cube_geometry
 
-DOWN = (0.0, 0.0, 0.7071068, 0.7071068)  # 90 deg about X: eef +X -> world -Z
+# 90 deg about +y in xyzw: maps the eef +X axis (finger/approach) to world -Z (top-down grasp).
+DOWN = (0.0, 0.7071068, 0.0, 0.7071068)
+
+
+def test_known_rotation_90_deg_about_z_reads_xyzw():
+    """(0, 0, 0.7071, 0.7071) is +90 deg about z: world +X is the eef frame's -Y."""
+    pads = ([0.0, 0.05, 0.32], [0.0, -0.05, 0.32])
+    q = (0.0, 0.0, 0.7071068, 0.7071068)
+    g = pad_cube_geometry(pads, [q, q], q, [0.03, 0.0, 0.32], 0.042)
+    assert g["along_finger_axis_m"] == pytest.approx(0.0, abs=1e-5)
+    assert g["across_m"] == pytest.approx(-0.03, abs=1e-5)
+    assert g["vertical_m"] == pytest.approx(0.0, abs=1e-5)
+    assert g["quat_order"] == "xyzw"
+    # The old (w, x, y, z) reading of the same tuple would put the cube on the +X axis instead; it must not.
+    assert g["along_finger_axis_m"] != pytest.approx(-0.03, abs=1e-3)
+
+
+def test_known_rotation_90_deg_about_y_puts_the_finger_axis_down():
+    pads = ([0.0, 0.05, 0.32], [0.0, -0.05, 0.32])
+    # cube 4 mm above the pad midpoint: along the approach axis that is -4 mm (the fingers point down)
+    g = pad_cube_geometry(pads, [DOWN, DOWN], DOWN, [0.0, 0.0, 0.324], 0.042)
+    assert g["along_finger_axis_m"] == pytest.approx(-0.004, abs=1e-6)
+    assert g["across_m"] == pytest.approx(0.0, abs=1e-6)
+    assert g["vertical_m"] == pytest.approx(0.0, abs=1e-6)
 
 
 def test_gap_and_centred_cube_straddles():
@@ -20,16 +47,17 @@ def test_cube_off_axis_is_not_straddled():
     pads = ([0.0, 0.05, 0.32], [0.0, -0.05, 0.32])
     g = pad_cube_geometry(pads, [DOWN, DOWN], DOWN, [0.03, 0.0, 0.324], 0.042)
     assert g["straddles"] is False
-    assert abs(g["along_finger_axis_m"]) > 0.02
+    # with the fingers pointing down, a world +x offset lands on the eef frame's +Z (vertical) axis
+    assert abs(g["vertical_m"]) > 0.02
 
 
 def test_identity_quat_reports_world_axes():
     pads = ([0.0, 0.05, 0.32], [0.0, -0.05, 0.32])
-    g = pad_cube_geometry(pads, [(1, 0, 0, 0), (1, 0, 0, 0)], (1, 0, 0, 0), [0.0, 0.0, 0.334], 0.04)
+    g = pad_cube_geometry(pads, [(0, 0, 0, 1), (0, 0, 0, 1)], (0, 0, 0, 1), [0.0, 0.0, 0.334], 0.04)
     assert g["along_finger_axis_m"] == pytest.approx(0.0, abs=1e-6)
     assert g["vertical_m"] == pytest.approx(0.014, abs=1e-6)
 
 
 def test_two_pads_required():
     with pytest.raises(ValueError):
-        pad_cube_geometry([[0, 0, 0]], [(1, 0, 0, 0)], (1, 0, 0, 0), [0, 0, 0], 0.04)
+        pad_cube_geometry([[0, 0, 0]], [(0, 0, 0, 1)], (0, 0, 0, 1), [0, 0, 0], 0.04)

@@ -1,7 +1,7 @@
 # Track Q3 — status (read this first)
 
 Branch `s17-q3`, worktree `/home/kevin/Documents/Projects/cerberus-q2`. Everything under `docs/arena_spike/q3/`.
-Final state at 08:30Z, 2026-12-04. Nothing is running; no VM exists.
+Final state 2026-12-07 (CPU preparation for the E-series; no box yet). Nothing is running; no VM exists.
 
 ## Where the track stands
 
@@ -15,8 +15,9 @@ Final state at 08:30Z, 2026-12-04. Nothing is running; no VM exists.
 
 ## Confirmed / refuted so far
 
-- CONFIRMED (static): shipped converted asset has 0 arm colliders; the patch's finger hull is a 31° wedge; pad
-  colliders carry no material; the task contact sensor filters on a non-existent `/Object`.
+- CONFIRMED (static): the shipped converted asset has one convexHull per arm link (the earlier "0 arm colliders"
+  was an instance-proxy traversal bug, corrected 2026-12-07); the patch adds a second hull per link; the finger hull
+  is a 31° wedge; pad colliders carry no material; the task contact sensor filters on a non-existent `/Object`.
 - REFUTED: "TCP is 6.4 cm past the pads" (measured 3.15 mm); a lost mimic joint (none exists; two independent
   prismatic fingers).
 - RETRACTED: "the GA image cannot build an environment / stack cannot run". The image is unchanged since 2026-10-25
@@ -33,11 +34,13 @@ Final state at 08:30Z, 2026-12-04. Nothing is running; no VM exists.
 
 | box | created (UTC) | deleted (UTC) | hours | USD |
 |---|---|---|---|---|
-| 1198108 | 06:07:43 | 08:23:34 | 2.2642 | 2.4602 |
-| 1198387 | 09:41:15 | 10:28:39 | 0.7900 | 0.8584 |
+| 1198108 | 2026-12-04 06:07:43 | 2026-12-04 08:23:34 | 2.2642 | 2.4602 |
+| 1198387 | 2026-12-04 09:41:15 | 2026-12-04 10:28:39 | 0.7900 | 0.8584 |
+| 1199984 (q3c) | 2026-12-05 06:43:40 | 2026-12-05 07:04:27 | 0.3464 | 0.3764 |
 
-Cumulative 3.0542 h / 3.3186 USD of 4.5 h / 5.00 USD. No VM remains (`list-vms` → `{"instances": []}`); both
-firewall rules went with their boxes. Cap left: 1.45 h / 1.68 USD.
+Cumulative **3.4006 h / 3.6950 USD** of 4.5 h / 5.00 USD. No VM remains (`list-vms` → `{"instances": []}`); every
+firewall rule went with its box. Cap left before the next box: **1.0994 h / 1.3050 USD** (the 2026-12-07 session cap
+of 0.7 h / 0.8 USD is tighter).
 
 ## Continuation result (box 1198387, Q2's Arena path)
 
@@ -64,6 +67,14 @@ env, the run stops and reports a box problem.
 
 Second box attempt: `cerberus-s17-q3b-gpu` was refused at 09:39:56Z with **"Not Enough Stock of L40"** (not credit).
 Retrying the same flavor; if stock stays out, the continuation stops here and this line is the result.
+
+## 2026-12-07 session (CPU only, no box yet)
+
+E-series preparation is complete and committed: the xyzw fix in `contact_geometry.py` with a known-rotation test and
+recomputed traces, the full quaternion audit table, a pad-box asset rebuilt with 5 mm flat colliders whose inner face
+is the measured pad face and a CPU read-back gate that passes on the real USD, the six E variants plus R1/R2/R3 in
+`q3_arena_driver.py --stage e` with scenario tests, a raw PhysX pad↔cube contact probe, and `box_session.sh`. The box
+is not created by this track; `BOX_HANDOFF.md` is the run book.
 
 ## Decisions taken cheaply / reversibly (logged per the brief)
 

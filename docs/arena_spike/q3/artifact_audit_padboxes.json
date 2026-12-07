@@ -250,22 +250,22 @@
         "pads": {
           "link7": [
             0.24777,
-            0.000955,
-            0.226758
+            -2e-06,
+            0.225199
           ],
           "link8": [
             0.24777,
-            -0.001985,
-            0.226032
+            -0.001002,
+            0.225199
           ]
         },
-        "tcp_to_pad_mid_m": 0.000168,
+        "tcp_to_pad_mid_m": 0.001307,
         "tcp_minus_pad_mid_m": [
           0.00013,
-          1.5e-05,
-          0.000105
+          2e-06,
+          0.001301
         ],
-        "pad_gap_m": 0.003028,
+        "pad_gap_m": 0.001,
         "notes": []
       },
       "note": ""
@@ -273,7 +273,7 @@
     {
       "check": "geometry.tcp_to_pad_mid",
       "status": "PASS",
-      "value": 0.000168,
+      "value": 0.001307,
       "note": "a TCP > 8 mm from the pad midpoint means the commanded point is not the grasp point"
     },
     {

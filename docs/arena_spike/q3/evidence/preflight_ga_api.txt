@@ -1,0 +1,26 @@
+ok   arena_mimic_go2_arx5.py:962  articulation_data.py, base_articulation_data.py :: joint_pos
+ok   arena_mimic_go2_arx5.py:947  articulation_data.py, base_articulation_data.py :: joint_pos
+ok   arena_mimic_go2_arx5.py:948  articulation_data.py, base_articulation_data.py :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1278  articulation_data.py, base_articulation_data.py :: body_names
+ok   arena_mimic_go2_arx5.py:878  articulation_data.py, base_articulation_data.py :: joint_pos
+ok   arena_mimic_go2_arx5.py:707  rigid_object_data.py, base_rigid_object_data.py :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1280  articulation_data.py, base_articulation_data.py :: body_pos_w
+ok   arena_mimic_go2_arx5.py:1283  articulation_data.py, base_articulation_data.py :: body_quat_w
+ok   arena_mimic_go2_arx5.py:1324  base_contact_sensor_data.py :: force_matrix_w
+ok   arena_mimic_go2_arx5.py:713  rigid_object_data.py, base_rigid_object_data.py :: root_vel_w
+ok   arena_mimic_go2_arx5.py:714  rigid_object_data.py, base_rigid_object_data.py :: root_ang_vel_w
+ok   arena_mimic_go2_arx5.py:1275  articulation_data.py, base_articulation_data.py :: joint_pos
+ok   arena_mimic_go2_arx5.py:1317  rigid_object_data.py, base_rigid_object_data.py :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1290  articulation_data.py, base_articulation_data.py :: joint_vel
+ok   arena_mimic_go2_arx5.py:1295  articulation_data.py, base_articulation_data.py :: applied_torque
+ok   arena_mimic_go2_arx5.py:1315  articulation_data.py, base_articulation_data.py :: body_quat_w
+ok   arena_mimic_go2_arx5.py:1339  articulation_data.py, base_articulation_data.py :: joint_vel
+ok   arena_mimic_go2_arx5.py:1344  articulation_data.py, base_articulation_data.py :: applied_torque
+ok   arena_mimic_go2_arx5.py:964  articulation_data.py, base_articulation_data.py :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1004  articulation_data.py, base_articulation_data.py :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1298  articulation_data.py, base_articulation_data.py :: joint_effort_limits
+ok   arena_mimic_go2_arx5.py:1347  articulation_data.py, base_articulation_data.py :: joint_effort_limits
+ok   arena_mimic_go2_arx5.py:1329  base_contact_sensor_data.py :: net_forces_w
+ok   q8_hold_ab.py:74  articulation_data.py, base_articulation_data.py :: joint_names
+
+checked 24 attribute chains, 0 missing

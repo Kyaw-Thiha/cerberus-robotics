@@ -9,11 +9,49 @@ no firewall rule remain.
 That is the finding: the immediate blocker is the stack, not the ARX5 asset, and the Q2 failures cannot be re-read
 until the stack can build an env.
 
+## 0. 2026-12-07 session: CPU preparation for the E-series (no box)
+
+Nothing was run on a GPU this session; no box was created. What changed, all under `docs/arena_spike/q3/` plus the
+one shared file the brief names:
+
+1. **`contact_geometry.py` now reads xyzw** (was wxyz) and decomposes world→eef (`R^T delta`, the old code rotated the
+   wrong way too). A known-rotation test pins `(0, 0, 0.7071, 0.7071)` = +90° about z. The offsets recomputed from the
+   existing traces are in `recompute.md`: at close end the pads are **+25.9 / +26.6 / +23.8 mm above the cube centre**
+   (reproduces Stage A to 0.1 mm); at close start the closing-axis offset is **0.0–0.1 mm** and the other horizontal
+   axis is 4.0–5.1 mm. The old convention put the cube 84–88 mm away on the close axis. Callers: the recorder, three
+   geometry/trace tests, and the new `recompute_geometry.py`.
+2. **Quaternion audit**: `quat_audit.md` is now a 23-row table with OK / BUG / UNKNOWN, the four areas the brief names
+   (ROS2 publishing, planner follower, LeRobot/dataset, Mimic annotation) and an explicit statement of what was *not*
+   searched. One site was proven wrong (#1, fixed); two stream readers stay UNKNOWN because their producer is not in
+   this tree.
+3. **Pad-box asset rebuilt and gated on CPU**: boxes are now 15 × 5 × 18.328 mm with the inner face exactly on the
+   measured pad face (±0.021898 m), replacing hulls that were 2.6 mm at the tip and 19.1 mm 15 mm back. The real
+   `q3_readback.verify()` passes on the actual USD (`tests/test_readback_padboxes.py`), and fails on a thin box, a box
+   shifted 3 mm off the face, or a re-activated hull. Dimensions and pose next to the replaced hull are in
+   `artifact_padboxes.json`. **The gate immediately found a real defect:** the first rebuild deactivated only the
+   patch's hull and left the URDF converter's instance-proxy hull active, so the "pad boxes" still had the wedge.
+   Deactivating instance proxies also exposed that the shipped asset was never collider-less (see H1 / §3 item 1):
+   the converter's arm colliders live inside an instanceable prim per link. `audit_asset.py` and `q3_readback.py`
+   now traverse instance proxies; the pad-box build deactivates all four finger hulls.
+4. **E-series driver**: `q3_arena_driver.py --stage e` runs E4, E5, E0, E1, E2, E3 (3 trials each) in the brief's
+   order, applies R4/R5/R1/R2/R3 itself, checks the session budget before every variant, and writes+uploads each
+   variant's JSON before the next starts. Seven fake scenarios exercise every branch through the real writers, the
+   real read-back gate (via `q3_readback.verify`) and a real rclone `r2` alias remote; see the test list in
+   `BOX_HANDOFF.md`. Raw PhysX pad↔cube contact normals come from a `RigidContactView` built on the cube (the task
+   sensor proves the cube carries the contact-report API), not from a pad sensor the path does not have.
+5. **Cube resize**: the Arena `dex_cube` is a `UsdFileCfg` with `scale=(0.8, 0.8, 0.8)` and a measured 0.052 m edge;
+   4.0 cm is reachable **in-process** by replacing the spawn scale with `0.8 × 0.040/0.052 = 0.6154` before
+   `gym.make`, and the read-back gate measures the built cube (must be 0.040 ± 3 mm). If the gate cannot observe it,
+   E5 is replaced by E5B, a procedural 4.0 cm box (`--pick_kind box --pick_box_size_m 0.04`), labelled.
+
+The E-series has not been run. `BOX_HANDOFF.md` is the run book for the coordinator; §2-§5 above remain the record of
+what was measured before this session.
+
 ## 1. Hypotheses
 
 | # | hypothesis | test | result (label) | evidence | status |
 |---|---|---|---|---|---|
-| H1 | pad/finger collision missing, wrong or filtered | usd-core audit of the shipped and patched assets; hull cross-sections; W2a-vs-patch collider comparison | shipped converted asset has **0 arm colliders**; the patch adds `convexHull` per finger whose inner face is a **31° wedge**; no filtered pairs, no collision groups. **But W2a used the same hull recipe** (`URDFConverter(collider_type=convex_hull)` on the same `link7.STL`/`link8.STL`, identity collision origin) and picked 20/20, so the wedge alone cannot explain the failure | `artifact_audit_*.json`, `stage0_recovery.md`, §3a | **OPEN** — strong static lead, no in-sim measurement |
+| H1 | pad/finger collision missing, wrong or filtered | usd-core audit of the shipped and patched assets; hull cross-sections; W2a-vs-patch collider comparison | **Corrected 2026-12-07:** the shipped converted asset already carries **one `convexHull` per arm link** (inside an instanceable `<link>/<link>_1/<link>` prim the first audit missed); the patch adds a **second** hull per link. The finger hull's inner face is a **31° wedge** in both assets. No filtered pairs, no collision groups. W2a used the same hull recipe and picked 20/20, so the wedge alone cannot explain the failure | `artifact_audit_{shipped,patched,padboxes}.json`, `stage0_recovery.md` §0c, §3a | **OPEN** — strong static lead, no in-sim measurement |
 | H2 | fingers tunnel through the cube | P3 slow close (reduced drive; a true ramp is not expressible with the binary gripper action) | P3 barely closes (0.073 m), no tunnel signal; P4 closes fully but expels the cube first. Not a clean tunneling test | `evidence/arena/summary_P3.json`, `summary_P4.json` | **NOT RUN** |
 | H3 | mimic/coupled finger lost in conversion | asset audit + Q2 traces | no `physics:mimicJoint` anywhere; two independent prismatic joints; Q2's own close logs show both fingers travelling within 1–3 mm of each other | audit; Q2 `q.md` close/lift forensics | **REFUTED** |
 | H4 | gripper drive too weak / wrong mode | P4 drive 5e3/3e2/150 N vs V0 1e3/1e2/50 | at 5e3 the fingers close fully (0.7 mm) and **expel the cube 3/3** (3.2–3.4 cm); at 3e2 they cannot close (0.073 m). More force is worse, not better | `evidence/arena/summary_P4.json`, `summary_P3.json` | **REFUTED as a fix** (1e3 is not the limiting cause) |
@@ -49,8 +87,8 @@ was rebuilt or those runs took a different path. Flagged for Kevin; not resolvab
 
 ## 3. What we now know (MEASURED unless marked INFERRED)
 
-1. The shipped URDF-converted asset has **no arm colliders**; the patch restores them as convex hulls of the whole
-   finger STL (MEASURED).
+1. The shipped URDF-converted asset already has **one convexHull per arm link**; the patch adds a **second** hull per
+   link (MEASURED 2026-12-07 with instance-proxy traversal — the earlier "no arm colliders" was a traversal bug).
 2. That hull is a **wedge**: at the pad tip 2.6 mm thick, 1.5 cm behind it 19 mm with the inner face 3.4 mm closer to
    the cube. Closing contacts the cube on a 31° slanted face and pushes it forward — the +x displacement Q2 measured
    in q10 is consistent with this (geometry MEASURED; the causal link to the expulsion is INFERRED).
@@ -71,7 +109,9 @@ was rebuilt or those runs took a different path. Flagged for Kevin; not resolvab
 The URDF's `link7`/`link8` collision elements point at the same `link7.STL`/`link8.STL`, scale 1, collision origin
 `0 0 0` (read from `data/assets/go2_arx5/go2_arx5.urdf`). The recovered W2a script converted that same URDF with
 `collider_type="convex_hull"`, and `patch_arm_colliders.py` computes the convex hull of the same STL. **Same mesh, same
-approximation, same origin**; only the prim path/naming differs (converter-generated vs `<body>/colliders/<link>_collision`).
+approximation, same origin**; only the prim path/naming differs (converter-generated `<link>/<link>_1/<link>` vs
+`<body>/colliders/<link>_collision`). Both sets are active in the patched asset, and the converter's set was already
+present in the shipped asset — so the wedge predates the patch.
 So the wedge existed in W2a too and is **not** the W2a-vs-GA difference. What differs materially is the object: W2a's
 cube was 0.04 m, the kitchen `dex_cube` is ~0.052 m, so the pads must travel 6 mm further per side and the hull's slanted
 face meets the cube's rear corner at a different place. Whether that turns a pinch into a push is untested (H1 OPEN).
@@ -263,7 +303,9 @@ Control first, then two stages, same recipe (on-demand L40, driver 580, scoped r
 | cerberus-s17-q3b-gpu (1198387) | 2026-12-04 09:41:15 | 2026-12-04 10:28:39 | 0.7900 | 0.8584 |
 | cerberus-s17-q3c-gpu (1199984) | 2026-12-05 06:43:40 | 2026-12-05 07:04:27 | 0.3464 | 0.3764 |
 
-Cumulative 3.4006 h / 3.6950 USD of the 5.0 USD / 4.5 h cap (80 % line 3.6 h / 4.0 USD, not crossed).
+Cumulative 3.4006 h / 3.6950 USD of the 5.0 USD / 4.5 h cap (80 % line 3.6 h / 4.0 USD, not crossed). The
+2026-12-07 session is CPU-only so far (no box); its 0.7 h / 0.8 USD cap is unspent. When the E-series box runs, add its
+create/delete row here and in `spend.md`.
 Box 1199984 ran the control/variant Z0p0 only (rule D stopped it) in 0.35 h. One fix cycle on it: the asset env var
 was `CERBERUS_FUSED_USD` while the spec reads `CERBERUS_GO2_ARX5_USD`, and the **read-back gate caught it** before any
 attempt ran. All boxes and their firewall rules are deleted; `list-vms` returns `{"instances": []}`.
@@ -273,6 +315,12 @@ attempt ran. All boxes and their firewall rules are deleted; `list-vms` returns 
 - `docs/arena_spike/q14_final.sh` — no longer sources the repo `.env` on the box; requires `RCLONE_CONFIG` and
   `Q3_R2_TARGET` (scoped rclone config). Not exercised by this track.
 - `docs/arena_spike/s17q_box.sh` — same change for its R2 push and its diagnose step.
+
+Shared-code defects **found but not edited** (the brief limits this session to `contact_geometry.py` and its tests):
+`scripts/arena_mimic_go2_arx5.py` has the close-frame trace block duplicated (two consecutive `_close_extra = {}` /
+`_pad_q`/`_eef_q` blocks around lines 1280-1350); the second overwrites the first, so `extra.pad_cube_geometry` is
+never written to the trace. Harmless for the E-series (the driver recomputes geometry from `pad_w`/`eef_quat_xyzw`),
+but it should be de-duplicated for review.
 
 Everything else added by this track is new and lives under `docs/arena_spike/q3/` (harness, driver, verdict logic,
 compat shims, audit tools, pad-box asset builder). No change was made to `common/`, `scripts/`, the Kit wrapper,

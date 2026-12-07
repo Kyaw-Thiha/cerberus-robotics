@@ -1,0 +1,8 @@
+$ python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests -q
+..s...................................................                   [100%]
+196 passed, 2 skipped in 10.01s
+
+$ python3 scripts/host/preflight_ga_api.py
+checked 24 attribute chains, 0 missing
+$ python3 docs/arena_spike/q3/q3_preflight_attrs.py
+checked 25 attribute chains, 0 missing

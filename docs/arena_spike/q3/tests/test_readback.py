@@ -90,3 +90,50 @@ def test_verify_does_not_mutate_inputs():
     before = copy.deepcopy(obs)
     R.verify(req, obs)
     assert req == REQUESTED and obs == before
+
+
+# --- E-series gates --------------------------------------------------------------------------------------------
+def test_arm_drive_scale_pass_and_dropped():
+    obs = observed()
+    for name, gains in R._arm_baseline().items():
+        obs["drives"][name] = {"stiffness": gains["stiffness"] * 3.0,
+                               "damping": gains["damping"] * 3.0,
+                               "effort": 20.0}
+    req = {"arm_drive_scale": 3.0}
+    assert R.verify(req, obs)["ok"]
+    obs["drives"]["arx5_joint3"]["damping"] = 3.0  # one arm group did not scale
+    with pytest.raises(R.ReadbackError) as err:
+        R.verify(req, obs)
+    assert "arm_drive_scale" in str(err.value)
+
+
+def test_arm_scale_does_not_accept_a_scaled_gripper():
+    obs = observed(stiffness=3000.0)  # gripper at 3x instead of the arm
+    for name, gains in R._arm_baseline().items():
+        obs["drives"][name] = {"stiffness": gains["stiffness"] * 3.0,
+                               "damping": gains["damping"] * 3.0, "effort": 20.0}
+    req = {"arm_drive_scale": 3.0, "drive_stiffness": 1000.0}
+    with pytest.raises(R.ReadbackError):
+        R.verify(req, obs)
+
+
+def test_cube_mode_none_pass_and_an_enabled_full_size_cube_aborts():
+    obs = observed()
+    obs["cube"] = {"colliders": [{"collision_enabled": False}], "kinematic": True}
+    assert R.verify({"cube_mode": "none"}, obs)["ok"]
+    # the second mechanism: collision override missed, but the object was shrunk to 1 mm
+    obs["cube"] = {"colliders": [{"collision_enabled": True}], "kinematic": True, "edge_m": 0.001}
+    assert R.verify({"cube_mode": "none"}, obs)["ok"]
+    obs["cube"] = {"colliders": [{"collision_enabled": True}], "kinematic": True, "edge_m": 0.052}
+    with pytest.raises(R.ReadbackError):
+        R.verify({"cube_mode": "none"}, obs)
+
+
+def test_cube_edge_pass_and_wrong_size_aborts():
+    obs = observed()
+    obs["cube"] = {"colliders": [], "edge_m": 0.0401}
+    assert R.verify({"cube_edge_m": 0.04}, obs)["ok"]
+    obs["cube"] = {"colliders": [], "edge_m": 0.052}
+    with pytest.raises(R.ReadbackError) as err:
+        R.verify({"cube_edge_m": 0.04}, obs)
+    assert "cube_edge_m" in str(err.value)

@@ -87,8 +87,8 @@ patched = `go2_arx5_patched.usd` (`patch_arm_colliders.py`, what the Q2 box runs
 
 | check | shipped | patched | reading |
 |---|---|---|---|
-| CollisionAPI on every arm body | **FAIL** — `base_link, link1..link8` none | PASS | the conversion lost the arm; the patch restores it |
-| finger approximation | FAIL (no collider) | PASS `convexHull` | hull is a wedge (below) |
+| CollisionAPI on every arm body | **PASS** (corrected 2026-12-07) — one convexHull per arm link, inside the instanceable `<link>/<link>_1/<link>` prim the original traversal missed | PASS (one patch hull **plus** the converter hull per link = duplicates) | the conversion did **not** lose the arm; the earlier "0 colliders" row was a traversal bug (`PrimRange` does not enter instance proxies) |
+| finger approximation | PASS `convexHull` (converter) | PASS `convexHull` ×2 (converter + patch) | the hull is a wedge in both assets (below) |
 | pad material | FAIL (none) | **FAIL (none)** | pad–cube friction is the PhysX default with average combine (H5 open) |
 | pad contact/rest offset | UNKNOWN | UNKNOWN (not authored) | PhysX defaults |
 | finger limits | PASS 0..0.044 m each | PASS | open span 0.088 m; cube needs 0.026 m per finger |
@@ -102,6 +102,16 @@ patched = `go2_arx5_patched.usd` (`patch_arm_colliders.py`, what the Q2 box runs
 | TCP vs pad *faces* (mesh) | UNKNOWN (no mesh) | **3.15 mm** PASS | the grasp frame is correct |
 | solver attributes in USD | UNKNOWN | UNKNOWN | set cfg-side |
 
+### Correction (2026-12-07): the shipped asset was not collider-less
+
+The audit tool used `Usd.PrimRange(body)` without `Usd.TraverseInstanceProxies()`. The URDF converter's arm colliders
+live inside an instanceable prim per link (`link7/link7_1/link7`), so the shipped asset read as "0 arm colliders" when
+it actually has **8** (one per link1..link8; 26 unique active collider prims on the whole robot). The patch adds a
+**second** convexHull per arm link (16 unique arm colliders), it did not restore missing ones. `audit_asset.py` and
+`q3_readback.py` now traverse instance proxies; the re-run audits are `artifact_audit_{shipped,patched,padboxes}.json`
+(shipped: 19 PASS / 3 FAIL / 5 UNKNOWN; patched: 20/3/4; padboxes: 20/2/5). The pad-box asset deactivates **all four**
+finger hull prims (converter + patch, both fingers) before adding the boxes.
+
 ### The pad hull is a wedge, not a pad (MEASURED)
 
 Slicing the 2-D convex hull of `link7.STL` in the finger frame:
@@ -113,8 +123,11 @@ Slicing the 2-D convex hull of `link7.STL` in the finger frame:
 | 0.060 | −0.0314 .. −0.0178 | 13.6 mm |
 | 0.055 | −0.0344 .. −0.0153 | 19.1 mm |
 
-`link8` is the mirror. The inner face (towards the cube) therefore recedes by 3.4 mm over the 1.5 cm behind the pad
-tip, at roughly 31° from the closing axis. A cube gripped near the tip is contacted by a **slanted** face, whose
+`link8` is the mirror, and the same hull exists in the **shipped** asset as the converter's
+`<link>/<link>_1/<link>` prim (inside an instance proxy), so the wedge is not something the patch introduced: it was
+there for every Q2 run. `link8` is the mirror. The inner face (towards the cube) therefore recedes by 3.4 mm over the
+1.5 cm behind the pad tip, at roughly 31° from the closing axis. A cube gripped near the tip is contacted by a
+**slanted** face, whose
 normal has a +x component: closing pushes the cube forward out of the jaws. Q2 measured exactly that (cube moved 4.1 cm
 in +x during one close). This is the leading H1 mechanism and the reason S1 carries an explicit pad-box variant.
 
@@ -122,3 +135,23 @@ Would the same wedge have hurt W2a? W2a's cube was 4.0 cm, so the pads only had 
 outer corner could still bite the cube's rear edge; there the 5 N friction and the 2 s hold may have converted the
 push into a pinch. That is INFERRED, not measured; S1 with both cube sizes would settle it, and the pad-box variant
 removes the wedge either way.
+
+## 0d. The rebuilt pad box and the wedge it replaces (2026-12-07, CPU)
+
+`make_pad_box_asset.py` was rebuilt this session: the old box was 15 × 5 × 60 mm and its inner face sat 0.96 mm
+*inside* the measured pad face, so it failed the read-back gate. The box now matches the pad region and its inner
+face is the innermost pad surface.
+
+| link | box size x × y × z (mm) | centre in the finger frame (m) | inner face y (m) | outer face y (m) |
+|---|---|---|---|---|
+| link7 | 15.000 × 5.000 × 18.328 | (0.063500, −0.024398, −0.001057) | −0.021898 | −0.026898 |
+| link8 | 15.000 × 5.000 × 18.328 | (0.063500, +0.024398, −0.001057) | +0.021898 | +0.026898 |
+
+The wedge hull it replaces (same STL convex hull, MEASURED in §0c): 2.6 mm thick at the pad tip (x = 0.070), 8.1 mm at
+x = 0.065, 13.6 mm at x = 0.060, 19.1 mm at x = 0.055; its inner face moves 6.6 mm inboard (toward the other finger)
+over the 15 mm behind the tip. The box keeps the innermost plane (±0.021898 m) constant, so it cannot contact the cube
+later than the tightest point of the hull, and it removes the slanted face behind the tip.
+
+The read-back gate on the real asset: `python3 -m pytest
+docs/arena_spike/q3/tests/test_readback_padboxes.py` — 6 passed; it fails on a 4 mm box, on a box shifted 3 mm off the
+face, and on a re-activated hull. Dimensions/pose are also in `artifact_padboxes.json`.

@@ -66,6 +66,7 @@
       "check": "collider.link7.material",
       "status": "FAIL",
       "value": [
+        null,
         null
       ],
       "note": "a pad with no material takes the PhysX default and the pair combine rule"
@@ -74,6 +75,10 @@
       "check": "collider.link7.contact_offsets",
       "status": "UNKNOWN",
       "value": [
+        {
+          "contact": null,
+          "rest": null
+        },
         {
           "contact": null,
           "rest": null
@@ -93,6 +98,7 @@
       "check": "collider.link8.material",
       "status": "FAIL",
       "value": [
+        null,
         null
       ],
       "note": "a pad with no material takes the PhysX default and the pair combine rule"
@@ -101,6 +107,10 @@
       "check": "collider.link8.contact_offsets",
       "status": "UNKNOWN",
       "value": [
+        {
+          "contact": null,
+          "rest": null
+        },
         {
           "contact": null,
           "rest": null

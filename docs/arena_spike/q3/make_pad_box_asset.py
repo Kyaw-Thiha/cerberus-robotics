@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""S1b diagnostic asset: replace the finger convex hulls with explicit flat pad boxes (CPU, usd-core).
+"""Pad-box diagnostic asset: replace each finger's convex hull with a flat box whose inner face is the pad face.
 
 The patched asset collides each finger with a convex hull of the whole finger STL. That hull is a wedge: measured at
 the pad tip it is 2.6 mm thick, and 1.5 cm behind the tip it is 19 mm thick with its inner face 3.4 mm closer to the
@@ -7,12 +7,14 @@ cube (see stage0_recovery.md). Closing therefore contacts the cube on a slanted 
 
 This script keeps every other collider (arm hulls, legs) and, for link7/link8 only:
   * deactivates the existing hull colliders under `<body>/colliders`,
-  * adds a Cube collider of size (0.015, 0.005, 0.060) m at the measured pad-face centroid, flat face towards the cube.
+  * adds a Cube collider sized (pad depth, 5 mm thickness, pad height) whose INNER face lies exactly on the measured
+    pad face plane, i.e. the highest-y vertex plane of the pad region for link7 and the lowest-y one for link8.
 
 A Cube is convex by construction; `physics:approximation` is left off because PhysX treats a Cube as exact.
 This is a DIAGNOSTIC asset (labelled "padboxes" in every result), never a proposed production asset.
 
-    python docs/arena_spike/q3/make_pad_box_asset.py --usd <patched.usd> --out <padboxes.usd> [--json report.json]
+    python docs/arena_spike/q3/make_pad_box_asset.py --usd <patched.usd> --urdf <go2_arx5.urdf> \
+        --out <padboxes.usd> --json <report.json>
 """
 
 from __future__ import annotations
@@ -24,8 +26,18 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-PAD_BOX_SIZE = (0.015, 0.005, 0.060)  # x (deep), y (thick, >= 5 mm), z (tall)
-PAD_TIP_X = 0.055  # vertices with x >= this are the pad (matches the spec's 15 mm pad depth)
+PAD_BOX_THICKNESS_M = 0.005  # along the closing axis (y in the finger frame); the brief's 5 mm floor
+PAD_BOX_DEPTH_M = 0.015  # along the finger (x): the spec's 15 mm pad depth, measured back from the tip
+PAD_TIP_X = 0.055  # vertices with x >= this are the pad region (matches the spec's 15 mm pad depth)
+
+# The wedge cross-section this box replaces, measured in stage0_recovery.md from the same link7.STL convex hull:
+# x (finger frame) -> (hull y extent, thickness), inner face receding 3.4 mm over 1.5 cm at ~31 deg.
+WEDGE_HULL_SLICES = [
+    {"x_m": 0.070, "y_min": -0.0255, "y_max": -0.0229, "thickness_m": 0.0026},
+    {"x_m": 0.065, "y_min": -0.0285, "y_max": -0.0204, "thickness_m": 0.0081},
+    {"x_m": 0.060, "y_min": -0.0314, "y_max": -0.0178, "thickness_m": 0.0136},
+    {"x_m": 0.055, "y_min": -0.0344, "y_max": -0.0153, "thickness_m": 0.0191},
+]
 
 
 def read_stl(path: Path) -> list[tuple[float, float, float]]:
@@ -62,17 +74,31 @@ def urdf_mesh_for(urdf: Path, link: str) -> Path:
     raise SystemExit(f"{link}: link not found in {urdf}")
 
 
-def pad_centre(mesh_path: Path) -> tuple[float, float, float]:
+def pad_geometry(mesh_path: Path) -> dict:
+    """Pad region of one finger STL: depth/height extents and the face plane closest to the gripper centreline."""
     pts = read_stl(mesh_path)
     face = [p for p in pts if p[0] >= PAD_TIP_X]
     if not face:
         raise SystemExit(f"{mesh_path}: no vertices at x >= {PAD_TIP_X}")
-    n = len(face)
-    return (
-        (min(p[0] for p in face) + max(p[0] for p in face)) / 2.0,
-        sum(p[1] for p in face) / n,
-        sum(p[2] for p in face) / n,
-    )
+    x_max = max(p[0] for p in face)
+    x_min = min(p[0] for p in face)
+    y_min = min(p[1] for p in face)
+    y_max = max(p[1] for p in face)
+    z_min = min(p[2] for p in face)
+    z_max = max(p[2] for p in face)
+    # link7 (negative y) faces the cube with its max-y plane; link8 (positive y) with its min-y plane.
+    inner_y = y_max if (y_min + y_max) < 0 else y_min
+    return {
+        "mesh": str(mesh_path),
+        "pad_region": {
+            "x_min": round(x_min, 6), "x_max": round(x_max, 6),
+            "y_min": round(y_min, 6), "y_max": round(y_max, 6),
+            "z_min": round(z_min, 6), "z_max": round(z_max, 6),
+        },
+        "pad_face_y": round(inner_y, 6),
+        "pad_height_m": round(z_max - z_min, 6),
+        "pad_depth_m": round(min(PAD_BOX_DEPTH_M, x_max - x_min), 6),
+    }
 
 
 def make_padboxes(usd_path: Path, urdf: Path, out_path: Path) -> dict:
@@ -82,35 +108,65 @@ def make_padboxes(usd_path: Path, urdf: Path, out_path: Path) -> dict:
     if stage is None:
         raise SystemExit(f"cannot open {usd_path}")
     bodies = {p.GetName(): p for p in stage.Traverse() if p.HasAPI(UsdPhysics.RigidBodyAPI)}
-    report: dict = {"usd": str(usd_path), "out": str(out_path), "pads": {}, "deactivated": []}
+    report: dict = {"usd": str(usd_path), "out": str(out_path), "pads": {}, "deactivated": [],
+                    "wedge_hull_slices": WEDGE_HULL_SLICES, "box_thickness_m": PAD_BOX_THICKNESS_M}
 
     for link in ("link7", "link8"):
         body = bodies.get(link)
         if body is None:
             raise SystemExit(f"{link}: body prim not found")
-        # Deactivate the old finger hull colliders; they are the wedge this diagnostic removes.
-        for prim in Usd.PrimRange(body):
-            if prim == body:
+        # Deactivate EVERY existing finger collider, including the converter's instance-proxy hull
+        # (`<body>/<link>_1/<link>`, which a plain PrimRange does not see — the 2026-12-07 gate caught it) and the
+        # patch's `<body>/colliders/<link>_collision`. An instance-proxy collider is removed by deactivating its
+        # nearest instance root.
+        targets: set[str] = set()
+        for prim in Usd.PrimRange(body, Usd.TraverseInstanceProxies()):
+            if prim == body or not prim.HasAPI(UsdPhysics.CollisionAPI):
                 continue
-            if prim.HasAPI(UsdPhysics.CollisionAPI):
-                prim.SetActive(False)
-                report["deactivated"].append(str(prim.GetPath()))
+            q, inst_root = prim, None
+            while q and q.GetPath() != body.GetPath():
+                if q.IsInstance():
+                    inst_root = q
+                q = q.GetParent()
+            targets.add(str((inst_root or prim).GetPath()))
+        for path in sorted(targets):
+            target = stage.GetPrimAtPath(path)
+            if target and target.IsActive():
+                target.SetActive(False)
+                report["deactivated"].append(path)
         mesh = urdf_mesh_for(urdf, link)
-        cx, cy, cz = pad_centre(mesh)
+        pad = pad_geometry(mesh)
+        face_y = pad["pad_face_y"]
+        thickness = PAD_BOX_THICKNESS_M
+        # The inner face is the pad face; the box grows away from the gripper centreline.
+        centre_y = face_y + (thickness / 2.0 if face_y > 0 else -thickness / 2.0)
+        centre_x = pad["pad_region"]["x_max"] - pad["pad_depth_m"] / 2.0
+        centre_z = (pad["pad_region"]["z_min"] + pad["pad_region"]["z_max"]) / 2.0
+        size = (pad["pad_depth_m"], thickness, pad["pad_height_m"])
         prim_path = f"{body.GetPath()}/colliders/{link}_pad_box"
         cube = UsdGeom.Cube.Define(stage, prim_path)
         cube.CreateSizeAttr(1.0)
         xf = UsdGeom.Xformable(cube.GetPrim())
-        xf.AddTranslateOp().Set(Gf.Vec3d(cx, cy, cz))
-        xf.AddScaleOp().Set(Gf.Vec3f(*PAD_BOX_SIZE))
+        xf.AddTranslateOp().Set(Gf.Vec3d(centre_x, centre_y, centre_z))
+        xf.AddScaleOp().Set(Gf.Vec3f(*size))
         UsdGeom.Imageable(cube.GetPrim()).CreatePurposeAttr(UsdGeom.Tokens.guide)
         UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
         report["pads"][link] = {
             "prim": prim_path,
-            "centre_finger_frame": [round(cx, 6), round(cy, 6), round(cz, 6)],
-            "size_m": list(PAD_BOX_SIZE),
-            "faces_y_finger_frame": [round(cy - PAD_BOX_SIZE[1] / 2.0, 6), round(cy + PAD_BOX_SIZE[1] / 2.0, 6)],
+            "centre_finger_frame": [round(centre_x, 6), round(centre_y, 6), round(centre_z, 6)],
+            "size_m": [round(v, 6) for v in size],
+            "inner_face_y": round(centre_y - (thickness / 2.0 if face_y > 0 else -thickness / 2.0), 6),
+            "pad_face_y": face_y,
+            "faces_y_finger_frame": [round(centre_y - thickness / 2.0, 6),
+                                     round(centre_y + thickness / 2.0, 6)],
+            "replaced_hull": {
+                "approximation": "convexHull of the whole finger STL",
+                "slice_at_pad_tip_m": WEDGE_HULL_SLICES[0],
+                "slice_15mm_back_m": WEDGE_HULL_SLICES[-1],
+                "inner_face_slope_note": "inner face recedes 3.4 mm over 1.5 cm (~31 deg from the closing axis)",
+            },
             "mesh": str(mesh),
+            "pad_region": pad["pad_region"],
         }
     stage.Export(str(out_path))
     return report

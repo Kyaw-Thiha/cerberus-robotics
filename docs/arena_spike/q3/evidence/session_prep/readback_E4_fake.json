@@ -1,0 +1,170 @@
+{
+  "variant": "E4",
+  "requested": {
+    "drive_stiffness": 1000.0,
+    "drive_damping": 100.0,
+    "drive_effort": 50.0,
+    "asset": "data/assets/go2_arx5/go2_arx5_patched.usd"
+  },
+  "observed": {
+    "source": "fake",
+    "robot": {
+      "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+      "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+    },
+    "pads": {
+      "link7": {
+        "colliders": [
+          {
+            "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_collision",
+            "type": "Mesh",
+            "approximation": "convexHull",
+            "contact_offset": null,
+            "rest_offset": null,
+            "translate": null,
+            "scale": null,
+            "active": true,
+            "collision_enabled": true,
+            "material": null
+          }
+        ]
+      },
+      "link8": {
+        "colliders": [
+          {
+            "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_collision",
+            "type": "Mesh",
+            "approximation": "convexHull",
+            "contact_offset": null,
+            "rest_offset": null,
+            "translate": null,
+            "scale": null,
+            "active": true,
+            "collision_enabled": true,
+            "material": null
+          }
+        ]
+      }
+    },
+    "cube": {
+      "path": "/World/envs/env_0/dex_cube",
+      "colliders": [
+        {
+          "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+          "type": "Mesh",
+          "approximation": "convexHull",
+          "contact_offset": null,
+          "rest_offset": null,
+          "translate": null,
+          "scale": null,
+          "active": true,
+          "collision_enabled": true,
+          "material": null
+        }
+      ],
+      "kinematic": false,
+      "edge_m": 0.052,
+      "extents_m": [
+        0.052,
+        0.052,
+        0.052
+      ],
+      "mass": null,
+      "approximation": "convexHull"
+    },
+    "drives": {
+      "arx5_gripper": {
+        "stiffness": [
+          1000.0,
+          1000.0
+        ],
+        "damping": [
+          100.0,
+          100.0
+        ],
+        "effort": [
+          50.0,
+          50.0
+        ]
+      },
+      "arx5_joint1": {
+        "stiffness": 50.0,
+        "damping": 3.0,
+        "effort": 20.0
+      },
+      "arx5_joint2": {
+        "stiffness": 50.0,
+        "damping": 2.0,
+        "effort": 20.0
+      },
+      "arx5_joint3": {
+        "stiffness": 80.0,
+        "damping": 3.0,
+        "effort": 20.0
+      },
+      "arx5_joint4": {
+        "stiffness": 30.0,
+        "damping": 3.0,
+        "effort": 20.0
+      },
+      "arx5_joint5": {
+        "stiffness": 30.0,
+        "damping": 2.5,
+        "effort": 20.0
+      },
+      "arx5_joint6": {
+        "stiffness": 20.0,
+        "damping": 1.0,
+        "effort": 20.0
+      }
+    },
+    "sim": {
+      "dt": 0.01,
+      "decimation": 5,
+      "solver": {
+        "solver_position_iteration_count": 4,
+        "solver_velocity_iteration_count": 0
+      }
+    }
+  },
+  "ok": true,
+  "checks": [
+    {
+      "check": "asset",
+      "ok": true,
+      "requested": "go2_arx5_patched.usd",
+      "observed": {
+        "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+        "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+      }
+    },
+    {
+      "check": "drive_stiffness",
+      "ok": true,
+      "requested": 1000.0,
+      "observed": [
+        1000.0,
+        1000.0
+      ]
+    },
+    {
+      "check": "drive_damping",
+      "ok": true,
+      "requested": 100.0,
+      "observed": [
+        100.0,
+        100.0
+      ]
+    },
+    {
+      "check": "drive_effort",
+      "ok": true,
+      "requested": 50.0,
+      "observed": [
+        50.0,
+        50.0
+      ]
+    }
+  ],
+  "problems": []
+}

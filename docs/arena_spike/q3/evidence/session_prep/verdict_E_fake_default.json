@@ -1,0 +1,4495 @@
+{
+  "stage": "E",
+  "generated": "2026-12-07T17:37:48.867173+00:00",
+  "variants": {
+    "E4": {
+      "trials": 3,
+      "held": 0,
+      "tags": {
+        "BLOCKED": 3,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      },
+      "metrics": {
+        "sep_end_m": 0.054,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.0
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        24.0,
+        24.0,
+        24.0
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 24.0,
+        "max_mm": 24.0,
+        "range_mm": 0.0,
+        "mean_mm": 24.0
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 24,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 24,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 3
+      },
+      "readback": {
+        "variant": "E4",
+        "requested": {
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "asset": "data/assets/go2_arx5/go2_arx5_patched.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.052,
+            "extents_m": [
+              0.052,
+              0.052,
+              0.052
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_patched.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "patched",
+        "cube": "normal",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "E5": {
+      "trials": 3,
+      "held": 3,
+      "tags": {
+        "BLOCKED": 3,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 3
+      },
+      "metrics": {
+        "sep_end_m": 0.04,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.08999999999999997
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        3.0,
+        3.0,
+        3.0
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 3.0,
+        "max_mm": 3.0,
+        "range_mm": 0.0,
+        "mean_mm": 3.0
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 24,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 24,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 3
+      },
+      "readback": {
+        "variant": "E5",
+        "requested": {
+          "cube_edge_m": 0.04,
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "asset": "data/assets/go2_arx5/go2_arx5_patched.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.04,
+            "extents_m": [
+              0.04,
+              0.04,
+              0.04
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_patched.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "cube_edge_m",
+            "ok": true,
+            "requested": 0.04,
+            "observed": 0.04
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "patched",
+        "cube": "resized",
+        "cube_edge_m": 0.04,
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "E0": {
+      "trials": 3,
+      "held": 0,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      },
+      "metrics": {
+        "sep_end_m": 0.062,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.0
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 1.0,
+        "max_mm": 1.0,
+        "range_mm": 0.0,
+        "mean_mm": 1.0
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 0,
+            "normals": [],
+            "max_force_n": 0.0
+          },
+          "link8": {
+            "contacts": 0,
+            "normals": [],
+            "max_force_n": 0.0
+          }
+        },
+        "trials_with_contact": 0
+      },
+      "readback": {
+        "variant": "E0",
+        "requested": {
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "cube_mode": "none",
+          "asset": "data/assets/go2_arx5/go2_arx5_patched.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": false,
+                "material": null
+              }
+            ],
+            "kinematic": true,
+            "edge_m": 0.001,
+            "extents_m": [
+              0.001,
+              0.001,
+              0.001
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_patched.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "cube_no_contact",
+            "ok": true,
+            "requested": "colliders disabled or edge <= 2 mm",
+            "observed": {
+              "collision_enabled": [
+                false
+              ],
+              "edge_m": 0.001
+            }
+          },
+          {
+            "check": "cube_kinematic",
+            "ok": true,
+            "requested": true,
+            "observed": true
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "patched",
+        "cube": "none",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "E1": {
+      "trials": 3,
+      "held": 0,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      },
+      "metrics": {
+        "sep_end_m": 0.062,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.0
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 0.5,
+        "max_mm": 0.5,
+        "range_mm": 0.0,
+        "mean_mm": 0.5
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 0,
+            "normals": [],
+            "max_force_n": 0.0
+          },
+          "link8": {
+            "contacts": 0,
+            "normals": [],
+            "max_force_n": 0.0
+          }
+        },
+        "trials_with_contact": 0
+      },
+      "readback": {
+        "variant": "E1",
+        "requested": {
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "cube_mode": "none",
+          "pad_box": true,
+          "asset": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    -0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": false,
+                "material": null
+              }
+            ],
+            "kinematic": true,
+            "edge_m": 0.001,
+            "extents_m": [
+              0.001,
+              0.001,
+              0.001
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_padboxes.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "cube_no_contact",
+            "ok": true,
+            "requested": "colliders disabled or edge <= 2 mm",
+            "observed": {
+              "collision_enabled": [
+                false
+              ],
+              "edge_m": 0.001
+            }
+          },
+          {
+            "check": "cube_kinematic",
+            "ok": true,
+            "requested": true,
+            "observed": true
+          },
+          {
+            "check": "pad_box_link7_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link7_inner_face_aligned",
+            "ok": true,
+            "requested": -0.021898,
+            "observed": [
+              -0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link7_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          },
+          {
+            "check": "pad_box_link8_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link8_inner_face_aligned",
+            "ok": true,
+            "requested": 0.021898,
+            "observed": [
+              0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link8_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "padboxes",
+        "cube": "none",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "E2": {
+      "trials": 3,
+      "held": 3,
+      "tags": {
+        "BLOCKED": 3,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 3
+      },
+      "metrics": {
+        "sep_end_m": 0.052,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.08999999999999997
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        1.5,
+        1.5,
+        1.5
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 1.5,
+        "max_mm": 1.5,
+        "range_mm": 0.0,
+        "mean_mm": 1.5
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 24,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 24,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 3
+      },
+      "readback": {
+        "variant": "E2",
+        "requested": {
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "pad_box": true,
+          "asset": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    -0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.052,
+            "extents_m": [
+              0.052,
+              0.052,
+              0.052
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_padboxes.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "pad_box_link7_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link7_inner_face_aligned",
+            "ok": true,
+            "requested": -0.021898,
+            "observed": [
+              -0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link7_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          },
+          {
+            "check": "pad_box_link8_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link8_inner_face_aligned",
+            "ok": true,
+            "requested": 0.021898,
+            "observed": [
+              0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link8_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "padboxes",
+        "cube": "normal",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "E3": {
+      "trials": 3,
+      "held": 0,
+      "tags": {
+        "BLOCKED": 3,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      },
+      "metrics": {
+        "sep_end_m": 0.054,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.0
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        12.0,
+        12.0,
+        12.0
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 12.0,
+        "max_mm": 12.0,
+        "range_mm": 0.0,
+        "mean_mm": 12.0
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 24,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 24,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 3
+      },
+      "readback": {
+        "variant": "E3",
+        "requested": {
+          "arm_drive_scale": 3.0,
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "asset": "data/assets/go2_arx5/go2_arx5_patched.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_collision",
+                  "type": "Mesh",
+                  "approximation": "convexHull",
+                  "contact_offset": null,
+                  "rest_offset": null,
+                  "translate": null,
+                  "scale": null,
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.052,
+            "extents_m": [
+              0.052,
+              0.052,
+              0.052
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 150.0,
+              "damping": 9.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 150.0,
+              "damping": 6.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 240.0,
+              "damping": 9.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 90.0,
+              "damping": 9.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 90.0,
+              "damping": 7.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 60.0,
+              "damping": 3.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_patched.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_patched.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_patched.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "arm_drive_scale",
+            "ok": true,
+            "requested": 3.0,
+            "observed": {
+              "arx5_joint1": {
+                "stiffness": 150.0,
+                "damping": 9.0,
+                "want_stiffness": 150.0,
+                "want_damping": 9.0
+              },
+              "arx5_joint2": {
+                "stiffness": 150.0,
+                "damping": 6.0,
+                "want_stiffness": 150.0,
+                "want_damping": 6.0
+              },
+              "arx5_joint3": {
+                "stiffness": 240.0,
+                "damping": 9.0,
+                "want_stiffness": 240.0,
+                "want_damping": 9.0
+              },
+              "arx5_joint4": {
+                "stiffness": 90.0,
+                "damping": 9.0,
+                "want_stiffness": 90.0,
+                "want_damping": 9.0
+              },
+              "arx5_joint5": {
+                "stiffness": 90.0,
+                "damping": 7.5,
+                "want_stiffness": 90.0,
+                "want_damping": 7.5
+              },
+              "arx5_joint6": {
+                "stiffness": 60.0,
+                "damping": 3.0,
+                "want_stiffness": 60.0,
+                "want_damping": 3.0
+              }
+            }
+          },
+          {
+            "check": "gripper_not_scaled_with_arm",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "patched",
+        "cube": "normal",
+        "arm_drive_scale": 3.0,
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "PZ_m12": {
+      "trials": 3,
+      "held": 3,
+      "tags": {
+        "BLOCKED": 3,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 3
+      },
+      "metrics": {
+        "sep_end_m": 0.052,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.08999999999999997
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        1.2,
+        1.2,
+        1.2
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 1.2,
+        "max_mm": 1.2,
+        "range_mm": 0.0,
+        "mean_mm": 1.2
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 24,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 24,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 3
+      },
+      "readback": {
+        "variant": "PZ_m12",
+        "requested": {
+          "grasp_z_offset": -0.012,
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "pad_box": true,
+          "asset": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    -0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.052,
+            "extents_m": [
+              0.052,
+              0.052,
+              0.052
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_padboxes.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "pad_box_link7_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link7_inner_face_aligned",
+            "ok": true,
+            "requested": -0.021898,
+            "observed": [
+              -0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link7_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          },
+          {
+            "check": "pad_box_link8_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link8_inner_face_aligned",
+            "ok": true,
+            "requested": 0.021898,
+            "observed": [
+              0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link8_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "padboxes",
+        "cube": "normal",
+        "grasp_z_offset": -0.012,
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "PZ_m19": {
+      "trials": 3,
+      "held": 3,
+      "tags": {
+        "BLOCKED": 3,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 3
+      },
+      "metrics": {
+        "sep_end_m": 0.052,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.08999999999999997
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        0.8,
+        0.8,
+        0.8
+      ],
+      "rise_spread": {
+        "n": 3,
+        "min_mm": 0.8,
+        "max_mm": 0.8,
+        "range_mm": 0.0,
+        "mean_mm": 0.8
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 24,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 24,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 3
+      },
+      "readback": {
+        "variant": "PZ_m19",
+        "requested": {
+          "grasp_z_offset": -0.019,
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "pad_box": true,
+          "asset": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    -0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.052,
+            "extents_m": [
+              0.052,
+              0.052,
+              0.052
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_padboxes.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "pad_box_link7_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link7_inner_face_aligned",
+            "ok": true,
+            "requested": -0.021898,
+            "observed": [
+              -0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link7_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          },
+          {
+            "check": "pad_box_link8_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link8_inner_face_aligned",
+            "ok": true,
+            "requested": 0.021898,
+            "observed": [
+              0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link8_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "padboxes",
+        "cube": "normal",
+        "grasp_z_offset": -0.019,
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    },
+    "BEST10": {
+      "trials": 10,
+      "held": 10,
+      "tags": {
+        "BLOCKED": 10,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 10
+      },
+      "metrics": {
+        "sep_end_m": 0.052000000000000005,
+        "cube_disp_m": 0.00029999999999996696,
+        "force_filtered_n": {
+          "joint7": null,
+          "joint8": null
+        },
+        "force_raw_n": {
+          "link7": null,
+          "link8": null
+        },
+        "cube_z_rise_m": 0.08999999999999997
+      },
+      "readback_failed": null,
+      "readback_error": null,
+      "eef_rise_mm": [
+        1.2,
+        1.2,
+        1.2,
+        1.2,
+        1.2,
+        1.2,
+        1.2,
+        1.2,
+        1.2,
+        1.2
+      ],
+      "rise_spread": {
+        "n": 10,
+        "min_mm": 1.2,
+        "max_mm": 1.2,
+        "range_mm": 0.0,
+        "mean_mm": 1.2
+      },
+      "contact": {
+        "backend": "fake",
+        "pairs": {
+          "link7": {
+            "contacts": 80,
+            "normals": [
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ],
+              [
+                -0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          },
+          "link8": {
+            "contacts": 80,
+            "normals": [
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ],
+              [
+                0.0,
+                0.0,
+                1.0
+              ]
+            ],
+            "max_force_n": 12.5
+          }
+        },
+        "trials_with_contact": 10
+      },
+      "readback": {
+        "variant": "BEST10",
+        "requested": {
+          "grasp_z_offset": -0.019,
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0,
+          "pad_box": true,
+          "asset": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+        },
+        "observed": {
+          "source": "fake",
+          "robot": {
+            "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+            "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+          },
+          "pads": {
+            "link7": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link7/colliders/link7_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    -0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            },
+            "link8": {
+              "colliders": [
+                {
+                  "path": "/World/envs/env_0/Robot/link/link8/colliders/link8_pad_box",
+                  "type": "Cube",
+                  "approximation": null,
+                  "contact_offset": 0.0,
+                  "rest_offset": 0.0,
+                  "translate": [
+                    0.0635,
+                    0.024398,
+                    -0.001057
+                  ],
+                  "scale": [
+                    0.015,
+                    0.005,
+                    0.018328
+                  ],
+                  "active": true,
+                  "collision_enabled": true,
+                  "material": null
+                }
+              ]
+            }
+          },
+          "cube": {
+            "path": "/World/envs/env_0/dex_cube",
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/dex_cube/geometry/mesh",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ],
+            "kinematic": false,
+            "edge_m": 0.052,
+            "extents_m": [
+              0.052,
+              0.052,
+              0.052
+            ],
+            "mass": null,
+            "approximation": "convexHull"
+          },
+          "drives": {
+            "arx5_gripper": {
+              "stiffness": [
+                1000.0,
+                1000.0
+              ],
+              "damping": [
+                100.0,
+                100.0
+              ],
+              "effort": [
+                50.0,
+                50.0
+              ]
+            },
+            "arx5_joint1": {
+              "stiffness": 50.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint2": {
+              "stiffness": 50.0,
+              "damping": 2.0,
+              "effort": 20.0
+            },
+            "arx5_joint3": {
+              "stiffness": 80.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint4": {
+              "stiffness": 30.0,
+              "damping": 3.0,
+              "effort": 20.0
+            },
+            "arx5_joint5": {
+              "stiffness": 30.0,
+              "damping": 2.5,
+              "effort": 20.0
+            },
+            "arx5_joint6": {
+              "stiffness": 20.0,
+              "damping": 1.0,
+              "effort": 20.0
+            }
+          },
+          "sim": {
+            "dt": 0.01,
+            "decimation": 5,
+            "solver": {
+              "solver_position_iteration_count": 4,
+              "solver_velocity_iteration_count": 0
+            }
+          }
+        },
+        "ok": true,
+        "checks": [
+          {
+            "check": "asset",
+            "ok": true,
+            "requested": "go2_arx5_padboxes.usd",
+            "observed": {
+              "usd_path": "data/assets/go2_arx5/go2_arx5_padboxes.usd",
+              "layer": "data/assets/go2_arx5/go2_arx5_padboxes.usd"
+            }
+          },
+          {
+            "check": "drive_stiffness",
+            "ok": true,
+            "requested": 1000.0,
+            "observed": [
+              1000.0,
+              1000.0
+            ]
+          },
+          {
+            "check": "drive_damping",
+            "ok": true,
+            "requested": 100.0,
+            "observed": [
+              100.0,
+              100.0
+            ]
+          },
+          {
+            "check": "drive_effort",
+            "ok": true,
+            "requested": 50.0,
+            "observed": [
+              50.0,
+              50.0
+            ]
+          },
+          {
+            "check": "pad_box_link7_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link7_inner_face_aligned",
+            "ok": true,
+            "requested": -0.021898,
+            "observed": [
+              -0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link7_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          },
+          {
+            "check": "pad_box_link8_thickness_ge_5mm",
+            "ok": true,
+            "requested": 0.005,
+            "observed": [
+              0.005
+            ]
+          },
+          {
+            "check": "pad_box_link8_inner_face_aligned",
+            "ok": true,
+            "requested": 0.021898,
+            "observed": [
+              0.021898
+            ]
+          },
+          {
+            "check": "pad_box_link8_hull_inactive",
+            "ok": true,
+            "requested": "hull inactive",
+            "observed": [
+              [
+                "Cube",
+                true
+              ]
+            ]
+          }
+        ],
+        "problems": []
+      },
+      "spec": {
+        "asset": "padboxes",
+        "cube": "normal",
+        "grasp_z_offset": -0.019,
+        "attempts": 10,
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    }
+  },
+  "trials": [
+    {
+      "variant": "E4",
+      "trial": 0,
+      "eef_rise_mm": 24.0,
+      "held": false,
+      "sep_end_m": 0.054,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED"
+      ]
+    },
+    {
+      "variant": "E4",
+      "trial": 1,
+      "eef_rise_mm": 24.0,
+      "held": false,
+      "sep_end_m": 0.054,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED"
+      ]
+    },
+    {
+      "variant": "E4",
+      "trial": 2,
+      "eef_rise_mm": 24.0,
+      "held": false,
+      "sep_end_m": 0.054,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED"
+      ]
+    },
+    {
+      "variant": "E5",
+      "trial": 0,
+      "eef_rise_mm": 3.0,
+      "held": false,
+      "sep_end_m": 0.04,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "E5",
+      "trial": 1,
+      "eef_rise_mm": 3.0,
+      "held": false,
+      "sep_end_m": 0.04,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "E5",
+      "trial": 2,
+      "eef_rise_mm": 3.0,
+      "held": false,
+      "sep_end_m": 0.04,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "E0",
+      "trial": 0,
+      "eef_rise_mm": 1.0,
+      "held": false,
+      "sep_end_m": 0.062,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": []
+    },
+    {
+      "variant": "E0",
+      "trial": 1,
+      "eef_rise_mm": 1.0,
+      "held": false,
+      "sep_end_m": 0.062,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": []
+    },
+    {
+      "variant": "E0",
+      "trial": 2,
+      "eef_rise_mm": 1.0,
+      "held": false,
+      "sep_end_m": 0.062,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": []
+    },
+    {
+      "variant": "E1",
+      "trial": 0,
+      "eef_rise_mm": 0.5,
+      "held": false,
+      "sep_end_m": 0.062,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": []
+    },
+    {
+      "variant": "E1",
+      "trial": 1,
+      "eef_rise_mm": 0.5,
+      "held": false,
+      "sep_end_m": 0.062,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": []
+    },
+    {
+      "variant": "E1",
+      "trial": 2,
+      "eef_rise_mm": 0.5,
+      "held": false,
+      "sep_end_m": 0.062,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": []
+    },
+    {
+      "variant": "E2",
+      "trial": 0,
+      "eef_rise_mm": 1.5,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "E2",
+      "trial": 1,
+      "eef_rise_mm": 1.5,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "E2",
+      "trial": 2,
+      "eef_rise_mm": 1.5,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "E3",
+      "trial": 0,
+      "eef_rise_mm": 12.0,
+      "held": false,
+      "sep_end_m": 0.054,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED"
+      ]
+    },
+    {
+      "variant": "E3",
+      "trial": 1,
+      "eef_rise_mm": 12.0,
+      "held": false,
+      "sep_end_m": 0.054,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED"
+      ]
+    },
+    {
+      "variant": "E3",
+      "trial": 2,
+      "eef_rise_mm": 12.0,
+      "held": false,
+      "sep_end_m": 0.054,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": 0.0,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED"
+      ]
+    },
+    {
+      "variant": "PZ_m12",
+      "trial": 0,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.012,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "PZ_m12",
+      "trial": 1,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.012,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "PZ_m12",
+      "trial": 2,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.012,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "PZ_m19",
+      "trial": 0,
+      "eef_rise_mm": 0.8,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "PZ_m19",
+      "trial": 1,
+      "eef_rise_mm": 0.8,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "PZ_m19",
+      "trial": 2,
+      "eef_rise_mm": 0.8,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 0,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 1,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 2,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 3,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 4,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 5,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 6,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 7,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 8,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    },
+    {
+      "variant": "BEST10",
+      "trial": 9,
+      "eef_rise_mm": 1.2,
+      "held": false,
+      "sep_end_m": 0.052,
+      "cube_disp_m": 0.00029999999999996696,
+      "commanded_offset_m": -0.019,
+      "achieved_offset_m": -3.384313773668879e-09,
+      "arm_joint_tracking_err_rad": {
+        "max_abs_rad": 0.002
+      },
+      "tags": [
+        "BLOCKED",
+        "HELD"
+      ]
+    }
+  ],
+  "rule_events": [
+    {
+      "rule": "R4",
+      "fired": false,
+      "reason": "E4 rise 24.0 mm >= 10 mm: Stage A repeats"
+    },
+    {
+      "rule": "R5",
+      "fired": true,
+      "tag": "R5_H1_SUPPORT",
+      "reason": "E5 rise 3.0 mm < 5 mm and HELD 3/3: cube size interacts with the wedge (support for H1); proceed to E2 as planned"
+    },
+    {
+      "rule": "R2",
+      "action": "wedge_confirmed",
+      "offsets": [
+        -0.012,
+        -0.019
+      ],
+      "best10": true,
+      "reason": "E0 1.0 mm < 5, E4 24.0 mm >= 15, E2 1.5 mm < 5: the wedge is confirmed; pad-box offsets [-0.012, -0.019] then 10 attempts at the best offset"
+    }
+  ],
+  "extras_run": [
+    "PZ_m12",
+    "PZ_m19",
+    "BEST10"
+  ],
+  "missing": [],
+  "not_run": [],
+  "stopped": false,
+  "budget": {
+    "started_epoch": 1796665065.0,
+    "budget_h": 0.7,
+    "elapsed_h": 0.0011,
+    "remaining_h": 0.6989,
+    "spent_usd": 0.0012
+  },
+  "verdict_tag": "WEDGE_CONFIRMED",
+  "contact": {
+    "E4": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 24,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 24,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 3
+    },
+    "E5": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 24,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 24,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 3
+    },
+    "E0": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 0,
+          "normals": [],
+          "max_force_n": 0.0
+        },
+        "link8": {
+          "contacts": 0,
+          "normals": [],
+          "max_force_n": 0.0
+        }
+      },
+      "trials_with_contact": 0
+    },
+    "E1": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 0,
+          "normals": [],
+          "max_force_n": 0.0
+        },
+        "link8": {
+          "contacts": 0,
+          "normals": [],
+          "max_force_n": 0.0
+        }
+      },
+      "trials_with_contact": 0
+    },
+    "E2": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 24,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 24,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 3
+    },
+    "E3": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 24,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 24,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 3
+    },
+    "PZ_m12": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 24,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 24,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 3
+    },
+    "PZ_m19": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 24,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 24,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 3
+    },
+    "BEST10": {
+      "backend": "fake",
+      "pairs": {
+        "link7": {
+          "contacts": 80,
+          "normals": [
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ],
+            [
+              -0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        },
+        "link8": {
+          "contacts": 80,
+          "normals": [
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
+          ],
+          "max_force_n": 12.5
+        }
+      },
+      "trials_with_contact": 10
+    }
+  },
+  "decisions": [
+    "E0/E1 'no cube' = the pick object kept (same pose reads and arm plan) but kinematic, shrunk to 1 mm and its colliders disabled; the gate accepts either no enabled collider or edge <= 2 mm, and requires the kinematic flag.",
+    "E5 resize is an in-process cfg scale on Arena's dex_cube UsdFileCfg (0.8 -> 0.6154, from the measured 0.052 m edge); if the gate cannot observe a 0.040 m cube, E5 is replaced by E5B (procedural 4.0 cm box, pick_kind=box), labelled.",
+    "E3 changes exactly the six arx5_joint* groups' stiffness and damping x3 (50/50/80/30/30/20 N*m/rad -> 150/150/240/90/90/60; damping 3/2/3/3/2.5/1 -> 9/6/9/9/7.5/3); the gripper stays 1e3/1e2/50 and the read-back gate checks every arm group plus that the gripper did not scale."
+  ],
+  "video_plan": {
+    "run": true,
+    "entries": [
+      {
+        "name": "E4",
+        "spec": {
+          "asset": "patched",
+          "cube": "normal",
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0
+        },
+        "attempts": 1
+      },
+      {
+        "name": "BEST10",
+        "spec": {
+          "asset": "padboxes",
+          "cube": "normal",
+          "grasp_z_offset": -0.019,
+          "attempts": 10,
+          "drive_stiffness": 1000.0,
+          "drive_damping": 100.0,
+          "drive_effort": 50.0
+        },
+        "attempts": 1
+      }
+    ],
+    "remaining_h": 0.6989,
+    "reason": "ok"
+  }
+}

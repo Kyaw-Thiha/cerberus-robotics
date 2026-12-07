@@ -1,0 +1,17 @@
+[q3a 12:37:46] start mode=fake variants=['V0', 'P1', 'P2', 'P3', 'P4'] target=r2:gate-bucket/q3e
+[q3a 12:37:46] E-series start: {'started_epoch': 1796665065.0, 'budget_h': 0.7, 'elapsed_h': 0.0003, 'remaining_h': 0.6997, 'spent_usd': 0.0003}
+[q3a 12:37:46] E4: rise [24.0, 24.0, 24.0] mm held 0/3 tags={'BLOCKED': 3}
+[q3a 12:37:46] R4: fired=False E4 rise 24.0 mm >= 10 mm: Stage A repeats
+[q3a 12:37:46] E5: rise [3.0, 3.0, 3.0] mm held 3/3 tags={'BLOCKED': 3, 'HELD': 3}
+[q3a 12:37:46] R5: R5_H1_SUPPORT E5 rise 3.0 mm < 5 mm and HELD 3/3: cube size interacts with the wedge (support for H1); proceed to E2 as planned
+[q3a 12:37:47] E0: rise [1.0, 1.0, 1.0] mm held 0/3 tags={}
+[q3a 12:37:47] E1: rise [0.5, 0.5, 0.5] mm held 0/3 tags={}
+[q3a 12:37:47] E2: rise [1.5, 1.5, 1.5] mm held 3/3 tags={'BLOCKED': 3, 'HELD': 3}
+[q3a 12:37:47] E3: rise [12.0, 12.0, 12.0] mm held 0/3 tags={'BLOCKED': 3}
+[q3a 12:37:47] post-fixed rule: R2 -> wedge_confirmed (E0 1.0 mm < 5, E4 24.0 mm >= 15, E2 1.5 mm < 5: the wedge is confirmed; pad-box offsets [-0.012, -0.019] then 10 attempts at the best offset)
+[q3a 12:37:48] PZ_m12: rise [1.2, 1.2, 1.2] mm held 3/3 tags={'BLOCKED': 3, 'HELD': 3}
+[q3a 12:37:48] PZ_m19: rise [0.8, 0.8, 0.8] mm held 3/3 tags={'BLOCKED': 3, 'HELD': 3}
+[q3a 12:37:48] best pad-box offset: -0.019 m (PZ_m19); 10 attempts
+[q3a 12:37:48] BEST10: rise [1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2, 1.2] mm held 10/10 tags={'BLOCKED': 10, 'HELD': 10}
+[q3a 12:37:48] video plan: ['E4', 'BEST10']
+[q3a 12:37:48] E-series done: WEDGE_CONFIRMED

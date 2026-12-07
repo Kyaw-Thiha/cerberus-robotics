@@ -50,31 +50,63 @@
     },
     {
       "check": "colliders.arm_bodies_without",
-      "status": "FAIL",
-      "value": [
-        "base_link",
-        "link1",
-        "link2",
-        "link3",
-        "link4",
-        "link5",
-        "link6",
-        "link7",
-        "link8"
-      ],
+      "status": "PASS",
+      "value": [],
       "note": "link1..link8 must each carry at least one CollisionAPI prim"
     },
     {
-      "check": "collider.link7",
-      "status": "FAIL",
-      "value": [],
-      "note": "no collider: the pad cannot touch the cube"
+      "check": "collider.link7.approximation",
+      "status": "PASS",
+      "value": [
+        "convexHull"
+      ],
+      "note": ""
     },
     {
-      "check": "collider.link8",
+      "check": "collider.link7.material",
       "status": "FAIL",
-      "value": [],
-      "note": "no collider: the pad cannot touch the cube"
+      "value": [
+        null
+      ],
+      "note": "a pad with no material takes the PhysX default and the pair combine rule"
+    },
+    {
+      "check": "collider.link7.contact_offsets",
+      "status": "UNKNOWN",
+      "value": [
+        {
+          "contact": null,
+          "rest": null
+        }
+      ],
+      "note": "None means the PhysX default (contact 0.02 m, rest 0 m)"
+    },
+    {
+      "check": "collider.link8.approximation",
+      "status": "PASS",
+      "value": [
+        "convexHull"
+      ],
+      "note": ""
+    },
+    {
+      "check": "collider.link8.material",
+      "status": "FAIL",
+      "value": [
+        null
+      ],
+      "note": "a pad with no material takes the PhysX default and the pair combine rule"
+    },
+    {
+      "check": "collider.link8.contact_offsets",
+      "status": "UNKNOWN",
+      "value": [
+        {
+          "contact": null,
+          "rest": null
+        }
+      ],
+      "note": "None means the PhysX default (contact 0.02 m, rest 0 m)"
     },
     {
       "check": "joint.joint7.limits",
@@ -269,8 +301,8 @@
     }
   ],
   "counts": {
-    "PASS": 16,
-    "FAIL": 4,
-    "UNKNOWN": 3
+    "PASS": 19,
+    "FAIL": 3,
+    "UNKNOWN": 5
   }
 }

@@ -75,12 +75,12 @@ container_cmd() {  # printable form, for --dry-run
 
 sweep() {
   if [ "$DRY" = 1 ]; then
-    echo "[dry-run] docker run --rm -e RCLONE_CONFIG=$MOUNT_CONF --entrypoint bash -v $DATA:/data -v $RCLONE_CONF:$MOUNT_CONF:ro $IMG -lc \"rclone copy /data $Q4_R2_TARGET --s3-no-check-bucket --quiet\""
+    echo "[dry-run] docker run --rm -e RCLONE_CONFIG=$MOUNT_CONF --entrypoint bash -v $DATA:/data -v $RCLONE_CONF:$MOUNT_CONF:ro $IMG -lc \"timeout 180 rclone copy /data $Q4_R2_TARGET --s3-no-check-bucket --quiet\""
     return 0
   fi
   docker run --rm -e RCLONE_CONFIG="$MOUNT_CONF" --entrypoint bash \
     -v "$DATA":/data -v "$RCLONE_CONF":"$MOUNT_CONF":ro "$IMG" -lc \
-    "rclone copy /data \"$Q4_R2_TARGET\" --s3-no-check-bucket --quiet" >/dev/null 2>&1
+    "timeout 180 rclone copy /data \"$Q4_R2_TARGET\" --s3-no-check-bucket --quiet" >/dev/null 2>&1
 }
 
 run() {  # run <step> <command inside the image>
@@ -182,9 +182,12 @@ step_gate() {
 }
 
 step_ladder() {
+  local resume=""
+  [ -f "$DATA/ladder_state.json" ] && resume="--resume"
+  [ -n "$resume" ] && say "ladder_state.json found: passing --resume"
   run ladder "cd /workspace/cerberus && PYTHONPATH=. /isaac-sim/python.sh docs/arena_spike/q4/q4_ladder_driver.py \
 --mode real --out /workspace/cerberus-data/s17/q4 --r2-target \"$Q4_R2_TARGET\" \
---session-start-epoch $SESSION_START --cap-h $CAP_H --cap-usd $CAP_USD"
+--session-start-epoch $SESSION_START --cap-h $CAP_H --cap-usd $CAP_USD $resume"
 }
 
 step_video_one() {  # one recording per process: Kit launches once
@@ -214,7 +217,17 @@ step_video() {
     if python3 -c "import sys; sys.exit(0 if float('$(remaining_h)') < 0.15 else 1)"; then
       say "video budget exhausted before $name"; break
     fi
-    step_video_one "$name" || { say "video $name failed; retrying once at 480x270 single camera"; step_video_one "$name" single || say "video $name failed twice (stills, if any, were uploaded)"; }
+    if step_video_one "$name"; then
+      continue
+    fi
+    if grep -qE "OUT_OF_DEVICE_MEMORY|vkAllocateMemory" "$DATA/video_$name.log" 2>/dev/null; then
+      say "video $name: RTX OOM; retrying once at 480x270 single camera"
+      step_video_one "$name" single || say "video $name failed twice at the OOM path (stills, if any, were uploaded)"
+    else
+      say "video $name NOT AVAILABLE: q4_run.py has no capture support and there is no OOM signature; not retrying"
+      say "video step NOT AVAILABLE (the experiment data and stills are unaffected)"
+      break
+    fi
   done
 }
 

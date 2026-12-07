@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from pathlib import Path
@@ -44,3 +45,67 @@ def test_missing_arguments_exit_2(tmp_path):
                           check=False, env=dict(os.environ, DATA=str(tmp_path / "d")))
     assert proc.returncode == 2
     assert "usage:" in proc.stderr
+
+
+def test_dry_run_passes_resume_when_ladder_state_exists(tmp_path):
+    data = tmp_path / "data"
+    data.mkdir()
+    (data / "ladder_state.json").write_text("{}")
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "b", "p", "1800000000", "2.5", "2.7", "--dry-run"],
+        capture_output=True, text=True, timeout=120, check=False, cwd=REPO,
+        env=dict(os.environ, DATA=str(data), RCLONE_CONF=str(tmp_path / "absent.conf")))
+    assert proc.returncode == 0
+    assert "--resume" in proc.stdout
+
+
+def test_dry_run_sweep_has_a_timeout():
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "b", "p", "1800000000", "2.5", "2.7", "--dry-run"],
+        capture_output=True, text=True, timeout=120, check=False, cwd=REPO,
+        env=dict(os.environ, DATA=str(Path("/tmp") / "q4-no-data"), RCLONE_CONF="/nonexistent.conf"))
+    assert proc.returncode == 0
+    assert "timeout 180 rclone copy" in proc.stdout
+
+
+def _docker_shim(tmp_path: Path, video_rc: int, video_line: str) -> Path:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    shim = bin_dir / "docker"
+    shim.write_text(f"""#!/usr/bin/env bash
+cmd="${{@: -1}}"
+if [[ "$cmd" == *nvidia-smi* ]]; then echo "GPU 0: NVIDIA L40 (UUID: x)"; exit 0; fi
+if [[ "$cmd" == *torch.cuda* ]]; then echo True; exit 0; fi
+if [[ "$cmd" == *q4_video.py* ]]; then echo "{video_line}"; exit {video_rc}; fi
+exit 0
+""")
+    shim.chmod(0o755)
+    return bin_dir
+
+
+def _run_session(tmp_path: Path, bin_dir: Path):
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    (data / "video_plan.json").write_text(json.dumps(
+        {"run": True, "entries": [{"name": "K0", "spec": {}, "attempts": 1}]}))
+    conf = tmp_path / "rclone.conf"
+    conf.write_text("[r2]\ntype = alias\nremote = /tmp\n")
+    env = dict(os.environ, DATA=str(data), RCLONE_CONF=str(conf),
+               PATH=f"{bin_dir}:{os.environ['PATH']}")
+    proc = subprocess.run(
+        ["bash", str(SCRIPT), "b", "p", str(int(__import__("time").time())), "2.5", "2.7"],
+        capture_output=True, text=True, timeout=300, check=False, cwd=REPO, env=env)
+    return proc, data
+
+
+def test_video_retries_only_on_an_oom_signature(tmp_path):
+    proc, data = _run_session(tmp_path, _docker_shim(tmp_path, 4, "ERROR_OUT_OF_DEVICE_MEMORY vkAllocateMemory"))
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    assert (data / "video_K0_single.log").is_file()   # retried once at lower resolution
+
+
+def test_video_without_capture_support_is_not_retried(tmp_path):
+    proc, data = _run_session(tmp_path, _docker_shim(tmp_path, 5, "NO VIDEO / NOT AVAILABLE: no capture keys"))
+    assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
+    assert not (data / "video_K0_single.log").exists()
+    assert "NOT AVAILABLE" in (data / "session.log").read_text()

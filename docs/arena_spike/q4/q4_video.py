@@ -63,8 +63,14 @@ def main(argv=None) -> int:
         cmd, log_path=out / "run.log", timeout=args.timeout,
         required_artifacts=(out / "attempt_00.mp4",), max_launches=q3_launch.MAX_LAUNCHES,
         pause_s=q3_launch.PAUSE_S)
+    log_text = ""
+    try:
+        log_text = (out / "run.log").read_text(errors="replace")[-4000:]
+    except OSError:
+        pass
+    oom = "OUT_OF_DEVICE_MEMORY" in log_text or "vkAllocateMemory" in log_text
     videos = sorted(out.glob("attempt_*.mp4"))
-    stills = sorted(out.glob("still_*.png"))
+    stills = sorted(out.glob("still_*.png")) + sorted((out / "stills").glob("*.png"))
     slowed = [q3_video.slow_copy(video) for video in videos]
     upload_status = "ok"
     try:
@@ -77,13 +83,17 @@ def main(argv=None) -> int:
                "videos": [str(v) for v in videos], "stills": [str(s) for s in stills], "slowed": slowed,
                "upload": upload_status, "single_camera": bool(args.single_camera),
                "resolution": [args.width, args.height], "launch": launch_info,
+               "capture_supported": bool(videos), "failure_kind": (None if videos else ("rtx_oom" if oom else "no_capture_support")),
                "note": "frames require q4_run.py to honour capture_dir/capture_* spec keys"}
     (out / "video_summary.json").write_text(json.dumps(summary, indent=2))
     log(json.dumps({k: summary[k] for k in ("name", "returncode", "videos", "stills", "upload")}))
     if not videos:
-        log("NO VIDEO: q4_run.py produced no attempt_*.mp4 (capture keys not implemented or RTX OOM); "
-            "stills, if any, were uploaded")
-        return 4
+        if oom:
+            log("NO VIDEO: RTX OOM signature in the log; the session may retry once at lower resolution")
+            return 4
+        log("NO VIDEO / NOT AVAILABLE: q4_run.py produced no attempt_*.mp4 and no OOM signature (capture keys are not "
+            "implemented); the session must not retry")
+        return 5
     return 0
 
 

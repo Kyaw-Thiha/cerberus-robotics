@@ -122,6 +122,20 @@ SCENARIOS: dict[str, dict] = {
     "stills_oom": {"G0": {"rise": 1.0, "held": 2, "stills": "oom"},
                    "K1": {"rise": 2.0, "held": 2}, "ACCEPT10": {"rise": 0.6, "held": 6}},
     "readback_fail": {"G0": {"mode": "readback_fail"}},
+    "timeout": {"G0": {"mode": "timeout"}},
+    "short_run": {"G0": {"short": True}},
+    "short_accept": {"G0": {"rise": 1.0, "held": 2}, "K1": {"rise": 2.0, "held": 2},
+                     "ACCEPT10": {"short": True, "rise": 0.6, "held": 6}},
+    "only_g1_holds": {
+        "G0": {"rise": 24.0}, "G1": {"rise": [1.0, 1.0, 1.0], "held": 2},
+        "G2": {"rise": 24.0}, "G3": {"rise": 24.0}, "G4": {"rise": 24.0},
+        "G5": {"rise": 24.0}, "G6": {"rise": 24.0}, "G7": {"rise": 24.0}, "G8": {"rise": 24.0},
+    },
+    "stills_oom_early": {"G0": {"mode": "stills_oom_early", "rise": 1.0, "held": 2},
+                         "K1": {"rise": 2.0, "held": 2}, "ACCEPT10": {"rise": 0.6, "held": 6}},
+    "gate_dies_after_first": {"G0": {"mode": "crash_once", "rise": 1.0, "held": 2},
+                              "@gate": {"fail_after": 2}},
+    "crash_after_refusal": {"G0": {"mode": "crash_after_refusal"}},
 }
 
 
@@ -132,9 +146,13 @@ def config(scenario: str, name: str) -> dict:
     return cfg
 
 
-def gate_for(scenario: str) -> dict:
+def gate_for(scenario: str, call: int = 1) -> dict:
+    """The injectable gate answer. ``@gate.fail_after = N`` makes every call after N report torch False."""
     gate = {"nvidia_smi_ok": True, "torch_cuda": True}
     gate.update((SCENARIOS.get(scenario, {}).get("@gate")) or {})
+    fail_after = gate.pop("fail_after", None)
+    if fail_after is not None and call > int(fail_after):
+        gate["torch_cuda"] = False
     return gate
 
 
@@ -303,7 +321,13 @@ def observed_doc(spec: dict) -> dict:
                                     "effort": [20.0]}
     solver = bool(spec.get("solver"))
     asset = asset_basename(spec)
+    robot_prim = "/World/envs/env_0/Robot"
     return {"source": "fake", "robot": {"usd_path": asset}, "asset": {"usd_path": asset},
+            "collision_offsets_scope": "finger_colliders",
+            "robot_other_colliders": [{"path": "/World/envs/env_0/Robot/base_link/colliders/base_collision",
+                                       "contact_offset": None, "rest_offset": None},
+                                      {"path": "/World/envs/env_0/Robot/leg/colliders/leg_collision",
+                                       "contact_offset": None, "rest_offset": None}],
             "pads": pads,
             "cube": {"path": "/World/envs/env_0/dex_cube", "edge_m": edge, "approximation": "convexHull",
                      "kinematic": False, "mass": 0.05,
@@ -325,7 +349,11 @@ def observed_doc(spec: dict) -> dict:
                                      "max_position_iteration_count": 64 if solver else 4,
                                      "min_velocity_iteration_count": 16 if solver else 0,
                                      "max_velocity_iteration_count": 16 if solver else 0},
-                    "enable_ccd": bool(spec.get("ccd")), "gpu_dynamics": False}}
+                    "enable_ccd": bool(spec.get("ccd")), "gpu_dynamics": False,
+                    "articulation_selection": "robot", "robot_prim": robot_prim,
+                    "articulation_prims": [robot_prim],
+                    "robot_articulation_prims": [robot_prim],
+                    "other_articulation_prims": ["/World/kitchen/door"]}}
 
 
 def _physics_module():
@@ -381,6 +409,8 @@ def _write(path: Path, doc) -> None:
 
 def write_artifacts(name: str, spec: dict, attempts: int, out: Path, scenario: str) -> None:
     cfg = config(scenario, name)
+    if cfg.get("short"):
+        attempts = max(1, attempts - 1)  # a run cut short: fewer attempts than requested
     rigid = spec.get("procedure") == "rung1_rigid"
     trace = out / "trace.jsonl"
     trace.parent.mkdir(parents=True, exist_ok=True)
@@ -449,6 +479,14 @@ def main(argv=None) -> int:
     if mode == "cuda_once" and launch == 1:
         print("RuntimeError: No CUDA GPUs are available", flush=True)
         return 1
+    if mode == "stills_oom_early" and launch == 1 and spec.get("stills", True):
+        print("ERROR_OUT_OF_DEVICE_MEMORY vkAllocateMemory failed before the trace was written", flush=True)
+        return 4
+    if mode == "crash_after_refusal":
+        _write(out / "readback.json", {"ok": False, "not_run": True,
+                                       "reason": "NOT SUPPORTED: mount_z_m=0.0 (fake refusal before a crash)"})
+        print("a crash has occurred: appState='startup', blk=0", flush=True)
+        return 139
     if mode == "not_supported":
         _write(out / "readback.json", {"ok": False, "not_run": True,
                                        "error": "NOT SUPPORTED: absolute-mode IK is not exposed by this action config",
@@ -457,6 +495,9 @@ def main(argv=None) -> int:
         return 3
 
     write_artifacts(args.variant, spec, args.attempts, out, args.scenario)
+    if mode == "timeout":
+        print("driver timeout: the run was cut at the launch timeout", flush=True)
+        return 124
     if cfg.get("stills") == "oom" and spec.get("stills", True):
         print("ERROR_OUT_OF_DEVICE_MEMORY vkAllocateMemory failed (stills)", flush=True)
         return 4
@@ -472,9 +513,13 @@ def predicted_trials(scenario: str, name: str, attempts: int) -> list[dict]:
     """The trial metrics this scenario would produce, without writing anything (used by --mode dry-run)."""
     cfg = config(scenario, name)
     out = []
+    kind = cfg.get("kind", "ok")
+    kind_tag = {"penetration": "PENETRATION", "expelled": "EXPELLED", "blocked": "BLOCKED"}.get(kind)
     for trial in range(attempts):
         values = trial_values(cfg, trial, attempts)
         tags = ["HELD"] if values["held"] else []
+        if not values["held"] and kind_tag:
+            tags.append(kind_tag)  # mirror what verdicts.trial_tags derives from the same geometry
         out.append({"trial": trial, "rise_mm": values["rise"], "held": values["held"],
                     "tags": tags, "sep_end_m": values["sep"], "cube_disp_m": values["disp"],
                     "cube_slip_m": values["slip"]})

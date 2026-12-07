@@ -63,11 +63,20 @@ def trials_of(series: dict, name: str) -> list[dict]:
     return list((series.get(name) or {}).get("trials") or [])
 
 
-def available(series: dict, name: str) -> bool:
+def available(series: dict, name: str, expected: int | None = None) -> bool:
+    """A variant feeds a rule only when it is present, complete and not NOT RUN.
+
+    Completeness is ``len(trials) == attempts`` (the driver also marks a short run NOT RUN; this is the second gate).
+    ``expected`` overrides the variant's own attempt count (ACCEPT10 = 10).
+    """
     entry = series.get(name) or {}
     if not entry or entry.get("not_run") or entry.get("readback_failed"):
         return False
-    return bool(entry.get("trials"))
+    trials = entry.get("trials") or []
+    if not trials:
+        return False
+    want = expected if expected is not None else entry.get("attempts")
+    return want is None or len(trials) == int(want)
 
 
 def held_of(series: dict, name: str) -> int:
@@ -157,9 +166,11 @@ def rung1_decision(series: dict) -> dict:
     winners = [name for name in RUNG1_SINGLES
                if available(series, name) and _is_hold(held_of(series, name))]
     if winners:
-        best = max(winners, key=lambda n: (held_of(series, n),
-                                           -(stats(trials_of(series, n))["mean_mm"] or 0.0),
-                                           -RUNG1_SINGLES.index(n)))
+        def _rise_key(n):
+            mean = stats(trials_of(series, n))["mean_mm"]
+            return -mean if mean is not None else 0.0
+
+        best = max(winners, key=lambda n: (held_of(series, n), _rise_key(n), -RUNG1_SINGLES.index(n)))
         return _result("GOTO_RUNG2", "rung2", best,
                        f"{best} HELD {held_of(series, best)}/3 while G0 did not: that physics fix stands; adopt it",
                        variants=evidence, winners=winners)
@@ -256,8 +267,12 @@ def rung2_decision(series: dict, g0_held: bool) -> dict:
                        f"K0 mean rise {k0['mean_mm']:.1f} mm < {K0_STABLE_MM:.0f} mm: the 21-26 mm rise does not "
                        f"reproduce, so the failure is not stable; spread {k0['min_mm']}-{k0['max_mm']} mm",
                        variants=evidence, k0=k0)
+    def _mean(name):
+        value = stats(trials_of(series, name))["mean_mm"]
+        return value if value is not None else 1e9
+
     fixes = [name for name in RUNG2_NAMES
-             if available(series, name) and (stats(trials_of(series, name))["mean_mm"] or 1e9) < RISE_LOW_MM
+             if available(series, name) and _mean(name) < RISE_LOW_MM
              and _is_hold(held_of(series, name))]
     if fixes:
         best = max(fixes, key=lambda n: _rung2_key(series, n))
@@ -266,7 +281,7 @@ def rung2_decision(series: dict, g0_held: bool) -> dict:
                        f"{held_of(series, best)}/3: the hold was the bug",
                        variants=evidence, fixes=fixes)
     high = [name for name in ("K1", "K2")
-            if available(series, name) and (stats(trials_of(series, name))["mean_mm"] or 0.0) >= RISE_HIGH_MM]
+            if available(series, name) and _mean(name) < 1e9 and _mean(name) >= RISE_HIGH_MM]
     if len(high) == 2 and g0_held:
         return _result("RUN_EXTRA", "K_absIK", None,
                        f"K1 and K2 still rise {stats(trials_of(series, 'K1'))['mean_mm']:.1f} / "
@@ -274,11 +289,9 @@ def rung2_decision(series: dict, g0_held: bool) -> dict:
                        f"if the action config supports it, then stop and report",
                        variants=evidence, then="STOP", extras=["K_absIK"])
     gone = [name for name in ("K1", "K2")
-            if available(series, name) and (stats(trials_of(series, name))["mean_mm"] or 1e9) < RISE_LOW_MM]
+            if available(series, name) and _mean(name) < RISE_LOW_MM]
     if gone:
-        best = max(gone, key=lambda n: (held_of(series, n),
-                                        -(stats(trials_of(series, n))["mean_mm"] or 1e9),
-                                        -("K1", "K2").index(n)))
+        best = max(gone, key=lambda n: (held_of(series, n), -_mean(n), -("K1", "K2").index(n)))
         return _result("GOTO_RUNG3", "rung3", best,
                        f"{best} removed the rise but HELD only {held_of(series, best)}/3: pose and timing are next",
                        variants=evidence)
@@ -311,9 +324,11 @@ def rung3_decision(series: dict, names: list[str]) -> dict:
         return _result("STOP_UNCOVERED", "stop", None,
                        "no rung-3 variant ran (mount z may be NOT SUPPORTED): nothing to compare",
                        variants=evidence)
-    best = max(usable, key=lambda n: (held_of(series, n),
-                                       -(stats(trials_of(series, n))["mean_mm"] or 1e9),
-                                       -names.index(n)))
+    def _mean3(n):
+        value = stats(trials_of(series, n))["mean_mm"]
+        return value if value is not None else 1e9
+
+    best = max(usable, key=lambda n: (held_of(series, n), -_mean3(n), -names.index(n)))
     stat = stats(trials_of(series, best))
     return _result("GOTO_RUNG4", "rung4", best,
                    f"{best} is the best rung-3 variant: HELD {held_of(series, best)}/{stat['n']}, mean rise "
@@ -323,8 +338,9 @@ def rung3_decision(series: dict, names: list[str]) -> dict:
 # --- rung 4 ----------------------------------------------------------------------------------------------------
 def rung4_decision(held: int, trials: int) -> dict:
     if trials != ACCEPT_TRIALS:
-        return _result("STOP_UNCOVERED", "stop", None,
-                       f"acceptance ran {trials} attempts, not {ACCEPT_TRIALS}: the gate is 5 of 10",
+        return _result("ACCEPT_FAIL", "stop", None,
+                       f"acceptance run incomplete: {trials} of {ACCEPT_TRIALS} attempts; the gate is 5 of 10, so a "
+                       f"partial run is a failed acceptance, not an uncovered result",
                        held=held, trials=trials)
     if held >= ACCEPT_HELD:
         return _result("ACCEPT_PASS", "post_acceptance", None,

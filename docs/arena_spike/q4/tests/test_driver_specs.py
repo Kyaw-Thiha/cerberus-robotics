@@ -163,3 +163,21 @@ def test_unknown_names_raise():
 def test_held_constants_match_the_plan_definition():
     # PLAN.md section 0: rises 8 cm or more, stays within 1 cm of the pad midpoint for 1 s.
     assert (V.HELD_RISE_M, V.HELD_RADIUS_M, V.HELD_STABLE_S) == (0.08, 0.01, 1.0)
+
+
+def test_rigid_only_keys_are_stripped_from_rung2_physics():
+    # C3: close_ramp_s (and any rigid-only key) cannot be expressed in pick_pipeline and is dropped.
+    assert "close_ramp_s" in S.RIGID_ONLY_KEYS and "lift_height_m" in S.RIGID_ONLY_KEYS
+    g1 = S.physics_fragments("G1")
+    assert "close_ramp_s" not in g1 and "rigid_gain_scale" not in g1 and "cube_start" not in g1
+    k1 = S.rung2_spec("K1", g1)
+    assert "close_ramp_s" not in k1
+    assert S.physics_fragments("G1") == S.physics_fragments("G0")  # only the dropped ramp differentiates G1
+
+
+def test_mount_variants_are_not_supported_or_duplicates():
+    for name in S.RUNG3_MOUNT_Z:
+        supported, reason = S.MOUNT_Z_STATUS[name]
+        assert supported is False and reason
+    assert "NOT SUPPORTED" in S.MOUNT_Z_STATUS["R3_mount0.0"][1]
+    assert "DUPLICATE" in S.MOUNT_Z_STATUS["R3_mount0.07"][1]

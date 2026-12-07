@@ -11,7 +11,7 @@ sys.path.insert(0, str(Q4))
 import q4_rules as R
 
 
-def variant(rises, held=0, tags=None, slip=None):
+def variant(rises, held=0, tags=None, slip=None, attempts=None):
     trials = []
     for i, rise in enumerate(rises):
         trial_tags = list((tags or {}).get(i, []))
@@ -21,7 +21,7 @@ def variant(rises, held=0, tags=None, slip=None):
         if slip is not None:
             trial["cube_slip_m"] = slip[i] if isinstance(slip, list) else slip
         trials.append(trial)
-    return {"trials": trials, "held": held, "n": len(trials)}
+    return {"trials": trials, "held": held, "n": len(trials), "attempts": len(trials) if attempts is None else attempts}
 
 
 def series(**variants):
@@ -268,8 +268,10 @@ def test_acceptance_boundary_exactly_five_of_ten_passes():
     assert R.rung4_decision(4, 10)["decision"] == "ACCEPT_FAIL"
 
 
-def test_acceptance_with_a_partial_run_is_uncovered():
-    assert R.rung4_decision(3, 9)["decision"] == "STOP_UNCOVERED"
+def test_acceptance_with_a_partial_run_is_a_failed_acceptance():
+    # C2: a 9-trial acceptance is a failed acceptance run, not an uncovered result.
+    d = R.rung4_decision(3, 9)
+    assert d["decision"] == "ACCEPT_FAIL" and "incomplete" in d["reason"]
 
 
 def test_rung_r_boundaries():
@@ -289,3 +291,44 @@ def test_every_result_has_the_five_keys():
     ]
     for doc in results:
         assert set(doc) == {"decision", "next", "adopt", "reason", "evidence"}, doc
+
+
+# --- C2: a variant with fewer trials than requested never feeds a rule --------------------------------
+def test_short_g0_is_not_available_so_rung1_stops():
+    s = rung1_all(G0={"trials": [{"rise_mm": 1.0, "tags": ["HELD"], "held": True},
+                                 {"rise_mm": 1.0, "tags": ["HELD"], "held": True}],
+                     "held": 2, "attempts": 3})
+    assert R.available(s, "G0") is False
+    assert R.rung1_decision(s)["decision"] == "STOP"
+
+
+def test_short_k1_is_never_adopted():
+    s = k_series(K1={"trials": [{"rise_mm": 0.5, "tags": ["HELD"], "held": True},
+                                {"rise_mm": 0.5, "tags": ["HELD"], "held": True}],
+                    "held": 2, "attempts": 3})
+    d = R.rung2_decision(s, g0_held=True)
+    assert d["decision"] != "GOTO_RUNG4"
+
+
+def test_a_short_rung3_variant_is_not_compared():
+    s = {name: variant([24.0, 24.0, 24.0]) for name in
+         ("R3_off0", "R3_off-0.012", "R3_off-0.019", "R3_timing", "R3_mount0.0", "R3_mount0.07")}
+    s["R3_off-0.012"] = {"trials": [{"rise_mm": 2.0, "tags": ["HELD", "HELD"], "held": True},
+                                    {"rise_mm": 2.0, "tags": ["HELD"], "held": True}],
+                         "held": 2, "attempts": 3}
+    assert R.rung3_decision(s, list(s))["adopt"] != "R3_off-0.012"
+
+
+# --- H1: a perfect 0.0 mm rise must win, not read as "no result" --------------------------------------
+def test_zero_rise_k1_is_adopted_over_a_worse_k2():
+    d = R.rung2_decision(k_series(K1=variant([0.0, 0.0, 0.0], held=2),
+                                  K2=variant([24.0, 24.0, 24.0])), g0_held=True)
+    assert d["decision"] == "GOTO_RUNG4" and d["adopt"] == "K1"
+
+
+def test_zero_rise_wins_rung3_tie_break():
+    s = {name: variant([4.0, 4.0, 4.0]) for name in
+         ("R3_off0", "R3_off-0.012", "R3_off-0.019", "R3_timing", "R3_mount0.0", "R3_mount0.07")}
+    s["R3_off0"] = variant([0.0, 0.0, 0.0], held=2)
+    s["R3_off-0.012"] = variant([2.0, 2.0, 2.0], held=2)
+    assert R.rung3_decision(s, list(s))["adopt"] == "R3_off0"

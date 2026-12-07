@@ -17,7 +17,9 @@ bash docs/arena_spike/q4/q4_box_session.sh <R2_BUCKET> <R2_PREFIX> <SESSION_STAR
 * `--dry-run` as the sixth argument prints every docker/rclone command and runs none (CPU-tested, §10).
 
 The only credential is the scoped rclone config mounted read-only at `/run/secrets/q4-rclone.conf`; the script exports
-`RCLONE_CONFIG` and `Q4_R2_TARGET=r2:<bucket>/<prefix>`. There is no repo `.env` on the box; nothing secret is printed.
+`RCLONE_CONFIG` and `Q4_R2_TARGET=r2:<bucket>/<prefix>`. **The host file `~/.config/rclone/rclone.conf` must be the
+scoped file** (the ops ship helper installs it there); do not use a personal full-access config. There is no repo
+`.env` on the box; nothing secret is printed.
 
 ## 2. What to ship
 
@@ -69,7 +71,7 @@ reboot before the GPU gate.
 | `gate` | `nvidia-smi -L` AND `torch.cuda.is_available()` in the image | <1 min | the GPU answers *and* torch sees it (the box 1204088 failure stops here) |
 | `ladder` | `q4_ladder_driver.py --mode real` | 40-110 min | the ladder (below), one Kit process per variant, upload after each |
 | `sweep` | `rclone copy` of the host data dir | <1 min | runs after every step, so logs survive a container death |
-| `video` | `q4_video.py`, one process per plan entry | 3-9 min | one attempt of K0 and one of the best variant, only if ≥ 0.15 h remain. MEASURED seam gap: `q4_run.py` has no capture keys and `run_pick` captures no stills, so today this step reports NO VIDEO (stills NOT RUN for pick_pipeline) instead of failing the ladder |
+| `video` | `q4_video.py`, one process per plan entry | 3-9 min | one attempt of K0 and one of the best variant, only if ≥ 0.15 h remain. MEASURED seam gap: `q4_run.py` has no capture keys, so today the first entry returns rc 5 and the step logs `video NOT AVAILABLE` and does not retry. A relaunch at 480×270 happens ONLY on an RTX OOM signature. Both procedures capture stills (`stills/attempt_XX_*`), so the stills evidence remains |
 
 `prep` stops the session (exit 3) on `PREP_FAILED`; `PREP_OK_WITH_WARNINGS` means assets+torch+Usd are fine and only
 the bare-interpreter `PhysxSchema` check (and possibly a missing optional 10 mm asset) is unverified.
@@ -116,6 +118,15 @@ Rung 3 (`R3_off0`, `R3_off-0.012`, `R3_off-0.019`, `R3_timing` = settle 0.3 s + 
 Rung R is `REF_LAB` (Lab's own reference): `q4_specs.lab_reference()["available"]` is False today, so real mode
 returns NOT AVAILABLE and the rule stops and reports — that is the implemented branch, not a crash.
 
+## 5b. What "HELD" means here (read before reading a result)
+
+The tag is `verdicts.trial_tags`' `HELD`, inherited unchanged from Q3: the cube rises ≥ 8 cm, its centre is within
+1 cm of the pad midpoint **at the top row**, and `stable_s ≥ 1 s` where `stable_s` only checks z. The 1 cm radius is
+therefore checked at ONE instant. Every per-trial row carries `held_strict` next to `held`: it requires every row of
+that 1 s window to stay within 1 cm (`lift.pad_mid_dist_window_max_m`), and `summary.json`'s `held_definition` says so.
+The Q3 tag is deliberately NOT changed (CONTRACT 3.4/verdicts), so a cube that drifts out and back inside the second
+can still be tagged HELD; the strict flag is the tighter reading and must be quoted with the tag in the report.
+
 ## 6. R2 layout
 
 ```
@@ -147,7 +158,9 @@ returns NOT AVAILABLE and the rule stops and reports — that is the implemented
   A crash loses at most the variant in flight.
 * `ladder_state.json` is written after every variant and uploaded. On a new box/process:
   `q4_ladder_driver.py --mode real --out <same data dir> --resume ...` skips every variant already in the state and
-  continues at the saved phase (a crashed variant is retried; a completed one is not).
+  continues at the saved phase (a crashed variant is retried; a completed one is not). `q4_box_session.sh` adds
+  `--resume` automatically when `<data dir>/ladder_state.json` exists, and `--resume` keeps the saved session start
+  unless a new `--session-start-epoch` is passed explicitly (so the budget does not reset).
 * The runner never writes `summary.json`; the driver derives it, so a stale summary cannot masquerade as a result.
 * `contact_normals.jsonl` is streamed by the runner, so it survives a mid-variant crash.
 * `--only NAME[,NAME]` runs just those variants and does not branch (for a manual probe).
@@ -166,7 +179,10 @@ returns NOT AVAILABLE and the rule stops and reports — that is the implemented
 
 ## 9. Budget arithmetic (PLAN section 5)
 
-* Caps: **2.5 h AND 2.7 USD** from the box create epoch, price **1.086559 USD/h**. 2.7 / 1.086559 = **2.4849 h**, so
+* Caps: **2.5 h AND 2.7 USD** from the box create epoch, price **1.086559 USD/h**. The driver refuses to start a
+  variant whose estimate does not fit (`Budget.can_start`), not only at 80 %/100 %.
+* Launch timeout: **1800 s per variant, 3600 s for ACCEPT10**; a run cut at the timeout (rc 124) is NOT RUN/partial and
+  never feeds a rule. A variant that writes fewer trials than requested is also NOT RUN (no rule sees it). 2.7 / 1.086559 = **2.4849 h**, so
   the money binds first; the driver's `fraction_used` is the larger of the two fractions.
 * Estimates used by the gate: 0.06 h per rung-1 variant, 0.07 h per pipeline variant, 0.20 h for `ACCEPT10`,
   0.15 h for the video. Kit start (35-60 s per launch) is inside those numbers.

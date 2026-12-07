@@ -34,11 +34,48 @@ Updated: 2026-12-07T23:05Z
 - Tests: `test_driver_specs.py`, `test_driver_rules.py`, `test_driver_budget.py`, `test_driver_gate.py` (end-to-end,
   real writers/verdict/upload to a local `r2` alias), `test_driver_box_session.py`.
 
+## Review round (review/review_driver.md, 2026-12-07)
+
+All CRITICAL/HIGH and every requested MEDIUM is fixed, each with a test that fails on the old code:
+
+* C1 `launch_timeout(name)` = 1800 s, ACCEPT10 3600 s; rc 124 is NOT RUN/partial even when `q3_launch` saw fresh
+  artefacts (`tests/test_driver_gate.py::test_timeout_rc124_is_not_a_success`, `test_driver_cli::test_launch_timeouts…`).
+* C2 a variant whose trials != attempts is NOT RUN and every rule's `available()` requires the count; an incomplete
+  ACCEPT10 is ACCEPT_FAIL (`test_driver_rules::test_short_*`, `test_acceptance_with_a_partial_run…`;
+  gate `test_short_run…`, `test_short_acceptance…`).
+* C3 `RIGID_ONLY_KEYS` now includes `close_ramp_s`/`lift_height_m`; adoption strips them with a `DROPPED_RIGID_ONLY`
+  decision and stops when only such keys were selected (G1) (`test_driver_specs::test_rigid_only_keys…`;
+  gate `test_only_g1_holding…`).
+* H1 explicit None checks in every rule mean; a 0.0 mm mean is a result, not "missing"
+  (`test_zero_rise_k1…`, `test_zero_rise_wins_rung3…`).
+* H2 `--resume` keeps the saved session start unless an epoch is given; the box script adds `--resume` when
+  `ladder_state.json` exists (`test_driver_cli::test_resume_keeps…`, `test_resume_without_an_epoch…`;
+  `test_driver_box_session::test_dry_run_passes_resume…`).
+* H3 `prelaunch(est)` calls `Budget.can_start` before every launch (`gate::test_budget_does_not_start…`).
+* H4 the GPU gate runs through a subprocess runner hook before EVERY launch and relaunch
+  (`gate::test_gpu_gate_blocks_a_relaunch…`).
+* H5 video relaunch only on an RTX OOM signature; rc 5 logs NOT AVAILABLE
+  (`test_driver_box_session::test_video_retries_only_on_an_oom_signature`, `test_video_without_capture_support…`).
+* H6 the no-stills relaunch triggers on the OOM signature whatever `success` says (`gate::test_stills_oom_before…`).
+* M1 upload `mode == "none"` is not an upload (`test_driver_cli::test_upload_without_a_target…`).
+* M2 rung-3 mount variants are NOT RUN with the documented reason, not launched (`gate::test_rise_gone…`).
+* M3 per-trial `commanded_offset_m`, `achieved_offset_m`, `offset_delta_m`, `at_limit` (`gate::test_rise_gone…`).
+* M4 dry-run decision path derives the scenario's failure tags (`gate::test_dry_run_decision_path…`).
+* M5 acceptance provenance from `$Q4_SOURCE_COMMIT` / `~/cerberus-q4/SOURCE_COMMIT`
+  (`test_driver_metrics::test_source_commit…`, `test_acceptance_records…`).
+* M6 `held_strict` + `held_definition` next to the unchanged Q3 HELD tag (`test_driver_metrics::test_held_tag…`).
+* M8 a written read-back failure is reported ahead of the crash label (`gate::test_readback_failure_is_reported…`).
+* M9 the sweep is wrapped in `timeout 180` (`test_driver_box_session::test_dry_run_sweep_has_a_timeout`).
+* LOW: unused `--video-plan` removed; `missing` covers every rung; `summary.json` is re-uploaded after `uploads` is
+  added; `--only` stops on any budget action; stale stills/video statements fixed; the handoff names the scoped
+  rclone file. The `enrich_trials` self-comparison is replaced by a plain trace-attempt count.
+
 ## Verified (after the last code edit)
-- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **223 passed** (2026-12-07; includes the other agents'
-  129 tests plus this track's 94: specs 17, rules 36, budget 9, gate 23, box session 3, CLI 6 — the gate file runs
-  the real driver, writers, verdict code and rclone upload to a local `r2` alias).
-- `python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests -q` -> **211 passed, 2 skipped**.
+- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **296 passed** (2026-12-07; includes the other agents'
+  175 tests plus this track's 121: specs 19, rules 41, budget 9, gate 32, box session 7, CLI 10, metrics 3 — the gate
+  file runs the real driver, writers, verdict code and rclone upload to a local `r2` alias).
+- `python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q`
+  -> **250 passed, 2 skipped**.
 - `ruff check` on all `q4_*.py` and `tests/test_driver_*.py` -> clean.
 - `bash -n q4_box_session.sh` and its `--dry-run` -> rc 0, 18 `[dry-run]` command lines, no file created.
 - `q4_preflight_attrs.py` -> `Q4/evidence/preflight_ga_api_q4.txt`: **41 attribute chains, 0 missing** (now includes
@@ -55,9 +92,10 @@ Updated: 2026-12-07T23:05Z
 ## Blocked / NOT RUN
 - Nothing started on a box (CONTRACT rule 4: CPU only, no spend). `REF_LAB` is NOT AVAILABLE by design
   (`q4_specs.lab_reference()` and `q4_run.py::unsupported_reason` agree): rung R stops and reports.
-- MEASURED seam gaps in the runner that now exists: `q4_run.py` has **no capture keys**, so `q4_video.py` will report
-  NO VIDEO; `run_pick` (pick_pipeline) captures **no stills** (only `q4_rigid.py:402` honours `spec["stills"]`), so
-  K*/ACCEPT10 stills are NOT RUN. Both are reported, not faked; stills never cost a trial.
+- MEASURED seam gap in the runner that now exists: `q4_run.py` has **no capture keys**, so `q4_video.py` returns rc 5
+  and the box session logs `video NOT AVAILABLE` without retrying (a relaunch at 480x270 happens only on an RTX OOM
+  signature). Both procedures DO capture stills (`stills/attempt_XX_*`; `q4_run.py` pick path since the review), so the
+  stills evidence is present. Nothing is faked; stills never cost a trial.
 
 ## Needs from others
 - `q4ctrl` / `q4_run.py` (not present yet): CLI per CONTRACT 3.3 (`--variant --spec-json --attempts --out-dir`), exit

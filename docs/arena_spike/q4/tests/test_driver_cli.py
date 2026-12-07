@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -16,11 +17,13 @@ import q4_ladder_driver as D
 import q4_specs as S
 
 
-def ladder(tmp_path, start_offset_h: float = 0.0, mode: str = "fake") -> D.Ladder:
+def ladder(tmp_path, start_offset_h: float = 0.0, mode: str = "fake", r2: str = "r2:b/p",
+           resume: bool = False, epoch: float | None = None) -> D.Ladder:
     args = argparse.Namespace(
-        mode=mode, fake_scenario="default", out=str(tmp_path / "out"), r2_target="r2:b/p",
-        only="", resume=False, cap_h=2.5, cap_usd=2.7,
-        session_start_epoch=time.time() + start_offset_h * 3600, stills=True,
+        mode=mode, fake_scenario="default", out=str(tmp_path / "out"), r2_target=r2,
+        only="", resume=resume, cap_h=2.5, cap_usd=2.7,
+        session_start_epoch=(time.time() + start_offset_h * 3600) if epoch is None else epoch,
+        stills=True,
     )
     return D.Ladder(args)
 
@@ -94,3 +97,56 @@ def test_video_plan_skips_variants_that_did_not_run(tmp_path):
     ladder_.state["commit_src"] = "G0"
     plan = ladder_.video_plan()
     assert [e["name"] for e in plan["entries"]] == ["G0"]
+
+
+def test_upload_without_a_target_is_not_reported_as_done(tmp_path, monkeypatch):
+    # M1: upload_file returns mode "none" when no target is configured; that is not an upload.
+    monkeypatch.delenv("Q3_R2_TARGET", raising=False)
+    ladder_ = ladder(tmp_path, r2="")
+    path = tmp_path / "x.json"
+    path.write_text("{}")
+    assert ladder_.upload(path, "x.json") is False
+
+
+def test_resume_keeps_the_saved_session_start_unless_an_epoch_is_given(tmp_path):
+    # H2
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "ladder_state.json").write_text(json.dumps({
+        "phase": "stopped", "session_start": 1796684573, "series": {}, "decisions": [],
+        "stopped": True, "reason": "test"}))
+    saved = ladder(tmp_path, resume=True, epoch=0.0)
+    assert saved.budget.start == 1796684573
+    explicit = ladder(tmp_path, resume=True, epoch=111.0)
+    assert explicit.budget.start == 111.0
+
+
+def test_launch_timeouts_exceed_the_estimates(tmp_path):
+    # C1: 1800 s for a 3-trial variant, 3600 s for the 10-attempt acceptance
+    ladder_ = ladder(tmp_path)
+    assert ladder_.launch_timeout("G0") >= 1800.0
+    assert ladder_.launch_timeout("ACCEPT10") == 3600.0
+    assert D.EST_H["accept10"] * 3600.0 < ladder_.launch_timeout("ACCEPT10")
+
+
+def test_resume_without_an_epoch_keeps_the_saved_clock(tmp_path):
+    # H2 as the box sees it: --resume with no --session-start-epoch must not reset the budget to 0.
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[4]
+    driver = repo / "docs/arena_spike/q4/q4_ladder_driver.py"
+    r2 = tmp_path / "r2"
+    r2.mkdir()
+    conf = tmp_path / "conf"
+    conf.write_text(f"[r2]\ntype = alias\nremote = {r2}\n")
+    out = tmp_path / "out"
+    env = dict(os.environ, RCLONE_CONFIG=str(conf))
+    base = [sys.executable, str(driver), "--mode", "fake", "--fake-scenario", "k0_unstable",
+            "--out", str(out), "--r2-target", "r2:b/q4"]
+    first = subprocess.run([*base, "--only", "G0", "--session-start-epoch", str(time.time() - 1.7 * 3600)],
+                           capture_output=True, text=True, timeout=120, check=False, env=env)
+    assert first.returncode == 0, first.stderr[-2000:]
+    second = subprocess.run([*base, "--resume"], capture_output=True, text=True, timeout=120, check=False, env=env)
+    assert second.returncode == 0, second.stderr[-2000:]
+    verdict = json.loads((out / "ladder_verdict.json").read_text())
+    assert verdict["budget"]["elapsed_h"] > 1.5  # the saved create epoch was kept, not reset to "now"

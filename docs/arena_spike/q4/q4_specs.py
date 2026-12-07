@@ -167,7 +167,13 @@ RUNG2_NAMES = ["K0", "K0z", "K1", "K2", "K3", "K3z"]
 # Only if q4ctrl documents that the action config supports absolute-mode IK (PLAN rung 2 branch 3).
 RUNG2_ABS_IK = {"K_absIK": {"ik_mode": "absolute"}}
 
-RUNG1_ONLY_KEYS = ("procedure", "rigid_gain_scale", "cube_start")
+# Keys that only the rung-1 rigid procedure can express. ``q4_rigid.py`` implements ``close_ramp_s`` and
+# ``lift_height_m``; ``q4_run.py``'s pick path has a binary gripper action and no lift-height knob, and neither
+# ``q4_physics.apply_physics_overrides`` nor ``q4_readback`` knows them, so carrying them into pick_pipeline would be a
+# silent no-op (review C3). They are stripped when rung-1 physics is adopted, and a loud DROPPED_RIGID_ONLY decision is
+# recorded by the driver.
+RIGID_ONLY_KEYS = ("procedure", "rigid_gain_scale", "cube_start", "close_ramp_s", "lift_height_m")
+RUNG1_ONLY_KEYS = RIGID_ONLY_KEYS  # historical name used by the driver/tests
 
 
 def physics_fragments(rung1_name: str) -> dict:
@@ -177,8 +183,8 @@ def physics_fragments(rung1_name: str) -> dict:
 
 
 def pick_spec(physics: dict, hold: str, **extra) -> dict:
-    """A ``pick_pipeline`` variant on top of the physics rung 1 selected."""
-    out = {k: v for k, v in physics.items() if k not in RUNG1_ONLY_KEYS}
+    """A ``pick_pipeline`` variant on top of the physics rung 1 selected (rigid-only keys stripped)."""
+    out = {k: v for k, v in physics.items() if k not in RIGID_ONLY_KEYS}
     out.update({"procedure": "pick_pipeline", "hold": hold})
     out.update(extra)
     return out
@@ -197,6 +203,18 @@ def rung2_spec(name: str, physics: dict | None = None) -> dict:
 RUNG3_OFFSETS = {"R3_off0": 0.0, "R3_off-0.012": -0.012, "R3_off-0.019": -0.019}
 RUNG3_NAMES = ["R3_off0", "R3_off-0.012", "R3_off-0.019", "R3_timing", "R3_mount0.0", "R3_mount0.07"]
 RUNG3_MOUNT_Z = {"R3_mount0.0": 0.0, "R3_mount0.07": 0.07}
+
+
+# Rung 3's mount variants are conditional on the planner/grasp targets assuming the arm base at z 0.0 (PLAN rung 3).
+# q4ctrl documents mount_z_m=0.0 as NOT SUPPORTED (the fixed arm_mount_joint is baked at 0.07 in the URDF/USD) and
+# 0.07 as the baked value, i.e. exactly R3_off0. The driver records both NOT RUN with these reasons instead of spending
+# two Kit launches (review M2).
+MOUNT_Z_STATUS = {
+    "R3_mount0.0": (False, ("NOT SUPPORTED: mount_z_m=0.0 -- the arm mount is the fixed arm_mount_joint baked at "
+                            "z=0.07 in the URDF/USD (q4_run.py::unsupported_reason; status/ctrl.md)")),
+    "R3_mount0.07": (False, ("DUPLICATE: mount_z_m=0.07 is the baked mount value, so this variant is R3_off0 with an "
+                             "identical spec; skipped rather than spent")),
+}
 
 
 def rung3_variants(base: dict) -> dict[str, dict]:

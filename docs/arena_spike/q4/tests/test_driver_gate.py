@@ -158,7 +158,20 @@ def test_rise_gone_but_not_held_goes_through_rung3_to_acceptance(tmp_path):
     assert verdict["commit_src"] == "R3_off0"
     assert summary(out, "R3_off0")["held"] == 2
     # the offset variants ran and their specs carry the commanded offsets
-    assert summary(out, "R3_off-0.012")["spec"]["pick_center_dz"] == -0.012
+    off = summary(out, "R3_off-0.012")
+    assert off["spec"]["pick_center_dz"] == -0.012
+    # M3: achieved-vs-commanded offset and the runner's limit field are on every trial row
+    trial = off["trials_detail"][0]
+    assert trial["commanded_offset_m"] == -0.012
+    assert "achieved_offset_m" in trial and "offset_delta_m" in trial
+    assert isinstance(trial["at_limit"], bool)
+    # M2: the mount variants are NOT RUN with a documented reason instead of spending launches
+    for name in ("R3_mount0.0", "R3_mount0.07"):
+        mount = summary(out, name)
+        assert mount["not_run"] is True and mount["reason"]
+        assert not (out / name / "run.log").exists()
+    assert "NOT SUPPORTED" in summary(out, "R3_mount0.0")["reason"]
+    assert "DUPLICATE" in summary(out, "R3_mount0.07")["reason"]
 
 
 def test_gap_between_5_and_15_mm_is_stop_uncovered(tmp_path):
@@ -275,3 +288,85 @@ def test_dry_run_prints_commands_and_executes_nothing(tmp_path):
     assert not (out / "ladder_verdict.json").exists()
     assert not (out / "G0").exists()
     assert not any(r2_root.rglob("*"))
+
+
+# --- review round: C1/C2/C3, H2-H6, M2/M4/M8 ---------------------------------------------------------------
+def test_timeout_rc124_is_not_a_success(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "timeout")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "timed out" in g0["reason"]
+    assert json.loads((out / "G0" / "launches.json").read_text())["timed_out"] is True
+    assert verdict["stopped"] is True and not (out / "K0").exists()
+
+
+def test_short_run_is_not_run_and_stops_the_ladder(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "short_run")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "short run" in g0["reason"]
+    assert verdict["stopped"] is True and not (out / "G1").exists()
+
+
+def test_short_acceptance_is_a_failed_acceptance_run(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "short_accept")
+    acc = summary(out, "ACCEPT10")
+    assert acc["not_run"] is True and "short run" in acc["reason"]
+    assert path_of(verdict)[-1][0] == "ACCEPT_FAIL"
+    assert (out / "ACCEPTANCE_FAIL").is_file() and not (out / "ACCEPTANCE_PASS").exists()
+
+
+def test_only_g1_holding_stops_because_slow_close_cannot_be_expressed(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "only_g1_holds")
+    decisions = [p[0] for p in path_of(verdict)]
+    assert "DROPPED_RIGID_ONLY" in decisions
+    assert verdict["stopped"] is True
+    assert "slow close" in verdict["reason"] and "pick_pipeline" in verdict["reason"]
+    assert "K0" not in verdict["variants"]
+    # the adopted physics never reached a pipeline spec with close_ramp_s
+    assert "close_ramp_s" not in (verdict.get("committed") or {})
+
+
+def test_gpu_gate_blocks_a_relaunch_after_the_crash(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "gate_dies_after_first")
+    launches = json.loads((out / "G0" / "launches.json").read_text())
+    assert launches["launch_count"] == 2          # crash + one gated refusal
+    assert summary(out, "G0")["not_run"] is True
+    assert (out / "G0" / ".fake_launches").read_text() == "1"  # the refused relaunch never started
+    assert verdict["stopped"] is True
+
+
+def test_stills_oom_before_the_trace_still_gets_a_no_stills_retry(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "stills_oom_early")
+    launches = json.loads((out / "G0" / "launches.json").read_text())
+    assert launches.get("stills_retry") == "no-stills"
+    assert summary(out, "G0")["held"] == 2
+    assert path_of(verdict)[-1][0] == "ACCEPT_PASS"
+
+
+def test_readback_failure_is_reported_ahead_of_the_crash_label(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "crash_after_refusal")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "NOT SUPPORTED" in g0["reason"]
+    assert "kit_startup_crash" not in g0["reason"]
+    assert verdict["stopped"] is True
+
+
+def test_budget_does_not_start_a_variant_that_does_not_fit(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "default", start_offset_s=-2.48 * 3600)
+    assert verdict["stopped"] is True and "does not fit" in verdict["reason"]
+    assert not (out / "G0").exists()
+
+
+def test_dry_run_decision_path_uses_the_scenario_failure_kind(tmp_path):
+    r2_root = tmp_path / "r2"
+    r2_root.mkdir()
+    conf = tmp_path / "rclone.conf"
+    conf.write_text(f"[r2]\ntype = alias\nremote = {r2_root}\n")
+    out = tmp_path / "out"
+    proc = subprocess.run(
+        [sys.executable, str(DRIVER), "--mode", "dry-run", "--fake-scenario", "nothing_penetration",
+         "--out", str(out), "--r2-target", "r2:gate-bucket/q4", "--session-start-epoch", str(time.time())],
+        capture_output=True, text=True, timeout=120, check=False, env=dict(os.environ, RCLONE_CONFIG=str(conf)))
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    plan = (out / "dry_run_plan.txt").read_text()
+    assert "RUN_EXTRA -> G2_10mm" in plan
+    assert "GOTO_RUNGR" in plan

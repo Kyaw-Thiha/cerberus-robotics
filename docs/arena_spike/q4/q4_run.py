@@ -431,6 +431,8 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
         report.setdefault("metrics", {})["contact_probe"] = "unavailable"
     _write_json(out / "report.json", report)
     print(f"[q4] rigid done: attempts_done={report.get('attempts_done')} status={report.get('status')}", flush=True)
+    if report.get("status") == "error":
+        return EXIT_BUILD  # a crash inside an attempt is a failed run, even if earlier attempts completed
     if report.get("status") == "not_run":
         return EXIT_NOT_RUN
     if report.get("attempts_done", 0) == 0:

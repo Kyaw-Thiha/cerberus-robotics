@@ -289,7 +289,10 @@ def test_real_robot_colliders_outside_the_fingers_are_observed_at_baseline():
     observed = _observe(PATCHED)
     others = observed.get("robot_other_colliders")
     assert others, "the non-finger census is what makes a robot-wide fallback detectable"
-    assert len(others) >= 10
+    # MEASURED: the patched asset has 30 non-finger colliders and 4 finger colliders, every offset None.
+    # This is what makes the equality-based scope detector safe (rest_offset 0.0 is the PhysX default).
+    assert len(others) == 30
+    assert sum(len(observed["pads"][link]["colliders"]) for link in ("link7", "link8")) == 4
     assert all(c["contact_offset"] is None and c["rest_offset"] is None for c in others)
     assert not any("/link7" in c["path"] or "/link8" in c["path"] for c in others)
 

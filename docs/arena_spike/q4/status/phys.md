@@ -220,6 +220,13 @@ was the door's; new returns `False` on `solver_articulation_root`. Tests:
 * the observation has no non-finger census at all (a fallback cannot then be excluded), or
 * the runner recorded `collision_offsets_scope == "all_robot_colliders"`.
 
+NOTE (N8): the scope detector is **equality-based** — a non-finger collider whose offset equals the request is an
+offender, and `rest_offset = 0.0` is the PhysX default, so a collider that *authors* 0.0 would be indistinguishable
+from a whole-robot fallback. MEASURED safe on the real patched asset: **30 non-finger and 4 finger colliders, every
+one `None`** (`test_real_robot_colliders_outside_the_fingers_are_observed_at_baseline` pins those counts), so the
+scoped G6 passes and the whole-robot form fails with 30 offenders; revisit only if an asset starts authoring
+`restOffset`.
+
 Pre-fix evidence: old `verify` returned `ok=True` for a doc whose feet carry 0.01 (with and without the scope key);
 new returns `False`. Tests: `test_non_finger_collider_carrying_the_requested_offset_fails`,
 `test_missing_non_finger_census_fails_an_offset_request`, `test_runner_recorded_whole_robot_scope_fails`,
@@ -232,6 +239,14 @@ compares columns 0 and 1 only. A shape that cannot be split into triples is a FA
 Pre-fix evidence: old `verify` failed a correct request of 2.0 when restitution was 0.0 or 0.6; new passes both and
 fails a dynamic-column mismatch. Tests: `test_engine_material_ignores_restitution`,
 `test_engine_material_dynamic_column_mismatch_fails`, `test_engine_material_uninterpretable_shape_fails`.
+
+### N3 — the install call site is now tested, not just the helper
+`test_install_runtime_physics_calls_the_robot_root_selection` (with `omni.usd` faked onto a real in-memory stage)
+spies on `_solver_roots_to_write` and asserts the call, the report (`roots_written`/`roots_skipped`/`selection`) and
+the consequence: the robot root is 64/16 while the door stays 4/0.
+`test_install_runtime_physics_writes_no_root_when_the_selection_is_ambiguous` covers the two-robot-roots case.
+MEASURED mutation: replacing the call site with "write every articulation root" makes the first test fail (spy never
+called); the file was restored and its md5 re-checked.
 
 ### Observation keys added for these gates (for `q4ctrl`/`q4driver`)
 `sim.articulation_prims|robot_articulation_prims|other_articulation_prims|articulation_selection|robot_prim`,

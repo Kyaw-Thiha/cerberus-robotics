@@ -347,3 +347,79 @@ def test_apply_then_verify_round_trips_on_a_synthetic_perfect_build(fake_sim_uti
     assert Q.verify_physics(no_ccd, observed)["ok"]
     observed["collision_offsets_scope"] = "all_robot_colliders"
     assert not Q.verify_physics(no_ccd, observed)["ok"]
+
+
+# --- N3: the install call site must use the robot-only root selection ------------------------------------------
+def _install_stage():
+    """A real usd-core stage with a door articulation (4/0) and the robot root (4/0)."""
+    pxr = pytest.importorskip("pxr")
+    from pxr import Sdf, UsdGeom
+
+    stage = pxr.Usd.Stage.CreateInMemory()
+    UsdGeom.Xform.Define(stage, "/World/envs/env_0")
+    UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot")
+    for path, (pos, vel) in {"/World/envs/env_0/Geometry/door": (4, 0),
+                             "/World/envs/env_0/Robot": (4, 0)}.items():
+        prim = UsdGeom.Xform.Define(stage, path).GetPrim()
+        prim.CreateAttribute("physxArticulation:solverPositionIterationCount", Sdf.ValueTypeNames.Int).Set(pos)
+        prim.CreateAttribute("physxArticulation:solverVelocityIterationCount", Sdf.ValueTypeNames.Int).Set(vel)
+    return stage
+
+
+def test_install_runtime_physics_calls_the_robot_root_selection(monkeypatch):
+    """If the install site is changed to "write every articulation root", this test goes red.
+
+    It patches the callee to record the call and delegates, then checks BOTH the call and its consequence: the
+    robot root gets 64/16, the kitchen door stays at its 4/0, and the report names what was written and skipped.
+    """
+    stage = _install_stage()
+    robot = stage.GetPrimAtPath("/World/envs/env_0/Robot")
+    door = stage.GetPrimAtPath("/World/envs/env_0/Geometry/door")
+    calls = []
+    real = Q._solver_roots_to_write
+
+    def spy(arg):
+        calls.append(arg)
+        return real(arg)
+
+    monkeypatch.setattr(Q, "_solver_roots_to_write", spy)
+    omni = types.ModuleType("omni")
+    omni.__path__ = []
+    omni_usd = types.ModuleType("omni.usd")
+    omni_usd.get_context = lambda: types.SimpleNamespace(get_stage=lambda: stage)
+    omni.usd = omni_usd
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni_usd)
+
+    report = Q.install_runtime_physics(None, {"solver": True})
+
+    assert calls == [stage], "install_runtime_physics must route the solver write through _solver_roots_to_write"
+    assert report["solver"]["roots_written"] == [{"path": "/World/envs/env_0/Robot", "ok": True}]
+    assert report["solver"]["roots_skipped"] == ["/World/envs/env_0/Geometry/door"]
+    assert report["solver"]["selection"] == "robot"
+    assert robot.GetAttribute("physxArticulation:solverPositionIterationCount").Get() == 64
+    assert robot.GetAttribute("physxArticulation:solverVelocityIterationCount").Get() == 16
+    assert door.GetAttribute("physxArticulation:solverPositionIterationCount").Get() == 4
+    assert door.GetAttribute("physxArticulation:solverVelocityIterationCount").Get() == 0
+
+
+def test_install_runtime_physics_writes_no_root_when_the_selection_is_ambiguous(monkeypatch):
+    stage = _install_stage()
+    # make a second root under the robot: the selection must refuse rather than pick one
+    from pxr import Sdf, UsdGeom
+    extra = UsdGeom.Xform.Define(stage, "/World/envs/env_0/Robot/go2_arx5").GetPrim()
+    extra.CreateAttribute("physxArticulation:solverPositionIterationCount", Sdf.ValueTypeNames.Int).Set(4)
+    omni = types.ModuleType("omni")
+    omni.__path__ = []
+    omni_usd = types.ModuleType("omni.usd")
+    omni_usd.get_context = lambda: types.SimpleNamespace(get_stage=lambda: stage)
+    omni.usd = omni_usd
+    monkeypatch.setitem(sys.modules, "omni", omni)
+    monkeypatch.setitem(sys.modules, "omni.usd", omni_usd)
+
+    report = Q.install_runtime_physics(None, {"solver": True})
+    assert report["solver"]["roots_written"] == []
+    assert report["solver"]["selection"] == "multiple_robot_roots"
+    assert sorted(report["solver"]["roots_skipped"]) == sorted(["/World/envs/env_0/Geometry/door",
+                                                               "/World/envs/env_0/Robot",
+                                                               "/World/envs/env_0/Robot/go2_arx5"])

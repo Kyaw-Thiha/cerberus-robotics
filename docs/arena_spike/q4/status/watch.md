@@ -4,12 +4,41 @@ Budget basis: session start epoch 1796695646 (CREATE 02:07:26Z), caps 2.5 h / 2.
 Elapsed and USD below are computed from that epoch at each check. Never created, stopped, rebooted or deleted
 anything; intervened zero times so far.
 
+## Final state (03:21Z): ladder stopped on the K0 rule; no rung 3, no rung 4
+
+`ladder_verdict.json` 03:17:54Z: `phase=stopped, stopped=true`,
+`reason="K0 mean rise 1.1 mm < 10 mm: the 21-26 mm rise does not reproduce, so the failure is not stable;
+spread 0.8-1.3 mm"`. Budget at the verdict: 1.1739 h / $1.2755 of 2.5 h / 2.70 (47 % of the tighter cap).
+The session then launched `video_K0` (K0 and K2, 1 attempt each, after the uploads) — it is still running.
+Acceptance (Rung 4, 10 attempts) never ran.
+
+Why that stop reason is a misattribution (MEASURED): the driver adopted G2's pad-box asset into rung 2 at
+03:01:10, so K0's "rise" is not the E4 wedge rise. The pad boxes remove the wedge ride-up by construction
+(G2 close rise 0.0 mm, K0 1.1 mm); the 21-26 mm rise belonged to the wedge hulls (G0 0.9, G1 1.0, G7 1.9 mm
+close rise in this run). The K0 rule exists to check that the *same* setup reproduces the failure; here the
+setup was deliberately changed, so "the failure is not stable" is not what the numbers show.
+
+What the numbers actually show (all MEASURED from `summary.json`/`trace.jsonl`):
+
+| variant | cube rise (cm) per trial | dist to pad midpoint (mm) | stable_s (height window) | tag |
+|---|---|---|---|---|
+| K0 as_run | 9.69 / 9.69 / 9.77 | 2.3 / 1.9 / 1.9 | 0.15 / 0.20 / 0.20 | none |
+| K1 closed_loop | 9.78 / 9.75 / 9.83 | 2.06 / 1.66 / 1.74 | 0.20 / 0.20 / 0.20 | none |
+| K2 closed_loop + gains x3 | 10.62 / 10.56 / 10.58 | 2.25 / 1.83 / 2.15 | 0.30 / 0.30 / 0.35 | none |
+| K3 as_run + gains x3 | 10.59 / 10.54 / 10.57 | 2.69 / 2.29 / 2.68 | 0.35 / 0.35 / 0.40 | none |
+| K0z / K3z zero_delta | 0.0 / 0.0 | 2.1-2.6 | 15 s | none (arm frozen, never lifts) |
+
+So every non-frozen K variant carries the cube ~10 cm and keeps it 1.7-2.7 mm from the pad midpoint; the tag
+is denied only by D6 (the height-based 1 s window). Whether this is pad contact is unproven because no
+pad-cube contact row exists for any variant (D1, INFERRED); the kinematics are consistent with a pad-box pinch.
+
 ## Log
 
 | UTC | variant | state | elapsed h | USD | note |
 |---|---|---|---|---|---|
 | 03:00 | G6/G7 | G6 NOT RUN (read-back), G7 ran 0/3 | 0.880 | 0.956 | two session restarts and a duplicate video launch seen (see Incidents) |
 | 03:01 | G8 | on | 0.895 | 0.973 | G0 0/3, G1 0/3, G2 3/3 "HELD", G3 3/3 "HELD", G4 0/3, G5 0/3, G6 NOT RUN, G7 0/3 |
+| 03:17 | K3z | ladder STOP | 1.237 | 1.344 | stop rule on K0's 1.1 mm rise (misattribution, above); K0z/K3z frozen at 0.0 cm; video_K0 launched |
 | 03:07 | K0z | done | 1.010 | 1.098 | K0z 0/3, mean rise 1.0 mm, tags {}; cube_rise 0.0 in all 3 (arm frozen by the zero-delta command), dist 2.1-2.6 mm; K1 launched |
 | 03:04 | K0 | done | 0.947 | 1.029 | G8 NOT RUN (same offset read-back, D3) -> driver adopted G2 -> rung 2; K0 0/3, mean rise 1.1 mm, tags {}; K0z launched |
 

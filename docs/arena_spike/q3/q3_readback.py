@@ -22,6 +22,16 @@ if str(_REPO) not in sys.path:
 
 TOL = 1e-3
 
+
+def _close(a, b) -> bool:
+    """Float32-safe equality for USD-authored floats (review D3)."""
+    try:
+        a = float(a)
+        b = float(b)
+    except (TypeError, ValueError):
+        return False
+    return abs(a - b) <= max(1e-9, 1e-6 * max(abs(a), abs(b)))
+
 # Inner pad-face plane in the finger frame (metres), measured from link7.STL / link8.STL pad-region vertices and
 # written by make_pad_box_asset.py into artifact_padboxes.json. The pad boxes' inner faces must lie on this plane.
 PAD_FACE_INNER_Y = {"link7": -0.021898, "link8": 0.021898}
@@ -105,7 +115,9 @@ def verify(requested: dict, observed: dict) -> dict:
         if requested.get(key) is not None:
             want = float(requested[key])
             got = [_f(c.get(attr)) for c in pad_cols]
-            check(key, bool(got) and all(v == want for v in got), want, got)
+            # USD stores these as float32 (0.0099999998 for 0.01); exact equality rejected G6/G8 on the box
+            # (review D3). A 1e-6 relative tolerance accepts the float32 rounding and still rejects a real change.
+            check(key, bool(got) and all(_close(v, want) for v in got), want, got)
 
     grip = drives.get("arx5_gripper") or {}
     for key, field in (("drive_stiffness", "stiffness"), ("drive_damping", "damping"), ("drive_effort", "effort")):

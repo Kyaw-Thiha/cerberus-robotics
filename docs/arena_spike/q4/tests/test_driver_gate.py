@@ -471,3 +471,24 @@ def test_one_gpu_gate_call_per_launch(tmp_path):
     out, verdict, _ = run_gate(tmp_path, "default", extra=("--only", "G0"))
     state = json.loads((out / "ladder_state.json").read_text())
     assert state["gate"]["call"] == 1
+
+
+def test_accept_config_runs_acceptance_only(tmp_path):
+    # Task 4: --accept-config default = G2 physics + hold as_run + normal cube, ACCEPT10 only.
+    out, verdict, _ = run_gate(tmp_path, "default", extra=("--accept-config", "default"))
+    assert set(verdict["variants"]) == {"ACCEPT10"}
+    assert path_of(verdict)[-1][0] == "ACCEPT_PASS"
+    doc = json.loads((out / "committed_config.json").read_text())
+    assert str(doc["selected_by"]).startswith("--accept-config")
+    spec = doc["spec"]
+    assert spec["procedure"] == "pick_pipeline" and spec["hold"] == "as_run"
+    assert spec["asset"] == "padboxes" and spec["drive_stiffness"] == 1000.0
+
+
+def test_accept_config_accepts_a_json_file(tmp_path):
+    cfg = tmp_path / "chosen.json"
+    cfg.write_text(json.dumps({"spec": {"procedure": "pick_pipeline", "hold": "closed_loop"}}))
+    out, verdict, _ = run_gate(tmp_path, "default", extra=("--accept-config", str(cfg)))
+    assert set(verdict["variants"]) == {"ACCEPT10"}
+    doc = json.loads((out / "committed_config.json").read_text())
+    assert doc["spec"]["hold"] == "closed_loop"

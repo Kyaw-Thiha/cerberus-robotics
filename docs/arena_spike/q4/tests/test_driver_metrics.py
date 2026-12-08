@@ -32,18 +32,55 @@ def summary_for(tmp_path: Path, held: bool, strict_break: bool) -> dict:
     return D.build_summary("G0", {"procedure": "rung1_rigid"}, trace, readback, {}, {"status": "ok"}, 1)
 
 
-def test_held_tag_is_kept_but_the_strict_flag_catches_a_drift(tmp_path):
+def test_plan_held_and_q3_held_are_reported_side_by_side(tmp_path):
     loose = summary_for(tmp_path, held=True, strict_break=False)
-    assert loose["trials_detail"][0]["held"] is True
+    assert loose["trials_detail"][0]["held"] is True          # PLAN definition
+    assert loose["trials_detail"][0]["held_q3"] is True       # Q3 agrees on a clean hold
     assert loose["trials_detail"][0]["held_strict"] is True
 
     drifted = summary_for(tmp_path, held=True, strict_break=True)
     trial = drifted["trials_detail"][0]
-    assert trial["held"] is True               # the Q3 tag is unchanged (one-instant radius)
-    assert trial["held_strict"] is False       # the whole 1 s window is not within 1 cm
+    assert trial["held_q3"] is True             # Q3's one-instant radius still passes
+    assert trial["held"] is False               # PLAN: not within 1 cm for the whole second
+    assert trial["held_strict"] is False
     assert trial["lift"]["pad_mid_dist_window_max_m"] > 0.01
+    assert drifted["held_definition"]["held_q3_trials"] == 1
     assert drifted["held_definition"]["held_strict_trials"] == 0
-    assert "ONE instant" in drifted["held_definition"]["note"]
+
+
+def test_plan_held_survives_a_noisy_height_window(tmp_path):
+    # Box 1204613 D6: the cube is carried ~10 cm at 2 mm but the z-stability window is short. PLAN HELD must be
+    # true, Q3 HELD false.
+    values = {"rise": 1.0, "held": True, "sep": 0.054, "disp": 0.001, "slip": 0.0}
+    rows = F.attempt_rows(values, rigid=False)
+    top = [r for r in rows if r["phase"] == "above_place"]
+    for i, row in enumerate(top):
+        jitter = 0.012 if i % 2 else -0.002
+        row["pick_z"] = round(row["pick_z"] + jitter, 4)
+        for pad in row["pad_w"]:
+            pad[2] = round(pad[2] + jitter, 4)
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    readback = {"ok": True, "observed": {"cube": {"edge_m": 0.048}}}
+    summary = D.build_summary("K1", {"hold": "closed_loop"}, trace, readback, {}, {}, 1)
+    trial = summary["trials_detail"][0]
+    assert trial["held_q3"] is False
+    assert trial["held"] is True
+    assert trial["lift"]["held_window_ok"] is True
+    assert trial["contact_state"] in ("measured", "NOT MEASURED")
+
+
+def test_contact_precondition_only_when_contact_data_exist():
+    base = {"lift": {"held_window_ok": True}, "close": {}, "tags": []}
+    not_measured = {**base, "contact": {"available": False}}
+    measured_ok = {**base, "contact": {"available": True, "close_frames_with_contact": 2}}
+    measured_none = {**base, "contact": {"available": True, "close_frames_with_contact": 0}}
+    import q4_verdicts as Q4V
+
+    assert "HELD" in Q4V.trial_tags(not_measured)      # no data -> kinematics only, contact NOT MEASURED
+    assert Q4V.contact_state(not_measured) == "NOT MEASURED"
+    assert "HELD" in Q4V.trial_tags(measured_ok)
+    assert "HELD" not in Q4V.trial_tags(measured_none)  # contact data exist and show none
 
 
 def test_source_commit_prefers_env_then_file(tmp_path, monkeypatch):
@@ -104,3 +141,28 @@ def _args(tmp_path):
 
     return argparse.Namespace(mode="fake", fake_scenario="default", out=str(tmp_path / "out"), r2_target="",
                               only="", resume=False, cap_h=2.5, cap_usd=2.7, session_start_epoch=0.0, stills=True)
+
+
+def test_plan_held_uses_the_max_rise_and_the_last_second_distance(tmp_path):
+    # K-like trace: the tail dips below 8 cm mid-window but the cube rose 9 cm and stayed 2 mm from the midpoint.
+    values = {"rise": 1.0, "held": True, "sep": 0.054, "disp": 0.001, "slip": 0.0}
+    rows = F.attempt_rows(values, rigid=False)
+    lift = [r for r in rows if r["phase"] == "lift"]
+    z0 = lift[0]["pick_z"]
+    for i, row in enumerate(lift):
+        if i < len(lift) - 3:
+            continue
+        row["pick_z"] = round(z0 + 0.07, 4)  # a dip below 8 cm in the last second
+        for pad in row["pad_w"]:
+            pad[2] = round(pad[2] - 0.02, 4)
+    top = [r for r in rows if r["phase"] == "above_place"]
+    for row in top:
+        row["pick_z"] = round(z0 + 0.09, 4)
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    readback = {"ok": True, "observed": {"cube": {"edge_m": 0.048}}}
+    summary = D.build_summary("K0", {"hold": "as_run"}, trace, readback, {}, {}, 1)
+    trial = summary["trials_detail"][0]
+    assert trial["lift"]["cube_z_rise_m"] >= 0.08
+    assert trial["lift"]["held_window_ok"] is True
+    assert trial["held"] is True

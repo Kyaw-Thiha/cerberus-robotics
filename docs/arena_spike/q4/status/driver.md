@@ -111,10 +111,30 @@ All CRITICAL/HIGH and every requested MEDIUM is fixed, each with a test that fai
 * NOT FIXED here (other owners): N5, N11-N13, N18, N20-N22 are `ops/q4_ops.sh`/coordinator items; the driver-side
   clock-skew guard (M7) remains an ops-only check.
 
+## Live-box round (box 1204613, 2026-12-08)
+
+* HELD is now the PLAN definition in `Q4/q4_verdicts.py`: cube rise >= 8 cm and every row of the last 1 s within
+  1 cm of the pad midpoint (per-row `pad_mid_dist`), computed from the trace in the driver and in the offline
+  re-verdict. The Q3 tag is kept unchanged as `HELD_Q3`; contact is a precondition only when contact data exist,
+  otherwise the trial records `contact_state: NOT MEASURED`. Tests: `test_plan_held_and_q3_held_are_reported_side_by_side`,
+  `test_plan_held_survives_a_noisy_height_window`, `test_plan_held_uses_the_max_rise_and_the_last_second_distance`,
+  `test_contact_precondition_only_when_contact_data_exist`.
+* Offline re-verdict of the pulled traces (G0..G7, K0..K3z): `Q4/evidence/reverdict_offline.md`, produced by
+  `Q4/evidence/reverdict_offline.py` (no simulator). New HELD totals: G2 3/3, G3 3/3, K0 3/3, K1 3/3, K2 3/3, K3 3/3;
+  G0/G1/G4/G5/G7 0/3; K0z/K3z 0/3 (frozen arm); G6/G8 have no trace (read-back NOT RUN).
+* D3 FIXED in `docs/arena_spike/q3/q3_readback.py`: offset read-back uses a 1e-6 relative (float32) tolerance;
+  tests `test_driver_offset_tol.py` (float32 0.0099999998 passes, a real change is still rejected). Logged in
+  `SHARED_CHANGES.md`.
+* `--accept-config default|NAME|PATH` runs ACCEPT10 only on that config (default = G2 physics + hold as_run + normal
+  cube), writes `committed_config.json`, and still honours the budget. Tests:
+  `test_accept_config_runs_acceptance_only`, `test_accept_config_accepts_a_json_file`.
+* The live-run gate NVML transient retry and the box-session `--no-stills` edit are kept and committed.
+
 ## Verified (after the last code edit)
-- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **340 passed, 1 skipped** (2026-12-08; includes the other
-  agents' suite plus this track's 136: specs 19, rules 41, budget 9, gate 43, box session 7, CLI 12, metrics 5 — the
-  gate file runs the real driver, writers, verdict code and rclone upload to a local `r2` alias).
+- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **347 passed, 1 skipped** (2026-12-08; includes the other
+  agents' suite plus this track's 143: specs 19, rules 41, budget 9, gate 45, box session 7, CLI 12, metrics 8,
+  offset tolerance 2 — the gate file runs the real driver, writers, verdict code and rclone upload to a local `r2`
+  alias).
 - `python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q`
   -> **250 passed, 2 skipped**.
 - `ruff check` on all `q4_*.py` and `tests/test_driver_*.py` -> clean.

@@ -38,6 +38,7 @@ import q3_launch
 import q4_budget as B
 import q4_rules as R
 import q4_specs as S
+import q4_verdicts as Q4V
 import upload
 import verdicts as V
 
@@ -175,6 +176,12 @@ def enrich_trials(trials: list[dict], trace: Path) -> dict:
                                                            if window_dists else None),
                              "window_s": round(stable, 3)}
             trial["success"] = bool(rise >= V.HELD_RISE_M)
+            plan_held = Q4V.held_metrics(close, lift)
+            trial["lift"].update({"held_window_ok": plan_held["held"],
+                                  "held_window_dist_max_m": plan_held["window_dist_max_m"],
+                                  "held_window_rows": plan_held["rows_after_8cm"],
+                                  "held_window_expected_rows": plan_held["window_expected_rows"],
+                                  "held_reason": plan_held["reason"]})
             x0, y0 = close[-1]["pick_xy"][0], close[-1]["pick_xy"][1]
             trial["cube_slip_m"] = round(max(
                 (((r["pick_xy"][0] - x0) ** 2 + (r["pick_xy"][1] - y0) ** 2) ** 0.5) for r in lift), 5)
@@ -194,8 +201,10 @@ def build_summary(name: str, spec: dict, trace: Path, readback: dict, launch: di
     for trial in trials:
         trial["variant"] = name
         trial["rise_mm"] = trial.get("eef_rise_mm")
-        trial["tags"] = V.trial_tags(trial)
+        trial["tags"] = Q4V.trial_tags(trial)
         trial["held"] = "HELD" in trial["tags"]
+        trial["held_q3"] = "HELD_Q3" in trial["tags"]
+        trial["contact_state"] = Q4V.contact_state(trial)
         geometry = trial.get("geometry") or {}
         achieved = geometry.get("close_axis_offset_m")
         trial["commanded_offset_m"] = commanded
@@ -227,11 +236,13 @@ def build_summary(name: str, spec: dict, trace: Path, readback: dict, launch: di
         "stills": stills,
         "not_run": False,
         "held_definition": {
-            "tag": "HELD (verdicts.trial_tags): rise >= 8 cm, within 1 cm of the pad midpoint at the top row, "
-                   "and stable_s >= 1 s where stable_s only checks z",
-            "note": "the 1 cm radius is checked at ONE instant (the best row); held_strict additionally requires "
-                    "every row of the stable window to stay within 1 cm",
+            "tag": "HELD (PLAN): cube rise >= 8 cm and every row of the last 1 s stays within 1 cm of the pad "
+                   "midpoint; HELD_Q3 is the old Q3 tag (one-instant radius + a z-stability window)",
+            "note": "the Q3 tag is kept for comparison as HELD_Q3; contact is a precondition only when contact data "
+                    "exist, otherwise contact_state is NOT MEASURED",
             "held_strict_trials": sum(1 for t in trials if t.get("held_strict")),
+            "held_q3_trials": sum(1 for t in trials if t.get("held_q3")),
+            "contact_states": sorted({t.get("contact_state") for t in trials}),
         },
     }
     return summary
@@ -1026,6 +1037,7 @@ class Ladder:
                "reason": detail,
                "timed_out": bool(summary.get("timed_out")),
                "dropped_rigid_only": list(self.state.get("dropped_rigid_only") or []),
+               "selected_by": self.state.get("commit_src"),
                "spec": spec, "source_commit": commit, "git_commit": commit, "generated": utc_iso(),
                "trials_detail": [{k: t.get(k) for k in ("trial", "rise_mm", "held", "tags", "cube_slip_m")}
                                  for t in summary.get("trials_detail") or []]}
@@ -1104,6 +1116,31 @@ class Ladder:
         self.state["phase"] = "only"
         return 0
 
+    def resolve_accept_config(self, value: str) -> dict:
+        """--accept-config: 'default', a variant name, or a committed_config.json path -> a pick_pipeline spec."""
+        value = (value or "").strip()
+        if value in ("", "default"):
+            return {**S.physics_fragments("G2"), "procedure": "pick_pipeline", "hold": "as_run"}
+        path = Path(value)
+        if path.is_file():
+            doc = json.loads(path.read_text())
+            spec = doc.get("spec") if isinstance(doc, dict) and "spec" in doc else doc
+            return as_pipeline(dict(spec))
+        if value in S.RUNG1_NAMES:
+            return {**S.physics_fragments(value), "procedure": "pick_pipeline", "hold": "as_run"}
+        if value in S.RUNG2_HOLD or value in S.RUNG2_ABS_IK:
+            return S.rung2_spec(value, self.physics or S.physics_fragments("G2"))
+        raise ValueError(f"--accept-config {value!r} is not 'default', a variant name or a config file")
+
+    def write_selected_config(self, spec: dict) -> None:
+        doc = {"spec": spec, "selected_by": "--accept-config", "source_commit": self.source_commit(),
+               "generated": utc_iso()}
+        if self.dry:
+            self.dry_lines.append(f"COMMITTED_CONFIG {json.dumps(doc)}")
+            return
+        write_json(self.out / "committed_config.json", doc)
+        self.upload(self.out / "committed_config.json", "committed_config.json")
+
     # --- orchestration -----------------------------------------------------------------------------------------
     def run(self) -> int:
         phase = self.state.get("phase") or "rung1"
@@ -1114,6 +1151,17 @@ class Ladder:
             phase = "stopped"
         if phase == "only":
             phase = "rung1"
+        if getattr(self.args, "accept_config", ""):
+            try:
+                self.committed = self.resolve_accept_config(self.args.accept_config)
+            except (ValueError, json.JSONDecodeError) as exc:
+                self.stop(f"--accept-config: {exc}")
+                self.finish()
+                return 0
+            self.write_selected_config(self.committed)
+            self.state["commit_src"] = f"--accept-config {self.args.accept_config}"
+            phase = "rung4"
+            log(f"--accept-config {self.args.accept_config}: running ACCEPT10 only")
         if phase == "rung4" and not self.args.resume and self.committed is None:
             path = self.out / "committed_config.json"
             if path.is_file():
@@ -1233,6 +1281,9 @@ def main(argv=None) -> int:
     ap.add_argument("--no-stills", dest="stills", action="store_false")
     ap.add_argument("--fake-scenario", default="default")
     ap.add_argument("--scenario-file", default="")
+    ap.add_argument("--accept-config", default="",
+                    help="run ACCEPT10 only on this config: 'default' (G2 physics + hold as_run + normal cube), a "
+                         "variant name, or a committed_config.json path")
     args = ap.parse_args(argv)
     # H2: 0 means "not given"; on --resume the saved session_start wins (see Ladder.load_state).
     load_scenarios(args.scenario_file)

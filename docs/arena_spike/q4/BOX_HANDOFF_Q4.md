@@ -71,7 +71,7 @@ reboot before the GPU gate.
 | `gate` | `nvidia-smi -L` AND `torch.cuda.is_available()` in the image | <1 min | the GPU answers *and* torch sees it (the box 1204088 failure stops here) |
 | `ladder` | `q4_ladder_driver.py --mode real` | 40-110 min | the ladder (below), one Kit process per variant, upload after each |
 | `sweep` | `rclone copy` of the host data dir | <1 min | runs after every step, so logs survive a container death |
-| `video` | `q4_video.py`, one process per plan entry | 3-9 min | one attempt of K0 and one of the best variant, only if ≥ 0.15 h remain. MEASURED seam gap: `q4_run.py` has no capture keys, so today the first entry returns rc 5 and the step logs `video NOT AVAILABLE` and does not retry. A relaunch at 480×270 happens ONLY on an RTX OOM signature. Both procedures capture stills (`stills/attempt_XX_*`), so the stills evidence remains |
+| `video` | `q4_video.py`, one process per plan entry | 3-9 min | one attempt of K0 and one of the best variant, only if ≥ 0.15 h remain. Capture is real (`q4_run.py` honours `capture_dir/width/height/single`, `a6521ec`). `q4_video.py` returns **4 = RTX OOM** (the step retries once at 480×270, single camera) and **5 = no capture support/failure** (the step logs `video NOT AVAILABLE` and does not retry). Both procedures capture stills (`stills/attempt_XX_*`) |
 
 `prep` stops the session (exit 3) on `PREP_FAILED`; `PREP_OK_WITH_WARNINGS` means assets+torch+Usd are fine and only
 the bare-interpreter `PhysxSchema` check (and possibly a missing optional 10 mm asset) is unverified.

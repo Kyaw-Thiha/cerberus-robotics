@@ -42,6 +42,7 @@ import upload
 import verdicts as V
 
 IMAGE = "kevinkyawthiha/cerberus-remote-v6:v6-ga"
+REPO_ROOT = Path(__file__).resolve().parents[3]  # /workspace/cerberus in the box container
 DT_CONTROL_S = 0.05
 PAD_FACE_OFFSET_M = Q3D.PAD_FACE_OFFSET_M
 
@@ -142,6 +143,11 @@ def enrich_trials(trials: list[dict], trace: Path) -> dict:
                     "flagged_gt_8mm": abs(along) > 0.008,
                 }
             trial["cube_start_xy"] = first.get("pick_xy")
+            runner_keys = ("pick_center_dz_applied", "pick_center_dz_clamped_m", "reach_clamp_m",
+                           "offset_clamp_m", "pick_center_dz")
+            found = {k: close[-1][k] for k in runner_keys if k in close[-1]}
+            if found:
+                trial["runner_offset"] = found  # N14: the runner's applied/clamped value, when q4ctrl writes it
         if close and lift:
             z0 = float(close[-1]["pick_z"])
             best = max(lift, key=lambda r: float(r["pick_z"]))
@@ -290,7 +296,9 @@ class Ladder:
         self.committed = loaded.get("committed")
         self.physics = loaded.get("physics")
         self.rung2_base = loaded.get("rung2_base")
-        if not self.args.session_start_epoch and loaded.get("session_start"):
+        if self.args.session_start_epoch:
+            self.state["session_start"] = self.args.session_start_epoch
+        elif loaded.get("session_start"):
             self.budget = B.Budget(loaded["session_start"], cap_h=self.args.cap_h, cap_usd=self.args.cap_usd)
         log(f"--resume: phase={self.state.get('phase')} done={list(self.series)} "
             f"budget={self.budget.describe()}")
@@ -300,7 +308,8 @@ class Ladder:
             return
         self.state.update({"series": self.series, "decisions": self.decisions,
                            "committed": self.committed, "physics": self.physics,
-                           "rung2_base": self.rung2_base, "budget": self.budget.doc()})
+                           "rung2_base": self.rung2_base, "budget": self.budget.doc(),
+                           "session_start": self.budget.start})
         write_json(self.state_path(), self.state)
         report = self.out / "ladder_results.md"
         report.write_text(self.results_md())
@@ -447,8 +456,11 @@ class Ladder:
     def runner_cmd(self, name: str, spec: dict, vdir: Path, attempts: int) -> list[str]:
         wire = json.dumps(S.runtime_spec(spec))
         if self.mode == "fake":
-            return [sys.executable, str(Q4 / "q4_fake_run.py"), "--variant", name, "--spec-json", wire,
-                    "--attempts", str(attempts), "--out-dir", str(vdir), "--scenario", self.scenario]
+            cmd = [sys.executable, str(Q4 / "q4_fake_run.py"), "--variant", name, "--spec-json", wire,
+                   "--attempts", str(attempts), "--out-dir", str(vdir), "--scenario", self.scenario]
+            if getattr(self.args, "scenario_file", ""):
+                cmd += ["--scenario-file", self.args.scenario_file]
+            return cmd
         return ["/isaac-sim/python.sh", str(Q4 / "q4_run.py"), "--variant", name, "--spec-json", wire,
                 "--attempts", str(attempts), "--out-dir", str(vdir)]
 
@@ -501,6 +513,9 @@ class Ladder:
             if (vdir / "stills").is_dir() else 0
         merged["timed_out"] = any(item.get("rc") == 124 for rec in records
                                   for item in rec.get("launches") or [])
+        if merged["timed_out"]:
+            merged["launch_success_artefacts"] = merged["success"]
+            merged["success"] = False
         write_json(vdir / "launches.json", merged)
         return merged
 
@@ -512,6 +527,51 @@ class Ladder:
             return ""
 
     # --- one variant -------------------------------------------------------------------------------------------
+    @staticmethod
+    def _report_attempts(vdir: Path):
+        """(attempts_requested, attempts_done, not_run/crash reason) from report.json when the runner writes them."""
+        path = vdir / "report.json"
+        if not path.is_file():
+            return None, None, None
+        try:
+            doc = json.loads(path.read_text())
+        except json.JSONDecodeError:
+            return None, None, None
+        req = doc.get("attempts_requested")
+        done = doc.get("attempts_done")
+        reason = doc.get("reason") or doc.get("error")
+        if reason is None and str(doc.get("status")) in ("not_run", "crash"):
+            reason = f"status {doc.get('status')}"
+        return req, done, reason
+
+    @staticmethod
+    def _trace_complete(trials: list[dict], attempts: int) -> bool:
+        """N8: every requested attempt exists and the last one has both close and lift rows."""
+        if len(trials) < attempts:
+            return False
+        last = trials[attempts - 1]
+        return bool(last.get("close")) and bool(last.get("lift"))
+
+    def _store(self, name: str, vdir: Path, summary: dict) -> dict:
+        write_json(vdir / "summary.json", summary)
+        self.series[name] = summary
+        summary["uploads"] = self.upload_variant(name, vdir)
+        write_json(vdir / "summary.json", summary)
+        if summary["uploads"]:
+            self.upload(vdir / "summary.json", f"{name}/summary.json")
+        self.save_state()
+        if summary.get("not_run"):
+            log(f"{name} NOT RUN: {summary.get('reason')}")
+        else:
+            log(f"{name}: held {summary['held']}/{summary['trials']} mean rise {summary['mean_rise_mm']} mm "
+                f"tags={ {k: v for k, v in summary['tags'].items() if v} }"
+                + (" [timed_out: used]" if summary.get("timed_out") else ""))
+            offsets = [t.get("offset_at_close") for t in summary["trials_detail"] if t.get("offset_at_close")]
+            flagged = [t["close_axis_m"] for t in offsets if t.get("flagged_gt_8mm")]
+            if flagged:
+                log(f"{name}: cube-to-pad-midpoint offset along the closing axis exceeds 8 mm: {flagged} m")
+        return summary
+
     def run_variant(self, name: str, spec: dict, attempts: int | None = None) -> dict | None:
         attempts = int(attempts or spec.get("trials") or 3)
         if not self.args.stills:
@@ -521,8 +581,6 @@ class Ladder:
             return self.series[name]
         if self.dry:
             return self._predict(name, spec, attempts)
-        if not self.check_gate():
-            return None
         if name in ("G7", "G8") and not self.state.get("ccd_note"):
             self.state["ccd_note"] = S.CCD_NOTE
             log(S.CCD_NOTE)
@@ -530,6 +588,8 @@ class Ladder:
         vdir.mkdir(parents=True, exist_ok=True)
         write_json(vdir / "spec.json", {"variant": name, "spec": spec, "attempts": attempts})
         launch = self.launch(name, spec, vdir, attempts)
+        if self.mode == "fake":
+            self.budget.start -= self._est(name, spec) * 3600.0  # fake variants cost their estimate
         readback = {}
         rb_path = vdir / "readback.json"
         if rb_path.is_file():
@@ -537,74 +597,77 @@ class Ladder:
                 readback = json.loads(rb_path.read_text())
             except json.JSONDecodeError:
                 readback = {"ok": False, "error": "unreadable readback.json"}
-        if readback and not readback.get("ok"):
-            # M8: a written read-back failure explains the run better than "Kit crashed".
-            pass
-        elif launch.get("timed_out"):
-            summary = not_run_summary(name, spec, attempts,
-                                      f"launch timed out (rc 124) after {launch.get('rc')}: partial run, not a result",
-                                      launch=launch, readback=readback)
-            write_json(vdir / "summary.json", summary)
-            self.series[name] = summary
-            self.upload_variant(name, vdir)
-            self.save_state()
-            log(f"{name} NOT RUN: {summary['reason']}")
-            return summary
-        elif launch.get("crash_count") and not launch.get("success"):
-            summary = not_run_summary(name, spec, attempts, f"kit_startup_crash ({launch.get('crash_count')} launches)",
-                                      launch=launch, readback=readback)
-            write_json(vdir / "summary.json", summary)
-            self.series[name] = summary
-            self.upload_variant(name, vdir)
-            self.save_state()
-            log(f"{name} NOT RUN: {summary['reason']}")
-            return summary
-        if not readback.get("ok"):
+
+        # A gate refusal inside the launch hook stops the ladder; report that reason, not "readback missing".
+        if self.state.get("stopped"):
+            return self._store(name, vdir, not_run_summary(
+                name, spec, attempts, self.state.get("reason") or "stopped before the launch", launch=launch,
+                readback=readback))
+
+        # N7: exit 2 means the driver handed the runner a malformed spec -- our bug, stop the ladder.
+        if launch.get("rc") == 2:
+            reason = readback.get("reason") or "q4_run rejected the spec (exit 2)"
+            self.stop(f"driver bug: malformed spec rejected by q4_run (exit 2): {reason}")
+            return self._store(name, vdir, not_run_summary(
+                name, spec, attempts, f"driver bug: malformed spec (exit 2): {reason}", launch=launch,
+                readback=readback))
+
+        # M8: a WRITTEN read-back failure explains the run better than a crash label; a missing file does not.
+        if rb_path.is_file() and not readback.get("ok"):
             reason = (readback.get("reason") or readback.get("error")
                       or "; ".join(readback.get("failures") or [])
                       or (f"build failed (exit {launch.get('rc')})" if launch.get("rc") == 4
                           else "readback.json missing"))
             prefix = "" if readback.get("not_run") else "read-back failed: "
-            summary = not_run_summary(name, spec, attempts, f"{prefix}{reason}", launch=launch,
-                                      readback=readback)
-            write_json(vdir / "summary.json", summary)
-            self.series[name] = summary
-            self.upload_variant(name, vdir)
-            self.save_state()
-            log(f"{name} NOT RUN: {summary['reason']}")
-            return summary
+            return self._store(name, vdir, not_run_summary(name, spec, attempts, f"{prefix}{reason}",
+                                                           launch=launch, readback=readback))
+        if launch.get("crash_count") and not launch.get("success") and not launch.get("timed_out"):
+            return self._store(name, vdir, not_run_summary(
+                name, spec, attempts, f"kit_startup_crash ({launch.get('crash_count')} launches)",
+                launch=launch, readback=readback))
+        if not readback.get("ok"):
+            reason = (f"build failed (exit {launch.get('rc')})" if launch.get("rc") == 4
+                      else "readback.json missing")
+            return self._store(name, vdir, not_run_summary(name, spec, attempts, reason, launch=launch))
+
         stills = {"requested": bool(spec.get("stills", True)),
                   "found": launch.get("stills_found", 0),
                   "status": ("NOT RUN (OOM; relaunched without stills)" if launch.get("stills_retry")
                              else ("ok" if launch.get("stills_found") else "NOT RUN (no files)"))}
         summary = build_summary(name, spec, vdir / "trace.jsonl", readback, launch, stills, attempts)
-        if self.mode == "fake":
-            self.budget.start -= self._est(name, spec) * 3600.0  # fake variants cost their estimate
-        if summary["trials"] != attempts:
-            # C2: a short run is NOT RUN and never feeds a rule (the rules also refuse it).
-            summary.update({"not_run": True,
-                            "reason": f"short run: {summary['trials']} of {attempts} trials written; no rule may "
-                                      f"use it"})
-            write_json(vdir / "summary.json", summary)
-            self.series[name] = summary
-            self.upload_variant(name, vdir)
-            self.save_state()
-            log(f"{name} NOT RUN: {summary['reason']}")
-            return summary
-        write_json(vdir / "summary.json", summary)
-        self.series[name] = summary
-        summary["uploads"] = self.upload_variant(name, vdir)
-        write_json(vdir / "summary.json", summary)
-        if summary["uploads"]:
-            self.upload(vdir / "summary.json", f"{name}/summary.json")
-        self.save_state()
-        log(f"{name}: held {summary['held']}/{summary['trials']} mean rise {summary['mean_rise_mm']} mm "
-            f"tags={ {k: v for k, v in summary['tags'].items() if v} }")
-        offsets = [t.get("offset_at_close") for t in summary["trials_detail"] if t.get("offset_at_close")]
-        flagged = [t["close_axis_m"] for t in offsets if t.get("flagged_gt_8mm")]
-        if flagged:
-            log(f"{name}: cube-to-pad-midpoint offset along the closing axis exceeds 8 mm: {flagged} m")
-        return summary
+        req, done, report_reason = self._report_attempts(vdir)
+        trace_ok = self._trace_complete(summary["trials_detail"], attempts)
+        report_ok = req is not None and done is not None and int(done) >= int(req)
+
+        # N1: a timeout after a COMPLETE run is a finished result (the recorder is known to hang in shutdown);
+        # a genuinely cut run is NOT RUN.
+        if launch.get("timed_out"):
+            if trace_ok or report_ok:
+                summary["timed_out"] = True
+                log(f"{name}: launch timed out (rc 124) after a complete run "
+                    f"({summary['trials']}/{attempts} trials, attempts_done={done}); using the data")
+            else:
+                summary.update({"not_run": True, "reason": (
+                    f"launch timed out at the {self.launch_timeout(name):.0f} s limit (rc 124): "
+                    f"{summary['trials']} of {attempts} attempts complete, attempts_done={done}")})
+
+        # C2/N8: completeness from the report seam plus the last trial's rows.
+        if not summary.get("not_run"):
+            short_trials = summary["trials"] != attempts
+            short_report = req is not None and done is not None and int(done) < int(req)
+            if short_trials or short_report or not trace_ok:
+                if summary["trials"] == 0 and report_reason:
+                    reason = f"no trials: {report_reason}"          # ctrl N9: the runner's refusal reason
+                elif summary["trials"] == 0:
+                    reason = "no trials written (the trace is empty)"
+                elif short_report and not short_trials:
+                    reason = f"report: attempts_done {done} of {req}; the trace is partial"
+                elif short_trials:
+                    reason = f"short run: {summary['trials']} of {attempts} trials written; no rule may use it"
+                else:
+                    reason = "the last attempt has no close/lift rows; the trace is partial"
+                summary.update({"not_run": True, "reason": reason})
+        return self._store(name, vdir, summary)
 
     def _predict(self, name: str, spec: dict, attempts: int) -> dict:
         """Dry-run: the scenario's predicted trial metrics, no files, no launch."""
@@ -638,7 +701,12 @@ class Ladder:
                 for name, summary in self.series.items()}
 
     def adopt(self, name: str) -> str | None:
-        """Take a rung-1 variant's physics into rung 2. Returns "stop" when only rigid-only keys were selected."""
+        """Take a rung-1 variant's physics into rung 2.
+
+        Returns None when adopted, or a refusal reason when the variant's physics collapse to G0 (only rigid-only
+        keys were selected). It never stops the ladder itself: rung 1 tries the ranked winners (N2) and stops only
+        when none is expressible.
+        """
         spec = (self.series.get(name) or {}).get("spec") or S.get(name)
         physics = {k: v for k, v in spec.items() if k not in S.RIGID_ONLY_KEYS}
         dropped = [k for k in S.RIGID_ONLY_KEYS if k in spec and k not in
@@ -648,11 +716,11 @@ class Ladder:
                                   "reason": f"{name} selected; pick_pipeline cannot express {dropped}, so they are "
                                             f"stripped before rung 2/acceptance",
                                   "evidence": {"dropped": dropped, "spec": spec}})
+            self.state["dropped_rigid_only"] = sorted(set(self.state.get("dropped_rigid_only") or []) | set(dropped))
         if name != "G0" and physics == S.physics_fragments("G0"):
-            self.stop(f"{name} reduces to the G0 physics once {dropped or 'the rigid-only keys'} are stripped: "
-                      f"slow close (close_ramp_s) cannot be expressed in the pick_pipeline, whose gripper action is "
-                      f"binary. The ladder cannot test that fix end to end; report it and stop")
-            return "stop"
+            return (f"{name} reduces to the G0 physics once {dropped or 'the rigid-only keys'} are stripped: "
+                    f"slow close (close_ramp_s) cannot be expressed in the pick_pipeline, whose gripper action is "
+                    f"binary. No expressible knob remains")
         self.physics = physics
         self.state["physics_src"] = name
         log(f"adopted rung-1 physics from {name}" + (f" (DROPPED_RIGID_ONLY: {dropped})" if dropped else ""))
@@ -760,8 +828,23 @@ class Ladder:
         decision = R.rung1_decision(self.rule_series())
         self.record_decision(decision)
         if decision["decision"] == "GOTO_RUNG2":
-            if self.adopt(decision["adopt"]) == "stop":
+            candidates = decision["evidence"].get("candidates") or [decision["adopt"]]
+            refusal = None
+            chosen = None
+            for candidate in candidates:
+                refusal = self.adopt(candidate)
+                if refusal is None:
+                    chosen = candidate
+                    break
+                log(f"{candidate} is not expressible in rung 2 ({refusal}); trying the next winner")
+            if refusal is not None:
+                self.stop(refusal)
                 return "stop"
+            if chosen != decision["adopt"]:
+                self.record_decision({"decision": "ADOPT_NEXT_WINNER", "next": "rung2", "adopt": chosen,
+                                      "reason": f"{decision['adopt']} is not expressible in pick_pipeline; adopted "
+                                                f"the next ranked winner {chosen}",
+                                      "evidence": {"candidates": candidates}})
             self.state["phase"] = "rung2"
             return 2
         if decision["decision"] == "RUN_LEAVE_ONE_OUT":
@@ -785,7 +868,9 @@ class Ladder:
                 adopted = final["adopt"]
             else:
                 adopted = loo["adopt"]
-            if self.adopt(adopted) == "stop":
+            refusal = self.adopt(adopted)
+            if refusal is not None:
+                self.stop(refusal)
                 return "stop"
             self.state["phase"] = "rung2"
             return 2
@@ -800,7 +885,9 @@ class Ladder:
             after = R.rung1_after_extra(self.rule_series(), kind)
             self.record_decision(after)
             if after["decision"] == "GOTO_RUNG2":
-                if self.adopt(after["adopt"]) == "stop":
+                refusal = self.adopt(after["adopt"])
+                if refusal is not None:
+                    self.stop(refusal)
                     return "stop"
                 self.state["phase"] = "rung2"
                 return 2
@@ -901,33 +988,44 @@ class Ladder:
         decision = R.rung4_decision(int(summary.get("held") or 0), int(summary.get("trials") or 0))
         self.record_decision(decision)
         if decision["decision"] == "ACCEPT_PASS":
-            self.write_acceptance(True, spec, summary)
+            self.write_acceptance(True, spec, summary, reason=decision["reason"])
         elif decision["decision"] == "ACCEPT_FAIL":
-            self.write_acceptance(False, spec, summary)
+            self.write_acceptance(False, spec, summary, reason=decision["reason"])
         self.stop(f"acceptance: {decision['reason']}")
         return "stop"
 
     @staticmethod
     def source_commit() -> str:
-        """M5: the reviewed commit, shipped as ``$Q4_SOURCE_COMMIT`` or ``~/cerberus-q4/SOURCE_COMMIT``."""
+        """M5/N3: the reviewed commit, from ``$Q4_SOURCE_COMMIT``, the repo root (``/workspace/cerberus`` in the
+        container) or ``~/cerberus-q4/SOURCE_COMMIT``, with git HEAD only as the last resort."""
         source = os.environ.get("Q4_SOURCE_COMMIT", "").strip()
         if source:
             return source
-        path = Path.home() / "cerberus-q4" / "SOURCE_COMMIT"
-        try:
-            if path.is_file():
-                return path.read_text().strip()
-        except OSError:
-            pass
+        for path in (REPO_ROOT / "SOURCE_COMMIT", Path.home() / "cerberus-q4" / "SOURCE_COMMIT"):
+            try:
+                if path.is_file():
+                    return path.read_text().strip()
+            except OSError:
+                pass
         try:
             return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                                   timeout=30, check=False).stdout.strip()
         except Exception:  # noqa: BLE001
             return ""
 
-    def write_acceptance(self, passed: bool, spec: dict, summary: dict) -> None:
+    def write_acceptance(self, passed: bool, spec: dict, summary: dict, reason: str = "") -> None:
         commit = self.source_commit()
-        doc = {"passed": passed, "held": summary.get("held"), "trials": summary.get("trials"),
+        trials = int(summary.get("trials") or 0)
+        complete = bool(trials == R.ACCEPT_TRIALS and not summary.get("not_run"))
+        detail = reason or summary.get("reason") or ""
+        if not complete and summary.get("reason") and summary["reason"] not in detail:
+            detail = f"{detail}; {summary['reason']}" if detail else summary["reason"]
+        doc = {"passed": passed, "held": summary.get("held"), "trials": trials,
+               "trials_expected": R.ACCEPT_TRIALS,
+               "complete": complete,
+               "reason": detail,
+               "timed_out": bool(summary.get("timed_out")),
+               "dropped_rigid_only": list(self.state.get("dropped_rigid_only") or []),
                "spec": spec, "source_commit": commit, "git_commit": commit, "generated": utc_iso(),
                "trials_detail": [{k: t.get(k) for k in ("trial", "rise_mm", "held", "tags", "cube_slip_m")}
                                  for t in summary.get("trials_detail") or []]}
@@ -1016,6 +1114,18 @@ class Ladder:
             phase = "stopped"
         if phase == "only":
             phase = "rung1"
+        if phase == "rung4" and not self.args.resume and self.committed is None:
+            path = self.out / "committed_config.json"
+            if path.is_file():
+                try:
+                    self.committed = as_pipeline(json.loads(path.read_text())["spec"])
+                except (KeyError, json.JSONDecodeError):
+                    self.committed = None
+            if self.committed is None:
+                self.stop("--from-rung 4 needs a committed config: run the rungs first or pass --resume "
+                          "(committed_config.json not found)")
+                self.finish()
+                return 0
         log(f"start phase={phase} mode={self.mode} budget={self.budget.describe()} r2={self.r2 or '(none)'}")
         if self.dry:
             self.gate()

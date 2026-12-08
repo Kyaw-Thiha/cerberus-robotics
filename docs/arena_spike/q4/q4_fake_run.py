@@ -122,7 +122,7 @@ SCENARIOS: dict[str, dict] = {
     "stills_oom": {"G0": {"rise": 1.0, "held": 2, "stills": "oom"},
                    "K1": {"rise": 2.0, "held": 2}, "ACCEPT10": {"rise": 0.6, "held": 6}},
     "readback_fail": {"G0": {"mode": "readback_fail"}},
-    "timeout": {"G0": {"mode": "timeout"}},
+    "timeout": {"G0": {"mode": "timeout", "rise": 1.0, "held": 2}},
     "short_run": {"G0": {"short": True}},
     "short_accept": {"G0": {"rise": 1.0, "held": 2}, "K1": {"rise": 2.0, "held": 2},
                      "ACCEPT10": {"short": True, "rise": 0.6, "held": 6}},
@@ -134,9 +134,34 @@ SCENARIOS: dict[str, dict] = {
     "stills_oom_early": {"G0": {"mode": "stills_oom_early", "rise": 1.0, "held": 2},
                          "K1": {"rise": 2.0, "held": 2}, "ACCEPT10": {"rise": 0.6, "held": 6}},
     "gate_dies_after_first": {"G0": {"mode": "crash_once", "rise": 1.0, "held": 2},
-                              "@gate": {"fail_after": 2}},
+                              "@gate": {"fail_after": 1}},
     "crash_after_refusal": {"G0": {"mode": "crash_after_refusal"}},
+    "timeout_cut": {"G0": {"mode": "timeout_cut"}},
+    "accept_timeout": {"G0": {"rise": 1.0, "held": 2}, "K1": {"rise": 2.0, "held": 2},
+                       "ACCEPT10": {"mode": "timeout", "rise": 0.6, "held": 7}},
+    "accept_timeout_cut": {"G0": {"rise": 1.0, "held": 2}, "K1": {"rise": 2.0, "held": 2},
+                           "ACCEPT10": {"mode": "timeout_cut", "rise": 0.6, "held": 6}},
+    "g1_and_g3_hold": {
+        "G0": {"rise": 24.0}, "G1": {"rise": [2.0, 2.0, 2.0], "held": 2},
+        "G2": {"rise": 24.0}, "G3": {"rise": [2.0, 2.0, 2.0], "held": 2},
+        "G4": {"rise": 24.0}, "G5": {"rise": 24.0}, "G6": {"rise": 24.0}, "G7": {"rise": 24.0},
+        "G8": {"rise": 24.0}, "K1": {"rise": [2.0, 2.0, 2.0], "held": 2},
+        "ACCEPT10": {"rise": 0.6, "held": 6},
+    },
+    "empty_trace_notrun": {"G0": {"mode": "empty_trace"}},
+    "bad_spec": {"G0": {"mode": "bad_spec"}},
+    "report_short": {"G0": {"mode": "report_short", "rise": 1.0, "held": 2}},
+    "missing_lift_last": {"G0": {"rise": 1.0, "held": 2, "drop_lift_last": True}},
 }
+
+
+def load_file(path: str | None) -> None:
+    """Merge an extra scenario file (the driver passes --scenario-file to every fake child, N10)."""
+    if not path:
+        return
+    extra = json.loads(Path(path).read_text())
+    for name, table in extra.items():
+        SCENARIOS.setdefault(name, {}).update(table)
 
 
 def config(scenario: str, name: str) -> dict:
@@ -409,20 +434,26 @@ def _write(path: Path, doc) -> None:
 
 def write_artifacts(name: str, spec: dict, attempts: int, out: Path, scenario: str) -> None:
     cfg = config(scenario, name)
-    if cfg.get("short"):
+    requested = attempts
+    if cfg.get("short") or cfg.get("mode") == "timeout_cut":
         attempts = max(1, attempts - 1)  # a run cut short: fewer attempts than requested
     rigid = spec.get("procedure") == "rung1_rigid"
     trace = out / "trace.jsonl"
     trace.parent.mkdir(parents=True, exist_ok=True)
+    groups = []
+    for trial in range(attempts):
+        groups.append(attempt_rows(trial_values(cfg, trial, attempts), rigid))
+    if cfg.get("drop_lift_last") and groups:
+        groups[-1] = [row for row in groups[-1] if row["phase"] == "close"]
     with trace.open("w") as fh:
-        for trial in range(attempts):
-            values = trial_values(cfg, trial, attempts)
-            for row in attempt_rows(values, rigid):
+        for rows in groups:
+            for row in rows:
                 fh.write(json.dumps(row) + "\n")
 
     _write(out / "report.json", {
         "progress": {"attempts": [{"index": i, "status": "done_without_success"} for i in range(attempts)],
                      "recorded": 0},
+        "attempts_requested": requested, "attempts_done": attempts,
         "metrics": {"pick_name": "dex_cube", "procedure": spec.get("procedure"),
                     "hold": spec.get("hold"), "rigid": rigid},
         "source": "fake"})
@@ -465,7 +496,9 @@ def main(argv=None) -> int:
     ap.add_argument("--attempts", type=int, default=3)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--scenario", default="default")
+    ap.add_argument("--scenario-file", default="")
     args = ap.parse_args(argv)
+    load_file(args.scenario_file)
     spec = json.loads(args.spec_json or "{}")
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -487,6 +520,11 @@ def main(argv=None) -> int:
                                        "reason": "NOT SUPPORTED: mount_z_m=0.0 (fake refusal before a crash)"})
         print("a crash has occurred: appState='startup', blk=0", flush=True)
         return 139
+    if mode == "bad_spec":
+        _write(out / "readback.json", {"ok": False, "not_run": True,
+                                       "reason": "BAD SPEC: hold='nope' is not one of ('as_run', 'zero_delta')"})
+        print("[q4fake] BAD SPEC refusal", flush=True)
+        return 2
     if mode == "not_supported":
         _write(out / "readback.json", {"ok": False, "not_run": True,
                                        "error": "NOT SUPPORTED: absolute-mode IK is not exposed by this action config",
@@ -495,9 +533,24 @@ def main(argv=None) -> int:
         return 3
 
     write_artifacts(args.variant, spec, args.attempts, out, args.scenario)
+    if mode == "report_short":
+        report = json.loads((out / "report.json").read_text())
+        report["attempts_done"] = max(0, int(report.get("attempts_requested") or args.attempts) - 1)
+        _write(out / "report.json", report)
+        print("[q4fake] report claims one attempt fewer than the trace", flush=True)
     if mode == "timeout":
         print("driver timeout: the run was cut at the launch timeout", flush=True)
         return 124
+    if mode == "timeout_cut":
+        print("driver timeout: the run was cut before all attempts were written", flush=True)
+        return 124
+    if mode == "empty_trace":
+        (out / "trace.jsonl").write_text("")
+        _write(out / "report.json", {"status": "not_run", "attempts_requested": args.attempts,
+                                     "attempts_done": 0,
+                                     "reason": "mount_z=0.0 refused: the fixed arm_mount_joint is baked at 0.07"})
+        print("[q4fake] empty trace with a runner not_run reason", flush=True)
+        return 0
     if cfg.get("stills") == "oom" and spec.get("stills", True):
         print("ERROR_OUT_OF_DEVICE_MEMORY vkAllocateMemory failed (stills)", flush=True)
         return 4

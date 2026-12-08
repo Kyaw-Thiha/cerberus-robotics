@@ -98,14 +98,20 @@ def _run_session(tmp_path: Path, bin_dir: Path):
     return proc, data
 
 
+REAL_OOM_MESSAGE = ("NO VIDEO: RTX OOM signature in the log; the session may retry once at lower resolution")
+REAL_NO_CAPTURE = ("NO VIDEO / NOT AVAILABLE: the runner produced no attempt_*.mp4 and there is no RTX OOM signature "
+                   "(capture failed or unsupported); the session must not retry")
+
+
 def test_video_retries_only_on_an_oom_signature(tmp_path):
-    proc, data = _run_session(tmp_path, _docker_shim(tmp_path, 4, "ERROR_OUT_OF_DEVICE_MEMORY vkAllocateMemory"))
+    # N4: the shim prints exactly what q4_video.py prints for an OOM and exits 4.
+    proc, data = _run_session(tmp_path, _docker_shim(tmp_path, 4, REAL_OOM_MESSAGE))
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     assert (data / "video_K0_single.log").is_file()   # retried once at lower resolution
 
 
 def test_video_without_capture_support_is_not_retried(tmp_path):
-    proc, data = _run_session(tmp_path, _docker_shim(tmp_path, 5, "NO VIDEO / NOT AVAILABLE: no capture keys"))
+    proc, data = _run_session(tmp_path, _docker_shim(tmp_path, 5, REAL_NO_CAPTURE))
     assert proc.returncode == 0, proc.stdout[-2000:] + proc.stderr[-2000:]
     assert not (data / "video_K0_single.log").exists()
     assert "NOT AVAILABLE" in (data / "session.log").read_text()

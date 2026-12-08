@@ -219,12 +219,17 @@ step_video() {
     fi
     if step_video_one "$name"; then
       continue
+    else
+      video_rc=$?
     fi
-    if grep -qE "OUT_OF_DEVICE_MEMORY|vkAllocateMemory" "$DATA/video_$name.log" 2>/dev/null; then
-      say "video $name: RTX OOM; retrying once at 480x270 single camera"
+    # N4: q4_video.py's own contract is rc 4 = RTX OOM (retry allowed) and rc 5 = no capture support (do not
+    # retry). The raw signature is only a fallback for a launcher that lost the exit code.
+    if [ "$video_rc" -eq 4 ] || grep -qE "NO VIDEO: RTX OOM signature|OUT_OF_DEVICE_MEMORY|vkAllocateMemory" \
+        "$DATA/video_$name.log" 2>/dev/null; then
+      say "video $name: RTX OOM (rc=$video_rc); retrying once at 480x270 single camera"
       step_video_one "$name" single || say "video $name failed twice at the OOM path (stills, if any, were uploaded)"
     else
-      say "video $name NOT AVAILABLE: q4_run.py has no capture support and there is no OOM signature; not retrying"
+      say "video $name NOT AVAILABLE (rc=$video_rc: the runner reported no capture): not retrying"
       say "video step NOT AVAILABLE (the experiment data and stills are unaffected)"
       break
     fi

@@ -70,15 +70,56 @@ All CRITICAL/HIGH and every requested MEDIUM is fixed, each with a test that fai
   added; `--only` stops on any budget action; stale stills/video statements fixed; the handoff names the scoped
   rclone file. The `enrich_trials` self-comparison is replaced by a plain trace-attempt count.
 
+## Second pass (review_driver.md "Second pass", fd753f4)
+
+* N1 FIXED: on rc 124 the trace is parsed; a complete run (trace groups + last close/lift rows, or
+  `report.attempts_done >= attempts_requested`) is used and records `timed_out: true`; a cut run is NOT RUN. ACCEPT10
+  follows the same rule. Tests: `test_timeout_after_a_complete_run_uses_the_data`,
+  `test_timeout_after_a_cut_run_is_not_run`, `test_acceptance_timeout_after_a_complete_run_can_pass`,
+  `test_acceptance_timeout_after_a_cut_run_fails_with_the_reason`.
+* N2 FIXED: rung 1 ranks its winners and tries them in order; a not-expressible winner (G1 alone) logs
+  `ADOPT_NEXT_WINNER` and the next expressible one carries the physics; only when none is expressible does it stop.
+  Test: `test_rung1_tries_the_next_expressible_winner`.
+* N3 FIXED: `source_commit()` reads `$Q4_SOURCE_COMMIT`, then `REPO_ROOT/SOURCE_COMMIT` (`/workspace/cerberus/…`),
+  then `~/cerberus-q4/SOURCE_COMMIT`, git last. Test with the container layout:
+  `test_source_commit_reads_the_repo_root_next_to_the_code`.
+* N4 FIXED: the video step keys on `q4_video.py`'s rc (4 = OOM retry, 5 = NOT AVAILABLE) plus the real printed
+  message; the test shim prints the actual message. Tests: `test_video_retries_only_on_an_oom_signature`,
+  `test_video_without_capture_support_is_not_retried`.
+* N6 FIXED: the gate runs only through the launch hook (no duplicate pre-check). Test:
+  `test_one_gpu_gate_call_per_launch`.
+* N7 FIXED: q4_run exit 2 stops the ladder as a driver bug. Test: `test_malformed_spec_exit_2_stops_the_ladder`.
+* N8 FIXED: completeness uses `report.attempts_requested/attempts_done` and requires close+lift rows in the last
+  trial. Tests: `test_report_attempts_done_seam_is_enforced`, `test_last_attempt_without_lift_rows_is_not_run`.
+* N9/N23 FIXED: `ACCEPTANCE_PASS/FAIL` carry `complete`, `trials_expected`, `reason` and `dropped_rigid_only`.
+  Tests: `test_acceptance_timeout_after_a_cut_run_fails_with_the_reason`,
+  `test_acceptance_records_the_source_commit`.
+* N10 FIXED: `--scenario-file` is passed to every fake child and loaded there. Test:
+  `test_scenario_file_reaches_the_fake_child`.
+* N14 FIXED (driver half): a runner-reported `pick_center_dz_applied`/clamp is surfaced as `runner_offset` on the
+  trial row; q4ctrl still has to write the field. Test: `test_runner_reported_applied_offset_is_surfaced`.
+* ctrl N9 FIXED: an empty trace with a runner not_run reason reports that reason, not "short run". Test:
+  `test_empty_trace_with_a_runner_refusal_reason_keeps_it`.
+* N15 FIXED: the timeout reason names the limit and the attempt count; a timed-out run's artefact-based success is
+  recorded separately (`launch_success_artefacts`).
+* N16 FIXED: `--from-rung 4` without `--resume` uses `committed_config.json` or refuses with a message. Tests:
+  `test_from_rung4_without_a_committed_config_refuses`, `test_from_rung4_uses_a_committed_config_file`.
+* N17 FIXED: an explicit resume epoch is written into the state so a later resume keeps it. Test:
+  `test_resume_with_an_explicit_epoch_records_it_in_the_state`.
+* N19 FIXED: status/handoff (and the shell's NOT AVAILABLE text) now say capture is implemented (`a6521ec`) and the
+  retry is rc/OOM based.
+* NOT FIXED here (other owners): N5, N11-N13, N18, N20-N22 are `ops/q4_ops.sh`/coordinator items; the driver-side
+  clock-skew guard (M7) remains an ops-only check.
+
 ## Verified (after the last code edit)
-- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **296 passed** (2026-12-07; includes the other agents'
-  175 tests plus this track's 121: specs 19, rules 41, budget 9, gate 32, box session 7, CLI 10, metrics 3 — the gate
-  file runs the real driver, writers, verdict code and rclone upload to a local `r2` alias).
+- `python3 -m pytest docs/arena_spike/q4/tests -q` -> **340 passed, 1 skipped** (2026-12-08; includes the other
+  agents' suite plus this track's 136: specs 19, rules 41, budget 9, gate 43, box session 7, CLI 12, metrics 5 — the
+  gate file runs the real driver, writers, verdict code and rclone upload to a local `r2` alias).
 - `python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q`
   -> **250 passed, 2 skipped**.
 - `ruff check` on all `q4_*.py` and `tests/test_driver_*.py` -> clean.
 - `bash -n q4_box_session.sh` and its `--dry-run` -> rc 0, 18 `[dry-run]` command lines, no file created.
-- `q4_preflight_attrs.py` -> `Q4/evidence/preflight_ga_api_q4.txt`: **41 attribute chains, 0 missing** (now includes
+- `q4_preflight_attrs.py` -> `Q4/evidence/preflight_ga_api_q4.txt`: **43 attribute chains, 0 missing** (now includes
   `q4_run.py`, `q4_rigid.py`, `q4_hold.py`, `q4_kin.py`, `q4_trace.py`, `q4_physics.py`, `q4_readback.py`,
   `q4_stills.py`, `q4_assets.py` and the ctrl/phys status sections).
 
@@ -92,17 +133,17 @@ All CRITICAL/HIGH and every requested MEDIUM is fixed, each with a test that fai
 ## Blocked / NOT RUN
 - Nothing started on a box (CONTRACT rule 4: CPU only, no spend). `REF_LAB` is NOT AVAILABLE by design
   (`q4_specs.lab_reference()` and `q4_run.py::unsupported_reason` agree): rung R stops and reports.
-- MEASURED seam gap in the runner that now exists: `q4_run.py` has **no capture keys**, so `q4_video.py` returns rc 5
-  and the box session logs `video NOT AVAILABLE` without retrying (a relaunch at 480x270 happens only on an RTX OOM
-  signature). Both procedures DO capture stills (`stills/attempt_XX_*`; `q4_run.py` pick path since the review), so the
-  stills evidence is present. Nothing is faked; stills never cost a trial.
+- Capture/video seam (since `q4ctrl`'s `a6521ec`): `q4_run.py` honours `capture_dir/width/height/single` and both
+  procedures write `stills/attempt_XX_*`. `q4_video.py` returns 4 on an RTX OOM (the session retries once at 480x270
+  single camera) and 5 when capture failed/unsupported (the session logs `video NOT AVAILABLE` and does not retry).
+  Nothing is faked; stills never cost a trial.
 
 ## Needs from others
 - `q4ctrl` / `q4_run.py` (not present yet): CLI per CONTRACT 3.3 (`--variant --spec-json --attempts --out-dir`), exit
   0/3/4, no `summary.json`; trace phases `settle/close/hold/lift/top` for `rung1_rigid` with the live cube position per
   row; `procedure`, `hold`, `cube_start`, `rigid_gain_scale`, `close_ramp_s`, `lift_height_m`, `lift_speed_scale`,
   `settle_delay_s`, `pick_center_dz`, `mount_z_m`, `stills`; whether `mount_z_m` is supported (else NOT RUN); whether
-  absolute-mode IK exists (`ik_mode="absolute"`; else `K_absIK` is NOT RUN); capture keys for the video.
+  absolute-mode IK exists (`ik_mode="absolute"`; else `K_absIK` is NOT RUN). Capture keys are implemented.
 - `q4ctrl` (seam check against `q4_run.py` at 6fefb13): CLI matches; `refuse()` writes the reason in
   `readback.json["reason"]` (the driver now reads it); `ik_mode=absolute`, `mount_z_m=0.0` and `lab_reference` return
   exit 3 NOT SUPPORTED / NOT AVAILABLE as designed; `mount_z_m=0.07` (the baked URDF value) is accepted; the 1 s top

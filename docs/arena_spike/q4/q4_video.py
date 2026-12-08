@@ -91,8 +91,8 @@ def main(argv=None) -> int:
         if oom:
             log("NO VIDEO: RTX OOM signature in the log; the session may retry once at lower resolution")
             return 4
-        log("NO VIDEO / NOT AVAILABLE: q4_run.py produced no attempt_*.mp4 and no OOM signature (capture keys are not "
-            "implemented); the session must not retry")
+        log("NO VIDEO / NOT AVAILABLE: the runner produced no attempt_*.mp4 and there is no RTX OOM signature "
+            "(capture failed or unsupported); the session must not retry")
         return 5
     return 0
 

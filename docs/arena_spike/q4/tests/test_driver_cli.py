@@ -150,3 +150,39 @@ def test_resume_without_an_epoch_keeps_the_saved_clock(tmp_path):
     assert second.returncode == 0, second.stderr[-2000:]
     verdict = json.loads((out / "ladder_verdict.json").read_text())
     assert verdict["budget"]["elapsed_h"] > 1.5  # the saved create epoch was kept, not reset to "now"
+
+
+def test_scenario_file_reaches_the_fake_child(tmp_path):
+    # N10: a scenario added through --scenario-file must not be silently vacuous.
+    import subprocess
+
+    repo = Path(__file__).resolve().parents[4]
+    driver = repo / "docs/arena_spike/q4/q4_ladder_driver.py"
+    r2 = tmp_path / "r2"
+    r2.mkdir()
+    conf = tmp_path / "conf"
+    conf.write_text(f"[r2]\ntype = alias\nremote = {r2}\n")
+    scenario = tmp_path / "scene.json"
+    scenario.write_text(json.dumps({"default": {"G0": {"rise": 5.0, "held": 0}}}))
+    out = tmp_path / "out"
+    proc = subprocess.run(
+        [sys.executable, str(driver), "--mode", "fake", "--fake-scenario", "default",
+         "--scenario-file", str(scenario), "--only", "G0", "--out", str(out),
+         "--r2-target", "r2:b/q4", "--session-start-epoch", str(time.time())],
+        capture_output=True, text=True, timeout=120, check=False, env=dict(os.environ, RCLONE_CONFIG=str(conf)))
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    g0 = json.loads((out / "G0" / "summary.json").read_text())
+    assert g0["mean_rise_mm"] == 5.0
+
+
+def test_resume_with_an_explicit_epoch_records_it_in_the_state(tmp_path):
+    # N17: a later resume without the flag must keep the explicit epoch, not revert to the old one.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "ladder_state.json").write_text(json.dumps({
+        "phase": "stopped", "session_start": 1000.0, "series": {}, "decisions": [],
+        "stopped": True, "reason": "test"}))
+    ladder_ = ladder(tmp_path, resume=True, epoch=2222.0)
+    assert ladder_.budget.start == 2222.0
+    ladder_.save_state()
+    assert json.loads((out / "ladder_state.json").read_text())["session_start"] == 2222.0

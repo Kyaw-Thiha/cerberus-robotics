@@ -170,10 +170,14 @@ def rung1_decision(series: dict) -> dict:
             mean = stats(trials_of(series, n))["mean_mm"]
             return -mean if mean is not None else 0.0
 
-        best = max(winners, key=lambda n: (held_of(series, n), _rise_key(n), -RUNG1_SINGLES.index(n)))
+        # N2: rank order for the driver; the driver tries them in order because a winner whose only knob is
+        # rigid-only (G1's close_ramp_s) cannot be carried into rung 2 and must not pre-empt an expressible one.
+        candidates = sorted(winners, key=lambda n: (held_of(series, n), _rise_key(n),
+                                                    -RUNG1_SINGLES.index(n)), reverse=True)
+        best = candidates[0]
         return _result("GOTO_RUNG2", "rung2", best,
                        f"{best} HELD {held_of(series, best)}/3 while G0 did not: that physics fix stands; adopt it",
-                       variants=evidence, winners=winners)
+                       variants=evidence, winners=winners, candidates=candidates)
     if not available(series, "G8"):
         return _result("STOP_UNCOVERED", "stop", None,
                        "G0 and G1..G8 did not hold and G8 did not run: the failure cannot be classified",

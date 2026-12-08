@@ -61,10 +61,42 @@ def test_source_commit_prefers_env_then_file(tmp_path, monkeypatch):
 def test_acceptance_records_the_source_commit(tmp_path, monkeypatch):
     ladder = D.Ladder(_args(tmp_path))
     monkeypatch.setenv("Q4_SOURCE_COMMIT", "cafebabe")
-    ladder.write_acceptance(True, {"procedure": "pick_pipeline"}, {"held": 5, "trials": 10, "trials_detail": []})
+    ladder.state["dropped_rigid_only"] = ["close_ramp_s"]
+    ladder.write_acceptance(True, {"procedure": "pick_pipeline"},
+                            {"held": 5, "trials": 10, "trials_detail": []}, reason="HELD 5/10")
     doc = json.loads((tmp_path / "out" / "committed_config.json").read_text())
     assert doc["source_commit"] == "cafebabe" and doc["passed"] is True
+    # N9/N23: completeness, the gate size, the reason and the dropped rigid-only keys are in the document
+    assert doc["complete"] is True and doc["trials_expected"] == 10
+    assert doc["reason"] == "HELD 5/10"
+    assert doc["dropped_rigid_only"] == ["close_ramp_s"]
     assert (tmp_path / "out" / "ACCEPTANCE_PASS").is_file()
+
+
+def test_source_commit_reads_the_repo_root_next_to_the_code(tmp_path, monkeypatch):
+    # N3: in the container the repo is /workspace/cerberus and HOME is /root, so the repo-root file must win.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "SOURCE_COMMIT").write_text("repo-root-commit\n")
+    monkeypatch.setattr(D, "REPO_ROOT", repo)
+    monkeypatch.delenv("Q4_SOURCE_COMMIT", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "empty-home"))
+    assert D.Ladder.source_commit() == "repo-root-commit"
+
+
+def test_runner_reported_applied_offset_is_surfaced(tmp_path):
+    # N14: when the runner writes the applied pick_center_dz / clamp, the trial row carries it.
+    values = {"rise": 1.0, "held": True, "sep": 0.054, "disp": 0.001, "slip": 0.0}
+    rows = F.attempt_rows(values, rigid=False)
+    close = [r for r in rows if r["phase"] == "close"]
+    close[-1]["pick_center_dz_applied"] = -0.019
+    close[-1]["reach_clamp_m"] = -0.024
+    trace = tmp_path / "trace.jsonl"
+    trace.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    readback = {"ok": True, "observed": {"cube": {"edge_m": 0.048}}}
+    summary = D.build_summary("R3_off-0.019", {"pick_center_dz": -0.019}, trace, readback, {}, {}, 1)
+    runner = summary["trials_detail"][0]["runner_offset"]
+    assert runner["pick_center_dz_applied"] == -0.019 and runner["reach_clamp_m"] == -0.024
 
 
 def _args(tmp_path):

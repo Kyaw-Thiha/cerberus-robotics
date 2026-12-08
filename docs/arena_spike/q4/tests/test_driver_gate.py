@@ -231,7 +231,9 @@ def test_torch_false_stops_before_any_launch(tmp_path):
     out, verdict, _ = run_gate(tmp_path, "torch_false")
     assert verdict["gate"]["torch_cuda"] is False
     assert "torch.cuda.is_available() is False" in verdict["reason"]
-    assert not (out / "G0").exists() and verdict["variants"] == {}
+    # the gate hook refuses the child before it runs: no trace, no summary from a measurement
+    assert not (out / "G0" / "trace.jsonl").exists()
+    assert all(v.get("not_run") for v in verdict["variants"].values())
 
 
 def test_stills_oom_does_not_cost_the_trial(tmp_path):
@@ -291,12 +293,86 @@ def test_dry_run_prints_commands_and_executes_nothing(tmp_path):
 
 
 # --- review round: C1/C2/C3, H2-H6, M2/M4/M8 ---------------------------------------------------------------
-def test_timeout_rc124_is_not_a_success(tmp_path):
+def test_timeout_after_a_complete_run_uses_the_data(tmp_path):
+    # N1: a post-completion shutdown hang (rc 124) with all 3 attempts written is a finished result.
     out, verdict, _ = run_gate(tmp_path, "timeout")
     g0 = summary(out, "G0")
-    assert g0["not_run"] is True and "timed out" in g0["reason"]
+    assert g0["not_run"] is False and g0["held"] == 2 and g0["timed_out"] is True
     assert json.loads((out / "G0" / "launches.json").read_text())["timed_out"] is True
+    assert (out / "K0").exists()          # the ladder continued with the trial data
+
+
+def test_timeout_after_a_cut_run_is_not_run(tmp_path):
+    # N1: the same rc 124 with attempts missing is genuinely partial and must not feed a rule.
+    out, verdict, _ = run_gate(tmp_path, "timeout_cut")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "timed out" in g0["reason"] and "2 of 3" in g0["reason"]
     assert verdict["stopped"] is True and not (out / "K0").exists()
+
+
+def test_acceptance_timeout_after_a_complete_run_can_pass(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "accept_timeout")
+    acc = summary(out, "ACCEPT10")
+    assert acc["not_run"] is False and acc["timed_out"] is True and acc["held"] == 7
+    assert path_of(verdict)[-1][0] == "ACCEPT_PASS"
+    assert (out / "ACCEPTANCE_PASS").is_file()
+
+
+def test_acceptance_timeout_after_a_cut_run_fails_with_the_reason(tmp_path):
+    out, verdict, _ = run_gate(tmp_path, "accept_timeout_cut")
+    acc = summary(out, "ACCEPT10")
+    assert acc["not_run"] is True and "timed out" in acc["reason"]
+    assert path_of(verdict)[-1][0] == "ACCEPT_FAIL"
+    doc = json.loads((out / "ACCEPTANCE_FAIL").read_text())
+    assert doc["complete"] is False and doc["trials_expected"] == 10
+    assert "timed out" in doc["reason"]
+
+
+def test_rung1_tries_the_next_expressible_winner(tmp_path):
+    # N2: G1 and G3 both hold; G1's only knob is the rigid-only ramp, so G3 must be adopted instead of stopping.
+    out, verdict, _ = run_gate(tmp_path, "g1_and_g3_hold")
+    decisions = [d for d in verdict["decisions"] if d["decision"] == "GOTO_RUNG2"]
+    assert decisions and decisions[0]["adopt"] == "G1"      # the rule ranks G1 first
+    fallback = [d for d in verdict["decisions"] if d["decision"] == "ADOPT_NEXT_WINNER"]
+    assert fallback and fallback[0]["adopt"] == "G3"        # ... but G1 is not expressible, so G3 is adopted
+    assert verdict["stopped"] is True and verdict["reason"].startswith("acceptance")
+    assert summary(out, "K1")["spec"]["pad_friction"] == 2.0
+    assert (out / "K1").exists() and (out / "K0").exists()
+    assert "DROPPED_RIGID_ONLY" in json.dumps(verdict["decisions"])  # G1 was tried and dropped first
+    assert "close_ramp_s" not in (verdict.get("committed") or {})
+
+
+def test_malformed_spec_exit_2_stops_the_ladder(tmp_path):
+    # N7: exit 2 is our bug, not a legitimate NOT RUN.
+    out, verdict, _ = run_gate(tmp_path, "bad_spec")
+    assert verdict["stopped"] is True and "driver bug" in verdict["reason"]
+    assert "BAD SPEC" in verdict["reason"]
+    assert not (out / "G1").exists()
+
+
+def test_report_attempts_done_seam_is_enforced(tmp_path):
+    # N8: the trace has all 3 groups but the report says one attempt fewer -> NOT RUN.
+    out, verdict, _ = run_gate(tmp_path, "report_short")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "attempts_done" in g0["reason"]
+    assert verdict["stopped"] is True
+
+
+def test_last_attempt_without_lift_rows_is_not_run(tmp_path):
+    # N8/N1: trials == attempts but the last attempt has no lift rows -> partial, NOT RUN.
+    out, verdict, _ = run_gate(tmp_path, "missing_lift_last")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "close/lift" in g0["reason"]
+    assert verdict["stopped"] is True
+
+
+def test_empty_trace_with_a_runner_refusal_reason_keeps_it(tmp_path):
+    # ctrl N9: no rows, but report.json explains why -> that reason, not "short run".
+    out, verdict, _ = run_gate(tmp_path, "empty_trace_notrun")
+    g0 = summary(out, "G0")
+    assert g0["not_run"] is True and "mount_z=0.0 refused" in g0["reason"]
+    assert "short run" not in g0["reason"]
+    assert verdict["stopped"] is True
 
 
 def test_short_run_is_not_run_and_stops_the_ladder(tmp_path):
@@ -370,3 +446,28 @@ def test_dry_run_decision_path_uses_the_scenario_failure_kind(tmp_path):
     plan = (out / "dry_run_plan.txt").read_text()
     assert "RUN_EXTRA -> G2_10mm" in plan
     assert "GOTO_RUNGR" in plan
+
+
+def test_from_rung4_without_a_committed_config_refuses(tmp_path):
+    # N16
+    out, verdict, _ = run_gate(tmp_path, "default", extra=("--from-rung", "4"))
+    assert verdict["stopped"] is True and "committed config" in verdict["reason"]
+    assert not (out / "ACCEPT10").exists()
+
+
+def test_from_rung4_uses_a_committed_config_file(tmp_path):
+    # N16: a committed_config.json on disk is the config to accept.
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "committed_config.json").write_text(json.dumps({
+        "spec": {"procedure": "pick_pipeline", "hold": "closed_loop"}}))
+    out, verdict, _ = run_gate(tmp_path, "default", extra=("--from-rung", "4"), out=out)
+    assert (out / "ACCEPT10").exists()
+    assert path_of(verdict)[-1][0] == "ACCEPT_PASS"
+
+
+def test_one_gpu_gate_call_per_launch(tmp_path):
+    # N6: the gate hook inside the launch is the only gate (no duplicate before run_variant).
+    out, verdict, _ = run_gate(tmp_path, "default", extra=("--only", "G0"))
+    state = json.loads((out / "ladder_state.json").read_text())
+    assert state["gate"]["call"] == 1

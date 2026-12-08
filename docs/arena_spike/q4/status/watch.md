@@ -46,6 +46,15 @@ anything; intervened zero times so far.
   -> stop" branch is not what the driver is doing (it launched K0z). The pad-box physics removed the close-phase
   rise but it also made the recorded attempt end in a place-phase timeout, so the HELD tag has no valid attempt
   to ride on (0/3, no tags).
+- **K0 is actually a hold, mis-tagged.** Its summary says `cube_z_rise_m` 0.0969/0.0969/0.0977 (9.7 cm) and
+  `pad_mid_dist_top_m` 2.3/1.9/1.9 mm, but `stable_s` is only 0.15/0.20/0.20 s, so HELD is denied. The raw
+  attempt-0 rows show why: lift rows 155-169 climb 0.3261 -> 0.4114 m, then `above_place` moves the cube
+  0.4135 -> 0.394 (the arm translates, the cube rides with it, still 2.3 mm from the pad midpoint) -> 0.421,
+  and `stable_s` walks back from the top and stops at the first row more than 1 cm below the top (3 rows). The
+  code at `docs/arena_spike/q3/q3_arena_driver.py:196-201` measures **height** stability against the best row,
+  while PLAN section 0 defines HELD as "within 1 cm of the PAD MIDPOINT for 1 s"; that distance is computed and
+  logged as `pad_mid_dist_window_max_m` = 2.3 mm, but it is not what gates the tag. **MEASURED (code + trace).**
+  This is a false negative that will hide a working pick for every K variant with a non-flat above_place path.
 - INFERRED from the trace: the pad boxes grip well enough to lift the cube 8.5 cm but not well enough to keep it
   through the 12 cm place descent, and the 2 cm place error means the placement target itself is not reached.
 
@@ -69,6 +78,14 @@ D2. **HELD has no contact precondition** — `docs/arena_spike/q3/verdicts.py:95
 D3. **G6 wrongly NOT RUN** — `docs/arena_spike/q3/q3_readback.py:104-107` compares offsets with exact `==`
    (`v == want`), while the built env reports float32 0.009999999776482582 for 0.01. q4 already defines
    `TOL_OFFSET_M = 1e-6` in `q4_readback.py:49` but only for the scoping census, not for this check.
+D6. **HELD's 1 s window is height-based, not pad-midpoint-based** — see the K0 bullet above;
+   `q3_arena_driver.py:196-201` uses `pick_z >= best_z - 0.01` instead of the pad-midpoint distance PLAN
+   section 0 specifies (and which the same function already computes as `pad_mid_dist_window_max_m`). Any
+   correct hold whose above_place path dips >1 cm is tagged not-HELD.
+D7. **The cube is dropped during `descend_place`** — in K0 attempt 0 the cube falls 0.4187 -> 0.3367 m (back to
+   table height) while the arm descends, and the arm then sits 2 cm short of its place target for 300 steps
+   (`descend_place` rows 195-204, `report.json` failure_reason). MEASURED. Even a correct pick cannot be
+   recorded as a demo until the place phase is fixed (the pick script only exports SUCCEEDED episodes).
 D5. **The pick pipeline fails in `descend_place` on every K0 attempt** (`K0/report.json`): 300 steps at a 2 cm
    position error, then `script_failed`, so no K attempt can be scored `done`. This is in the shared pick script
    (`scripts/arena_mimic_go2_arx5.py`, the `machine.failed` path at :1273-1276) and needs a place-phase fix

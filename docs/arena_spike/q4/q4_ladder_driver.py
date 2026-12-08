@@ -436,6 +436,15 @@ class Ladder:
 
     def check_gate(self) -> bool:
         answer = self.gate()  # PLAN/contract: before EVERY launch, including a relaunch
+        # Box 1204613: NVML briefly fails in a fresh container in the seconds after a Kit container exits
+        # ("Failed to initialize NVML: Unknown Error"); fresh containers saw the GPU 3 of 3 a minute later.
+        # Retry ONLY while nvidia-smi itself is down; nvidia-smi healthy + torch False still stops at once.
+        for _ in range(4):
+            if self.dry or answer.get("ok") or answer.get("nvidia_smi_ok"):
+                break
+            log(f"GPU gate: nvidia-smi not ready ({str(answer.get('nvidia_smi'))[:80]}); retry in 10 s")
+            time.sleep(10)
+            answer = self.gate()
         self.state["gate"] = answer
         if self.dry:
             return True

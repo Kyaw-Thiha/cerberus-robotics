@@ -1,0 +1,99 @@
+# q4watch — live ladder monitor (box 1204613)
+
+Budget basis: session start epoch 1796695646 (CREATE 02:07:26Z), caps 2.5 h / 2.70 USD, price 1.086559 USD/h.
+Elapsed and USD below are computed from that epoch at each check. Never created, stopped, rebooted or deleted
+anything; intervened zero times so far.
+
+## Log
+
+| UTC | variant | state | elapsed h | USD | note |
+|---|---|---|---|---|---|
+| 03:00 | G6/G7 | G6 NOT RUN (read-back), G7 ran 0/3 | 0.880 | 0.956 | two session restarts and a duplicate video launch seen (see Incidents) |
+| 03:01 | G8 | launched | 0.895 | 0.973 | G0 0/3, G1 0/3, G2 3/3 "HELD", G3 3/3 "HELD", G4 0/3, G5 0/3, G6 NOT RUN, G7 0/3 |
+
+## Per-variant observations so far (from box `~/cerberus-data/s17/q4/<V>/summary.json`, `report.json`, `trace.jsonl`)
+
+- G0 (rigid, wedge hulls, drive 1e3): 0/3 HELD; rise 0.5/1.1/1.1 mm; `ONE_FINGER` x3. Close: finger travel
+  joint7 0.0, joint8 1.6 mm; sep 87.3 -> 85.6 mm; cube moved 0.1 mm; at_limit true (joint7 pinned at the open
+  value 0.044). Lift: cube_z_rise 4.2 mm, cube left ~40 mm below the pad midpoint. **MEASURED.**
+- G1 (G0 + 2 s close ramp): 0/3, rise ~1.0 mm, `ONE_FINGER` x3. Ramp does not change the outcome. **MEASURED.**
+- G2 (pad boxes 5 mm): 3/3 `HELD`, close rise 0.0 mm, cube_z_rise 99.6 mm, cube within 0.4 mm of the pad
+  midpoint at the top; fingers closed 57.5 -> 53.2 mm (joint travel 2.5/1.9 mm). **MEASURED.** This is the only
+  result consistent with a real flat-pad pinch, but see the contact-evidence gap below.
+- G3 (wedge hulls + pad/cube friction 2.0, combine max): 3/3 `HELD`, cube_z_rise 97.3 mm, cube within 2.8 mm of
+  the pad midpoint. But the close did **nothing**: `finger_target_m` [0,0] vs `finger_m` [0.04402,0.04410], finger
+  travel 0.0, sep unchanged 88.12 mm, at_limit true. **MEASURED.** INFERRED: with the jaws stuck at the open
+  position the cube cannot be pinched; the cube is being dragged by friction on the wedge tips (or by another
+  robot collider). Treat G3's HELD as unproven.
+- G4 (gripper stiffness/effort x3): 0/3, rise 0.5 mm, `ONE_FINGER` x2. **MEASURED.**
+- G5 (solver 64/16): 0/3, rise 1.0 mm, `ONE_FINGER` x3. **MEASURED.**
+- G6 (contact offset 0.01, rest 0): NOT RUN. The runner applied it; the gate rejected it on float equality
+  (see Defect D3). **MEASURED** (ladder.log 02:59:05).
+- G7 (physics dt half; CCD refused by Lab 3.0): 0/3, rise 1.9 mm, `ONE_FINGER` x1 (2 trials untagged).
+  **MEASURED.**
+
+## Defects found (box tree = repo HEAD 7e5e23e + two local edits, `git diff` on the box)
+
+D1. **Contact instrumentation is not working** — PLAN section 4 requires raw pad-to-cube PhysX normals per
+   trial, and it is the evidence that decides whether G2/G3 are grasps or friction drags.
+   - G0/G1/G4/G5/G7 trace rows: `pad_cube_contacts = {"available": false, "error": "RuntimeError: Item
+     indexing is not supported on wp.array objects"}`, `cube_net_force_w = {"available": false, "error": "no
+     net-force field on RigidObjectData"}` on **every** row; `contact_normals.jsonl` is 0 bytes.
+   - G2 `contact_normals.jsonl` has 20 rows (steps 1-20, the settle phase) and nothing after; G3 has 0 rows.
+     `physics_dump.json` says `contact_sensor: "absent"`.
+   - INFERRED: the sampler indexes a warp array with `[i]` (unsupported) and/or only runs in the settle phase;
+     the per-trial contact evidence the plan asks for does not exist for any variant.
+D2. **HELD has no contact precondition** — `docs/arena_spike/q3/verdicts.py:95-105` tags HELD from
+   `lift.cube_z_rise_m`, `pad_mid_dist_top_m` and `stable_s` only. The enrichment also reports
+   `top_rows: 0` for G2/G3 because `q4_ladder_driver.py:126` counts `phase == "top"` while the runner writes
+   `phase="lift", subphase="top"` (TRACE_SCHEMA section D), so the "top of lift" row count is always 0. A cube
+   carried by any robot collider (plate, wrist, open wedge tips) satisfies the tag. G2/G3 must not be adopted as
+   a "physics fix" until pad-cube contact is recorded.
+D3. **G6 wrongly NOT RUN** — `docs/arena_spike/q3/q3_readback.py:104-107` compares offsets with exact `==`
+   (`v == want`), while the built env reports float32 0.009999999776482582 for 0.01. q4 already defines
+   `TOL_OFFSET_M = 1e-6` in `q4_readback.py:49` but only for the scoping census, not for this check.
+D4. **Video launched on a stopped ladder** — `q4_box_session.sh` calls `step_video` unconditionally after
+   `step_ladder`; when the ladder had stopped on the gate (02:42), the session launched a G0 recording anyway,
+   i.e. not "video last, after the ladder" per PLAN section 7, and G0 is neither K0 nor a best variant
+   (`video_plan()` produced `[{name: G0}]` because `best_known()` falls back to the only series present).
+
+## Incidents (not caused by q4watch)
+
+I1. GPU gate transient. At 02:42 the driver's gate saw NVML "Unknown Error" right after the G0 Kit container
+   exited, retried 40 s and stopped the ladder (`ladder_verdict.json` 02:50: gate nvidia_smi_ok false,
+   phase stopped, `stopped: false`, `reason: null`). The box-tree retry patch is present but 4 x 10 s was not
+   enough. The stop is also written inconsistently: phase "stopped" with `stopped: false` and `reason: null`.
+I2. Three `q4_box_session.sh` starts on the box: 02:40:30 (ladder 02:40-02:42, then video_G0), 02:50:04
+   (resumed "stopped", verdict in 3 s, then a **second** video_G0 while the first was still alive), 02:51:56
+   (resumed with `ladder_state.json` reset to phase rung1 / stopped false / reason null, and launched G1).
+   I did not start any of them and did not reset the state; the last reset is external. Two concurrent Kit
+   video containers existed for ~1.5 min (GPU 0 % after they died); PLAN section 7 forbids overlapping launches.
+I3. The 02:50 ladder run exited rc=0 in 3 s after resuming a stopped state; the session then spent ~2 min on a
+   video launch. ~0.03 h of the cap was spent on I2/I3 with no ladder progress.
+
+## Proposed patch (NOT applied — code is not mine)
+
+1. `docs/arena_spike/q4/q4_readback.py::verify` should override the offset checks with
+   `abs(v - want) <= TOL_OFFSET_M` before delegating to `q3_readback.verify`, or `q3_readback.py:106` should
+   use a 1e-6 tolerance (SHARED_CHANGES line needed). One line of behaviour, unblocks G6.
+2. Contact sampling: read the PhysX contact array via `to_numpy()` / `wp.to_torch` instead of `[i]`, and sample
+   it in the close/lift phases, not just settle; make `contact_normals.jsonl` start with the close phase.
+3. `q4_rules`/`verdicts` should require at least one pad-cube contact row with force above
+   `CONTACT_MIN_N` during close or lift before HELD is emitted, or emit `HELD_NO_CONTACT` separately.
+4. `q4_box_session.sh::step_video` should skip when `ladder_verdict.json` says the ladder stopped before Rung 4,
+   and the launch step should refuse a second session while another `q4_box_session.sh` is alive.
+
+## Needs from others
+
+- Coordinator: confirm the 02:51:56 session start and the `ladder_state.json` reset are yours (I2), and whether
+  the G2/G3 HELD results are to be trusted without contact evidence (D1/D2).
+- q4ctrl: D1 (wp.array contact read) and the `phase`/`subphase="top"` mismatch.
+- q4phys: D3 (offset equality) and the 20-row contact log.
+
+## How to verify
+
+```
+timeout 60 bash docs/arena_spike/q4/ops/q4_ops.sh sh 'tail -n 20 ~/cerberus-data/s17/q4/ladder.log'
+timeout 60 bash docs/arena_spike/q4/ops/q4_ops.sh sh 'cd ~/cerberus-data/s17/q4 && python3 -c "import json;d=json.load(open(\"G2/summary.json\"));print(d[\"held\"],d[\"trials_detail\"][0][\"lift\"])"'
+timeout 60 bash docs/arena_spike/q4/ops/q4_ops.sh sh 'cd ~/cerberus-data/s17/q4 && grep -c . G2/contact_normals.jsonl; wc -c G3/contact_normals.jsonl'
+```

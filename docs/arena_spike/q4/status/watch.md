@@ -36,6 +36,15 @@ anything; intervened zero times so far.
 
 ## Rung 2 (pick pipeline on the G2 pad-box physics)
 
+- K1 (`closed_loop`, pad boxes): 0/3, close rise 1.0 mm, no tags, but `cube_z_rise_m` 0.0975-0.0983 and
+  `pad_mid_dist_top_m` 1.7-2.1 mm with `pad_mid_dist_window_max_m` 1.7-2.1 mm. **It holds the cube; only
+  `stable_s` 0.2 s denies the tag.** MEASURED.
+- K2 (`closed_loop` + arm gains x3, pad boxes): 0/3, close rise -0.3 mm, no tags, `cube_z_rise_m`
+  0.1056-0.1062, `pad_mid_dist_top_m` 1.8-2.3 mm, window max 1.9-2.3 mm, `stable_s` 0.3-0.35 s. **Best hold
+  measured so far; tag denied by the same window.** MEASURED.
+- K2 attempt 0 in `descend_place`: the cube is at 0.4236 m entering the descent, falls to 0.3354 m (the table)
+  by step 344 and the arm sits at 0.3353 for the remaining 150 steps. The drop happens *during the place
+  descent*, not during the lift. MEASURED.
 - K0z (`zero_delta` hold, pad boxes): 0/3, close rise 1.0 mm, no tags; `cube_z_rise_m` 0.0 in all three
   trials with `stable_s` 15 s and the cube 2.1-2.6 mm from the pad midpoint. MEASURED, and consistent with the
   C1 audit: a zero-delta command re-anchors on the current pose, so the arm never moves up and the cube is
@@ -116,7 +125,21 @@ I3. The 02:50 ladder run exited rc=0 in 3 s after resuming a stopped state; the 
 
 ## Proposed patch (NOT applied — code is not mine)
 
-1. `docs/arena_spike/q4/q4_readback.py::verify` should override the offset checks with
+1. **D6 (the one that changes the verdict): recompute `stable_s` from the pad-midpoint distance.** In
+   `q4_ladder_driver.build_summary`/`enrich_trials` (which already has the trace rows), after
+   `Q3D.parse_trace`, walk the `lift` + `above_place` rows backwards, compute for each
+   `d = dist(cube, mid(pad_w) + PAD_FACE_OFFSET_M * approach_axis)` (the same formula already at
+   `q3_arena_driver.py:205-217`), and set `trial["lift"]["stable_s_height"] = old value;
+   trial["lift"]["stable_s"] = <consecutive rows with d <= V.HELD_RADIUS_M> * dt_control`. Then
+   `verdicts.trial_tags` awards HELD for K0/K1/K2, which the raw numbers say is correct. This is a q4-owned
+   file, so no SHARED_CHANGES line; do NOT edit q3_arena_driver.py for it.
+   Cheapest check: rerun `build_summary` on the existing `K0/`, `K1/`, `K2/` traces on the laptop (no GPU).
+2. **D7 (the real remaining failure): the cube is dropped at the start of `descend_place`.** Cheapest test:
+   one K2 attempt with the place descent at half speed (`lift_speed_scale` is lift-only today, so this needs a
+   place-speed key) or a deeper close (pad-box squeeze). Before that, log the cube-to-pad offset and the finger
+   force per step in `descend_place` (the trace already has `pad_w`, `pick_z`, `finger_m`; add the pad-cube
+   distance) so the drop is visible in the trace, not just from the final z.
+3. `docs/arena_spike/q4/q4_readback.py::verify` should override the offset checks with
    `abs(v - want) <= TOL_OFFSET_M` before delegating to `q3_readback.verify`, or `q3_readback.py:106` should
    use a 1e-6 tolerance (SHARED_CHANGES line needed). One line of behaviour, unblocks G6.
 2. Contact sampling: read the PhysX contact array via `to_numpy()` / `wp.to_torch` instead of `[i]`, and sample

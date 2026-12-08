@@ -249,3 +249,225 @@ The fragment-based spec table (G8 and leave-one-out cannot drift; pinned by test
 boundaries (36 pure tests, exact 2/3, 5 mm, 10 mm, 15 mm, 5/10), the budget arithmetic, the reuse of the Q3 crash
 retry, the per-variant writer/upload path, the fake gate, and the honest handoff's NOT RUN notes. The mutations I tried
 (rules threshold, 80 % constant, G4 effort, driver lift window) were all caught by the existing tests.
+
+# Second pass (re-review after `31366ba`)
+
+Reviewed at HEAD `257e8fa` (driver fixes in `31366ba`; `q4ctrl`'s capture/exit-code changes in `a6521ec`/`4f25c7c`).
+No code or test edits; mutations were made in `/tmp/mut5` only. Everything below is MEASURED on the laptop unless
+labelled INFERRED.
+
+Checks I ran after reading the fixes:
+
+* `python3 -m pytest docs/arena_spike/q4/tests -q` → **296 passed** (401 s; driver subset **121** tests: specs 19,
+  rules 41, budget 9, gate 32, box session 7, CLI 10, metrics 3).
+* `python3 -m pytest docs/arena_spike/q3/tests common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q` →
+  **250 passed, 2 skipped**.
+* `ruff check docs/arena_spike/q4` → clean. `q4_preflight_attrs.py` → **43 chains, 0 missing**.
+* Fake ladders read by eye (`default`, `short_accept`), plus `timeout`, a 79 % budget run, and a custom G1+G3 probe;
+  `q4_box_session.sh --dry-run` (19 `[dry-run]` lines, `--resume` present, `timeout 180` present, no files created).
+* 16 mutations of the fixes in `/tmp/mut5`; every one made its intended test fail (table below). Two extra probes:
+  a complete 3-attempt trace returned at rc 124 (the C1 rule), and the video OOM message the real script prints.
+
+## Verdict on every first-pass finding
+
+Legend: FIXED = the defect is gone and a test catches a mutation of the fix; FIXED-BUT-WRONG = the intended behaviour
+is wrong in a case the tests do not model; PARTIAL = the main half is in place, a requested half is not.
+
+| item | verdict | evidence (file:line) | mutation result |
+|---|---|---|---|
+| C1 timeout 600 s < 720 s estimate | **FIXED-BUT-WRONG** | `q4_ladder_driver.py:50-54` (1800/3600), `:465-468`, `:473`; the *rc-124 rule* at `:502-503`, `:543-552` is the wrong half — see N1 | mutating `launch_timeout` to 600 s → `test_launch_timeouts_exceed_the_estimates` fails (caught) |
+| C2 no trial-count guard | **FIXED** | `q4_ladder_driver.py:583-593` marks `trials != attempts` NOT RUN; `q4_rules.py:66-79` makes every rule refuse it; `q4_rules.py:339-344` makes a partial acceptance ACCEPT_FAIL | mutating the guard to `if False:` → `test_short_run_is_not_run…` fails (caught) |
+| C3 `close_ramp_s` carried into pick | **FIXED** | `q4_specs.py:170-190` (`RIGID_ONLY_KEYS` + `physics_fragments`/`pick_spec`), `q4_ladder_driver.py:640-659` (`DROPPED_RIGID_ONLY`, G1-only stop) | removing `close_ramp_s` from `RIGID_ONLY_KEYS` → `test_rigid_only_keys_are_stripped…` fails (caught); the new G1-alone behaviour has its own regression, N2 |
+| H1 falsy-zero mean | **FIXED** | `q4_rules.py:270-276`, `:327-331` (explicit `is not None`) | reverting `_mean` to `value or 1e9` → `test_zero_rise_k1…` fails (caught) |
+| H2 resume budget reset | **FIXED** | `q4_ladder_driver.py:293-294`, `:1113-1128`; `q4_box_session.sh:184-190` | inverting the load_state condition → `test_resume_keeps_the_saved_session_start…` fails (caught); a subprocess test also covers the no-epoch case |
+| H3 no `can_start` | **FIXED** | `q4_ladder_driver.py:702-712`; 79 % run MEASURED to still jump (see below) | disabling the check → `test_budget_does_not_start…` fails (caught) |
+| H4 gate not before relaunches | **FIXED** | `q4_ladder_driver.py:435-444` (`_gated_runner`), `:476-480`; host/container commands `:395-401` | `runner=self._gated_runner` → `runner=None` → `test_gpu_gate_blocks_a_relaunch…` fails (caught); the fix double-gates, N6 |
+| H5 video retry / capture | **FIXED-BUT-WRONG** | capture is now real (`q4_run.py:193-203`, `:332-359`; `status/ctrl.md:65-81`); `q4_video.py:56-60` passes `capture_dir/width/height/single` and q4_run defaults `capture_every=3`, `capture_fps=10` — the seam matches. But `q4_box_session.sh:220-229` keys the retry on a log token `q4_video.py` never prints (N4) | no test mutation: the test's docker shim prints the raw OOM token, which the real script does not; a real-message shim demonstrated no retry |
+| H6 stills OOM before the trace | **FIXED** | `q4_ladder_driver.py:491-501` (OOM regardless of `success`) | adding the old `merged["success"]` precondition → `test_stills_oom_before…` fails (caught) |
+| M1 no-op upload counted | **FIXED** | `q4_ladder_driver.py:337-345` (`mode != "none"`) | reverting to `return True` → `test_upload_without_a_target…` fails (caught) |
+| M2 mount variants launched | **FIXED** | `q4_specs.py:208-217` (`MOUNT_Z_STATUS`), `q4_ladder_driver.py:864-867` (`skip_variant`) | disabling the skip → the rung-3 gate test fails (caught) |
+| M3 achieved-vs-commanded offset / limit | **PARTIAL** | `q4_ladder_driver.py:187-201` adds `commanded_offset_m`, `achieved_offset_m`, `offset_delta_m`, `at_limit`; but `at_limit` is the *finger-joint* limit, not the counter/reach limit PLAN rung 3 asks about, and no runner field exists for the latter (N14) | nulling `commanded_offset_m` → the rung-3 gate test fails (caught) |
+| M4 dry-run ignores failure kind | **FIXED** | `q4_fake_run.py:513-525`; the PENETRATION dry run now prints `RUN_EXTRA -> G2_10mm` | removing the tag derivation → `test_dry_run_decision_path…` fails (caught); but custom `--scenario-file` still does not reach the child (N10) |
+| M5 acceptance provenance | **FIXED-BUT-WRONG on the box** | `q4_ladder_driver.py:910-929` checks `$Q4_SOURCE_COMMIT`, then `~/cerberus-q4/SOURCE_COMMIT`, then git; `ops/q4_ops.sh:122` writes that file on the **host**, while the driver runs in the container as root (HOME=/root, repo at `/workspace/cerberus`) and the env var is not passed (N3) | renaming the `~/cerberus-q4` path → `test_source_commit_prefers_env_then_file` fails (caught); that test cannot model the container layout |
+| M6 HELD radius at one instant | **FIXED** (informational) | `q4_ladder_driver.py:199-201`, `:223-229` (`held_strict`, `held_definition`); the tag itself is unchanged by design | making `held_strict` ignore the window → `test_held_tag_is_kept…` fails (caught) |
+| M7 clock skew | **FIXED** (operational) | `ops/q4_ops.sh:124-126` (`clock`, ±20 s), called by `provision:112`; the driver itself is still unguarded if run without ops (LOW note) | no test mutation (shell, no unit test); read and ran `bash -n` |
+| M8 read-back failure labelled a crash | **FIXED** | `q4_ladder_driver.py:540-542` | removing the read-back-first branch → `test_readback_failure_is_reported…` fails (caught) |
+| M9 sweep has no timeout | **FIXED** | `q4_box_session.sh:78`, `:83` (`timeout 180`) | removing it → `test_dry_run_sweep_has_a_timeout` fails (caught) |
+| LOW unused `--video-plan` | FIXED | argument removed from `q4_ladder_driver.py` | none (no test) |
+| LOW `missing` only rungs 1–2 | FIXED | `q4_ladder_driver.py:1075` (`S.RUNGS.values()`) | none |
+| LOW tautological trace guard | FIXED | `q4_ladder_driver.py:108-121` (`trace_attempts`) | none |
+| LOW summary uploaded before `uploads` | FIXED | `q4_ladder_driver.py:596-599` | none |
+| LOW `--from-rung 4` ignores committed | **NOT FIXED** | `q4_ladder_driver.py:891-897` still falls back to `accept10_spec(rung2_spec("K1", …))` | none |
+| LOW video stills glob | FIXED | `q4_video.py:73` includes `stills/*.png` | none |
+| LOW `--only` ignores a budget jump | FIXED | `q4_ladder_driver.py:999-1003` breaks on any action | none |
+| LOW stale "run_pick captures no stills" | FIXED for that claim | `status/driver.md` now says both procedures capture stills | none; but a new stale capture claim remains (N19) |
+| LOW handoff scoped rclone | FIXED | `BOX_HANDOFF_Q4.md:19-22` | none |
+
+## Open items from the second pass, ranked
+
+**CRITICAL N1 — the rc-124 rule throws away a COMPLETE run (a finished acceptance can be turned into
+ACCEPTANCE_FAIL).** `q4_ladder_driver.py:543-552` marks a variant NOT RUN whenever any launch returned rc 124, before
+looking at the trace. `q3_launch` treats a run that wrote its artefacts as successful even at rc 124 *because the
+recorder is known to hang in shutdown on this image* (`q3_launch.py:79-82`). MEASURED: the fake `timeout` scenario
+writes all 3 attempts and then returns 124; `parse_trace` finds **3 complete trials**, yet the driver writes
+`trials: 0, not_run: true`. For ACCEPT10 this is a finished 10-attempt run reported as ACCEPTANCE_FAIL (and the
+`test_timeout_rc124_is_not_a_success` test asserts that wrong outcome, because the fake scenario is a post-completion
+hang, not a cut run). Smallest fix: on `timed_out`, parse the trace; if it has `attempts` groups and the last group
+has close+lift rows (or `report.attempts_done == attempts`), use it and record `timed_out: true`; otherwise NOT RUN.
+Owner `q4driver`. (The C2 guard already covers the genuinely short case.)
+
+**HIGH N2 — the G1-alone stop preempts another expressible rung-1 winner.** `q4_rules.py:166-173` picks the best
+winner by HELD, then mean rise, then index; with G1 and G3 both HELD 2/3 and equal rise, G1 wins (lowest index), and
+`q4_ladder_driver.py:651-655` then stops because G1's only knob is the untestable ramp. MEASURED with the real
+functions: `rung1_decision` returns `GOTO_RUNG2 adopt G1 winners ['G1', 'G3']`, and `adopt("G1")` stops; G3 (friction,
+expressible in the pipeline) is never used. In the fake ladder this costs a rung-1 session (~30 min) and reports "stop";
+the G1-alone test only covers the single-winner case. Smallest fix: filter `winners` to candidates whose physics does
+not collapse to G0 after stripping rigid-only keys, or on `adopt() == "stop"` try the next winner in rank order and stop
+only when none is expressible. Owner `q4driver`.
+
+**HIGH N3 — the acceptance source commit is still not the reviewed commit on the box.** `q4_ladder_driver.py:916`
+looks for `Path.home()/"cerberus-q4"/"SOURCE_COMMIT"`; the driver runs inside the container (`q4_box_session.sh:86-99`),
+where HOME is `/root` and the repo is `/workspace/cerberus`. `ops/q4_ops.sh:122` writes the file on the host at
+`~/cerberus-q4/SOURCE_COMMIT` (i.e. `/workspace/cerberus/SOURCE_COMMIT` in the container); `container_argv`
+(`q4_box_session.sh:62-67`) does not pass `Q4_SOURCE_COMMIT`. MEASURED with that layout simulated: with the file next
+to the repo and an empty HOME, `source_commit()` returned the git HEAD (on the box, the synthetic `git init` commit from
+`ops:123`, or empty if git is absent), not the file. Smallest fix: also read `Q4.parents[2]/"SOURCE_COMMIT"` (the repo
+root) or pass `-e Q4_SOURCE_COMMIT="$(cat "$REPO/SOURCE_COMMIT" 2>/dev/null)"` into the ladder container. Owners
+`q4driver` + coordinator.
+
+**HIGH N4 — the video OOM retry never fires in production, and the failure is mislabelled.** `q4_video.py:90-96` prints
+`NO VIDEO: RTX OOM signature in the log; …` and returns 4; `q4_box_session.sh:220-229` ignores the rc and greps the
+container log for `OUT_OF_DEVICE_MEMORY|vkAllocateMemory`, which only ever appears inside `video/<name>/run.log`, not on
+the container stdout. MEASURED with a docker shim that prints exactly the real message and exits 4: no
+`video_K0_single.log`, and the session logged "NOT AVAILABLE … not retrying". The test
+`test_video_retries_only_on_an_oom_signature` passes only because its shim writes the raw token. Smallest fix: capture
+the step's rc (`q4_video.py` uses 4 = OOM, 5 = no capture support) and retry on 4, or read
+`video/<name>/video_summary.json.failure_kind`. Owner `q4driver`.
+
+**HIGH N5 — the ops helper can raise the track cap again on a second box.** `ops/q4_ops.sh:41-47` sets
+`HYPERSTACK_TOTAL_SPEND = current spend + this session's 2.7` (and hours + 2.5), and `hyperstack_lib.sh:197-199`
+checks only `used <= TOTAL`, never `used + new_hours <= TOTAL`. After the first Q4 box (~2.45 h, ~$2.66) a second
+`create` therefore authorises another 2.5 h/2.7 USD instead of refusing at the plan's 6.9 h/7.5 USD track cap; the
+ledger would reach ~9.2 h / ~$10.0. The plan says "Do not create a second box without checking the cap." Smallest fix:
+set `HYPERSTACK_TOTAL_*` once to the plan's absolute 6.9 h/7.5 USD and make `hs_guard_create` check
+`used + hours <= TOTAL_HOURS` and `used_usd + price*hours <= TOTAL_SPEND`. Owner coordinator (and the lib).
+
+## MEDIUM (open)
+
+* **N6 — two GPU gates per variant.** `run_variant:524` gates, then the first launch's `_gated_runner` gates again
+  (`:437`); MEASURED: 2 calls for one variant. The fake test `gate_dies_after_first` (`fail_after=2`) encodes the
+  duplicate, so removing the outer check requires adjusting that test. No Kit launch, but each gate is `nvidia-smi` +
+  a fresh `torch` import (INFERRED 5-15 s each) → ~3-10 min over ~20 variants. Fix: drop the outer check (the hook is
+  the one that matters), or memoise for a few seconds. Owner `q4driver`.
+* **N7 — q4_run exit code 2 (BAD SPEC) is treated like a legitimate NOT RUN.** MEASURED: `q4_run.py` exits 2 and writes
+  a not_run readback for a bad hold (`q4_run.py:85-87`, `:161-169`); `run_variant:562-575` has no rc-2 branch, so a
+  driver-built malformed spec in a mid-rung variant is NOT RUN and the ladder continues, spending gates/launches on the
+  rest of that rung. Fix: stop with "driver bug: malformed spec" on rc 2. Owner `q4driver`.
+* **N8 — the `report.json` attempts seam is unused.** `q4_run`/`q4_rigid` now write `attempts_requested`/`attempts_done`
+  (`q4_rigid.py:708`, `:740`, `q4_run.py:428`), but the driver only counts trace groups (`:583`). A crash inside an
+  attempt that already wrote rows yields `attempts_done < attempts` while `trials == attempts`; the partial trial can
+  then be scored (and, if the abort came after the top rows, tagged HELD). The pick report carries no such fields (only
+  `progress.attempts`). Fix: read the report and require all requested attempts done, or require the last trial to have
+  both close and lift rows. Owner `q4driver` (+ `q4ctrl` for the pick field).
+* **N9 — ACCEPTANCE_PASS/FAIL does not say whether the run was complete.** `write_acceptance` (`:928-940`) writes
+  `passed/held/trials/spec/source_commit` with no reason. MEASURED on `short_accept`: `ACCEPTANCE_FAIL` says
+  `held: 6, trials: 9` and no indication that the run was NOT RUN/short or that the gate needs 10. Fix: add
+  `complete`, `trials_expected`, `reason` (and the dropped rigid-only keys, N23). Owner `q4driver`.
+* **N10 — `--scenario-file` does not reach the fake runner subprocess.** `load_scenarios` (`:1098-1106`) merges only in
+  the driver process; `runner_cmd` (`:449-451`) passes `--scenario` alone. MEASURED: a custom G1+G3 scenario ran as the
+  default (all variants 24 mm) in fake mode. Any future scenario added via the file is silently vacuous. Fix: pass the
+  file to `q4_fake_run.py` and load it there. Owner `q4driver`.
+* **N11 — the provider kill timer fires ~3 min before the driver's cap.** `ops/q4_ops.sh:81` asks for
+  `round(min(2.5, 2.7/1.086559)-0.03, 2) = 2.45 h`, while the driver budgets 2.5 h and `can_start` will start an
+  ACCEPT10 with 0.2 h left (e.g. a resume at 2.3 h); the box can be killed 0.15 h into it. The systemd poweroff at
+  cap+10 min (`:111-113`) is later and never the binding stop. Fix: align the provider hours with 2.5 h, or let the
+  driver's cap be 2.45 h, and say in the handoff which timer actually stops the box. Owner coordinator.
+* **N12 — `ops down` returns 0 even when the delete failed.** `ops/q4_ops.sh:136-139` runs `hyperstack_down.sh` then a
+  status pipeline; with `set -uo pipefail` (no `-e`) the branch's status is the last pipeline, so a kill.sh exit 4/5 is
+  swallowed. The provider kill timer is the backstop, but the operator sees a successful `down` on an undeleted box, and
+  the doc's "verify the VM list is empty" is not implemented (it prints `head -6`). Fix: `|| exit $?` on down.sh and
+  fail if the VM list is non-empty. Owner coordinator.
+* **N13 — ops `provision` can proceed without a provisioned box or the image.** `ops/q4_ops.sh:100-107`: a third
+  rc=42 (`reboot requested`) exits the loop and execution continues to `docker pull` without verifying the box; the SSH
+  wait loop also gives up silently. `docker pull` is started with `nohup … &` (`:108`) and `launch` does not wait for
+  it, so `step_gate`'s `docker run` can race the pull. Fix: verify after the loop (python/docker present), and wait for
+  the pull (or check `docker image inspect`) before declaring the box ready. Owner coordinator.
+* **N14 — the rung-3 "which limit binds" evidence is still missing.** `at_limit` (`:198`) is the finger-joint limit;
+  nothing records the counter/reach limit that makes the -0.019 offset unreachable. The commanded/achieved delta is a
+  partial answer. Fix: have `q4_run` report the applied `pick_center_dz` and any clamp, and surface it in the trial row.
+  Owners `q4ctrl`/`q4driver`.
+
+## LOW (open)
+
+* N15 `run_variant:545` reason reads "timed out (rc 124) after 124"; `launches.json.success` is true for a timed-out
+  run (q3_launch's artefact-based success) while the summary says NOT RUN — harmless but confusing.
+* N16 `--from-rung 4` without `--resume` still runs the K1 default rather than a committed config.
+* N17 On `--resume` with an explicit epoch, `state.update(loaded)` (`:287`) overwrites the state's `session_start` with
+  the saved one while the budget uses the explicit one; a later resume without the flag reverts to the old epoch.
+* N18 A second `ops launch` after a completed ladder resumes (stopped) and then re-runs the video step; no
+  "already finished" guard.
+* N19 `status/driver.md` and `BOX_HANDOFF_Q4.md:74` still say `q4_run.py` has no capture keys and rc 5; capture was
+  implemented in `a6521ec` and the seam now matches. Update the status/handoff (and the shell's NOT AVAILABLE text).
+* N20 `ops down` does not turn off the sleep inhibitor; `ops ship` does not clear a stale `~/cerberus-q4`, so removed
+  files can survive a re-ship.
+* N21 `ops create` takes the *last* ledger create row for the fixed name (`:83-94`); if a re-create fails, it can write
+  an old create timestamp and return success (the epoch is then conservative, not dangerous).
+* N22 `ops precheck` prints the caps but does not price the flavor; a price above the lib's $1.20 cap only surfaces at
+  `create`, after the budget row is written.
+* N23 When G8/G8_min is adopted, the ramp is dropped with a `DROPPED_RIGID_ONLY` decision, but
+  `committed_config.json`/`ACCEPTANCE_*` do not record which keys were dropped; the acceptance config differs from the
+  rung-1 winner. Add the dropped list to the acceptance document.
+
+## Answers to the specific regression questions
+
+* **Per-variant timeouts / rc 124.** A timed-out ACCEPT10 is never a PASS (`rung4_decision` gets 0 trials → ACCEPT_FAIL),
+  and a timed-out variant does upload what it has (MEASURED: partial trace/report/stills on the fake bucket). But the
+  rule over-rejects a *complete* run (N1) and the FAIL artefact omits the reason (N9).
+* **`trials == attempts` guard.** It does not block the legitimate NOT RUN paths (readback, timeout, crash, refusal all
+  return earlier) and it does not break LOO/extras: a short LOO/G8_min variant is simply unavailable, so the rules take
+  their conservative branch. A refused rigid attempt writes no trace rows (`q4_rigid.py:531-551`, `:569-591`), so a
+  mixed 2-done/1-refused run is NOT RUN — conservative and plan-consistent (3 trials each), but stricter than before.
+  The residual risk is the unused `attempts_done` seam (N8).
+* **Rung-1 key stripping / G1-alone stop.** The stripping is correct and tested. The stop is too eager when another
+  expressible single also holds (N2), and a G8 that included the ramp is adopted without it, with the drop recorded only
+  in the decision log (N23).
+* **Per-launch GPU gate.** The commands are right by inspection: inside the container it runs `nvidia-smi -L` and
+  `/isaac-sim/python.sh -c "import torch;…"` directly; from the host it uses `docker run --rm --gpus all …`. It is not a
+  Kit launch, but it runs twice per variant (N6), each a fresh `nvidia-smi` + torch import (INFERRED 5-15 s).
+* **`Budget.can_start` vs the 80 % jump.** No early stop under the plan's caps. At 79 % (1.975 h) the run MEASURED
+  `JUMP_RUNG4 → ACCEPT_FAIL`; arithmetic: just under 80 % there are 0.5 h left and the largest estimate is 0.2 h, so
+  `can_start` cannot preempt the jump. Only artificial caps below ~0.2 h per session could invert the order (or a
+  resume already past 95 %).
+* **`--resume` from the box script.** `q4_box_session.sh:184-190` adds `--resume` when `ladder_state.json` exists; the
+  dry run prints it; `load_state` keeps the saved create epoch when no epoch is passed. Resuming on a new box uses the
+  new create epoch (the internal 2.7 USD cap restarts; only the ops-level track cap is cumulative — see N5/N11).
+* **Video OOM-only retry.** The intent is right; the detection is dead in production (N4).
+* **Seam with `q4ctrl`.** Capture keys match (`capture_dir/width/height/single` passed; `capture_every`/`capture_fps`
+  default in `q4_run`); `report.json`'s `attempts_requested/attempts_done` exist for `rung1_rigid` but not the pick path
+  and are not consumed (N8); exit 2 for a malformed spec is not distinguished from NOT RUN (N7).
+
+## Coordinator's `ops/q4_ops.sh` (read-only review)
+
+* Secrets: no command prints a value. `hs_need_key` greps for the name only; `hs_api` sources `.env` in a subshell;
+  `hyperstack_api.py` masks error bodies and JSON (`redact.py`); `provision` pipes the scoped config to the box with
+  `cat | ssh`, never to the console; `precheck` prints the bucket name (non-secret by the plan). `ops sh <cmd…>` is an
+  unrestricted operator escape hatch by design — it could print the box env, but the box holds only the config path.
+* Box left running: the provider kill timer is armed before the POST and re-armed on the real id
+  (`hyperstack_up.sh:87-101`), and `up.sh` kills the VM if `wait-vm` fails; `kill.sh` verifies deletion and cancels
+  timers. The `down` exit-code swallow (N12) is the one place the operator can believe a box is gone when it is not;
+  the provider timer is the backstop. `inhibit off` is not part of `down` (N20).
+* Create/down logic vs `hyperstack_up.sh`/`hyperstack_down.sh`: ownership checks, name prefix, live count, ledger
+  accounting and the name-timer-before-POST pattern are sound. The gaps are the prospective total check (N5), the
+  provider hours vs the driver cap (N11), and the stale-timestamp edge on a failed re-create (N21).
+* Cap arithmetic: `caps_env` adds a full 2.5 h/2.7 USD *per create* and the lib compares only spend-so-far, so the
+  track cap is not cumulative (N5). With one box the numbers are right: 6.78 h/7.35 USD against the plan's 6.9/7.5.
+* Resume/launch flow: the session resumes by itself; `launch` does not wait for the docker pull (N13) and does not
+  refuse a launch with very little cap left (the driver stops/jumps, but the container start and gate are still spent).
+
+## What I could not check (second pass)
+
+* The real Kit launch, capture/MP4 frames and RTX OOM on a GPU; the in-container `nvidia-smi`/`torch` gate timing.
+* The box's HOME/container layout was simulated, not run (N3 is MEASURED on the laptop semantics, INFERRED for the
+  image's bash profile).
+* rclone over the network; `ops/q4_ops.sh` against a real Hyperstack account (no box, no cloud).
+* The pick recorder's report fields for `attempts_done` (the code has none; N8).

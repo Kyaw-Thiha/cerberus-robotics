@@ -267,6 +267,9 @@ class RigidRunner:
         self.reset_fn = reset_fn
         self.clock = clock
         self.chain = chain or kin.load_chain()
+        # N10: the 8 mm offset tolerance is a spec key so a surprising first-box number can be re-run unedited
+        self.offset_tol_mm = float(self.spec.get("offset_tol_mm", OFFSET_TOL_M * 1000.0))
+        self.offset_tol_m = self.offset_tol_mm / 1000.0
         self._torch = torch_module if torch_module is not None else _import_torch()
         self.write_kind = "torch.Tensor" if self._torch is not None else "list"
         # video_factory(index) -> (writer, capture_frame): writer.add(frame) / writer.close(), capture_frame() -> frame
@@ -382,6 +385,9 @@ class RigidRunner:
         if (int(step) - 1) % self.capture_every != 0:
             return
         try:
+            # N1: every proven capture site renders first (arena_mimic:1284, q4_stills:139); CameraRig.capture's own
+            # docstring (camera_rig.py:1153-1170) warns that without sim.render() the frame can repeat.
+            self.env.sim.render()
             frame = self._capture_frame()
             if frame is not None:
                 self._video.add(frame)
@@ -486,6 +492,13 @@ class RigidRunner:
 
     # -- one attempt ------------------------------------------------------------------------------------------
     def run_attempt(self, index: int) -> dict:
+        """One attempt, with the video writer closed in a `finally` (review N2: a crash keeps the MP4)."""
+        try:
+            return self._run_attempt_body(index)
+        finally:
+            self._finish_video(None)
+
+    def _run_attempt_body(self, index: int) -> dict:
         started = self.clock()
         stills = self._stills(index)
         attempt = {"index": index, "status": "running", "phases": [], "errors": [],
@@ -520,7 +533,8 @@ class RigidRunner:
         # spawns ~6 mm above its resting height, so planning from the spawn pose put the pads 6 mm high.
         pre_settle = max(0, int(self.spec.get("pre_settle_steps", PRE_SETTLE_STEPS)))
         if pre_settle:
-            self._set_targets(self._arm_q(), self._finger_target())
+            # N7: a known-open value, not the read-back command buffer (a stale closed command must not survive a reset)
+            self._set_targets(self._arm_q(), [GRIPPER_OPEN_M] * 2)
             for _ in range(pre_settle):
                 self._physics_steps()
         attempt["pre_settle"] = {"steps": pre_settle}
@@ -542,6 +556,7 @@ class RigidRunner:
             snap_quarter_turn=snap,
         )
         attempt["grasp"] = plan
+        attempt["pick_center_dz"] = float(self.spec.get("pick_center_dz", 0.0) or 0.0)
         if not plan["ik"]["converged"]:
             attempt["status"] = "ik_failed"
             attempt["errors"].append(f"IK did not converge: {plan['ik']}")
@@ -576,9 +591,9 @@ class RigidRunner:
         attempt["offset"] = offset_doc
         if "close_axis_mm" in offset_doc:
             gates = {
-                "close_axis_ok": bool(abs(offset_doc["close_axis_mm"]) <= OFFSET_TOL_M * 1000.0),
-                "approach_axis_ok": bool(abs(offset_doc["approach_axis_mm"]) <= OFFSET_TOL_M * 1000.0),
-                "tol_mm": OFFSET_TOL_M * 1000.0,
+                "close_axis_ok": bool(abs(offset_doc["close_axis_mm"]) <= self.offset_tol_mm),
+                "approach_axis_ok": bool(abs(offset_doc["approach_axis_mm"]) <= self.offset_tol_mm),
+                "tol_mm": self.offset_tol_mm,
             }
             gates["ok"] = bool(gates["close_axis_ok"] and gates["approach_axis_ok"])
             offset_doc["gates"] = gates
@@ -662,19 +677,29 @@ class RigidRunner:
         self._finish_video(attempt)
         return attempt
 
-    def _finish_video(self, attempt: dict) -> None:
-        if self._video is not None:
-            try:
-                self._video.close()
-            except BaseException as exc:  # noqa: BLE001
-                attempt["errors"].append(f"video close: {type(exc).__name__}: {exc}")
-            frames = int(getattr(self._video, "frames", 0) or 0)
-            attempt["video"] = {"requested": True, "frames": frames,
-                                "path": str(getattr(self._video, "path", "")),
-                                "stills": list(getattr(self._video, "stills", []) or []),
-                                "errors": self.video_errors[self._video_start_errors:]}
-            self._video = None
-            self._capture_frame = None
+    def _finish_video(self, attempt: dict | None = None) -> None:
+        """Close the per-attempt writer. `attempt=None` is the crash path: close only, keep no record (N2)."""
+        if self._video is None:
+            return
+        video = self._video
+        self._video = None
+        self._capture_frame = None
+        error = None
+        try:
+            video.close()
+        except BaseException as exc:  # noqa: BLE001
+            error = f"video close: {type(exc).__name__}: {exc}"
+        if attempt is None:
+            if error:
+                self.video_errors.append(error)
+            return
+        if error:
+            attempt.setdefault("errors", []).append(error)
+        frames = int(getattr(video, "frames", 0) or 0)
+        attempt["video"] = {"requested": True, "frames": frames,
+                            "path": str(getattr(video, "path", "")),
+                            "stills": list(getattr(video, "stills", []) or []),
+                            "errors": self.video_errors[self._video_start_errors:]}
 
     def _offset_doc(self, tcp, tcp_quat, cube_pos) -> dict:
         """Cube centre minus the pad-face midpoint, and its projection on the closing / approach axes."""
@@ -695,7 +720,7 @@ class RigidRunner:
             "norm_mm": round(float(math.sqrt(sum(v * v for v in delta))) * 1000.0, 2),
             "close_axis_mm": round(close_m * 1000.0, 2),
             "approach_axis_mm": round(approach_m * 1000.0, 2),
-            "within_8mm_close_axis": bool(abs(close_m) <= OFFSET_TOL_M),
+            "within_8mm_close_axis": bool(abs(close_m) <= self.offset_tol_m),
         }
 
     # -- attempts ---------------------------------------------------------------------------------------------
@@ -707,7 +732,7 @@ class RigidRunner:
             "chain": {"dof": list(self.chain.dof_names), "urdf": str(kin.DEFAULT_URDF)},
             "attempts_requested": self.attempts,
             "write_kind": self.write_kind,
-            "offset_tol_mm": OFFSET_TOL_M * 1000.0,
+            "offset_tol_mm": self.offset_tol_mm,
             "attempts": [], "errors": [], "status": "running",
             "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         }
@@ -722,17 +747,20 @@ class RigidRunner:
             if report["attempts"] and len(refused) == len(report["attempts"]):
                 # every attempt was refused by a gate (IK / FK / offset): this is a NOT RUN, not a bad run
                 report["status"] = "not_run"
-                report["not_run"] = "; ".join(
+                report["reason"] = "; ".join(
                     sorted({str(a.get("status")) for a in refused})) + f" on all {len(refused)} attempts"
+                report["not_run"] = report["reason"]
         except RigidAbort as exc:
             report["status"] = "not_run"
-            report["not_run"] = str(exc)
+            report["reason"] = str(exc)
+            report["not_run"] = report["reason"]
             report["errors"].append(str(exc))
         except BaseException as exc:  # noqa: BLE001 - the report is evidence; never let it vanish
             # M2: keep and RETURN the report (never re-raise): the caller writes report.json, and attempts_requested
             # vs attempts_done tells the driver that the trace is partial.
             report["status"] = "error"
             report["error"] = f"{type(exc).__name__}: {exc}"
+            report["reason"] = report["error"]  # N9: one top-level field the driver can always show
             report["traceback"] = traceback.format_exc()
             report["errors"].append(report["error"])
         finally:

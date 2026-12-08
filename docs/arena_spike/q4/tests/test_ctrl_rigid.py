@@ -60,9 +60,13 @@ class FakeRobot:
         self._refresh()
 
     def reset_fake(self):
-        """What reset_go2_arx5_to_default does: joint state and targets back to the spawn pose."""
+        """Reset the joint STATE; deliberately leave the command buffer alone.
+
+        `Articulation.reset` -> `actuators.reset` restores the targets in Lab 3.0, but the review (N7) could not
+        verify that from the source and the runner must not depend on it — so the fake keeps a stale command buffer
+        and `test_pre_settle_holds_a_known_open_finger_value` proves the pre-settle does not trust it.
+        """
         self.data.joint_pos[:] = self.initial
-        self.data.joint_pos_target[:] = self.initial
         self.data.joint_vel[:] = [0.0] * N_JOINTS
         self._refresh()
 
@@ -166,9 +170,15 @@ class FakeScene:
 class FakeSim:
     def __init__(self):
         self.reset_calls = 0
+        self.render_calls = 0
+        self.events = []
 
     def step(self, render=False):
         return None
+
+    def render(self):
+        self.render_calls += 1
+        self.events.append("render")
 
     def reset(self):
         self.reset_calls += 1
@@ -219,10 +229,14 @@ class StubTorch:
 
     def __init__(self):
         self.calls = []
+        self.seeds = []
 
     def tensor(self, data, dtype=None, device=None):
         self.calls.append({"data": data, "dtype": dtype, "device": device})
         return StubTensor(data, dtype, device)
+
+    def manual_seed(self, value):
+        self.seeds.append(value)
 
 
 def make_runner(tmp_path, spec=None, attempts=1, robot=None, cube=None, torch_module=None):
@@ -562,7 +576,12 @@ def test_video_frames_are_added_every_n_steps_and_the_writer_is_closed(tmp_path)
 
     def factory(index):
         video = made[index] = FakeVideo(tmp_path / f"attempt_{index:02d}.mp4", 10)
-        return video, lambda: "frame"
+
+        def capture():
+            env.sim.events.append("capture")
+            return "frame"
+
+        return video, capture
 
     runner.video_factory = factory
     runner.capture_every = 5
@@ -575,6 +594,10 @@ def test_video_frames_are_added_every_n_steps_and_the_writer_is_closed(tmp_path)
     assert video.frames == math.ceil(total_steps / 5)
     assert attempt["video"]["frames"] == video.frames
     assert attempt["video"]["path"].endswith("attempt_00.mp4")
+    # N1: every captured frame is preceded by a sim.render(), the way every proven capture site does it
+    pattern = env.sim.events
+    assert pattern[:4] == ["render", "capture", "render", "capture"]
+    assert pattern.count("render") == video.frames == pattern.count("capture")
 
 
 def test_a_raising_camera_never_costs_the_trial(tmp_path):
@@ -593,3 +616,80 @@ def test_a_raising_camera_never_costs_the_trial(tmp_path):
     assert report["attempts"][0]["status"] == "done"
     assert video.closed
     assert report["attempts"][0]["video"]["errors"]
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review second pass N2 / N7 / N9 / N10
+# ---------------------------------------------------------------------------------------------------------
+def test_a_crash_closes_the_video_writer(tmp_path):
+    """N2: the per-attempt writer must be closed in a finally so the MP4 survives a crash."""
+    runner, env, robot, writer = make_runner(tmp_path)
+    video = FakeVideo(tmp_path / "attempt_00.mp4", 10)
+    runner.video_factory = lambda index: (video, lambda: "frame")
+    runner.capture_every = 1
+
+    def boom(dt=None):
+        raise RuntimeError("physics exploded")
+
+    env.scene.update = boom
+    report = runner.run()
+    assert report["status"] == "error"
+    assert video.closed is True
+
+
+def test_pre_settle_holds_a_known_open_finger_value(tmp_path):
+    """N7: a stale closed command in the buffer must not be re-applied during the pre-settle."""
+    runner, env, robot, writer = make_runner(tmp_path)
+    robot.data.joint_pos_target[18] = 0.0  # a stale closed command that a reset may or may not clear
+    robot.data.joint_pos_target[19] = 0.0
+    runner.settle_steps = 1
+    report = runner.run()
+    assert report["attempts"][0]["status"] == "done"
+    first = robot.target_writes[0]
+    assert first["values"][6:] == [0.044, 0.044]
+
+
+def test_a_refused_variant_has_a_top_level_reason(tmp_path):
+    """N9: report.json must carry status + reason at the top level for a fully refused variant."""
+    runner, env, robot, writer = make_runner(tmp_path)
+    robot.bias = (0.05, 0.0, 0.0)
+    report = runner.run()
+    assert report["status"] == "not_run"
+    assert report["reason"].startswith("FK disagrees")
+    assert report["not_run"] == report["reason"]
+
+
+def test_all_refused_attempts_put_the_status_in_the_reason(tmp_path, monkeypatch):
+    original = rigid.RigidRunner._pads
+
+    def shifted(self):
+        pads, quats = original(self)
+        rot = kin.matrix_from_quat(self._tcp()[1])
+        return ([[pads[i][j] + 0.012 * rot[j][0] for j in range(3)] for i in range(len(pads))], quats)
+
+    monkeypatch.setattr(rigid.RigidRunner, "_pads", shifted)
+    runner, env, robot, writer = make_runner(tmp_path, attempts=2)
+    report = runner.run()
+    assert report["status"] == "not_run"
+    assert "offset_out_of_tolerance" in report["reason"]
+    assert "2 attempts" in report["reason"]
+
+
+def test_offset_tolerance_is_a_spec_key(tmp_path, monkeypatch):
+    """N10: offset_tol_mm can be raised without editing code; it is recorded on the report."""
+    original = rigid.RigidRunner._pads
+
+    def shifted(self):
+        pads, quats = original(self)
+        rot = kin.matrix_from_quat(self._tcp()[1])
+        return ([[pads[i][j] + 0.012 * rot[j][0] for j in range(3)] for i in range(len(pads))], quats)
+
+    monkeypatch.setattr(rigid.RigidRunner, "_pads", shifted)
+    strict, env_s, _, _ = make_runner(tmp_path / "strict")
+    assert strict.run()["attempts"][0]["status"] == "offset_out_of_tolerance"
+
+    lonely, env_l, robot_l, _ = make_runner(tmp_path / "loose", spec={"offset_tol_mm": 20.0})
+    report = lonely.run()
+    assert report["attempts"][0]["status"] == "done"
+    assert report["offset_tol_mm"] == 20.0
+    assert report["attempts"][0]["offset"]["gates"]["tol_mm"] == 20.0

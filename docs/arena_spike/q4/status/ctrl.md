@@ -1,6 +1,6 @@
 # q4ctrl status
 
-Updated: 2026-12-08T01:30Z
+Updated: 2026-12-08T03:00Z
 
 Owner of: `Q4/TRACE_SCHEMA.md`, `Q4/q4_run.py`, `Q4/q4_rigid.py`, `Q4/q4_hold.py`, `Q4/q4_kin.py`, `Q4/q4_trace.py`,
 `Q4/tests/test_ctrl_*.py`, this file. Shared edits (logged in `SHARED_CHANGES.md`): `waypoints.py`,
@@ -61,6 +61,26 @@ Review items **not** fixed here because they belong to q4phys: H1 (solver read-b
 kitchen door), H3 (`PhysxCollisionCfg` fallback changes scope), L2 (engine material check), L6 (fake pad geometry),
 L7 (1.0 s float accumulation). My code does not depend on their internals; the `_readback_doc` call sits behind the
 same gate either way.
+
+## Second-pass review fixes (`review/review_ctrlphys.md` "Second pass")
+
+| item | fix | test (mutation-checked) |
+|---|---|---|
+| **N1** no render before capture | `_record_frame` calls `env.sim.render()` before the frame, like every proven capture site | `test_ctrl_rigid::test_video_frames_are_added_every_n_steps_and_the_writer_is_closed` (asserts the render/capture order); deleting the render call turns it red |
+| **N2** writer unclosed on a crash | `run_attempt` is a thin wrapper with a `finally: self._finish_video(None)` (close only, no record) | `::test_a_crash_closes_the_video_writer`; replacing the finally with `pass` turns it red |
+| **N3** fixes tested only at the helper | call-site tests: the rigid build must call `seed_random_and_torch`; the pick path must fill `arm_error.jsonl` from `arm_tracking_from_env` when the probe leaves no sample. Both run the **real** `_build_env_rigid`/`run_pick` against fake modules (`sys.modules` injection), so deleting either line is red | `test_ctrl_run::test_rigid_build_calls_seed_random_and_torch`, `::test_pick_path_wires_the_arm_error_fallback_stills_and_diagnostics` |
+| **N4** multi-attempt video stills collide | `attempt_video_class()`: `StillsVideo` whose `close()` renames `still_NNN.png` to `still_XX_NNN.png` (attempt parsed from `attempt_XX.mp4`); used by both procedures | `test_ctrl_run::test_attempt_video_prefixes_the_stills_with_the_attempt` |
+| **N5** list writes reachable without torch | `run_rigid` refuses (`exit 3`, `readback.json` + `report.json` reason) when `runner.write_kind == "list"` | `test_ctrl_run::test_run_rigid_refuses_when_torch_is_missing` |
+| **N6** "FAILED" in stills-only logs | `_make_capture_rig` returns a neutral note and the recorder prints it verbatim (shared edit logged) | `::test_pick_path_wires_the_arm_error_fallback_stills_and_diagnostics` (asserts the note has no `FAILED`) |
+| **N7** pre-settle trusted the command buffer | pre-settle writes `[GRIPPER_OPEN_M] * 2` | `test_ctrl_rigid::test_pre_settle_holds_a_known_open_finger_value`; the fake now keeps the command buffer across a reset, so the old code is red |
+| **N9** fully refused variant read as "short run" | `report.json` always carries a top-level `status` and `reason` (all-refused, FK abort, crash, read-back failure, build failure) | `::test_a_refused_variant_has_a_top_level_reason`, `::test_all_refused_attempts_put_the_status_in_the_reason` |
+| **N10** hard 8 mm gate | `offset_tol_mm` spec key (default 8.0), recorded in `report.json` and `readback.json` | `::test_offset_tolerance_is_a_spec_key` (12 mm passes at 20 mm), `test_ctrl_run::test_rigid_readback_document_records_the_offset_tolerance` |
+| **N14** (optional) applied offset not recorded | pick path: `metrics.q4.pick_center_dz` + `pick_center_dz_clamp` ("applied verbatim"); rigid path: `attempt.pick_center_dz` | `::test_pick_path_wires_the_arm_error_fallback_stills_and_diagnostics` |
+
+**For q4driver (N9):** `report.json` now always has a top-level `status` and `reason`, including when every attempt is
+refused (`reason` lists the refusal statuses, e.g. `offset_out_of_tolerance on all 2 attempts`) and when the trace is
+therefore empty — use it in place of the "short run: 0 of N" text. `readback.json` on a refusal also has `not_run` and
+`reason`.
 
 ## Capture keys implemented (**for q4driver / q4_video.py**, review H5)
 

@@ -284,6 +284,40 @@ def stills_labels_for(previous, phase: str) -> tuple[str, ...]:
     return ()
 
 
+def attempt_video_class():
+    """`q3_capture.StillsVideo` with the attempt index in its PNG names (review N4).
+
+    The recorder (and my rigid factory) writes `attempt_XX.mp4`; `StillsVideo.close` writes `still_NNN.png` with no
+    attempt, so a multi-attempt video run kept only the last attempt's stills. The attempt is read back from the MP4
+    name, which the recorder chooses, so no signature changes.
+    """
+    import re
+
+    import q3_capture
+
+    class AttemptVideo(q3_capture.StillsVideo):
+        def __init__(self, path, fps):
+            super().__init__(path, fps)
+            match = re.search(r"attempt_(\d+)", Path(path).stem)
+            self.attempt = int(match.group(1)) if match else 0
+
+        def close(self):
+            super().close()
+            renamed = []
+            for still in self.stills:
+                src = Path(still)
+                tail = src.stem.split("_")[-1] if src.stem.split("_")[-1].isdigit() else "000"
+                dst = src.with_name(f"still_{self.attempt:02d}_{tail}.png")
+                try:
+                    src.replace(dst)
+                    renamed.append(str(dst))
+                except OSError:
+                    renamed.append(str(src))
+            self.stills = renamed
+
+    return AttemptVideo
+
+
 class _NullStills:
     def capture(self, label):
         return {"ok": False, "skipped": True, "reason": "stills unavailable", "label": label}
@@ -347,13 +381,14 @@ def _video_factory(spec: dict, out: Path, env, opts):
     height = int(spec.get("capture_height", 360))
     single = bool(spec.get("capture_single", False))
     fps = int(spec.get("capture_fps", 10))
+    video_cls = attempt_video_class()  # N4: attempt-prefixed stills
     rig_cache: dict = {}
 
     def factory(index: int):
         rig = rig_cache.get("rig")
         if rig is None:
             rig = rig_cache["rig"] = q3_capture.build_rig(env, opts, width=width, height=height, single=single)
-        writer = q3_capture.StillsVideo(Path(capture_dir) / f"attempt_{int(index):02d}.mp4", fps)
+        writer = video_cls(Path(capture_dir) / f"attempt_{int(index):02d}.mp4", fps)
         return writer, (lambda: rig.capture("work"))
 
     return factory
@@ -375,6 +410,7 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
         traceback.print_exc()
         _write_json(out / "report.json", {"variant": args.variant, "procedure": "rung1_rigid", "status": "build_failed",
                                           "error": f"{type(exc).__name__}: {exc}",
+                                          "reason": f"build failed: {type(exc).__name__}: {exc}",
                                           "traceback": traceback.format_exc()})
         return EXIT_BUILD
     env, applied = built[0], built[1]
@@ -388,11 +424,15 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
     if spec.get("mount_z_m") is not None and abs(float(spec["mount_z_m"]) - MOUNT_Z_URDF) <= 1e-9:
         doc["mount_z_m"] = {"requested": float(spec["mount_z_m"]), "baked_urdf": MOUNT_Z_URDF,
                             "note": "accepted: equals the baked value"}
+    # N10: the offset tolerance in force for this variant, in the read-back document as well as report.json
+    doc["offset_tol_mm"] = float(spec.get("offset_tol_mm", 8.0))
     _write_json(out / "readback.json", doc)
     if not doc["ok"]:
         print(f"[q4] READ-BACK FAILED: {doc.get('failures')}", flush=True)
+        reason = "read-back failed: " + "; ".join(str(f) for f in (doc.get("failures") or ["unknown"]))
         _write_json(out / "report.json", {"variant": args.variant, "procedure": "rung1_rigid",
-                                          "status": "readback_failed", "readback": doc.get("failures", [])})
+                                          "status": "readback_failed", "reason": reason,
+                                          "readback": doc.get("failures", [])})
         return EXIT_NOT_RUN
 
     import q3_arena_run
@@ -423,6 +463,17 @@ def run_rigid(args, spec: dict, out: Path, *, build=None, runner_cls=None, physi
                         stills_factory=stills_factory, contact_probe=probe, cube_net_force_fn=net,
                         video_factory=video_factory,
                         capture_every=int(spec.get("capture_every", 3)))
+    if getattr(runner, "write_kind", None) == "list":
+        # N5: torch missing would send Python lists to Lab's joint writes (the pass-1 C1 defect). Refuse instead.
+        reason = ("NOT SUPPORTED: torch is unavailable, so absolute joint writes would be Python lists instead of "
+                  "float32 tensors on env.device (review C1/N5)")
+        doc.update({"ok": False, "not_run": True, "reason": reason})
+        _write_json(out / "readback.json", doc)
+        _write_json(out / "report.json", {"variant": args.variant, "procedure": "rung1_rigid",
+                                          "status": "not_run", "reason": reason,
+                                          "attempts_requested": max(1, args.attempts), "attempts_done": 0})
+        print(f"[q4] NOT RUN: {reason}", flush=True)
+        return EXIT_NOT_RUN
     report = runner.run()
     report["readback_ok"] = True
     report["attempts_requested"] = max(1, args.attempts)
@@ -504,7 +555,10 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
 
     state: dict = {"applied": {}, "gate": None, "env": None, "probe_error": None, "capture": {},
                    "diagnostics": {"procedure": "pick_pipeline", "variant": args.variant,
-                                   "hold": str(spec.get("hold", "as_run"))}}
+                                   "hold": str(spec.get("hold", "as_run")),
+                                   # N14: the applied offset and the fact that nothing clamps it
+                                   "pick_center_dz": float(spec.get("pick_center_dz", 0.0) or 0.0),
+                                   "pick_center_dz_clamp": "none (applied verbatim to the grasp target z)"}}
     original_compose = rec._compose_env
 
     def compose_with_q4(rec_args, mimic):
@@ -548,7 +602,10 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
         if not doc.get("ok"):
             print(f"[q4] READ-BACK FAILED: {doc.get('failures')}", flush=True)
             _write_json(out / "report.json", {"variant": args.variant, "procedure": "pick_pipeline",
-                                              "status": "readback_failed", "readback": doc.get("failures", [])})
+                                              "status": "readback_failed",
+                                              "reason": "read-back failed: "
+                                                        + "; ".join(str(f) for f in (doc.get("failures") or ["unknown"])),
+                                              "readback": doc.get("failures", [])})
             _hard_exit(EXIT_NOT_RUN)
         cube_key = _cube_key(env, spec)
         try:
@@ -589,8 +646,9 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
 
         def make_capture_rig(env, opts):
             if not capture_dir:
-                # Cameras are on for the stills only: do not build a second rig that films nothing.
-                return None, "stills-only: the Q4 stills recorder owns the cameras"
+                # Cameras are on for the stills only: do not build a second rig that films nothing. Neutral text:
+                # the recorder prints this verbatim (review N6).
+                return None, "not used (stills-only run: q4_stills owns the cameras)"
             try:
                 return q3_capture.build_rig(env, opts, width=width, height=height, single=single), None
             except BaseException as exc:  # noqa: BLE001 - capture is evidence, never a gate
@@ -598,7 +656,7 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
                 return None, state["capture"]["error"]
 
         rec._make_capture_rig = make_capture_rig
-        rec._AttemptVideo = q3_capture.StillsVideo
+        rec._AttemptVideo = attempt_video_class()  # N4
         state["capture"] = {"dir": str(capture_dir or ""), "width": width, "height": height,
                            "single": single, "fps": int(spec.get("capture_fps", 10))}
         state["diagnostics"]["capture"] = state["capture"]

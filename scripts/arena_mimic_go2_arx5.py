@@ -1191,7 +1191,8 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     if args.capture_dir:
         rig, rig_error = _make_capture_rig(env, opts)
         report["metrics"]["capture_rig_error"] = rig_error
-        print(f"[INFO] capture rig: {'ok' if rig is not None else 'FAILED: ' + str(rig_error)}", flush=True)
+        # The note is printed verbatim: "not used (stills-only ...)" must not read as a failure (Q4 review N6).
+        print(f"[INFO] capture rig: {'ok' if rig is not None else str(rig_error or 'not available')}", flush=True)
     videos: dict[int, _AttemptVideo] = {}
     # The LIFT ramp and the settle delay are step based: use the env's own control period, not a default.
     _control_dt = float(env.cfg.sim.dt) * int(env.cfg.decimation)

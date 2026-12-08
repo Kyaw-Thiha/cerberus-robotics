@@ -42,6 +42,9 @@ class FakePhysics:
     def asset_for(self, spec):
         return ""
 
+    def apply_physics_overrides(self, cfg, spec):
+        return {"applied_by": "fake"}
+
     def install_runtime_physics(self, env, spec):
         return {"installed": True}
 
@@ -69,6 +72,12 @@ def _fake_build(ok=True):
         return env, {"fake": "applied"}
 
     return build
+
+
+@pytest.fixture(autouse=True)
+def _stub_torch(monkeypatch):
+    """The box always has torch; the laptop does not. Without this, run_rigid correctly refuses (review N5)."""
+    monkeypatch.setattr(q4_run.q4_rigid, "_import_torch", lambda: FIX.StubTorch())
 
 
 @pytest.fixture()
@@ -356,6 +365,20 @@ def test_exit_3_when_the_readback_observer_raises(tmp_path):
     assert json.loads((tmp_path / "report.json").read_text())["status"] == "readback_failed"
 
 
+def test_run_rigid_refuses_when_torch_is_missing(tmp_path, monkeypatch):
+    """Review N5: no torch would mean Python-list joint writes (the C1 defect) — refuse with exit 3."""
+    monkeypatch.setattr(q4_run.q4_rigid, "_import_torch", lambda: None)
+    spec = {"procedure": "rung1_rigid", "cube_start": "pad_midpoint"}
+    rc = q4_run.run_rigid(_args(tmp_path), spec, tmp_path, build=_fake_build(), physics=FakePhysics(ok=True))
+    assert rc == q4_run.EXIT_NOT_RUN
+    doc = json.loads((tmp_path / "readback.json").read_text())
+    assert doc["ok"] is False and doc["not_run"] is True
+    assert "torch is unavailable" in doc["reason"]
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["status"] == "not_run" and "torch is unavailable" in report["reason"]
+    assert not (tmp_path / "trace.jsonl").exists()
+
+
 def test_video_factory_only_when_capture_is_requested(tmp_path):
     assert q4_run._video_factory({}, tmp_path, None, None) is None
     factory = q4_run._video_factory({"capture_dir": str(tmp_path / "v")}, tmp_path, None, None)
@@ -413,3 +436,245 @@ def test_run_rigid_keeps_the_report_when_an_attempt_crashes(tmp_path):
     assert "physics exploded" in report["error"]
     assert report["attempts_requested"] == 1
     assert report["attempts_done"] == 0
+
+
+# ---------------------------------------------------------------------------------------------------------
+# review N3 / N14 / N6: the PICK path's wiring, with a fake recorder/gym/q3 module (the real import needs torch)
+# ---------------------------------------------------------------------------------------------------------
+class _FakeRec:
+    """Stands in for scripts.arena_mimic_go2_arx5: the three seams run_pick patches, plus a main() that drives them."""
+
+    def __init__(self, rows=None):
+        self.TRACE_META = {}
+        self.rows_written = []
+        self.reports = []
+        self.capture_rig_result = None
+        self.gym = None  # set by the fixture: the (patched) gymnasium stand-in
+        self._rows = rows or ["settle", "above_pick", "close", "close", "lift", "lift", "above_place"]
+        self._trace_row = self._base_trace_row
+
+    @staticmethod
+    def _compose_env(args, mimic):
+        return "fake_env", {"cfg": True}, {}
+
+    @staticmethod
+    def _base_trace_row(**kwargs):
+        row = {"attempt": 0, "step": kwargs.get("step", 0), "phase": kwargs.get("phase", ""),
+               "finger_m": kwargs.get("finger_m", [0.044, 0.044]), "eef_z": 0.5, "pick_z": 0.324,
+               "pick_xy": [0.0, 0.0], "success": False, "pad_w": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+               "pad_q_xyzw": [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]], "eef_quat_xyzw": [0.0, 0.0, 0.0, 1.0]}
+        row.update(kwargs.get("extra") or {})
+        return row
+
+    def _write_report(self, path, report):
+        self.reports.append(json.loads(json.dumps(report, default=str)))
+        Path(path).write_text(json.dumps(report, default=str))
+        return True
+
+    def _make_capture_rig(self, env, opts):
+        raise AssertionError("run_pick must patch _make_capture_rig before main() runs")
+
+    def main(self, argv):
+        rec = self
+        name, cfg, _kwargs = rec._compose_env(object(), True)
+        wrapped = rec.gym.make(name, cfg=cfg)  # run_pick patched gym.make on this object
+        rec.capture_rig_result = rec._make_capture_rig(wrapped.unwrapped, None)
+        for i, phase in enumerate(self._rows):
+            rec.rows_written.append(rec._trace_row(step=i + 1, phase=phase, finger_m=[0.044, 0.044]))
+        rec._write_report(Path(argv[argv.index("--report") + 1]), {"passed": False, "metrics": {}, "progress": {}})
+        return 0
+
+
+class _Wrapped:
+    def __init__(self, env):
+        self.unwrapped = env
+
+
+class _FakeGym:
+    def __init__(self, env):
+        self.env = env
+
+    def make(self, *a, **k):
+        return _Wrapped(self.env)
+
+
+class _FakeQ3:
+    def __init__(self):
+        self.STATE = {}
+        self.probe_installs = []
+
+    def install_step_probe(self, env, cube_key):
+        self.probe_installs.append(cube_key)  # deliberately leaves STATE["sample"] empty (the L4 case)
+
+    def physics_dump(self, env, applied):
+        return {"applied": applied, "fake": True}
+
+
+@pytest.fixture()
+def fake_pick_world(monkeypatch):
+    import scripts as scripts_pkg
+
+    robot = FIX.FakeRobot()
+    env = FIX.FakeEnv(robot, FIX.FakeCube())
+    rec = _FakeRec()
+    gym = _FakeGym(env)
+    rec.gym = gym
+    q3 = _FakeQ3()
+    monkeypatch.setitem(sys.modules, "scripts.arena_mimic_go2_arx5", rec)
+    monkeypatch.setattr(scripts_pkg, "arena_mimic_go2_arx5", rec, raising=False)
+    monkeypatch.setitem(sys.modules, "gymnasium", gym)
+    monkeypatch.setitem(sys.modules, "q3_arena_run", q3)
+    made = []
+
+    class Recorder:
+        def __init__(self, e, out_dir, attempt):
+            self.attempt = attempt
+            made.append(self)
+
+        def capture(self, label):
+            made[-1].labels.append(label) if hasattr(made[-1], "labels") else None
+            return {"ok": True, "label": label, "attempt": self.attempt}
+
+        def summary(self):
+            return {"enabled": True, "attempt": self.attempt}
+
+    for obj in made:
+        obj.labels = []
+    robot.labels = []
+
+    def factory(e, out_dir, attempt):
+        rec_ = Recorder(e, out_dir, attempt)
+        rec_.labels = []
+        return rec_
+
+    monkeypatch.setattr(q4_run, "_stills_factory", lambda: q4_run.SharedStills(factory))
+    return {"rec": rec, "env": env, "robot": robot, "gym": gym, "q3": q3, "made": made}
+
+
+def test_pick_path_wires_the_arm_error_fallback_stills_and_diagnostics(tmp_path, fake_pick_world):
+    """N3 (L4 wiring) + N14 + N6: deleting the fallback block or the diagnostics would turn this red."""
+    spec = {"procedure": "pick_pipeline", "hold": "closed_loop", "pick_center_dz": -0.012}
+    rc = q4_run.run_pick(_args(tmp_path), spec, tmp_path, physics=FakePhysics(ok=True))
+    assert rc == q4_run.EXIT_OK
+
+    # L4 wiring: no probe sample at all, yet every trace row got a direct arm-error read
+    arm_rows = [json.loads(line) for line in (tmp_path / "arm_error.jsonl").read_text().splitlines() if line]
+    assert arm_rows, "arm_error.jsonl is empty"
+    assert all(row.get("arm_joint_tracking_err_rad") for row in arm_rows)
+    assert all(row["arm_joint_tracking_err_rad"].get("source") == "direct" for row in arm_rows)
+    assert [r["arm_joint_tracking_source"] for r in fake_pick_world["rec"].rows_written] == ["direct"] * len(
+        fake_pick_world["rec"].rows_written)
+
+    # N6: the stills-only launch returns a neutral note, not an error
+    assert fake_pick_world["rec"].capture_rig_result == (None, "not used (stills-only run: q4_stills owns the cameras)")
+    assert "FAILED" not in str(fake_pick_world["rec"].capture_rig_result[1])
+
+    # M3 + labels: one recorder, three labels read off the phase boundaries
+    assert len(fake_pick_world["made"]) == 1
+    assert fake_pick_world["made"][0].labels == ["pregrasp", "close_end", "lift_top"]
+
+    # N14/diagnostics: the applied offset and the probe state are in the recorder's report.json
+    q4_diag = fake_pick_world["rec"].reports[-1]["metrics"]["q4"]
+    assert q4_diag["pick_center_dz"] == -0.012
+    assert "verbatim" in q4_diag["pick_center_dz_clamp"]
+    assert q4_diag["contact_probe"] == "installed"
+    assert q4_diag["hold"] == "closed_loop"
+
+
+def test_pick_path_gate_failure_writes_reason_and_exits_3(tmp_path, fake_pick_world, no_exit):
+    # the gate lives inside gym.make, so it hard-exits (the recorder style); no trial may have run
+    with pytest.raises(SystemExit):
+        q4_run.run_pick(_args(tmp_path), {"procedure": "pick_pipeline"}, tmp_path, physics=FakePhysics(ok=False))
+    assert no_exit == [q4_run.EXIT_NOT_RUN]
+    report = json.loads((tmp_path / "report.json").read_text())
+    assert report["status"] == "readback_failed"
+    assert report["reason"].startswith("read-back failed")
+    assert not fake_pick_world["rec"].rows_written
+
+
+def test_rigid_readback_document_records_the_offset_tolerance(tmp_path):
+    """N10: the tolerance in force is in readback.json as well as report.json."""
+    rc = q4_run.run_rigid(_args(tmp_path), {"procedure": "rung1_rigid", "offset_tol_mm": 12.0}, tmp_path,
+                          build=_fake_build(), physics=FakePhysics(ok=True))
+    assert rc == q4_run.EXIT_OK
+    doc = json.loads((tmp_path / "readback.json").read_text())
+    assert doc["offset_tol_mm"] == 12.0
+    assert json.loads((tmp_path / "report.json").read_text())["offset_tol_mm"] == 12.0
+
+
+def test_attempt_video_prefixes_the_stills_with_the_attempt(tmp_path):
+    """N4: a multi-attempt video run must not overwrite the previous attempt's stills."""
+    cls = q4_run.attempt_video_class()
+    for i in range(2):
+        (tmp_path / f"still_{i:03d}.png").write_bytes(b"x")
+    video = cls(tmp_path / "attempt_03.mp4", 10)
+    video.stills = [str(tmp_path / "still_000.png"), str(tmp_path / "still_001.png")]
+    video.close()
+    names = sorted(p.name for p in tmp_path.glob("still_*.png"))
+    assert names == ["still_03_000.png", "still_03_001.png"]
+    assert sorted(Path(p).name for p in video.stills) == names
+
+
+def test_rigid_build_calls_seed_random_and_torch(tmp_path, monkeypatch):
+    """Review N3: deleting the seeding call site must turn a test red (the helper alone was already tested)."""
+    import argparse
+
+    import scripts as scripts_pkg
+
+    class FakeBuildRec:
+        BACKEND = "arena"
+        GO2_ARX5_EMBODIMENT = object()
+
+        class registry:
+            @staticmethod
+            def get_backend(name):
+                class Backend:
+                    def prepare_scene_env(self, scene_id):
+                        return None
+
+                    def register_embodiment(self, embodiment):
+                        return None
+
+                return Backend()
+
+        class emb:
+            @staticmethod
+            def options_from_namespace(args):
+                return "opts"
+
+        @staticmethod
+        def build_parser():
+            class Parser:
+                def parse_args(self, argv):
+                    return argparse.Namespace(seed=5, capture_dir="", device="cuda:0")
+
+            return Parser()
+
+        @staticmethod
+        def resolve_plan(args):
+            return {"scene_id": "kitchen"}
+
+        @staticmethod
+        def _launch_app(args):
+            return "app"
+
+        @staticmethod
+        def _purge_leaked_isaaclab_assets():
+            return None
+
+        @staticmethod
+        def _compose_env(args, mimic):
+            return "fake_env", {"cfg": 1}, {}
+
+    monkeypatch.setitem(sys.modules, "scripts.arena_mimic_go2_arx5", FakeBuildRec)
+    monkeypatch.setattr(scripts_pkg, "arena_mimic_go2_arx5", FakeBuildRec, raising=False)
+    monkeypatch.setitem(sys.modules, "gymnasium", _FakeGym(FIX.FakeEnv(FIX.FakeRobot(), FIX.FakeCube())))
+    monkeypatch.setitem(sys.modules, "q3_arena_run", _FakeQ3())
+    calls = []
+    monkeypatch.setattr(q4_run, "seed_random_and_torch",
+                        lambda seed, torch_module=None: calls.append(seed) or {"seed": seed, "torch": True})
+    env, applied, opts = q4_run._build_env_rigid(
+        _args(tmp_path), {"procedure": "rung1_rigid", "asset": "patched"}, tmp_path, FakePhysics())
+    assert calls == [5], "the rigid build must seed random+torch like the pick path (review M1/N3)"
+    assert applied == {"applied_by": "fake"}
+    assert opts == "opts"

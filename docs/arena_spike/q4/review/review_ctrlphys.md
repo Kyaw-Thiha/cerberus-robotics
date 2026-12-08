@@ -399,3 +399,185 @@ the pre-existing 39 waypoint tests and the formula test both guard. The four mut
 The recurring weakness is the same one across the box path: the *execution order* facts that a fake cannot see — which
 articulation prim is read, when the object is allowed to settle, and whether the writer accepts the value types the
 runner hands it.
+
+---
+
+## Second pass (2026-12-08) — re-review after `a6521ec`, `4f25c7c`, `455f031`
+
+Scope: every finding of pass 1 re-checked against the fixes, then the fixes themselves read for regressions and new
+hazards. HEAD at this pass `257e8fa`; the fixes are `a6521ec` + `4f25c7c` (q4ctrl), `455f031` (q4phys), with the
+"Review fixes" tables in `status/ctrl.md` and `status/phys.md`. Nothing outside this file was edited; scratch copies
+under `/tmp/q4mut3` only.
+
+### 1. Verdict per pass-1 finding
+
+"Killed" = I mutated the fix in the `/tmp` copy and the named test failed; "survived" = the suite stayed green.
+
+| # | verdict | fix (file:line at HEAD) | mutation result |
+|---|---|---|---|
+| **C1** lists into Lab writes | **FIXED** | `q4_rigid.py:99-113` (`make_write_batch`: `torch.tensor([v], float32, device=env.device)`), used at `:362-376` (`_set_targets`, `_teleport_arm`); `report.write_kind` records the path | **killed** — `test_ctrl_rigid.py:468` (`test_joint_writes_are_float32_tensors_on_the_env_device`) fails when the batch returns a list; shape `(1,8)`/`(1,20)`, dtype float32, `env.device` all asserted |
+| **H1** solver gate read `arts[0]` | **FIXED** | `q4_readback.py:487-500` (`_select_articulation_roots`), `:629-655` (all roots recorded, the robot's selected, `articulation_selection`), gate row `:190-197`; `q4_physics.py:601-625` (`_solver_roots_to_write`) writes the robot root only | **killed** for the read path — `test_phys_assets_usd.py:238-269` (synthetic door+robot stage) fails when the selection is replaced by `arts[0]` and still claims `"robot"`. The *install* call site survives (N3) |
+| **H2** plan from the spawn pose | **FIXED** | `q4_rigid.py:63` (`PRE_SETTLE_STEPS=10`), `:521-526` (zero-target steps before the cube pose is read), offset gate on both axes `:574-592`, `_offset_doc` `:679-700` | **killed by both tests**: `:369` (`test_plans_from_the_settled_cube_pose`) fails with `PRE_SETTLE_STEPS=0`; `:382` fails when the approach-axis leg is forced true |
+| **H3** whole-robot offset fallback passed the gate | **FIXED** | `q4_readback.py:233-256` (`collision_offsets_scope`), census `:694-720` (`robot_other_colliders`) | **killed** — the scope branch cannot be disabled without failing `test_phys_readback.py` (scope tests) and `test_phys_assets_usd.py:302` (real asset: scoped passes, 30 offenders fail) |
+| **H4** empty trace looked fresh | **FIXED** | `q4_trace.py:130-140` (created by the first row only) | **killed** — `test_ctrl_rigid.py:401` fails when the constructor truncates again |
+| **M1** rigid path unseeded | **FIXED** | `q4_run.py:90-97` (`seed_random_and_torch`), called at `:461` | function **killed** (`test_ctrl_run.py:256`); the *call* survives (N3) |
+| **M2** crash lost the report | **FIXED** | `q4_rigid.py:728-745` (status `error` + traceback returned, no re-raise), `q4_run.py:434-435` (exit 4) | **killed** — `test_ctrl_rigid.py:524` fails on a re-raise; `test_ctrl_run.py:397` covers the exit code |
+| **M3** one rig per attempt | **FIXED** | `q4_run.py:295-320` (`SharedStills`), used `:432`, `:585-590` | **killed** — `test_ctrl_run.py:291` fails if a recorder is built per call. Attempt index checked end-to-end here: a shared recorder wrote `attempt_00_pregrasp.png` and `attempt_02_pregrasp.png` (MEASURED with a fake rig) |
+| **M4** `lift_speed_scale` inert for `as_run` | **FIXED** | `waypoints.py:169-199` (`limit_scale`), `:361-373` (LIFT only) | **killed** — `test_ctrl_hold.py:252`. Also proved byte-identity directly, see §3 |
+| **M5** env vars after the import | **FIXED** | `q4_run.py:441-446` and `:484-492` (before the recorder import; tested by AST order) | **killed** — `test_ctrl_run.py:237` fails for `_build_env_rigid` when the block is moved back below the import |
+| **M6** missing asset/URDF = exit 4 | **FIXED** | `q4_run.py:120-133` (`_asset_check`), `:155`, `:85-87` (`exit_code_for`) | **killed** — `test_ctrl_run.py:199/209/220/227`; CLI checked here: bad hold → 2, unknown asset → 2, missing URDF → 3, all before any Kit import |
+| **L1** no mirrored-yaw retry | **FIXED** | `q4_rigid.py:165-190` (retry `-grasp_yaw_deg` on non-convergence, reports `mirrored`) | **killed** — `test_ctrl_rigid.py:502`; the y < 0 end-to-end attempt passes (`:514`) |
+| **L2** engine material compared restitution to friction | **FIXED** | `q4_readback.py:353-368`, `_material_friction_pairs` `:384` | **killed** — restoring the all-columns comparison fails 2 tests |
+| **L3** unguarded read-back in `run_rigid` | **FIXED** | `q4_run.py:386-398` | **killed** — `test_ctrl_run.py:344` |
+| **L4** empty `arm_error.jsonl` without the probe | **FIXED (function), wiring untested** | `q4_run.py:101-116` (`arm_tracking_from_env`), fallback block `:648-651` | the function test (`:279`) passes with or without the wiring; deleting the block at `:648-651` leaves `test_ctrl_run.py` green (30/30, N3) |
+| **L5** malformed spec was exit 3 | **FIXED** | `q4_run.py:85-87`, `:165-169` | **killed** — `test_ctrl_run.py:220` |
+| L6 fake pad geometry, L7 1.0 s float | unchanged by design (pass-1 note only) | — | n/a |
+
+No fix is **FIXED-BUT-WRONG**: every one does what its status claims, and the four that matter most on the box
+(C1, H2, H4, M4) also pass the independent checks in §3.
+
+### 2. Regressions / new hazards introduced by the fixes (ranked)
+
+**N1 (MEDIUM, `q4ctrl`) — the rigid video frame path never renders before capturing.**
+`q4_rigid.py:378-392` (`_record_frame` → `self._capture_frame()`), wired in `q4_run.py:332-360` (`_video_factory`'s
+`lambda: rig.capture("work")`). Every proven capture site calls `env.sim.render()` first
+(`scripts/arena_mimic_go2_arx5.py:1284`, `q4_stills.py:139`), and `CameraRig.capture`'s own docstring says
+`sim.render()` alone leaves the annotator empty and the orchestrator fallback costs 15 s/frame
+(`common/cerberus_eval/camera_rig.py:1153-1170`). Without a render the MP4 can repeat the last frame (or every frame
+identical). Evidence-only (the plan's video is the last, optional step), but a static MP4 fails the "close side view"
+requirement silently. Smallest fix: call `self.env.sim.render()` inside `_record_frame`'s try before
+`self._capture_frame()` (the block already never fails a trial).
+
+**N2 (MEDIUM, `q4ctrl`) — a crash inside an attempt leaves its video writer unclosed.**
+`q4_rigid.py:728-745`: the `except BaseException` records and returns, and `finally` (`:738-741`) closes nothing; the
+per-attempt writer is closed only by `_finish_video` on the normal/refusal paths (`:665-677`). A physics exception
+mid-attempt therefore loses that attempt's MP4 and stills (the ffmpeg writer is never closed). Smallest fix: call
+`self._finish_video(...)` in the `finally`, guarded for `self._video is None`.
+
+**N3 (MEDIUM, `q4ctrl` + `q4phys`) — three fixes are tested at the helper but not at the call site.**
+Measured in the scratch copy: deleting `seed_random_and_torch(...)` at `q4_run.py:461`, deleting the L4 fallback at
+`:648-651`, or replacing `_solver_roots_to_write(stage)` at `q4_physics.py:564` with "write every articulation root"
+all leave the suite green (30/30, 30/30, 17 passed). The helpers themselves are well tested, but a future edit could
+reintroduce the original defect with no red test. Smallest fix: one test per site that monkeypatches the callee and
+asserts it was called (the box-session and AST-order tests already show the pattern).
+
+**N4 (LOW, `q4ctrl`) — multi-attempt video stills collide.** `q3_capture.StillsVideo.close` writes
+`still_000..002.png` into the capture dir with no attempt index (`docs/arena_spike/q3/q3_capture.py:86-96`), so a
+3-attempt video run keeps only the last attempt's stills (the MP4s are per attempt and fine). Fix: prefix the attempt.
+
+**N5 (LOW, `q4ctrl`) — the C1 defect is still reachable if torch cannot be imported.**
+`q4_rigid.py:110-112` returns a bare list when `_import_torch()` is None (by design for the laptop fake), and
+`report.write_kind` records `"list"`; nothing fails the run. On the image torch always exists, but a one-line check in
+`run_rigid` (`write_kind == "list"` → exit 3 with that reason) removes the last path back to the old behaviour.
+
+**N6 (LOW, `q4ctrl`) — a misleading log line in stills-only mode.** `q4_run.py:589-594` patches
+`rec._make_capture_rig` to return `(None, "stills-only: the Q4 stills recorder owns the cameras")`; the recorder stores
+it as `capture_rig_error` and prints `[INFO] capture rig: FAILED: stills-only...`. Cosmetic (nothing branches on it),
+but the word FAILED in a log an operator reads is noise. Return `(None, None)` with a neutral note.
+
+**N7 (LOW, `q4ctrl`) — the pre-settle holds `self._finger_target()` (a read-back command) instead of a known-open
+value.** `q4_rigid.py:523`. `Articulation.reset` calls `actuators.reset` (`isaaclab_physx/.../articulation.py:232-235`;
+`actuator_collection.py:183-194`), but whether the *command* buffer is restored is not something I could verify from
+the source; if it is not, attempt ≥ 1 would close the fingers during the 0.5 s pre-settle. Measured consequence here
+is nil (the arm is at the stow pose, far from the cube, and the open target is rewritten at the grasp pose before any
+step), so this is a robustness nit: write `[GRIPPER_OPEN_M] * 2`.
+
+**N8 (LOW, `q4phys`) — the offsets-scope detector is equality-based.** `q4_readback.py:241-244` flags a *non-finger*
+collider whose offset equals the request. `rest_offset=0.0` is the PhysX default, so a collider that *authors* 0.0
+would be indistinguishable from the fallback. Measured on the real patched asset: **30 non-finger and 4 finger
+colliders, every one `None`** (queried with usd-core in this review), so the scoped G6 passes and the whole-robot form
+fails with 30 offenders — no change needed unless the asset starts authoring `restOffset`.
+
+**N9 (LOW, `q4ctrl`/`q4driver`) — a fully refused variant surfaces as "short run".**
+If every attempt is refused (IK / FK / offset), `run_rigid` returns status `not_run` and **no trace rows are written**
+(H4's fix), so the driver's summary reads `short run: 0 of 3 trials` instead of the refusal reason (which is in
+`report.json`, unread by the driver). For G0 the driver stops the session, so the operator sees the stop with the
+wrong reason. Fix (either side): copy `report.not_run`/`status` into the summary reason when the trace is empty.
+
+**N10 (LOW, `q4ctrl`, watch item) — the new approach-axis gate is a hard refusal at 8 mm.**
+`q4_rigid.py:578-590`. If the arm's PD droop at the grasp exceeds 8 mm on the approach axis, every attempt is refused,
+G0 becomes NOT RUN and the driver stops the session (`q4_ladder_driver.py:700-702`). The margin is expected to be
+large: E4 measured the pads 2.0-2.4 mm off the cube centre at *x1* arm gains (plan §1), and rung 1 runs at x10, and
+the target is derived from the *settled* cube pose. Read `report.attempts[0].offset.approach_axis_mm` in the first G0
+result; if it is close to 8, make the tolerance a spec key rather than editing code mid-session.
+
+### 3. The specific checks the coordinator asked for
+
+* **Tensor writes (C1).** `make_write_batch` (`q4_rigid.py:99-113`) builds shape `(1, len(values))`, dtype
+  `torch.float32`, `device=env.device` (fake env: `"cpu"`; real env: the `torch.device` Lab sets), and the joint-id
+  order is unchanged (`arm_ids + grip_ids` for targets; `range(n)` for the state write). Every Lab write in the Q4
+  tree now goes through `_batch` — `grep` over `docs/arena_spike/q4` finds exactly the three call sites at
+  `q4_rigid.py:368/375/376` and no other list-valued Lab call (`q4_run.arm_tracking_from_env` only reads). The stubs
+  in `test_ctrl_rigid.py:468` assert dtype/device/shape and the fake's write list, so a future list regression is
+  caught on the laptop.
+* **Pre-settle before planning (H2).** The sequence is reset → 10 zero-target control steps (arm held at its measured
+  q, fingers at the read-back target) → read the cube → plan → teleport → 20-step settle → offset gate → close. The
+  pre-settle advances only `episode_length_buf`/`common_step_counter`; the per-attempt `step` counter still starts at 1
+  and the phase counts (20 settle / 40 close / 20 lift ramp / 20 top) are unchanged (`test_ctrl_rigid.py:263`). The
+  reset for attempts 2-3 is the same `env.sim.reset()` + `reset_all(env)` path the recorder uses, and E4's three
+  attempts had three different cube poses through it (MEASURED: `pick_xy` 0.343/0.104, 0.353/0.059, 0.326/0.071
+  env-local), so each attempt re-spawns and re-settles. The only state the pre-settle changes is the cube's fall to
+  rest — the point of the fix.
+* **`SharedStills` (M3).** One recorder per run; `.attempt` is swapped per attempt and the PNG names follow it
+  (verified end-to-end: `attempt_00_pregrasp.png`, `attempt_02_pregrasp.png` from one recorder). A constructor failure
+  returns `_NullStills` and leaves `recorder = None`, so the *next* capture retries the constructor (cheap); a rig
+  build failure inside `capture` is contained by `q4_stills` and retried on the next capture (3 per attempt — the same
+  behaviour as pass 1, not a regression). It does not "retry forever" in a loop, but it also never gives up; after the
+  first rig failure a `disabled` flag would avoid repeated RTX-OOM attempts.
+* **Capture keys (H5).** `_recorder_args` emits `--capture-dir/--capture-attempts/--capture-every/--capture-fps`, all
+  of which exist in `scripts/arena_mimic_go2_arx5.py:193-196`; `rec._make_capture_rig` (called as a module global at
+  `:1192`) and `rec._AttemptVideo` (`StillsVideo` supplies `add/close/path/frames/error`, the recorder's whole
+  interface) match at runtime. `q4_video.py` sends `capture_dir/width/height/single` and the runner adds
+  `capture_every/fps` defaults. Laptop imports: `q3_capture` imports numpy only, `q4_stills` likewise; both import and
+  run here (`StillsVideo`, `SharedStills` just verified), and `_video_factory` imports `q3_capture` inside a `try`.
+* **`lift_speed_scale` and `as_run` byte-identity (M4).** Independent before/after test: the pre-Q4 `waypoints.py`
+  from commit `0f51432` and the current module were driven through three full `ScriptedPickPlace` episodes
+  (ideal, tilted, offset start) with `hold_mode="as_run", lift_speed_scale=1.0, settle_delay_s=0`; **98/94/93 steps,
+  every position/rotation component, gripper sign and phase identical**. With `lift_speed_scale=0.5` the trajectory
+  differs (the knob is live). Note the scale also shrinks the *rotation* limit during LIFT (`waypoints.py:170-171`),
+  which is harmless here (the orientation is converged by then) but is not literally "vertical half speed".
+* **Exit code 2 and the driver.** `refuse()` writes `readback.json` with `not_run: true` and the `BAD SPEC: …` reason
+  and returns 2 (`q4_run.py:85-87, 165-169`). The driver reads that reason verbatim (`q4_ladder_driver.py:562-568`,
+  `prefix=""`), so a malformed spec is a NOT RUN whose reason names the bug; G0 NOT RUN stops the session
+  (`:745-747`), a non-G0 exit 2 follows its rung's rules. Exit 3 keeps the documented reason (the "NOT SUPPORTED"
+  branches still match, e.g. `R3_mount0.0`); exit 4 with no `readback.json` reads `build failed (exit 4)`; exit 4
+  *with* a read-back (a crash after the gate) lands in the `trials != attempts` guard ("short run", N9). All three are
+  conservative: no trial is counted, no retry is spent.
+* **Phys gate changes.** The robot prim path is the one the recorder builds: E4's read-back carries
+  `/World/envs/env_0/Robot/...`, and `_robot_prim` matches `GetName() in ("Robot", "go2_arx5")`, so the selection is
+  `robot` on the box (the synthetic tests cover door-first, two-roots and no-root). The offsets-scope gate cannot fail
+  a correct finger-scoped run on the current assets (30 non-finger colliders, all offsets `None`, MEASURED); the only
+  equality trap is an authored `restOffset = 0.0`, which this asset does not have (N8).
+
+### 4. Tests and mutations run at this pass
+
+```
+python3 -m pytest docs/arena_spike/q4/tests docs/arena_spike/q3/tests \
+    common/cerberus_compat/tests policy/manipulation/go2_arx5_stack -q   -> 546 passed, 2 skipped  (6:03)
+    (q4 296 = ctrl 86 + phys 89 + driver 121; q3 97; compat 114 passed + 2 skipped; waypoints 39)
+ruff check docs/arena_spike/q4                                            -> All checks passed!
+```
+
+Six more tests exist in an *untracked* `docs/arena_spike/q4/tests/test_post_mapping.py` (another agent's in-flight
+post-processing work); they pass when run alone (6 passed) and are not part of the counts above or of this review.
+
+20 mutation runs in `/tmp/q4mut3` (fresh rsync of HEAD, assets copied in): **17 killed** — C1, H2 (pre-settle and
+approach axis), H4, M1 (function), M2, M3, M4, M5, M6, L1, L3, L5, H1 (read selection, on re-run against
+`test_phys_assets_usd.py`; my first harness pointed at the wrong file), H3, L2 — and **3 survived, all call sites**
+(H1-install, M1-call, L4-call → N3). The pre-Q4 `as_run` comparison and the `SharedStills` filename check are the two
+extra checks above. Note: a scratch copy without `.git` fails the box-session tests (7 in a full Q4-directory run) —
+that is the copy, not the tree; the real tree passes 546/2.
+
+### 5. Still open, ranked (owner, smallest fix)
+
+- **CRITICAL / HIGH: none.** The four pass-1 HIGHs are fixed and each has a test that fails on a mutation of its
+  core logic (the one exception is H1's *install* call site, N3); the CRITICAL (C1) is fixed and mutation-killed.
+- **MEDIUM N1** (`q4ctrl`): rigid video frames are captured without `env.sim.render()`; add the render call inside the
+  existing try.
+- **MEDIUM N2** (`q4ctrl`): close the per-attempt video writer in `RigidRunner.run`'s `finally`.
+- **MEDIUM N3** (`q4ctrl`/`q4phys`): add call-site tests for the M1 seed, L4 direct arm-error and H1 solver-write fixes
+  (each survives a call-site mutation today).
+- **LOW N4** stills filename collision; **N5** `write_kind == "list"` should refuse; **N6** neutral stills-only
+  message; **N7** hold a known-open finger target in the pre-settle; **N8** equality-based offset detector (benign on
+  the current asset); **N9** refused variant reports "short run" not the refusal reason; **N10** watch the
+  approach-axis margin on the first G0 run.

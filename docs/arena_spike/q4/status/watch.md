@@ -10,6 +10,7 @@ anything; intervened zero times so far.
 |---|---|---|---|---|---|
 | 03:00 | G6/G7 | G6 NOT RUN (read-back), G7 ran 0/3 | 0.880 | 0.956 | two session restarts and a duplicate video launch seen (see Incidents) |
 | 03:01 | G8 | on | 0.895 | 0.973 | G0 0/3, G1 0/3, G2 3/3 "HELD", G3 3/3 "HELD", G4 0/3, G5 0/3, G6 NOT RUN, G7 0/3 |
+| 03:07 | K0z | done | 1.010 | 1.098 | K0z 0/3, mean rise 1.0 mm, tags {}; cube_rise 0.0 in all 3 (arm frozen by the zero-delta command), dist 2.1-2.6 mm; K1 launched |
 | 03:04 | K0 | done | 0.947 | 1.029 | G8 NOT RUN (same offset read-back, D3) -> driver adopted G2 -> rung 2; K0 0/3, mean rise 1.1 mm, tags {}; K0z launched |
 
 ## Per-variant observations so far (from box `~/cerberus-data/s17/q4/<V>/summary.json`, `report.json`, `trace.jsonl`)
@@ -35,6 +36,10 @@ anything; intervened zero times so far.
 
 ## Rung 2 (pick pipeline on the G2 pad-box physics)
 
+- K0z (`zero_delta` hold, pad boxes): 0/3, close rise 1.0 mm, no tags; `cube_z_rise_m` 0.0 in all three
+  trials with `stable_s` 15 s and the cube 2.1-2.6 mm from the pad midpoint. MEASURED, and consistent with the
+  C1 audit: a zero-delta command re-anchors on the current pose, so the arm never moves up and the cube is
+  never lifted. K0z is a frozen-arm control, not a pick. **MEASURED.**
 - K0 (`as_run` hold, pad boxes): 0/3 HELD, close rise 1.1 mm, **no tags at all**. Per attempt the pick
   script itself fails: `status: script_failed`, `failure_reason: "timeout in descend_place after 300 steps:
   pos_err=0.0207 m, rot_err=0.0679 rad"` (K0/report.json progress.attempts). **MEASURED.**

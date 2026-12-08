@@ -13,7 +13,7 @@
 #   clock               compare the box clock with the laptop clock (budget is measured from the create epoch)
 #   status              tail the session log and the budget line
 #   pull                copy results from R2 to ~/cerberus-results/q4_ladder (laptop)
-#   down                delete the box and its firewall rule (hyperstack_down.sh), verify the VM list is empty
+#   down                delete the box and its firewall rule (hyperstack_down.sh), FAIL unless the VM list is empty, inhibitor off
 #
 # State files live in ~/cerberus-results/q4_session (outside git): start_epoch, bucket via secrets/rclone.conf.bucket.
 set -uo pipefail
@@ -38,13 +38,39 @@ bucket() { cat "$SCOPED.bucket"; }
 epoch() { cat "$SESS/start_epoch" 2>/dev/null || { say "no start epoch (create first)"; exit 2; }; }
 box() { bash "$HS/hyperstack_ssh.sh" "$NAME" "$@"; }
 
-caps_env() {  # HYPERSTACK_TOTAL_* = what the default ledger already shows + this session's caps
-    local j; j=$(bash "$HS/hyperstack_status.sh" --json 2>/dev/null) || { say "status failed"; exit 3; }
-    python3 - "$j" "$CAP_H" "$CAP_USD" <<'PY'
+status_json() { bash "$HS/hyperstack_status.sh" --json 2>/dev/null || { say "status failed"; exit 3; }; }
+
+baseline_init() {  # first create of this session: remember what the default ledger already showed
+    [[ -s $SESS/baseline.json ]] && return 0
+    status_json | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({'spend_usd': d['spend_usd'], 'hours_used': d['hours_used']}))" > "$SESS/baseline.json"
+}
+
+session_remaining() {  # prints "<rem_h> <rem_usd>" = session cap minus (ledger now - baseline); a second box can never re-grant the cap
+    baseline_init
+    python3 - "$(status_json)" "$SESS/baseline.json" "$CAP_H" "$CAP_USD" <<'PY'
 import json, sys
-d = json.loads(sys.argv[1]); h = float(sys.argv[2]); u = float(sys.argv[3])
-print(f"export HYPERSTACK_TOTAL_SPEND={d['spend_usd'] + u:.2f} HYPERSTACK_TOTAL_HOURS={d['hours_used'] + h:.2f}")
+d = json.loads(sys.argv[1]); b = json.load(open(sys.argv[2])); h = float(sys.argv[3]); u = float(sys.argv[4])
+print(f"{h - (d['hours_used'] - b['hours_used']):.4f} {u - (d['spend_usd'] - b['spend_usd']):.4f}")
 PY
+}
+
+caps_env() {  # HYPERSTACK_TOTAL_* = baseline + this session's caps (absolute, not 'now + cap')
+    baseline_init
+    python3 - "$SESS/baseline.json" "$CAP_H" "$CAP_USD" <<'PY'
+import json, sys
+b = json.load(open(sys.argv[1])); h = float(sys.argv[2]); u = float(sys.argv[3])
+print(f"export HYPERSTACK_TOTAL_SPEND={b['spend_usd'] + u:.2f} HYPERSTACK_TOTAL_HOURS={b['hours_used'] + h:.2f}")
+PY
+}
+
+wait_image() {  # the pull is started in the background by provision; never launch on a half-pulled image
+    local img=kevinkyawthiha/cerberus-remote-v6:v6-ga
+    for i in $(seq 1 120); do
+        box "docker image inspect $img >/dev/null 2>&1" && { say "image present"; return 0; }
+        (( i % 6 == 0 )) && say "waiting for docker pull ($(box 'tail -c 200 ~/pull.log 2>/dev/null | tr "\r\n" "  "'))"
+        sleep 10
+    done
+    say "image still missing after 20 min"; return 1
 }
 
 cmd=${1:-}; shift || true
@@ -63,6 +89,8 @@ PY
     need_scoped && say "scoped R2 config present (bucket $(bucket))"
     say "caps: $CAP_H h / $CAP_USD USD ($(python3 -c "print(round($CAP_USD/$RATE,3))") h at $RATE USD/h: the USD cap binds first)"
     echo "$(caps_env)" | sed 's/^export /wrapper env: /'
+    read -r rh ru <<< "$(session_remaining)"; say "session remaining: $rh h / $ru USD (baseline file $SESS/baseline.json)"
+    eval "$(caps_env)"; (cd "$Q2" && bash "$HS/hyperstack_up.sh" --name "$NAME" --flavor "$FLAVOR" --dry-run --cidr "$a/32" --key-name s17q-key --hours 1 2>&1 | grep -i -E 'all-in|price|refus' | head -3) || true
     ;;
 inhibit)
     case "${1:-}" in
@@ -74,36 +102,45 @@ inhibit)
 create)
     need_scoped
     ip=$(curl -4 -s --max-time 10 https://ifconfig.me); [[ $ip == "$(curl -4 -s --max-time 10 https://api.ipify.org)" && -n $ip ]] || { say "IPv4 check failed"; exit 5; }
+    j=$(status_json); python3 -c "import json,sys; sys.exit(1 if json.loads(sys.argv[1])['vms'] else 0)" "$j" || { say "a VM is live: one box at a time"; exit 4; }
+    read -r rh ru <<< "$(session_remaining)"
+    hrs=$(python3 -c "print(round(min($rh, $ru/$RATE)-0.03, 2))")
+    python3 -c "import sys; sys.exit(0 if $hrs >= 0.25 else 1)" || { say "session cap nearly spent ($rh h / $ru USD left): refusing to create"; exit 10; }
     eval "$(caps_env)"
     ledger=$HOME/cerberus-results/hyperstack/ledger.jsonl
-    printf '{"ts":"%s","action":"budget","name":"%s","session":"Q4 ladder","cap_usd":%s,"hours_cap":%s,"note":"track before this box: 4.2799 h / 4.6504 USD (Q3); plan raises track cap to 6.9 h / 7.5 USD"}\n' \
-        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$NAME" "$CAP_USD" "$CAP_H" >> "$ledger"
-    cd "$Q2" && bash "$HS/hyperstack_up.sh" --name "$NAME" --flavor "$FLAVOR" --hours "$(python3 -c "print(round(min($CAP_H, $CAP_USD/$RATE)-0.03,2))")" \
+    t0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+    printf '{"ts":"%s","action":"budget","name":"%s","session":"Q4 ladder","cap_usd":%s,"hours_cap":%s,"note":"track before Q4: 4.2799 h / 4.6504 USD (Q3); plan raises the track cap to 6.9 h / 7.5 USD; session remaining at create %s h / %s USD"}\n' \
+        "$t0" "$NAME" "$CAP_USD" "$CAP_H" "$rh" "$ru" >> "$ledger"
+    cd "$Q2" && bash "$HS/hyperstack_up.sh" --name "$NAME" --flavor "$FLAVOR" --hours "$hrs" \
         --cidr "$ip/32" --key-name s17q-key --ssh-key "$HOME/.ssh/cerberus_hyperstack"
-    ts=$(python3 - "$ledger" "$NAME" <<'PY'
+    rc=$?; [[ $rc -eq 0 ]] || { say "hyperstack_up failed rc=$rc"; exit $rc; }
+    ts=$(python3 - "$ledger" "$NAME" "$t0" <<'PY'
 import json, sys
 last = None
 for line in open(sys.argv[1]):
     try: r = json.loads(line)
     except ValueError: continue
-    if r.get("action") == "create" and r.get("name") == sys.argv[2]: last = r["ts"]
+    if r.get("action") == "create" and r.get("name") == sys.argv[2] and r.get("ts", "") >= sys.argv[3]: last = r["ts"]
 print(last or "")
 PY
 )
-    [[ -n $ts ]] || { say "no create row in the ledger"; exit 6; }
-    date -u -d "$ts" +%s > "$SESS/start_epoch"; say "create row $ts -> start epoch $(cat "$SESS/start_epoch")" ;;
+    [[ -n $ts ]] || { say "no create row from this call in the ledger"; exit 6; }
+    date -u -d "$ts" +%s > "$SESS/start_epoch"; say "create row $ts -> start epoch $(cat "$SESS/start_epoch"); wrapper kill timer ${hrs} h" ;;
 sh) box "$@" ;;
 provision)
     need_scoped
     say "provision (driver, gl, rclone, ffmpeg, docker); exit 42 means reboot"
     cat "$Q2/scripts/host/s13_vm_provision.sh" | box 'cat > ~/s13_vm_provision.sh'
-    for i in 1 2 3; do
+    rc=99
+    for i in 1 2 3 4; do
         box 'bash ~/s13_vm_provision.sh'; rc=$?
         [[ $rc -eq 0 ]] && break
         if [[ $rc -eq 42 ]]; then say "rebooting"; box 'sudo systemctl reboot' >/dev/null 2>&1; sleep 45
             for t in $(seq 1 30); do box true >/dev/null 2>&1 && break; sleep 10; done; continue; fi
         say "provision failed rc=$rc"; exit 7
     done
+    [[ $rc -eq 0 ]] || { say "provisioning did not finish (last rc=$rc)"; exit 7; }
+    box 'nvidia-smi -L && docker --version' || { say "driver or docker not ready after provisioning"; exit 7; }
     say "driver ready; docker pull AFTER the reboot"
     box 'nohup docker pull kevinkyawthiha/cerberus-remote-v6:v6-ga > ~/pull.log 2>&1 &' ;
     say "scoped rclone config -> box (never printed)"
@@ -113,6 +150,7 @@ provision)
     box "sudo systemd-run --unit=q4-poweroff --on-active=${secs}s /usr/bin/systemctl poweroff" && say "box poweroff armed in ${secs}s (cap + 10 min)" ;;
 ship)
     say "git archive HEAD ($(git -C "$Q2" rev-parse --short HEAD), branch $(git -C "$Q2" branch --show-current)) -> ~/cerberus-q4"
+    box 'rm -rf ~/cerberus-q4'
     git -C "$Q2" archive --prefix=cerberus-q4/ HEAD | box 'tar -x -C ~'
     box 'mkdir -p ~/cerberus-q4/data/assets/go2_arx5'
     for f in "${ASSETS[@]}"; do cat "$Q2/data/assets/go2_arx5/$f" | box "cat > ~/cerberus-q4/data/assets/go2_arx5/$f"; done
@@ -125,6 +163,9 @@ clock)
     b=$(box 'date -u +%s'); l=$(date -u +%s); d=$(( b - l ))
     say "box clock - laptop clock = ${d}s"; [[ ${d#-} -le 20 ]] || { say "CLOCK SKEW over 20 s: fix before launching (budget uses the create epoch)"; exit 9; } ;;
 launch)
+    wait_image || exit 11
+    if box 'test -s ~/cerberus-data/s17/q4/ladder_verdict.json && grep -q "\"stopped\": true" ~/cerberus-data/s17/q4/ladder_verdict.json' 2>/dev/null && [[ ${FORCE:-0} != 1 ]]; then
+        say "the ladder already finished on this box (ladder_verdict.json stopped=true); FORCE=1 to relaunch"; exit 12; fi
     box "cd ~/cerberus-q4 && mkdir -p ~/cerberus-data/s17/q4 && nohup bash docs/arena_spike/q4/q4_box_session.sh '$(bucket)' '$PREFIX' '$(epoch)' '$CAP_H' '$CAP_USD' > ~/box_session.out 2>&1 &" &&
         say "launched; prefix $PREFIX, start epoch $(epoch)" ;;
 status)
@@ -135,7 +176,11 @@ pull)
     rclone --config "$SCOPED" copy "r2:$(bucket)/$PREFIX" "$HOME/cerberus-results/q4_ladder" --s3-no-check-bucket && say "copied to ~/cerberus-results/q4_ladder" ;;
 down)
     eval "$(caps_env)"
-    cd "$Q2" && bash "$HS/hyperstack_down.sh" "$NAME"
-    bash "$HS/hyperstack_status.sh" 2>&1 | head -6 ;;
+    cd "$Q2" && bash "$HS/hyperstack_down.sh" "$NAME"; rc=$?
+    j=$(bash "$HS/hyperstack_status.sh" --json 2>/dev/null) || j='{"vms":[{"unknown":true}]}'
+    left=$(python3 -c "import json,sys; print(len(json.loads(sys.argv[1])['vms']))" "$j")
+    if [[ $rc -ne 0 || $left -ne 0 ]]; then say "DELETE NOT CONFIRMED (down rc=$rc, live VMs=$left): retry down, and check the provider console"; exit 13; fi
+    say "VM list is empty; box deleted"
+    systemctl --user stop q4-sleep-inhibitor.service q4-sleep-inhibit.service >/dev/null 2>&1 || true; say "sleep inhibitor off" ;;
 *) sed -n '2,19p' "$0"; exit 2 ;;
 esac

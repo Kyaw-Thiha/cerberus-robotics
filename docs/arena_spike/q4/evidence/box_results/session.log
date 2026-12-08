@@ -1,0 +1,52 @@
+[box 2026-12-08T02:40:30Z] session start 1796695646, caps 2.5 h / $2.7, R2 target r2:cerberus-robotics/s17/q4/ladder_20261208
+[box 2026-12-08T02:40:30Z] step prep start (remaining 1.9487 h / $2.1009)
+[box 2026-12-08T02:40:33Z] step prep rc=0
+[box 2026-12-08T02:40:34Z] step gate start
+[box 2026-12-08T02:40:38Z] gate nvidia-smi rc=0: GPU 0: NVIDIA L40 (UUID: GPU-9bb81369-6012-1b40-f199-31ccd01c6624)
+[box 2026-12-08T02:40:38Z] gate torch rc=0: True
+[box 2026-12-08T02:40:39Z] GATE_OK
+[box 2026-12-08T02:40:39Z] step ladder start (remaining 1.9463 h / $2.0984)
+[box 2026-12-08T02:42:39Z] step ladder rc=0
+[box 2026-12-08T02:42:40Z] ladder rc=0
+[box 2026-12-08T02:42:40Z] step video_G0 start (remaining 1.9126 h / $2.0618)
+[box 2026-12-08T02:50:04Z] session start 1796695646, caps 2.5 h / $2.7, R2 target r2:cerberus-robotics/s17/q4/ladder_20261208
+[box 2026-12-08T02:50:05Z] step prep start (remaining 1.7892 h / $1.9276)
+[box 2026-12-08T02:50:08Z] step prep rc=0
+[box 2026-12-08T02:50:09Z] step gate start
+[box 2026-12-08T02:50:12Z] gate nvidia-smi rc=0: GPU 0: NVIDIA L40 (UUID: GPU-9bb81369-6012-1b40-f199-31ccd01c6624)
+[box 2026-12-08T02:50:12Z] gate torch rc=0: True
+[box 2026-12-08T02:50:13Z] GATE_OK
+[box 2026-12-08T02:50:13Z] ladder_state.json found: passing --resume
+[box 2026-12-08T02:50:13Z] step ladder start (remaining 1.7868 h / $1.925)
+[box 2026-12-08T02:50:16Z] step ladder rc=0
+[box 2026-12-08T02:50:17Z] ladder rc=0
+[box 2026-12-08T02:50:17Z] step video_G0 start (remaining 1.7857 h / $1.9239)
+[box 2026-12-08T02:51:56Z] session start 1796695646, caps 2.5 h / $2.7, R2 target r2:cerberus-robotics/s17/q4/ladder_20261208
+[box 2026-12-08T02:51:56Z] step prep start (remaining 1.7581 h / $1.8939)
+[box 2026-12-08T02:51:59Z] step prep rc=0
+[box 2026-12-08T02:52:00Z] step gate start
+[box 2026-12-08T02:52:04Z] gate nvidia-smi rc=0: GPU 0: NVIDIA L40 (UUID: GPU-9bb81369-6012-1b40-f199-31ccd01c6624)
+[box 2026-12-08T02:52:04Z] gate torch rc=0: True
+[box 2026-12-08T02:52:05Z] GATE_OK
+[box 2026-12-08T02:52:05Z] ladder_state.json found: passing --resume
+[box 2026-12-08T02:52:05Z] step ladder start (remaining 1.7558 h / $1.8913)
+[box 2026-12-08T03:17:54Z] step ladder rc=0
+[box 2026-12-08T03:17:56Z] ladder rc=0
+[box 2026-12-08T03:17:56Z] step video_K0 start (remaining 1.3248 h / $1.4231)
+[box 2026-12-08T03:26:35Z] step video_K0 rc=0
+[box 2026-12-08T03:26:37Z] step video_K2 start (remaining 1.18 h / $1.2658)
+[box 2026-12-08T03:35:26Z] step video_K2 rc=0
+[box 2026-12-08T03:35:28Z] video step rc=0
+[box 2026-12-08T03:35:31Z] done (ladder rc=0, video rc=0, remaining 1.0319 h / $1.1048)
+[box 2026-12-08T03:39:00Z] session start 1796695646, caps 2.5 h / $2.7, R2 target r2:cerberus-robotics/s17/q4/ladder_20261208
+[box 2026-12-08T03:39:00Z] step prep start (remaining 0.9737 h / $1.0416)
+[box 2026-12-08T03:39:03Z] step prep rc=0
+[box 2026-12-08T03:39:06Z] step gate start
+[box 2026-12-08T03:39:09Z] gate nvidia-smi rc=0: GPU 0: NVIDIA L40 (UUID: GPU-9bb81369-6012-1b40-f199-31ccd01c6624)
+[box 2026-12-08T03:39:09Z] gate torch rc=0: True
+[box 2026-12-08T03:39:11Z] GATE_OK
+[box 2026-12-08T03:39:11Z] step ladder start (remaining 0.9706 h / $1.0382)
+[box 2026-12-08T03:48:02Z] step ladder rc=0
+[box 2026-12-08T03:48:05Z] ladder rc=0
+[box 2026-12-08T03:48:05Z] video skipped (Q4_SKIP_VIDEO=1)
+[box 2026-12-08T03:48:05Z] video step rc=0

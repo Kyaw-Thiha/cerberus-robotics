@@ -1,0 +1,116 @@
+{
+  "passed": true,
+  "held": 10,
+  "trials": 10,
+  "trials_expected": 10,
+  "complete": true,
+  "reason": "HELD 10/10 >= 5: acceptance passed",
+  "timed_out": false,
+  "dropped_rigid_only": [],
+  "selected_by": "--accept-config default",
+  "spec": {
+    "drive_stiffness": 1000.0,
+    "drive_damping": 100.0,
+    "drive_effort": 50.0,
+    "asset": "padboxes",
+    "pad_box_thickness_mm": 5.0,
+    "hold": "as_run",
+    "procedure": "pick_pipeline",
+    "trials": 10
+  },
+  "source_commit": "d8d168ad101ca54b8006754f4151d48bb181c225",
+  "git_commit": "d8d168ad101ca54b8006754f4151d48bb181c225",
+  "generated": "2026-12-08T03:47:59Z",
+  "trials_detail": [
+    {
+      "trial": 0,
+      "rise_mm": 1.3,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.18792
+    },
+    {
+      "trial": 1,
+      "rise_mm": 1.2,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.1804
+    },
+    {
+      "trial": 2,
+      "rise_mm": 0.8,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.17343
+    },
+    {
+      "trial": 3,
+      "rise_mm": 0.7,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.17799
+    },
+    {
+      "trial": 4,
+      "rise_mm": 1.1,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.18588
+    },
+    {
+      "trial": 5,
+      "rise_mm": 1.2,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.2012
+    },
+    {
+      "trial": 6,
+      "rise_mm": 1.2,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.2058
+    },
+    {
+      "trial": 7,
+      "rise_mm": 1.2,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.13892
+    },
+    {
+      "trial": 8,
+      "rise_mm": 0.9,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.16871
+    },
+    {
+      "trial": 9,
+      "rise_mm": 0.9,
+      "held": true,
+      "tags": [
+        "HELD"
+      ],
+      "cube_slip_m": 0.18782
+    }
+  ]
+}

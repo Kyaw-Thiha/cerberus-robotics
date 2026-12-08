@@ -1,0 +1,37 @@
+[q4d 02:52:05] --resume: phase=rung1 done=['G0'] budget=0.744 h / 2.500 h, $0.809 / $2.70 (30 % of the tighter cap)
+[q4d 02:52:05] start phase=rung1 mode=real budget=0.744 h / 2.500 h, $0.809 / $2.70 (30 % of the tighter cap) r2=r2:cerberus-robotics/s17/q4/ladder_20261208
+[q4d 02:52:05] G0: already in state; skipping
+[q4d 02:52:06] launch G1: timeout 1800 s
+[q4d 02:53:46] G1: held 0/3 mean rise 1.0 mm tags={'ONE_FINGER': 3}
+[q4d 02:53:47] launch G2: timeout 1800 s
+[q4d 02:54:50] G2: held 3/3 mean rise 0.0 mm tags={'HELD': 3}
+[q4d 02:54:51] launch G3: timeout 1800 s
+[q4d 02:55:56] G3: held 3/3 mean rise 0.0 mm tags={'HELD': 3}
+[q4d 02:55:57] launch G4: timeout 1800 s
+[q4d 02:57:00] G4: held 0/3 mean rise 0.467 mm tags={'ONE_FINGER': 2}
+[q4d 02:57:01] launch G5: timeout 1800 s
+[q4d 02:58:22] G5: held 0/3 mean rise 1.033 mm tags={'ONE_FINGER': 3}
+[q4d 02:58:23] launch G6: timeout 1800 s
+[q4d 02:59:05] G6 NOT RUN: read-back failed: contact_offset: ReadbackError: override read-back failed: contact_offset: requested 0.01, observed [0.009999999776482582, 0.009999999776482582, 0.009999999776482582, 0.009999999776482582]
+[q4d 02:59:07] CCD NOT APPLIED: Lab 3.0 disables CCD whenever GPU dynamics is on (isaaclab_physx/physics/physx_manager.py:838-843, q4_physics.py:22-24); G7/G8 run the physics-step half only
+[q4d 02:59:07] launch G7: timeout 1800 s
+[q4d 03:00:23] G7: held 0/3 mean rise 1.867 mm tags={'ONE_FINGER': 1}
+[q4d 03:00:25] launch G8: timeout 1800 s
+[q4d 03:01:09] G8 NOT RUN: read-back failed: contact_offset: ReadbackError: override read-back failed: contact_offset: requested 0.01, observed [0.009999999776482582, 0.009999999776482582]
+[q4d 03:01:10] rule GOTO_RUNG2 -> rung2 (adopt G2): G2 HELD 3/3 while G0 did not: that physics fix stands; adopt it
+[q4d 03:01:10] adopted rung-1 physics from G2
+[q4d 03:01:10] launch K0: timeout 1800 s
+[q4d 03:04:06] K0: held 0/3 mean rise 1.1 mm tags={}
+[q4d 03:04:06] launch K0z: timeout 1800 s
+[q4d 03:06:47] K0z: held 0/3 mean rise 1.033 mm tags={}
+[q4d 03:06:47] launch K1: timeout 1800 s
+[q4d 03:09:43] K1: held 0/3 mean rise 1.033 mm tags={}
+[q4d 03:09:43] launch K2: timeout 1800 s
+[q4d 03:12:27] K2: held 0/3 mean rise -0.3 mm tags={}
+[q4d 03:12:27] launch K3: timeout 1800 s
+[q4d 03:15:09] K3: held 0/3 mean rise -0.233 mm tags={}
+[q4d 03:15:09] launch K3z: timeout 1800 s
+[q4d 03:17:52] K3z: held 0/3 mean rise 0.033 mm tags={}
+[q4d 03:17:52] rule STOP -> stop (adopt None): K0 mean rise 1.1 mm < 10 mm: the 21-26 mm rise does not reproduce, so the failure is not stable; spread 0.8-1.3 mm
+[q4d 03:17:52] STOP: K0 mean rise 1.1 mm < 10 mm: the 21-26 mm rise does not reproduce, so the failure is not stable; spread 0.8-1.3 mm
+[q4d 03:17:54] verdict: stopped stopped=True (K0 mean rise 1.1 mm < 10 mm: the 21-26 mm rise does not reproduce, so the failure is not stable; spread 0.8-1.3 mm)

@@ -187,7 +187,7 @@ step_ladder() {
   [ -n "$resume" ] && say "ladder_state.json found: passing --resume"
   run ladder "cd /workspace/cerberus && PYTHONPATH=. /isaac-sim/python.sh docs/arena_spike/q4/q4_ladder_driver.py \
 --mode real --out /workspace/cerberus-data/s17/q4 --r2-target \"$Q4_R2_TARGET\" \
---session-start-epoch $SESSION_START --cap-h $CAP_H --cap-usd $CAP_USD --no-stills $resume"
+--session-start-epoch $SESSION_START --cap-h $CAP_H --cap-usd $CAP_USD --no-stills $resume ${Q4_DRIVER_EXTRA:-}"
 }
 
 step_video_one() {  # one recording per process: Kit launches once
@@ -242,8 +242,7 @@ step_gate || { say "gate failed; stopping before any launch"; exit 3; }
 step_ladder
 ladder_rc=$?
 say "ladder rc=$ladder_rc"
-step_video
-video_rc=$?
+if [ "${Q4_SKIP_VIDEO:-0}" = 1 ]; then say "video skipped (Q4_SKIP_VIDEO=1)"; video_rc=0; else step_video; video_rc=$?; fi
 say "video step rc=$video_rc"
 sweep
 say "done (ladder rc=$ladder_rc, video rc=$video_rc, remaining $(remaining_h) h / \$$(remaining_usd))"

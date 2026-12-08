@@ -85,3 +85,11 @@ Nothing blocks the CPU work.
   I did not commit that file.
 * `q4ctrl`: none required. If `q4_run.py --procedure` ever grows annotate/generate passthroughs, this directory can
   drop its two shims.
+
+## Full-suite note (2026-12-08)
+
+`python3 -m pytest docs/arena_spike/q4/tests -q` -> 336 passed, 1 skipped, 3 failed. All three failures are in
+`tests/test_driver_gate.py` (startup-crash NOT RUN text, torch-false stop message, rung-1 winner G1 vs G3) and exercise
+`q4_ladder_driver.py` / `q4_rules.py`, which `q4driver` has **uncommitted** edits to in this worktree (`git status`).
+Commit `8999785` (this agent) adds only new files: `post/**`, `status/post.md`, `tests/test_post_*.py`; it changes no
+file the driver tests import. Not mine to fix — flagged for `q4driver`.

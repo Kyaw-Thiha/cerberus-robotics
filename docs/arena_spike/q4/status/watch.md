@@ -9,7 +9,8 @@ anything; intervened zero times so far.
 | UTC | variant | state | elapsed h | USD | note |
 |---|---|---|---|---|---|
 | 03:00 | G6/G7 | G6 NOT RUN (read-back), G7 ran 0/3 | 0.880 | 0.956 | two session restarts and a duplicate video launch seen (see Incidents) |
-| 03:01 | G8 | launched | 0.895 | 0.973 | G0 0/3, G1 0/3, G2 3/3 "HELD", G3 3/3 "HELD", G4 0/3, G5 0/3, G6 NOT RUN, G7 0/3 |
+| 03:01 | G8 | on | 0.895 | 0.973 | G0 0/3, G1 0/3, G2 3/3 "HELD", G3 3/3 "HELD", G4 0/3, G5 0/3, G6 NOT RUN, G7 0/3 |
+| 03:04 | K0 | done | 0.947 | 1.029 | G8 NOT RUN (same offset read-back, D3) -> driver adopted G2 -> rung 2; K0 0/3, mean rise 1.1 mm, tags {}; K0z launched |
 
 ## Per-variant observations so far (from box `~/cerberus-data/s17/q4/<V>/summary.json`, `report.json`, `trace.jsonl`)
 
@@ -32,6 +33,22 @@ anything; intervened zero times so far.
 - G7 (physics dt half; CCD refused by Lab 3.0): 0/3, rise 1.9 mm, `ONE_FINGER` x1 (2 trials untagged).
   **MEASURED.**
 
+## Rung 2 (pick pipeline on the G2 pad-box physics)
+
+- K0 (`as_run` hold, pad boxes): 0/3 HELD, close rise 1.1 mm, **no tags at all**. Per attempt the pick
+  script itself fails: `status: script_failed`, `failure_reason: "timeout in descend_place after 300 steps:
+  pos_err=0.0207 m, rot_err=0.0679 rad"` (K0/report.json progress.attempts). **MEASURED.**
+- K0 attempt 0 trace (1472 rows): close 0.0 mm cube rise (the wedge lift is gone with the boxes); lift moves the
+  cube 0.3261 -> 0.4114 m (**+8.5 cm**) then `above_place` 0.4135 -> 0.4210; in `descend_place` the cube is back
+  at 0.335 m (it was dropped) and the arm sits 2 cm short of its target for 300 steps. **MEASURED.**
+- Consequence: with G2's physics adopted, **K0 can no longer be the E4 control** the plan requires ("K0 must
+  reproduce the 21 to 26 mm rise"); measured close rise is 1.1 mm, so the plan's "K0 does not reproduce the rise
+  -> stop" branch is not what the driver is doing (it launched K0z). The pad-box physics removed the close-phase
+  rise but it also made the recorded attempt end in a place-phase timeout, so the HELD tag has no valid attempt
+  to ride on (0/3, no tags).
+- INFERRED from the trace: the pad boxes grip well enough to lift the cube 8.5 cm but not well enough to keep it
+  through the 12 cm place descent, and the 2 cm place error means the placement target itself is not reached.
+
 ## Defects found (box tree = repo HEAD 7e5e23e + two local edits, `git diff` on the box)
 
 D1. **Contact instrumentation is not working** — PLAN section 4 requires raw pad-to-cube PhysX normals per
@@ -52,6 +69,10 @@ D2. **HELD has no contact precondition** — `docs/arena_spike/q3/verdicts.py:95
 D3. **G6 wrongly NOT RUN** — `docs/arena_spike/q3/q3_readback.py:104-107` compares offsets with exact `==`
    (`v == want`), while the built env reports float32 0.009999999776482582 for 0.01. q4 already defines
    `TOL_OFFSET_M = 1e-6` in `q4_readback.py:49` but only for the scoping census, not for this check.
+D5. **The pick pipeline fails in `descend_place` on every K0 attempt** (`K0/report.json`): 300 steps at a 2 cm
+   position error, then `script_failed`, so no K attempt can be scored `done`. This is in the shared pick script
+   (`scripts/arena_mimic_go2_arx5.py`, the `machine.failed` path at :1273-1276) and needs a place-phase fix
+   before rung 2's results mean anything; a place timeout is not in the plan's rung-2 branches.
 D4. **Video launched on a stopped ladder** — `q4_box_session.sh` calls `step_video` unconditionally after
    `step_ladder`; when the ladder had stopped on the gate (02:42), the session launched a G0 recording anyway,
    i.e. not "video last, after the ladder" per PLAN section 7, and G0 is neither K0 nor a best variant

@@ -4,6 +4,40 @@ Budget basis: session start epoch 1796695646 (CREATE 02:07:26Z), caps 2.5 h / 2.
 Elapsed and USD below are computed from that epoch at each check. Never created, stopped, rebooted or deleted
 anything; intervened zero times so far.
 
+## Acceptance run (03:39-03:48Z): ACCEPTANCE_PASS 10/10, but no demo can be recorded
+
+Launched 03:39:12Z as `--accept-config default` (G2 pad-box physics + `pick_pipeline` + `hold=as_run`, 10
+attempts, corrected PLAN HELD from `q4_verdicts.held_metrics`). Verdict 03:48:02Z:
+`stopped=true, reason="acceptance: HELD 10/10 >= 5: acceptance passed"`. Budget at the verdict
+**1.6763 h / $1.8214** of 2.5 h / $2.70 (67.5 % of the tighter cap, 80 % line not reached). Video skipped
+(`Q4_SKIP_VIDEO=1`). I touched nothing on the box during this run.
+
+| attempt | rise mm | cube rise cm | mid dist mm | window max mm | HELD | tags | attempt | drop in descend |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 1.3 | 9.69 | 2.28 | 2.33 | yes | HELD | script_failed | 8.3 cm |
+| 1 | 1.2 | 9.69 | 1.85 | 1.91 | yes | HELD | script_failed | 8.4 cm |
+| 2 | 0.8 | 9.77 | 1.89 | 2.00 | yes | HELD | script_failed | 8.4 cm |
+| 3 | 0.7 | 9.62 | 2.01 | 2.07 | yes | HELD | script_failed | 8.3 cm |
+| 4 | 1.1 | 9.59 | 2.16 | 2.20 | yes | HELD | script_failed | 8.3 cm |
+| 5 | 1.2 | 9.80 | 2.27 | 2.30 | yes | HELD | script_failed | 8.4 cm |
+| 6 | 1.2 | 9.76 | 2.40 | 2.42 | yes | HELD | script_failed | 8.4 cm |
+| 7 | 1.2 | 9.69 | 1.92 | 1.92 | yes | HELD | script_failed | 8.4 cm |
+| 8 | 0.9 | 9.61 | 1.93 | 1.99 | yes | HELD | script_failed | 8.3 cm |
+| 9 | 0.9 | 9.71 | 2.10 | 2.20 | yes | HELD | script_failed | 8.3 cm |
+
+`held_q3_trials: 0` — the old Q3 tag still denies all ten (D6); the corrected PLAN HELD awards 10/10.
+`contact_states: [NOT MEASURED]` — contact_logging is still absent (D1), so the "pinch" is inferred from
+kinematics only. `attempt_status_counts: {"script_failed": 10}` and `hdf5: null`: every attempt fails in
+`descend_place` after 300 steps (pos_err 1.75-2.07 cm), the cube is dropped **8.3-8.4 cm back to the table**
+(final cube z 0.335-0.336 m) in every attempt, and `demos.hdf5` (6,176 B) contains no episodes. MEASURED.
+`committed_config.json` was written with `selected_by: "--accept-config default"`, spec
+`{drive_stiffness 1000, drive_damping 100, drive_effort 50, asset padboxes, pad_box_thickness_mm 5.0,
+procedure pick_pipeline, hold as_run, trials 10}`, `source_commit d8d168a`.
+
+So: the pick half of DONE now passes 10/10 through the real pipeline; the remaining blocker to demos is the
+place descent (D7), and the remaining evidence gap is pad-cube contact (D1). `ladder_verdict.json` has no
+`acceptance` key (the pass is in `committed` and `committed_config.json`) — a reporting nit, not a failure.
+
 ## Final state (03:21Z): ladder stopped on the K0 rule; no rung 3, no rung 4
 
 `ladder_verdict.json` 03:17:54Z: `phase=stopped, stopped=true`,

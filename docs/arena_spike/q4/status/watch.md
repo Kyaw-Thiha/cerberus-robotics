@@ -43,7 +43,7 @@ place descent (D7), and the remaining evidence gap is pad-cube contact (D1). `la
 `ladder_verdict.json` 03:17:54Z: `phase=stopped, stopped=true`,
 `reason="K0 mean rise 1.1 mm < 10 mm: the 21-26 mm rise does not reproduce, so the failure is not stable;
 spread 0.8-1.3 mm"`. Budget at the verdict: 1.1739 h / $1.2755 of 2.5 h / 2.70 (47 % of the tighter cap).
-The session then launched `video_K0` (K0 and K2, 1 attempt each, after the uploads) — it is still running.
+The session then launched `video_K0` and `video_K2` (1 attempt each, after the uploads); both finished rc=0 at 03:26:35 and 03:35:26.
 Acceptance (Rung 4, 10 attempts) never ran.
 
 Why that stop reason is a misattribution (MEASURED): the driver adopted G2's pad-box asset into rung 2 at

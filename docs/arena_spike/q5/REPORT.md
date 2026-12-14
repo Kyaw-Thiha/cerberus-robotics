@@ -24,8 +24,9 @@ case: single-attempt results, not statistics. Scripted pick, not human demos.
   the link5 housing and sees the housing (found in review, tested). It is mounted 10.75 cm from joint6, above the
   housing at (0,0,0.19) in link5, aimed at the pad midpoint. Randomization slot exists (off|light|full), unimplemented.
 - Found on the box: the image's Arena has PreStepFlatCameraObservationsRecorderCfg in isaaclab_arena.terms.recorders,
-  not in the repo's third_party path; the code now tries both. The image's Arena is newer than third_party in many
-  files; watch for further drift.
+  not in the repo's third_party path. One source of truth is pinned: image Arena `276d9731356e77e974173f6c47cf53d719a764a9`
+  (Dockerfile ARG; code imports only `isaaclab_arena.terms.recorders`). The drift table vs third_party `311d0f0` is in
+  `docs/arena_spike/q5/ARENA_PIN.md`.
 
 ## Place diagnosis (1 attempt each, cameras off, same pick config)
 

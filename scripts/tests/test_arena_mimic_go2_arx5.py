@@ -134,6 +134,30 @@ def test_validate_args():
     assert am.validate_args(parse("generate", "--timeout_s", "0"))
 
 
+def test_export_all_refuses_the_default_training_output_directory():
+    args = parse("record", "--export_all")
+    problems = am.validate_args(args)
+    assert any("--export_all" in p and "data/demos" in p for p in problems)
+    assert am.validate_args(parse("record", "--output", "data/demos/other.hdf5", "--export_all"))
+    assert am.validate_args(parse("record", "--export_all", "--output", "/tmp/q5_diag.hdf5")) == []
+
+
+def test_export_all_explicit_output_is_loud_in_the_plan(capsys, tmp_path):
+    rc, plan, err = run_dry(
+        capsys, "record", "--export_all", "--output", str(tmp_path / "diagnostic.hdf5")
+    )
+    assert rc == 0, err
+    assert plan["diagnostic_export_all"] is True
+    assert any("DIAGNOSTIC --export_all" in w and "NOT training data" in w for w in plan["warnings"])
+    assert "DIAGNOSTIC --export_all" in err and "NOT training data" in err
+
+
+def test_export_all_default_record_dry_run_exits_2(capsys):
+    rc, plan, err = run_dry(capsys, "record", "--export_all")
+    assert rc == 2 and plan is None
+    assert "--export_all" in err and "data/demos" in err
+
+
 def test_attempt_budget_and_waypoint_config():
     assert am.attempt_budget(parse("record", "--num_demos", "4")) == 17
     assert am.attempt_budget(parse("record", "--num_demos", "4", "--max_attempts", "6")) == 6
@@ -514,6 +538,29 @@ def test_record_uses_scene_keys_not_in_scene_membership():
     assert 'in env.scene:' not in source  # no membership test (only the docstring mentions the trap)
     assert "set(env.scene.keys())" in source
     assert "camera_names = [n for n in (\"wrist_cam\", \"global_cam\") if n in scene_keys]" in source
+
+
+def test_camera_recorder_import_is_a_single_pinned_path(monkeypatch):
+    source = (ROOT / "scripts" / "arena_mimic_go2_arx5.py").read_text()
+    assert "from isaaclab_arena.terms.recorders import PreStepFlatCameraObservationsRecorderCfg" in source
+    assert "isaaclab_arena.utils.isaaclab_utils.recorders" not in source
+    pin_doc = (ROOT / "docs" / "arena_spike" / "q5" / "ARENA_PIN.md").read_text()
+    assert "276d9731356e77e974173f6c47cf53d719a764a9" in pin_doc
+    assert "isaaclab_arena/terms/recorders.py" in pin_doc
+
+    sentinel = object()
+    pkg = types.ModuleType("isaaclab_arena")
+    pkg.__path__ = []
+    terms = types.ModuleType("isaaclab_arena.terms")
+    terms.__path__ = []
+    recorders = types.ModuleType("isaaclab_arena.terms.recorders")
+    recorders.PreStepFlatCameraObservationsRecorderCfg = sentinel
+    pkg.terms = terms
+    terms.recorders = recorders
+    monkeypatch.setitem(sys.modules, "isaaclab_arena", pkg)
+    monkeypatch.setitem(sys.modules, "isaaclab_arena.terms", terms)
+    monkeypatch.setitem(sys.modules, "isaaclab_arena.terms.recorders", recorders)
+    assert am._camera_recorder_cfg_cls() is sentinel
 
 
 # --- camera proof collector (raw depth, even-stride ring) ----------------------------------------------------

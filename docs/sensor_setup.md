@@ -90,6 +90,8 @@ path subclasses `ActionStateRecorderManagerCfg` and the annotate path subclasses
 Arena's `PreStepFlatCameraObservationsRecorderCfg` directly only when `--enable_cameras` is set, which is what writes
 the `camera_obs` observation group. With cameras off the HDF5 layout is unchanged. `record --camera-proof-dir DIR`
 additionally saves wrist/global PNGs, raw metric wrist depth, and a side-by-side MP4 per attempt (never fatal).
+The Arena pin for that recorder term (the image's Arena, not third_party) is recorded in
+`docs/arena_spike/q5/ARENA_PIN.md`.
 
 ## Sensor suite config
 

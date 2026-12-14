@@ -78,7 +78,7 @@ JOINT6_ORIGIN_IN_LINK5_XYZ: tuple[float, float, float] = (0.02895, 0.0, 0.0865)
 #   * the eye must clear the housing and look at the grasp, so it is on a short mast above the
 #     housing top cap: z = 0.19 (7.5 cm above 0.1151) on the link5 axis, 0.1075 m from joint6
 #     (inside the required 0.08-0.14 m wrist-standoff band);
-#   * a        straight +X rotation would look over the grasp (the pad is 30 deg below the
+#   * a straight +X rotation would look over the grasp (the pad is 30 deg below the
 #     horizontal from this eye), so the rotation is now a look-at at the pad midpoint.
 WRIST_CAMERA_EYE_IN_LINK5_XYZ: tuple[float, float, float] = (0.0, 0.0, 0.19)
 # |eye - joint6| with the URDF's joint6 origin; the tests recompute it from the URDF.

@@ -65,6 +65,26 @@ def test_wrist_is_rgb_depth_at_control_rate():
     assert wrist["height"] == wrist["width"] == 224
 
 
+def test_none_mode_composes_wrist_only_and_adds_no_global_camera():
+    spec = cam.CameraRigSpec(camera_mode="none")
+    rig = cam.camera_rig_placeholders(spec, (1.5, -2.6))
+    assert set(rig) == {"wrist_cam"}
+    assert spec.camera_names == ("wrist_cam",)
+    assert spec.has_global_camera is False
+    assert rig["wrist_cam"]["data_types"] == ["rgb", "depth"]
+    assert all("GlobalCam" not in camera["prim_path"] for camera in rig.values())
+    assert all("front_cam" not in camera["prim_path"] for camera in rig.values())
+
+
+def test_resolution_override_applies_to_wrist_and_global():
+    spec = cam.CameraRigSpec(camera_mode="body", camera_resolution=320)
+    rig = cam.camera_rig_placeholders(spec, (0.0, 0.0))
+    assert set(rig) == {"wrist_cam", "global_cam"}
+    for name in ("wrist_cam", "global_cam"):
+        assert (rig[name]["height"], rig[name]["width"]) == (320, 320)
+        assert rig[name]["update_period"] == 0.0
+
+
 def test_global_camera_shapes():
     fixed = cam.camera_rig_placeholders(cam.CameraRigSpec(camera_mode="fixed"), (1.5, -2.6))
     assert fixed["global_cam"]["prim_path"] == cam.FIXED_GLOBAL_CAMERA_PRIM_PATH
@@ -220,6 +240,16 @@ def test_wrist_mount_optical_axis_points_at_the_pad_midpoint():
 
 def test_wrist_mount_quaternion_is_xyzw_and_matches_look_at():
     mount = cam.wrist_camera_mount()
+    # Numeric xyzw check: rotating the camera optical axis (+Z) gives the eye->pad direction;
+    # a wxyz misread would rotate a different vector and fail this.
+    eye = mount.pos_xyz
+    pad = cam.wrist_pad_midpoint_in_link5()
+    forward = cam.quat_rotate_xyzw(mount.rot_xyzw, (0.0, 0.0, 1.0))
+    wanted = cam._normalize(tuple(p - e for p, e in zip(pad, eye)))
+    _close(forward, wanted, 1e-9)
+    right = cam.quat_rotate_xyzw(mount.rot_xyzw, (1.0, 0.0, 0.0))
+    down = cam.quat_rotate_xyzw(mount.rot_xyzw, (0.0, 1.0, 0.0))
+    _close(cam._cross(forward, down), tuple(-c for c in right), 1e-9)
     assert len(mount.rot_xyzw) == 4 and _norm(mount.rot_xyzw) == pytest.approx(1.0)
     assert mount.rot_xyzw == cam.look_at_quat_xyzw(mount.pos_xyz, cam.wrist_pad_midpoint_in_link5())
     # Round-trip through the w-first form proves the order (a wxyz read would not invert to itself).

@@ -93,6 +93,10 @@ DEFAULT_ARENA_ROOT = "third_party/IsaacLab-Arena"
 DEFAULT_RECORDED = "data/demos/arena_go2_arx5_kitchen_scripted.hdf5"
 DEFAULT_ANNOTATED = "data/demos/arena_go2_arx5_kitchen_annotated.hdf5"
 DEFAULT_GENERATED = "data/demos/arena_go2_arx5_kitchen_generated.hdf5"
+DEFAULT_TRAINING_OUTPUT_DIR = _REPO_ROOT / "data" / "demos"
+DIAGNOSTIC_EXPORT_ALL_NOTE = (
+    "DIAGNOSTIC --export_all: exports FAILED episodes for recorder inspection; the HDF5 is NOT training data"
+)
 DEFAULT_REPORTS = {c: f"data/reports/arena_mimic_go2_arx5_{c}.json" for c in COMMANDS}
 DEFAULT_NUM_ENVS = {"smoke": 1, "record": 1, "annotate": 1, "generate": 4}
 SMOKE_BASE_Z_TOL_M = 0.01  # fixed base: the root must not move
@@ -276,6 +280,13 @@ def _resolve(path: str | Path) -> Path:
     return p if p.is_absolute() else _REPO_ROOT / p
 
 
+def _is_default_training_output(path: str | Path) -> bool:
+    """True when ``path`` is inside the default training-dataset directory (data/demos)."""
+    resolved = _resolve(path).resolve()
+    training_dir = DEFAULT_TRAINING_OUTPUT_DIR.resolve()
+    return resolved == training_dir or training_dir in resolved.parents
+
+
 def validate_args(args: argparse.Namespace) -> list[str]:
     """Hard argument problems (exit 2)."""
     problems = []
@@ -297,6 +308,11 @@ def validate_args(args: argparse.Namespace) -> list[str]:
             problems.append("--max_episode_steps >= 1 and --hover_height > 0")
         if min(args.close_pause_steps, args.open_pause_steps, args.max_phase_steps) < 1:
             problems.append("--close_pause_steps/--open_pause_steps/--max_phase_steps must be >= 1")
+        if getattr(args, "export_all", False) and _is_default_training_output(args.output):
+            problems.append(
+                "--export_all is a diagnostic that exports FAILED episodes and refuses the default "
+                "training output directory (data/demos); pass an explicit diagnostic --output path"
+            )
     for attr in ("output", "input_file", "output_file"):
         value = getattr(args, attr, None)
         if value is not None and not str(value).endswith((".hdf5", ".h5")):
@@ -429,6 +445,8 @@ def resolve_plan(args: argparse.Namespace) -> dict:
     warnings = list(emb.option_warnings(opts))
     if getattr(args, "camera_proof_dir", "") and not camera_sensors_enabled(args):
         warnings.append("--camera-proof-dir needs --enable_cameras; no camera proof will be written")
+    if getattr(args, "export_all", False):
+        warnings.append(f"{DIAGNOSTIC_EXPORT_ALL_NOTE} (output {args.output})")
     if info.get("kind") != "lightwheel":
         problems.append(f"the kitchen environment needs a Lightwheel kitchen, got {info.get('kind')!r} ({scene_id})")
     plan: dict = {
@@ -480,6 +498,7 @@ def resolve_plan(args: argparse.Namespace) -> dict:
         plan["env_kind"] = args.env_kind
     elif args.command == "record":
         plan["output"] = args.output
+        plan["diagnostic_export_all"] = bool(getattr(args, "export_all", False))
         plan["attempt_budget"] = attempt_budget(args)
         plan["num_demos"] = args.num_demos
         plan["waypoints"] = asdict(pick_place_config(args))
@@ -694,6 +713,8 @@ def main(argv: list[str] | None = None) -> int:
     if plan["problems"]:
         print("[ERROR] " + "; ".join(plan["problems"]), file=sys.stderr)
         return 2
+    for warning in plan["warnings"]:
+        print(f"[WARNING] {warning}", file=sys.stderr, flush=True)
 
     report = _new_report(args, plan)
     report_path = _report_path(args)
@@ -1347,16 +1368,15 @@ def _trace_row(
 
 
 def _camera_recorder_cfg_cls():
-    """Arena moved this class: the image's Arena has it in isaaclab_arena.terms.recorders, the repo's
-    third_party pin in isaaclab_arena.utils.isaaclab_utils.recorders. Try both (found on the Q5 box)."""
-    import importlib
+    """Arena camera recorder term from the pinned image Arena (single import path).
 
-    for mod in ("isaaclab_arena.terms.recorders", "isaaclab_arena.utils.isaaclab_utils.recorders"):
-        try:
-            return importlib.import_module(mod).PreStepFlatCameraObservationsRecorderCfg
-        except (ImportError, AttributeError):
-            continue
-    raise ImportError("PreStepFlatCameraObservationsRecorderCfg not found in either Arena module path")
+    The Docker image ``kevinkyawthiha/cerberus-remote-v6:v6-ga`` pins IsaacLab-Arena
+    ``276d9731356e77e974173f6c47cf53d719a764a9``; that tree has the term at
+    ``isaaclab_arena.terms.recorders``. See ``docs/arena_spike/q5/ARENA_PIN.md``.
+    """
+    from isaaclab_arena.terms.recorders import PreStepFlatCameraObservationsRecorderCfg
+
+    return PreStepFlatCameraObservationsRecorderCfg
 
 def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path: Path) -> None:
     import gymnasium as gym
@@ -1372,6 +1392,8 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     progress["recorded"] = 0
     output = _resolve(args.output)
     output.parent.mkdir(parents=True, exist_ok=True)
+    if getattr(args, "export_all", False):
+        report["metrics"]["diagnostic_export_all"] = True
     opts = emb.options_from_namespace(args)
     random.seed(args.seed)  # the pose reset events sample with python's `random`
     torch.manual_seed(args.seed)
@@ -1772,7 +1794,11 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         env.recorder_manager.close()
     except Exception:  # noqa: BLE001 - the read-back below says whether the file is usable
         traceback.print_exc()
-    hdf5 = summarize_hdf5(output) if progress["recorded"] > 0 and output.exists() else None
+    hdf5 = (
+        summarize_hdf5(output)
+        if output.exists() and (progress["recorded"] > 0 or getattr(args, "export_all", False))
+        else None
+    )
     statuses: dict[str, int] = {}
     for a in attempts:
         statuses[a["status"]] = statuses.get(a["status"], 0) + 1

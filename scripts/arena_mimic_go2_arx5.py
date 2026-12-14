@@ -1737,6 +1737,17 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 phase=terminal_phase or machine.phase.value,
                 joint_state=_arm_joint_state(env),
             )
+        if getattr(args, "export_all", False) and record["status"] != "success":
+            # DIAGNOSTIC (--export_all): write the failed episode too, to inspect what the recorder stores.
+            try:
+                env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
+                env.recorder_manager.set_success_to_episodes(
+                    [0], torch.tensor([[False]], dtype=torch.bool, device=env.device)
+                )
+                env.recorder_manager.export_episodes([0])
+                record["exported_failed_episode"] = True
+            except BaseException as exc:  # noqa: BLE001
+                record["exported_failed_episode"] = f"{type(exc).__name__}: {exc}"
         return record
 
     budget = attempt_budget(args)

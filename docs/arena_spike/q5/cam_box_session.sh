@@ -272,6 +272,15 @@ step_camera_body() {
   run_pick cam_body "$spec"
 }
 
+# (2b) diagnostic: does the HDF5 recorder store camera_obs when an episode is exported (EXPORT_ALL)? One attempt.
+step_camera_hdf5() {
+  local spec
+  spec=$(make_spec --camera-mode fixed --camera-resolution 128 --export-all \
+    --camera-proof-dir "$CONTAINER_DATA/cam_hdf5/proof")
+  say "camera hdf5 check: fixed 128x128, --export_all (diagnostic only)"
+  run_pick cam_hdf5 "$spec"
+}
+
 # (3) place tests, cameras off, same pick command; one attempt each.
 place_case() {  # place_case <name> <q5_spec args...>
   local name="$1"; shift
@@ -299,6 +308,11 @@ step_camera_fixed
 say "camera proof fixed rc=$?"
 step_camera_body
 say "camera proof body rc=$?"
+;; esac
+
+case " $STEPS " in *" hdf5 "*)
+step_camera_hdf5
+say "camera hdf5 rc=$?"
 ;; esac
 
 case " $STEPS " in *" place "*)

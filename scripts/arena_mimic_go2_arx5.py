@@ -228,6 +228,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="camera-proof fallback: cameras stay composed, but no PNG/npy/mp4 is written",
     )
     p.add_argument(
+        "--export_all",
+        action="store_true",
+        help="DIAGNOSTIC: export failed episodes too (default exports succeeded only), to check what the recorder "
+             "writes (e.g. camera_obs) when no episode succeeds. Never use for training data.",
+    )
+    p.add_argument(
         "--trace",
         type=str,
         default="",
@@ -1399,7 +1405,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     env_cfg.recorders = recorder_cls()
     env_cfg.recorders.dataset_export_dir_path = str(output.parent)
     env_cfg.recorders.dataset_filename = output.stem
-    env_cfg.recorders.dataset_export_mode = DatasetExportMode.EXPORT_SUCCEEDED_ONLY
+    env_cfg.recorders.dataset_export_mode = (
+        DatasetExportMode.EXPORT_ALL if getattr(args, "export_all", False) else DatasetExportMode.EXPORT_SUCCEEDED_ONLY
+    )
     env_cfg.env_name = name
 
     progress["stage"] = "make_env"

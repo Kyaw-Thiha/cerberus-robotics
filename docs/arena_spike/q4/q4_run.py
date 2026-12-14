@@ -225,6 +225,8 @@ def _recorder_args(args, spec: dict) -> list[str]:
             argv += [flag, str(spec[key])]
     if spec.get("no_stills"):
         argv.append("--no-stills")
+    if spec.get("export_all"):
+        argv.append("--export_all")
     return argv
 
 

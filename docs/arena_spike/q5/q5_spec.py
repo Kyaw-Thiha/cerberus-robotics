@@ -41,6 +41,7 @@ def pick_spec(
     camera_resolution: int | None = None,
     camera_proof_dir: str | None = None,
     no_stills: bool = False,
+    export_all: bool = False,
     place_hold_steps: int | None = None,
     descend_place_speed_scale: float | None = None,
     grasp_forward_offset_m: float | None = None,
@@ -61,6 +62,8 @@ def pick_spec(
             spec["camera_proof_dir"] = camera_proof_dir
     if no_stills:
         spec["no_stills"] = True
+    if export_all:
+        spec["export_all"] = True
     if place_hold_steps is not None:
         spec["place_hold_steps"] = int(place_hold_steps)
     if descend_place_speed_scale is not None:
@@ -76,6 +79,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--camera-resolution", type=int, default=224)
     ap.add_argument("--camera-proof-dir", default=None)
     ap.add_argument("--no-stills", action="store_true")
+    ap.add_argument("--export-all", action="store_true")
     ap.add_argument("--place-hold-steps", type=int, default=None)
     ap.add_argument("--descend-place-speed-scale", type=float, default=None)
     ap.add_argument("--grasp-forward-offset-m", type=float, default=None)
@@ -89,6 +93,7 @@ def main(argv: list[str] | None = None) -> int:
         camera_resolution=args.camera_resolution,
         camera_proof_dir=args.camera_proof_dir,
         no_stills=args.no_stills,
+        export_all=args.export_all,
         place_hold_steps=args.place_hold_steps,
         descend_place_speed_scale=args.descend_place_speed_scale,
         grasp_forward_offset_m=args.grasp_forward_offset_m,

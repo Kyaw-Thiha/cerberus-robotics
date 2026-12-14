@@ -10,7 +10,7 @@ a rig without editing code in `slam/`, `planning/` or `policy/`.
 | LiDAR, spinning | yes | absent |
 | front stereo camera | yes | yes |
 | rear stereo camera | absent | yes |
-| wrist RGB-D | phase 2 | phase 2 |
+| wrist RGB-D | phase 2 (available in the Arena arm env) | phase 2 (available in the Arena arm env) |
 
 Both rigs are implementation targets, not research placeholders. Anything below is written so that switching rig, or
 adding a third one in a fork, is a config and launch-argument change.
@@ -67,9 +67,27 @@ Camera-only rig only, mounted at the rear of the base. The arm occupies the rear
 
 ### Wrist RGB-D
 
-Phase 2. The field is reserved in `SensorSuiteCfg` so the composition does not need restructuring later. Mount it about
-10 cm proximal from the ARX5 wrist rather than on the gripper, so the grasp workspace stays in view while the fingers
-close.
+Implemented for the Arena manipulation embodiment
+(`common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py` +
+`common/cerberus_description/sensors/arm_camera_config.py`), not yet for the SLAM suites: `WRIST_CAMERA_CFG` in
+`sensor_configs.py` stays `None` so the LiDAR/camera rigs are unchanged. Geometry: RGB + depth on `link5`, 10 cm
+proximal of `joint6` (the mount point is computed from the URDF joint origin, not hard-coded), optical frame looking
+along `+X` of `link6`/`eef_link` (the grasp approach axis), so the grasp workspace stays in view while the fingers
+close. The rotation is written xyzw (Lab 3.0 `OffsetCfg.rot` order).
+
+Camera switches live on the embodiment and the scripts (`scripts/arena_mimic_go2_arx5.py`, all subcommands):
+
+| flag | values | meaning |
+|---|---|---|
+| `--enable_cameras` | on/off | compose the sensors and their observations; also enables the RTX renderer |
+| `--camera_mode` | `fixed` (default), `body`, `none` | global camera: a scene camera at the counter/pick area, the Go2 body front camera at `(0.32, 0, 0.05)`, or wrist only |
+| `--camera_resolution` | int, default 224 | square RGB frame; wrist depth is the same size |
+| `--camera_randomization` | `off` (default), `light`, `full` | validated profile, reserved for a later Replicator pass; not applied yet |
+
+Both cameras use `update_period = 0` (camera rate = control rate) and are tiled by Arena's camera rig, which is what
+lets `ArenaEnvRecorderManagerCfg` record `camera_obs`. `record` and `annotate` add Arena's
+`PreStepFlatCameraObservationsRecorderCfg` only when `--enable_cameras` is set; with cameras off the HDF5 layout is
+unchanged.
 
 ## Sensor suite config
 

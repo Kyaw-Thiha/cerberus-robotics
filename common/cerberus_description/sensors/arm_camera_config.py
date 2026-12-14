@@ -1,0 +1,403 @@
+"""Pure-python camera configuration for the Go2 + ARX5 manipulation embodiment.
+
+No ``isaaclab`` import: this module holds the dataclasses, validation and the mount maths the
+Arena embodiment (``common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py``) composes into
+real ``CameraCfg`` objects inside :func:`_build_arena_classes`. Keeping the numbers and the
+quaternion conversion here makes all of it unit-testable on a CPU-only box.
+
+Two cameras make up the rig
+---------------------------
+* ``wrist_cam`` -- RGB + depth on ``link5``, mounted 10 cm proximal of ``joint6`` (the wrist
+  joint), looking along the approach axis (``+X`` of ``link6``/``eef_link``).
+* ``global_cam`` -- selected by :data:`CAMERA_MODES`:
+  ``"fixed"`` (default) a scene camera outside the robot looking at the counter/pick area,
+  ``"body"`` the existing Go2 body front camera, or ``"none"`` (wrist only).
+
+Quaternion order
+----------------
+Isaac Lab >= 3.0 ``OffsetCfg.rot`` is **xyzw** (identity ``(0, 0, 0, 1)``); Lab 2.x was wxyz.
+See the note at the top of ``sensor_configs.py``. The literals in this module are stored
+w-first only where they are copied verbatim from that file, and are converted to xyzw here with
+a pure-python reorder (``to_isaac`` from ``common.cerberus_compat.quat`` depends on the
+*installed* Lab's convention, so it is a cross-check in the tests, not the source of truth).
+Camera ``rot`` values are therefore written xyzw, explicitly, for the Lab 3.0 line.
+
+The ``randomization`` profile is a reserved slot: ``"off"`` | ``"light"`` | ``"full"``. Nothing
+randomises anything yet; a later Replicator pass will consume it.
+"""
+
+from __future__ import annotations
+
+import math
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+# --- switches ------------------------------------------------------------------------------------------------
+CAMERA_MODES: tuple[str, ...] = ("fixed", "body", "none")
+DEFAULT_CAMERA_MODE = "fixed"
+RANDOMIZATION_PROFILES: tuple[str, ...] = ("off", "light", "full")
+DEFAULT_CAMERA_RANDOMIZATION = "off"
+DEFAULT_CAMERA_RESOLUTION = 224
+MIN_CAMERA_RESOLUTION = 16
+MAX_CAMERA_RESOLUTION = 8192
+# Camera rate = control rate: 0.0 asks Lab to update the sensor every env step.
+CAMERA_UPDATE_PERIOD_S = 0.0
+
+# --- prim paths ----------------------------------------------------------------------------------------------
+_ENV_NS = "{ENV_REGEX_NS}"
+ROBOT_PRIM_PATH = _ENV_NS + "/Robot"
+WRIST_CAMERA_LINK = "link5"
+# Links are nested one prim per link in the fused USD (see go2_arx5_spec.ARX5_BODY_PRIM_REL_PATH).
+WRIST_CAMERA_PRIM_PATH = (
+    ROBOT_PRIM_PATH
+    + "/Geometry/base/base_link/link1/link2/link3/link4/link5/wrist_cam"
+)
+# Same body-front shape as sensor_configs.FRONT_CAMERA_LEFT_CFG (mid-baseline y instead of -0.06).
+BODY_GLOBAL_CAMERA_PRIM_PATH = ROBOT_PRIM_PATH + "/Geometry/base/front_cam"
+# Outside the robot on purpose (SHOWCASE_CAMERA_CFG shape): a rigid parent-child offset would
+# inherit the Go2 body's roll/pitch, contradicting a level third-person view.
+FIXED_GLOBAL_CAMERA_PRIM_PATH = _ENV_NS + "/GlobalCam"
+BODY_GLOBAL_CAMERA_POS_XYZ: tuple[float, float, float] = (0.32, 0.0, 0.05)
+
+# --- wrist mount maths ---------------------------------------------------------------------------------------
+WRIST_CAMERA_MOUNT_DISTANCE_M = 0.10
+WRIST_JOINT_NAME = "joint6"
+WRIST_PARENT_LINK_NAME = WRIST_CAMERA_LINK
+# `<joint name="joint6"><origin xyz="0.02895 0 0.0865" rpy="-3.1416 0 0"/>` in the fused URDF,
+# expressed in link5 (joint6's parent). Used when the URDF is not on disk; the parser below is the
+# source of truth and the tests assert the two agree.
+JOINT6_ORIGIN_IN_LINK5_XYZ: tuple[float, float, float] = (0.02895, 0.0, 0.0865)
+DEFAULT_URDF_PATH = (
+    Path(__file__).resolve().parents[3] / "data" / "assets" / "go2_arx5" / "urdf" / "go2_arx5.urdf"
+)
+
+# --- quaternion helpers (ordered xyzw unless the name says otherwise) ----------------------------------------
+IDENTITY_XYZW: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)
+
+# w-first copy of sensor_configs._ROS_FRONT_ROT_WXYZ: ROS optical frame (+Z forward, -Y up)
+# mounted on a +X-forward body. I.e. camera forward -> parent +X, camera right -> parent -Y,
+# camera down -> parent -Z. `convention="ros"` is the camera-axis convention, independent of
+# quaternion order.
+ROS_FRONT_ROT_WXYZ: tuple[float, float, float, float] = (0.5, -0.5, 0.5, -0.5)
+
+
+def wxyz_to_xyzw(q: Sequence[float]) -> tuple[float, float, float, float]:
+    """Reorder a w-first quaternion to xyzw (pure python, no installed-Lab dependence)."""
+    if len(q) != 4:
+        raise ValueError(f"quaternion must have 4 components, got {len(q)}")
+    w, x, y, z = (float(v) for v in q)
+    return (x, y, z, w)
+
+
+def xyzw_to_wxyz(q: Sequence[float]) -> tuple[float, float, float, float]:
+    """Reorder an xyzw quaternion to w-first."""
+    if len(q) != 4:
+        raise ValueError(f"quaternion must have 4 components, got {len(q)}")
+    x, y, z, w = (float(v) for v in q)
+    return (w, x, y, z)
+
+
+# Look along +X of the parent (link6/eef approach axis): -0.5, 0.5, -0.5, 0.5 in xyzw.
+ROS_FRONT_ROT_XYZW: tuple[float, float, float, float] = wxyz_to_xyzw(ROS_FRONT_ROT_WXYZ)
+
+
+def quat_rotate_xyzw(
+    q: Sequence[float], vector: Sequence[float]
+) -> tuple[float, float, float]:
+    """Rotate ``vector`` by ``q`` (xyzw). Rows of the rotation matrix are applied directly."""
+    if len(q) != 4:
+        raise ValueError(f"quaternion must have 4 components, got {len(q)}")
+    if len(vector) != 3:
+        raise ValueError(f"vector must have 3 components, got {len(vector)}")
+    x, y, z, w = (float(v) for v in q)
+    vx, vy, vz = (float(v) for v in vector)
+    # R = I + 2w[v]x + 2[v]x^2 with v = (x, y, z): the standard quaternion rotation matrix.
+    r = (
+        (1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)),
+        (2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)),
+        (2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)),
+    )
+    return tuple(
+        r[i][0] * vx + r[i][1] * vy + r[i][2] * vz for i in range(3)
+    )  # type: ignore[return-value]
+
+
+def _normalize(v: Sequence[float]) -> tuple[float, float, float]:
+    norm = math.sqrt(sum(float(c) * float(c) for c in v))
+    if norm <= 0.0:
+        raise ValueError("cannot normalize a zero vector")
+    return tuple(float(c) / norm for c in v)  # type: ignore[return-value]
+
+
+def _cross(a: Sequence[float], b: Sequence[float]) -> tuple[float, float, float]:
+    return (
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    )
+
+
+def _dot(a: Sequence[float], b: Sequence[float]) -> float:
+    return sum(float(x) * float(y) for x, y in zip(a, b))
+
+
+def _matrix_to_quat_xyzw(columns: Sequence[Sequence[float]]) -> tuple[float, float, float, float]:
+    """Convert a rotation matrix given as basis-vector *columns* to an xyzw quaternion."""
+    m00, m10, m20 = columns[0]
+    m01, m11, m21 = columns[1]
+    m02, m12, m22 = columns[2]
+    trace = m00 + m11 + m22
+    if trace > 0.0:
+        s = math.sqrt(trace + 1.0) * 2.0
+        w = 0.25 * s
+        x = (m21 - m12) / s
+        y = (m02 - m20) / s
+        z = (m10 - m01) / s
+    elif m00 > m11 and m00 > m22:
+        s = math.sqrt(1.0 + m00 - m11 - m22) * 2.0
+        w = (m21 - m12) / s
+        x = 0.25 * s
+        y = (m01 + m10) / s
+        z = (m02 + m20) / s
+    elif m11 > m22:
+        s = math.sqrt(1.0 + m11 - m00 - m22) * 2.0
+        w = (m02 - m20) / s
+        x = (m01 + m10) / s
+        y = 0.25 * s
+        z = (m12 + m21) / s
+    else:
+        s = math.sqrt(1.0 + m22 - m00 - m11) * 2.0
+        w = (m10 - m01) / s
+        x = (m02 + m20) / s
+        y = (m12 + m21) / s
+        z = 0.25 * s
+    return _normalize_quat((x, y, z, w))
+
+
+def _normalize_quat(
+    q: Sequence[float],
+) -> tuple[float, float, float, float]:
+    norm = math.sqrt(sum(float(c) * float(c) for c in q))
+    if norm <= 0.0:
+        raise ValueError("cannot normalize a zero quaternion")
+    return tuple(float(c) / norm for c in q)  # type: ignore[return-value]
+
+
+def look_at_quat_xyzw(
+    eye: Sequence[float],
+    target: Sequence[float],
+    up: Sequence[float] = (0.0, 0.0, 1.0),
+) -> tuple[float, float, float, float]:
+    """Optical-frame (ROS) rotation that points the camera at ``target`` with world ``up``.
+
+    Camera axes: +Z forward (``target - eye``), +X right (``cross(forward, up)``), +Y down. This
+    is the same axis convention ``convention="ros"`` expects from ``ROS_FRONT_ROT_XYZW``.
+    """
+    forward = _normalize(tuple(float(t) - float(e) for t, e in zip(target, eye)))
+    up_n = _normalize(up)
+    if abs(_dot(forward, up_n)) > 1.0 - 1e-9:
+        raise ValueError("look_at is degenerate: forward is parallel to up")
+    right = _normalize(_cross(forward, up_n))
+    down = _cross(forward, right)  # already unit: both operands are orthonormal
+    return _matrix_to_quat_xyzw((right, down, forward))
+
+
+# --- wrist camera mount --------------------------------------------------------------------------------------
+@dataclass(frozen=True)
+class CameraMount:
+    """A camera offset in its parent link's frame, with the rotation in xyzw."""
+
+    pos_xyz: tuple[float, float, float]
+    rot_xyzw: tuple[float, float, float, float]
+
+
+def read_joint_origin(
+    urdf_path: str | Path, joint_name: str
+) -> tuple[float, float, float]:
+    """Return the ``<origin xyz>`` of a URDF joint (its child frame in the parent link frame)."""
+    tree = ET.parse(str(urdf_path))
+    for joint in tree.getroot().iter("joint"):
+        if joint.get("name") != joint_name:
+            continue
+        origin = joint.find("origin")
+        if origin is None or origin.get("xyz") is None:
+            return (0.0, 0.0, 0.0)
+        values = [float(v) for v in origin.get("xyz").split()]
+        if len(values) != 3:
+            raise ValueError(f"joint {joint_name!r} origin xyz must have 3 values, got {values}")
+        return tuple(values)  # type: ignore[return-value]
+    raise KeyError(f"joint {joint_name!r} not found in {urdf_path}")
+
+
+def wrist_camera_mount(
+    urdf_path: str | Path | None = None,
+    distance_m: float = WRIST_CAMERA_MOUNT_DISTANCE_M,
+) -> CameraMount:
+    """Camera pose on ``link5``, ``distance_m`` proximal of ``joint6``, looking along ``+X``.
+
+    ``joint6`` sits at :data:`JOINT6_ORIGIN_IN_LINK5_XYZ` in link5, so walking back toward the
+    link5 origin by ``distance_m`` gives the precise 10 cm point. The orientation is the ROS
+    front rotation (xyzw), i.e. the camera looks along ``+X`` of link5; ``link6`` is ``joint6``'s
+    child and is rotated by pi about X, which leaves its X axis unchanged, so this is also the
+    approach axis ``+X`` of ``link6``/``eef_link``.
+    """
+    if not math.isfinite(distance_m) or distance_m <= 0.0:
+        raise ValueError(f"distance_m must be finite and > 0, got {distance_m!r}")
+    if urdf_path is None:
+        # The repo URDF is the source of truth; fall back to the documented constant so an
+        # install without data/assets still imports and composes (values are asserted equal).
+        path = DEFAULT_URDF_PATH
+        joint6 = (
+            read_joint_origin(path, WRIST_JOINT_NAME)
+            if path.is_file()
+            else JOINT6_ORIGIN_IN_LINK5_XYZ
+        )
+    else:
+        joint6 = read_joint_origin(Path(urdf_path), WRIST_JOINT_NAME)
+    fore = _normalize(joint6)  # link5 origin is the frame origin
+    pos = tuple(float(c) - distance_m * f for c, f in zip(joint6, fore))
+    return CameraMount(pos_xyz=pos, rot_xyzw=ROS_FRONT_ROT_XYZW)  # type: ignore[arg-type]
+
+
+# --- fixed global camera pose -------------------------------------------------------------------------------
+# Third-person view of the pick area, env-local. The robot sits at KitchenOptions.robot_xy with
+# identity yaw (layout.py); the pick/plate region is robot + (0.32..0.36, +-0.06..0.12, ~0.33).
+FIXED_GLOBAL_CAMERA_EYE_OFFSET_XYZ: tuple[float, float, float] = (-0.55, -0.55, 0.85)
+FIXED_GLOBAL_CAMERA_TARGET_OFFSET_XYZ: tuple[float, float, float] = (0.34, 0.0, 0.33)
+
+
+def fixed_global_camera_pose(
+    robot_xy: Sequence[float],
+    eye_offset_xyz: Sequence[float] = FIXED_GLOBAL_CAMERA_EYE_OFFSET_XYZ,
+    target_offset_xyz: Sequence[float] = FIXED_GLOBAL_CAMERA_TARGET_OFFSET_XYZ,
+) -> CameraMount:
+    """Static scene-camera pose (env-local pos + xyzw) that frames the counter/pick area."""
+    if len(robot_xy) < 2:
+        raise ValueError(f"robot_xy must have at least 2 components, got {robot_xy!r}")
+    x0, y0 = float(robot_xy[0]), float(robot_xy[1])
+    # Offsets are robot-relative for xy; the eye z is absolute (floor = 0).
+    ex, ey, ez = (float(v) for v in eye_offset_xyz)
+    tx, ty, tz = (float(v) for v in target_offset_xyz)
+    eye = (x0 + ex, y0 + ey, ez)
+    target = (x0 + tx, y0 + ty, tz)
+    return CameraMount(pos_xyz=eye, rot_xyzw=look_at_quat_xyzw(eye, target))
+
+
+# --- config dataclass ----------------------------------------------------------------------------------------
+def validate_camera_mode(mode: Any) -> str:
+    if mode not in CAMERA_MODES:
+        raise ValueError(f"camera_mode must be one of {CAMERA_MODES}, got {mode!r}")
+    return mode
+
+
+def validate_camera_resolution(resolution: Any) -> int:
+    if isinstance(resolution, bool) or not isinstance(resolution, int):
+        raise ValueError(f"camera_resolution must be an int, got {resolution!r}")
+    if not MIN_CAMERA_RESOLUTION <= resolution <= MAX_CAMERA_RESOLUTION:
+        raise ValueError(
+            f"camera_resolution must be in [{MIN_CAMERA_RESOLUTION}, {MAX_CAMERA_RESOLUTION}], got {resolution}"
+        )
+    return resolution
+
+
+def validate_randomization_profile(profile: Any) -> str:
+    if profile not in RANDOMIZATION_PROFILES:
+        raise ValueError(
+            f"camera_randomization must be one of {RANDOMIZATION_PROFILES}, got {profile!r}"
+        )
+    return profile
+
+
+@dataclass(frozen=True)
+class CameraRigSpec:
+    """Validated camera switches, shared by the CLI, the embodiment and the tests."""
+
+    camera_mode: str = DEFAULT_CAMERA_MODE
+    camera_resolution: int = DEFAULT_CAMERA_RESOLUTION
+    camera_randomization: str = DEFAULT_CAMERA_RANDOMIZATION
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "camera_mode", validate_camera_mode(self.camera_mode))
+        object.__setattr__(
+            self, "camera_resolution", validate_camera_resolution(self.camera_resolution)
+        )
+        object.__setattr__(
+            self, "camera_randomization", validate_randomization_profile(self.camera_randomization)
+        )
+
+    @classmethod
+    def from_args(cls, args: Any) -> CameraRigSpec:
+        """Build from an argparse namespace (missing attributes fall back to the defaults)."""
+        return cls(
+            camera_mode=getattr(args, "camera_mode", DEFAULT_CAMERA_MODE),
+            camera_resolution=getattr(args, "camera_resolution", DEFAULT_CAMERA_RESOLUTION),
+            camera_randomization=getattr(
+                args, "camera_randomization", DEFAULT_CAMERA_RANDOMIZATION
+            ),
+        )
+
+    @property
+    def resolution_xy(self) -> tuple[int, int]:
+        """(height, width) -- square frames, matching the 224x224 default."""
+        return (self.camera_resolution, self.camera_resolution)
+
+    @property
+    def has_global_camera(self) -> bool:
+        return self.camera_mode != "none"
+
+    @property
+    def camera_names(self) -> tuple[str, ...]:
+        return ("wrist_cam", "global_cam") if self.has_global_camera else ("wrist_cam",)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "camera_mode": self.camera_mode,
+            "camera_resolution": self.camera_resolution,
+            "camera_randomization": self.camera_randomization,
+            "update_period_s": CAMERA_UPDATE_PERIOD_S,
+            "camera_names": list(self.camera_names),
+        }
+
+
+def camera_rig_placeholders(spec: CameraRigSpec, robot_xy: Sequence[float]) -> dict[str, Any]:
+    """Isaac-free description of every camera the embodiment should spawn.
+
+    The embodiment turns these into ``CameraCfg`` objects after the app launches; tests and
+    dry-run reports read them directly. Values mirror Isaac Lab 3.0 ``CameraCfg`` fields.
+    """
+    height, width = spec.resolution_xy
+    rig: dict[str, Any] = {
+        "wrist_cam": {
+            "prim_path": WRIST_CAMERA_PRIM_PATH,
+            "parent_link": WRIST_CAMERA_LINK,
+            "data_types": ["rgb", "depth"],
+            "height": height,
+            "width": width,
+            "update_period": CAMERA_UPDATE_PERIOD_S,
+            "mount": wrist_camera_mount(),
+        }
+    }
+    if spec.camera_mode == "fixed":
+        rig["global_cam"] = {
+            "prim_path": FIXED_GLOBAL_CAMERA_PRIM_PATH,
+            "parent_link": None,
+            "data_types": ["rgb"],
+            "height": height,
+            "width": width,
+            "update_period": CAMERA_UPDATE_PERIOD_S,
+            "mount": fixed_global_camera_pose(robot_xy),
+        }
+    elif spec.camera_mode == "body":
+        rig["global_cam"] = {
+            "prim_path": BODY_GLOBAL_CAMERA_PRIM_PATH,
+            "parent_link": "base",
+            "data_types": ["rgb"],
+            "height": height,
+            "width": width,
+            "update_period": CAMERA_UPDATE_PERIOD_S,
+            "mount": CameraMount(BODY_GLOBAL_CAMERA_POS_XYZ, ROS_FRONT_ROT_XYZW),
+        }
+    return rig

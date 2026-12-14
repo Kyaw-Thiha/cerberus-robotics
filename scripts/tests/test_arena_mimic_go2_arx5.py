@@ -163,7 +163,42 @@ def test_smoke_dry_run_resolves_the_plan(capsys):
     assert len(e["joint_groups"]["legs"]) == 12
     assert plan["environment"]["name"] == emb.ENV_NAME and plan["environment"]["options"]["pick_object"] == "sweet_potato"
     assert plan["environment"]["geometry"]["robot_yaw_rad"] == 0.0
+    assert plan["cameras"]["enabled"] is False and plan["cameras"]["camera_mode"] == "fixed"
+    assert plan["cameras"]["camera_resolution"] == 224 and plan["cameras"]["camera_randomization"] == "off"
     assert plan["steps"] == 30 and plan["env_kind"] == "mimic" and plan["problems"] == []
+
+
+def test_camera_flags_flow_into_the_plan_and_lab_command(capsys):
+    rc, plan, err = run_dry(
+        capsys,
+        "generate",
+        "--enable_cameras",
+        "--camera_mode",
+        "body",
+        "--camera_resolution",
+        "96",
+        "--camera_randomization",
+        "light",
+        "--overwrite",
+        "--input_file",
+        "/tmp/none.hdf5",
+        "--output_file",
+        "/tmp/none_out.hdf5",
+    )
+    assert rc == 0, err
+    assert plan["cameras"] == {
+        "camera_mode": "body",
+        "camera_resolution": 96,
+        "camera_randomization": "light",
+        "update_period_s": 0.0,
+        "camera_names": ["wrist_cam", "global_cam"],
+        "enabled": True,
+    }
+    cmd = plan["lab_command"]
+    for expected in ("--enable_cameras", "--camera_mode", "body", "--camera_resolution", "96", "--camera_randomization", "light"):
+        assert expected in cmd
+    assert am.camera_sensors_enabled(parse("smoke")) is False
+    assert am.camera_sensors_enabled(parse("smoke", "--enable_cameras")) is True
 
 
 def test_dry_run_accepts_scene_refs_and_flags(capsys):

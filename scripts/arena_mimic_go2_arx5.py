@@ -72,6 +72,7 @@ from record_scripted_demos_go2_arx5 import summarize_hdf5
 
 from common.cerberus_compat.reset import reset_all
 from common.cerberus_description.go2_arx5_spec import GO2_ARX5_EMBODIMENT
+from common.cerberus_description.sensors.arm_camera_config import CameraRigSpec
 from common.cerberus_worlds import registry
 from common.cerberus_worlds.arena_assets import go2_arx5_embodiment as emb
 from policy.manipulation.go2_arx5_stack import layout
@@ -96,6 +97,11 @@ SMOKE_OBJECT_Z_BAND_M = (-0.02, 0.15)  # pick/plate z relative to the support to
 # Q4: per-run trace metadata written into every trace row (TRACE_SCHEMA.md §C). The Q4 runner sets it before calling
 # `main`; defaults keep a plain recorder run labelled correctly.
 TRACE_META: dict = {"procedure": "pick_pipeline", "variant": "", "hold_mode": "as_run"}
+
+
+def camera_sensors_enabled(args: argparse.Namespace) -> bool:
+    """One switch for camera sensors/observations across record, annotate and _launch_app."""
+    return bool(getattr(args, "enable_cameras", False))
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -296,9 +302,11 @@ def pick_place_config(args: argparse.Namespace, control_dt: float | None = None)
     )
 
 
-def env_cli_args(opts: emb.KitchenOptions) -> list[str]:
-    """The kitchen flags as an argv fragment (passed to Lab scripts, consumed by the Arena interop callback)."""
-    return [
+def env_cli_args(
+    opts: emb.KitchenOptions, args: argparse.Namespace | None = None
+) -> list[str]:
+    """The kitchen + camera flags as an argv fragment (consumed by Arena's interop callback)."""
+    cli = [
         "--kitchen_scene",
         opts.kitchen_scene,
         "--pick_object",
@@ -320,6 +328,14 @@ def env_cli_args(opts: emb.KitchenOptions) -> list[str]:
         "--episode_length_s",
         repr(float(opts.episode_length_s)),
     ]
+    if args is not None:
+        if camera_sensors_enabled(args):
+            cli.append("--enable_cameras")
+        for name in ("camera_mode", "camera_resolution", "camera_randomization"):
+            value = getattr(args, name, None)
+            if value is not None:
+                cli += [f"--{name}", str(value)]
+    return cli
 
 
 def lab_script_path(arena_root: str | Path, name: str) -> Path:
@@ -356,7 +372,7 @@ def lab_command(args: argparse.Namespace, stage: str) -> list[str]:
         cmd.append("--auto")
     else:
         cmd += ["--generation_num_trials", str(args.generation_num_trials)]
-    return cmd + env_cli_args(opts)
+    return cmd + env_cli_args(opts, args)
 
 
 def lab_env(headless: bool = True) -> dict[str, str]:
@@ -403,6 +419,10 @@ def resolve_plan(args: argparse.Namespace) -> dict:
             "factory": emb.ENV_FACTORY_PATH,
             "options": opts.to_dict(),
             "geometry": emb.kitchen_geometry(opts),
+        },
+        "cameras": {
+            **CameraRigSpec.from_args(args).to_dict(),
+            "enabled": camera_sensors_enabled(args),
         },
         "num_envs": args.num_envs,
         "seed": args.seed,
@@ -690,7 +710,13 @@ def _launch_app(args: argparse.Namespace):
     if hasattr(app_args, "device"):
         app_args.device = args.device
     # Rendering is off unless asked for; CameraRig.capture() returns empty frames without it.
-    app_args.enable_cameras = bool(getattr(args, "capture_dir", "")) or bool(getattr(app_args, "enable_cameras", False))
+    # --enable_cameras is the same switch that composes the sensors, so renderer and observations
+    # can no longer disagree; --capture-dir still turns the renderer on for stills/video alone.
+    app_args.enable_cameras = (
+        camera_sensors_enabled(args)
+        or bool(getattr(args, "capture_dir", ""))
+        or bool(getattr(app_args, "enable_cameras", False))
+    )
     return AppLauncher(app_args).app
 
 
@@ -1130,6 +1156,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     from isaaclab.envs.mdp.recorders.recorders_cfg import ActionStateRecorderManagerCfg
     from isaaclab.managers import DatasetExportMode
     from isaaclab.utils import math as math_utils
+    from isaaclab.utils.configclass import configclass
 
     progress = report["progress"]
     attempts: list[dict] = []
@@ -1153,7 +1180,23 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     if getattr(env_cfg.terminations, "time_out", None) is not None:
         env_cfg.terminations.time_out = None
     env_cfg.observations.policy.concatenate_terms = False
-    env_cfg.recorders = ActionStateRecorderManagerCfg()
+    # With cameras on, the env's `camera_obs` group exists (Arena appends it) but the plain
+    # ActionStateRecorderManagerCfg ignores it; add Arena's camera term so demos carry images.
+    # With cameras off this stays the exact same class as before (byte-identical HDF5 layout).
+    recorder_cls = ActionStateRecorderManagerCfg
+    if camera_sensors_enabled(args):
+        from isaaclab_arena.utils.isaaclab_utils.recorders import (
+            PreStepFlatCameraObservationsRecorderCfg,
+        )
+
+        @configclass
+        class CameraActionStateRecorderManagerCfg(ActionStateRecorderManagerCfg):
+            record_pre_step_flat_camera_observations = (
+                PreStepFlatCameraObservationsRecorderCfg()
+            )
+
+        recorder_cls = CameraActionStateRecorderManagerCfg
+    env_cfg.recorders = recorder_cls()
     env_cfg.recorders.dataset_export_dir_path = str(output.parent)
     env_cfg.recorders.dataset_filename = output.stem
     env_cfg.recorders.dataset_export_mode = DatasetExportMode.EXPORT_SUCCEEDED_ONLY
@@ -1514,6 +1557,22 @@ def _run_annotate(args: argparse.Namespace, plan: dict, report: dict, report_pat
         record_pre_step_datagen_info = PreStepDatagenInfoRecorderCfg()
         record_pre_step_subtask_term_signals = PreStepSubtaskTermsObservationsRecorderCfg()
 
+    # Same camera term as `record`: annotated episodes keep the images they replay with.
+    # Cameras off -> MimicRecorderManagerCfg, exactly as before.
+    recorder_cls = MimicRecorderManagerCfg
+    if camera_sensors_enabled(args):
+        from isaaclab_arena.utils.isaaclab_utils.recorders import (
+            PreStepFlatCameraObservationsRecorderCfg,
+        )
+
+        @configclass
+        class MimicCameraRecorderManagerCfg(MimicRecorderManagerCfg):
+            record_pre_step_flat_camera_observations = (
+                PreStepFlatCameraObservationsRecorderCfg()
+            )
+
+        recorder_cls = MimicCameraRecorderManagerCfg
+
     random.seed(args.seed)
     torch.manual_seed(args.seed)
     progress["stage"] = "compose_env"
@@ -1526,7 +1585,7 @@ def _run_annotate(args: argparse.Namespace, plan: dict, report: dict, report_pat
     env_cfg.terminations.success = None
     env_cfg.terminations = None  # as annotate_demos.py: all termination terms off, success checked by hand
     env_cfg.observations.policy.concatenate_terms = False
-    env_cfg.recorders = MimicRecorderManagerCfg()
+    env_cfg.recorders = recorder_cls()
     env_cfg.recorders.dataset_export_dir_path = str(output_file.parent)
     env_cfg.recorders.dataset_filename = output_file.stem
 

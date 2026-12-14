@@ -191,3 +191,25 @@ def test_place_check_writes_a_jsonl_row(tmp_path):
     row = json.loads(out.read_text().splitlines()[0])
     assert row["attempt"] == 0 and row["held_at_end_of_descend_place"] is True
     assert row["attempt_statuses"] == {"0": "script_failed"} and row["passed"] is False
+
+
+def test_q5_spec_plumbs_place_forward_offset_and_debug_closeup():
+    sys.path.insert(0, str(Q5))
+    import q5_spec
+
+    spec = q5_spec.pick_spec(place_forward_offset_m=0.04)
+    assert spec["place_forward_offset_m"] == 0.04
+    assert "grasp_forward_offset_m" not in spec
+    spec2 = q5_spec.pick_spec(grasp_forward_offset_m=0.02, place_forward_offset_m=0.04)
+    assert spec2["grasp_forward_offset_m"] == 0.02 and spec2["place_forward_offset_m"] == 0.04
+    close = q5_spec.pick_spec(debug_closeup_camera=True, debug_closeup_resolution=256)
+    assert close["debug_closeup_camera"] is True and close["debug_closeup_resolution"] == 256
+    # off by default
+    base = q5_spec.pick_spec()
+    assert "debug_closeup_camera" not in base and "place_forward_offset_m" not in base
+    # CLI
+    args = q5_spec.build_parser().parse_args(
+        ["--place-forward-offset-m", "0.03", "--debug-closeup-camera", "--debug-closeup-resolution", "320"]
+    )
+    assert args.place_forward_offset_m == 0.03 and args.debug_closeup_camera is True
+    assert args.debug_closeup_resolution == 320

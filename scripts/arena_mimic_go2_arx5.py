@@ -1354,24 +1354,6 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception as exc:  # noqa: BLE001 - no sensor configured on this stack
                     _close_extra["contact"] = f"unavailable: {type(exc).__name__}"
-                _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
-                # close-frame evidence (job-q3 (3)): finger velocity, the effort the drive applies against the
-                # effort limit, and each body's net contact force, so a close to exactly 0.0000 can be read as
-                # "nothing was between the fingers" instead of inferred.
-                _close_extra: dict = {}
-                try:
-                    _fq = _t(_robot.data.joint_vel)[0, _gids].tolist()
-                    _close_extra["finger_vel_m_s"] = [round(float(v), 5) for v in _fq]
-                except Exception:  # noqa: BLE001 - diagnostics must never fail the attempt
-                    pass
-                try:
-                    _eff = _t(_robot.data.applied_torque)[0, _gids].tolist()
-                    _close_extra["finger_applied_effort_nm"] = [round(float(v), 4) for v in _eff]
-                    _close_extra["finger_effort_limit_nm"] = [
-                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limits)[0, _gids].tolist()
-                    ]
-                except Exception:  # noqa: BLE001
-                    pass
                 # --- Q4 trace additions (TRACE_SCHEMA.md §C): what the servo was commanded this step ------------
                 _close_extra["procedure"] = TRACE_META.get("procedure", "pick_pipeline")
                 _close_extra["variant"] = TRACE_META.get("variant", "")

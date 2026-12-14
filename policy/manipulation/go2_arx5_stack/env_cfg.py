@@ -1,5 +1,3 @@
-import os
-
 """Fixed-base Go2 + ARX5 (X5A) "put cube_2 on cube_1" task, relative-IK actions (W2a, Isaac Lab 3.0 line).
 
 Imports isaaclab at module level: only import this after the Isaac app has launched (it is loaded lazily through
@@ -31,6 +29,7 @@ UNVERIFIED (nothing here has run in Isaac Sim; check on the first pod session, i
   `reset_scene_to_default(reset_joint_targets=True)`; the fixed base keeps the 12 leg joints loaded only by gravity.
 """
 
+import os
 from dataclasses import MISSING
 
 import isaaclab.sim as sim_utils
@@ -159,7 +158,7 @@ class Go2Arx5StackSceneCfg(InteractiveSceneCfg):
         update_period=0.0,
         history_length=1,
         debug_vis=False,
-        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object"],
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Cube_2"],
     )
 
     table = AssetBaseCfg(

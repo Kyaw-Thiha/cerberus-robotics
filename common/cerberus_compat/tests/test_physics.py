@@ -35,3 +35,37 @@ def test_idempotent():
 def test_lab2_is_a_noop():
     sim = SimpleNamespace(physx=SimpleNamespace())  # no `physics` preset, no use_newton_actuators
     assert pin_physx(sim) == {"lab3": False, "physics_preset": None, "use_newton_actuators": None}
+
+
+# --- assert_physx (reviewed 2026-12-14: no tests existed) -------------------------------------------------------
+import pytest  # noqa: E402
+
+from common.cerberus_compat.physics import assert_physx  # noqa: E402
+
+
+class _PhysxCfg:  # name contains "Physx": recognised as PhysX
+    pass
+
+
+class _NewtonCfg:
+    pass
+
+
+def test_assert_physx_pre_ga_cfg_is_implicit_physx():
+    info = assert_physx(SimpleNamespace(), resolve=False)
+    assert info["backend"] == "implicit-physx"
+
+
+def test_assert_physx_accepts_physx_container():
+    assert assert_physx(SimpleNamespace(physics=_PhysxCfg()), resolve=False)["backend"] == "_PhysxCfg"
+
+
+def test_assert_physx_rejects_newton():
+    with pytest.raises(RuntimeError):
+        assert_physx(SimpleNamespace(physics=_NewtonCfg()), resolve=False)
+
+
+@pytest.mark.parametrize("flag", [True, 1])
+def test_assert_physx_rejects_any_truthy_newton_actuator_flag(flag):
+    with pytest.raises(RuntimeError):
+        assert_physx(SimpleNamespace(use_newton_actuators=flag), resolve=False)

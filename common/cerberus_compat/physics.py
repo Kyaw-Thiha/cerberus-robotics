@@ -91,7 +91,7 @@ def assert_physx(sim_cfg: Any, *, resolve: bool = True, quiet: bool = False) -> 
     info["backend"] = backend
     info["use_newton_actuators"] = getattr(sim_cfg, "use_newton_actuators", None)
     ok = bool(backend) and any(marker in str(backend) for marker in PHYSX_TYPE_MARKERS)
-    if backend is None and getattr(sim_cfg, "use_newton_actuators", False) is not True:
+    if backend is None and not getattr(sim_cfg, "use_newton_actuators", False):
         # Pre-GA Lab/Arena (the W2a pin, Sim 6.1.0): `SimulationCfg` has no physics container and no Newton
         # concept at all -- physics is implicitly PhysX. Record it as such instead of refusing to run.
         info["backend"] = "implicit-physx"

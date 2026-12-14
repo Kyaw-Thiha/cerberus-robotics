@@ -109,8 +109,8 @@ create)
     eval "$(caps_env)"
     ledger=$HOME/cerberus-results/hyperstack/ledger.jsonl
     t0=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    printf '{"ts":"%s","action":"budget","name":"%s","session":"Q5 camera+place","cap_usd":%s,"hours_cap":%s,"note":"Kevin 2026-12-14: camera session cap 2.5 h / 2.8 USD, new track cap 8.5 h / 9.3 USD; session remaining at create %s h / %s USD"}\n' \
-        "$t0" "$NAME" "$CAP_USD" "$CAP_H" "$rh" "$ru" >> "$ledger"
+    printf '{"ts":"%s","action":"budget","name":"%s","session":"%s","cap_usd":%s,"hours_cap":%s,"note":"%s; session remaining at create %s h / %s USD"}\n' \
+        "$t0" "$NAME" "${Q5_SESSION_LABEL:-Q5 camera+place}" "$CAP_USD" "$CAP_H" "${Q5_BUDGET_NOTE:-Kevin 2026-12-14: camera session cap 2.5 h / 2.8 USD, new track cap 8.5 h / 9.3 USD}" "$rh" "$ru" >> "$ledger"
     cd "$MAIN" && bash "$HS/hyperstack_up.sh" --name "$NAME" --flavor "$FLAVOR" --hours "$hrs" \
         --cidr "$ip/32" --key-name s17q-key --ssh-key "$HOME/.ssh/cerberus_hyperstack"
     rc=$?; [[ $rc -eq 0 ]] || { say "hyperstack_up failed rc=$rc"; exit $rc; }

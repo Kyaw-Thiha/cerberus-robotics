@@ -108,6 +108,13 @@ class PickPlaceConfig:
     lift_speed_scale: float = 1.0  # 0.5 = half-speed lift
     settle_delay_s: float = 0.0  # zero-speed wait after the close, before the lift target moves (s)
     control_dt: float = 0.05  # seconds per env.step (sim.dt * decimation); only the LIFT ramp uses it
+    # --- place-phase diagnosis (S17). Defaults reproduce the pre-S17 behaviour exactly. ---------------------
+    # > 0: after ABOVE_PLACE arrival, hold the pose (zero motion, gripper stays CLOSE) for this many control
+    # steps BEFORE switching to DESCEND_PLACE. 0 (default) = no hold, the next step is the descent.
+    place_hold_steps: int = 0
+    # Multiplies the per-step command clip during DESCEND_PLACE only (like `lift_speed_scale` for LIFT).
+    # 1.0 (default) = the full `max_command_step_m` descent, i.e. unchanged.
+    descend_place_speed_scale: float = 1.0
 
     def __post_init__(self) -> None:
         positive = (
@@ -118,6 +125,7 @@ class PickPlaceConfig:
             "max_command_rot_rad",
             "lift_speed_m_s",
             "lift_speed_scale",
+            "descend_place_speed_scale",
             "control_dt",
         )
         for name in positive + ("hover_pos_tol", "fine_pos_tol", "rot_tol"):
@@ -133,6 +141,14 @@ class PickPlaceConfig:
             raise ValueError(f"hold_mode must be one of {HOLD_MODES}, got {self.hold_mode!r}")
         if self.settle_delay_s < 0.0:
             raise ValueError(f"settle_delay_s must be >= 0, got {self.settle_delay_s!r}")
+        if self.place_hold_steps < 0:
+            raise ValueError(f"place_hold_steps must be >= 0, got {self.place_hold_steps!r}")
+        if self.place_hold_steps >= self.max_phase_steps:
+            # The hold is a deliberate wait and is not cut short by the phase timeout; requiring it to fit inside
+            # `max_phase_steps` keeps "no phase lasts longer than the budget" true for every accepted config.
+            raise ValueError(
+                f"place_hold_steps ({self.place_hold_steps}) must be < max_phase_steps ({self.max_phase_steps})"
+            )
 
     @property
     def max_pos_action(self) -> float:
@@ -217,6 +233,8 @@ class ScriptedPickPlace:
         dt = float(self.cfg.control_dt)
         self._settle_steps = math.ceil(max(0.0, self._settle_s) / dt - 1e-9) if self._settle_s > 0.0 else 0
         self.settle_s = self._settle_steps * dt
+        # Place-phase hold (S17): control steps of zero motion already spent at ABOVE_PLACE. Reset on phase entry.
+        self._place_hold_steps_done = 0
 
     # -- planning ----------------------------------------------------------------------------------------------
     def reset(self, pick_pos: Vec3, place_pos: Vec3) -> None:
@@ -264,6 +282,7 @@ class ScriptedPickPlace:
         ]
         self._index = 0
         self._phase_steps = 0
+        self._place_hold_steps_done = 0
         self.total_steps = 0
         self.phase = self._plan[0].phase
         self.failure_reason = None
@@ -318,6 +337,14 @@ class ScriptedPickPlace:
         dz = min(self.cfg.hover_height, speed * (elapsed_s - self._settle_s))
         return (self._grasp[0], self._grasp[1], self._grasp[2] + dz)
 
+    def _place_hold_pending(self, wp: Waypoint) -> bool:
+        """True while ABOVE_PLACE arrival must be held (zero motion) before DESCEND_PLACE starts."""
+        return (
+            wp.phase is Phase.ABOVE_PLACE
+            and self.cfg.place_hold_steps > 0
+            and self._place_hold_steps_done < self.cfg.place_hold_steps
+        )
+
     # -- stepping ----------------------------------------------------------------------------------------------
     def step(self, eef_pos: Vec3, rot_err: Vec3 = (0.0, 0.0, 0.0)) -> ScriptedAction:
         """Next action for the observed TCP position and the axis-angle rotation error (desired minus current)."""
@@ -337,9 +364,21 @@ class ScriptedPickPlace:
         else:
             arrived = _norm(err) <= wp.pos_tol and _norm(rot) <= self.cfg.rot_tol
 
+        if arrived and self._place_hold_pending(wp):
+            # S17 place hold: arrived above the place point, but freeze the pose (zero action, gripper CLOSE)
+            # for `place_hold_steps` control steps before the descent. A zero action commands no motion, and
+            # the phase stays ABOVE_PLACE, so the trace shows the wait where it happens.
+            self._place_hold_steps_done += 1
+            self._phase_steps += 1
+            self.total_steps += 1
+            return ScriptedAction(
+                (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), GRIPPER_ACTION_CLOSE, wp.phase
+            )
+
         if arrived:
             self._index += 1
             self._phase_steps = 0
+            self._place_hold_steps_done = 0  # phase entry: the hold counter starts over
             if self._index >= len(self._plan):
                 self.phase = Phase.DONE
                 return ScriptedAction(
@@ -363,7 +402,13 @@ class ScriptedPickPlace:
         cmd_err = _sub(self._command_target(wp), eef)
         # Q4 M4: the lift speed scale shrinks the per-step command limit during LIFT for EVERY hold mode, so rung 3's
         # "lift at half speed" is not a silent no-op when the adopted mode is as_run or zero_delta.
-        limit_scale = self.cfg.lift_speed_scale if wp.phase is Phase.LIFT else 1.0
+        if wp.phase is Phase.LIFT:
+            limit_scale = self.cfg.lift_speed_scale
+        elif wp.phase is Phase.DESCEND_PLACE:
+            # S17: a slower descent (smaller per-step clip) so the cube is less likely to be knocked out.
+            limit_scale = self.cfg.descend_place_speed_scale
+        else:
+            limit_scale = 1.0
         if self.cfg.hold_mode == "zero_delta" and wp.phase in (Phase.CLOSE, Phase.LIFT):
             # CONTRACT 3.1: the literal zero pose command (a joint-space hold in Lab's action term).
             pos_action, rot_action = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)

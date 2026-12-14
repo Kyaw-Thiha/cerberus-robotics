@@ -4,6 +4,8 @@ Cerberus is an end-to-end, learning-based robotics stack for a quadruped loco-ma
 simulation on Isaac Sim / Isaac Lab. It is a **platform**: locomotion, manipulation, whole-body and sensor-rig paradigms plug
 in as swappable backends behind three command boundaries, and every backend carries an evidence-backed support level.
 
+![Showcase|500](https://youtu.be/aW3Vi1F8XTM)
+
 **Caveat: simulation only.** There is no real hardware. "Real-world demo" here means a well-instrumented simulation demo, not
 a claim of physical deployment.
 

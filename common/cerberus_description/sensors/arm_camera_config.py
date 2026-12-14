@@ -92,8 +92,12 @@ WRIST_CAMERA_MOUNT_DISTANCE_M = 0.1075
 TCP_OFFSET_FROM_JOINT6_XYZ: tuple[float, float, float] = (0.1502, 0.0, 0.0)
 TCP_TO_PAD_MID_OFFSET_XYZ: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
-DEFAULT_URDF_PATH = (
-    Path(__file__).resolve().parents[3] / "data" / "assets" / "go2_arx5" / "urdf" / "go2_arx5.urdf"
+_ASSET_DIR = Path(__file__).resolve().parents[3] / "data" / "assets" / "go2_arx5"
+# The URDF lives in urdf/ in the repo layout and at the asset-dir root in the packaged asset folder
+# (cerberus-q2/data/assets/go2_arx5); prefer whichever exists.
+DEFAULT_URDF_PATH = next(
+    (p for p in (_ASSET_DIR / "urdf" / "go2_arx5.urdf", _ASSET_DIR / "go2_arx5.urdf") if p.is_file()),
+    _ASSET_DIR / "urdf" / "go2_arx5.urdf",
 )
 
 # --- quaternion helpers (ordered xyzw unless the name says otherwise) ----------------------------------------

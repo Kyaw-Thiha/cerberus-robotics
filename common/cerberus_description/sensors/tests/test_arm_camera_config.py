@@ -176,6 +176,8 @@ def test_ros_front_rotation_matches_to_isaac_xyzw(monkeypatch):
 
 # --- wrist mount maths --------------------------------------------------------------------------------------
 def test_urdf_joint6_origin_matches_documented_constant():
+    if not cam.DEFAULT_URDF_PATH.is_file():
+        pytest.skip(f"URDF not present (gitignored asset): {cam.DEFAULT_URDF_PATH}")
     origin = cam.read_joint_origin(cam.DEFAULT_URDF_PATH, "joint6")
     assert origin == pytest.approx(cam.JOINT6_ORIGIN_IN_LINK5_XYZ)
 

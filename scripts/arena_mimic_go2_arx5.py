@@ -1339,6 +1339,19 @@ def _trace_row(
     return row
 
 
+
+def _camera_recorder_cfg_cls():
+    """Arena moved this class: the image's Arena has it in isaaclab_arena.terms.recorders, the repo's
+    third_party pin in isaaclab_arena.utils.isaaclab_utils.recorders. Try both (found on the Q5 box)."""
+    import importlib
+
+    for mod in ("isaaclab_arena.terms.recorders", "isaaclab_arena.utils.isaaclab_utils.recorders"):
+        try:
+            return importlib.import_module(mod).PreStepFlatCameraObservationsRecorderCfg
+        except (ImportError, AttributeError):
+            continue
+    raise ImportError("PreStepFlatCameraObservationsRecorderCfg not found in either Arena module path")
+
 def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path: Path) -> None:
     import gymnasium as gym
     import torch
@@ -1374,9 +1387,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     # With cameras off this stays the exact same class as before (byte-identical HDF5 layout).
     recorder_cls = ActionStateRecorderManagerCfg
     if camera_sensors_enabled(args):
-        from isaaclab_arena.utils.isaaclab_utils.recorders import (
-            PreStepFlatCameraObservationsRecorderCfg,
-        )
+        PreStepFlatCameraObservationsRecorderCfg = _camera_recorder_cfg_cls()
 
         @configclass
         class CameraActionStateRecorderManagerCfg(ActionStateRecorderManagerCfg):
@@ -1830,9 +1841,7 @@ def _run_annotate(args: argparse.Namespace, plan: dict, report: dict, report_pat
     # Cameras off -> MimicRecorderManagerCfg, exactly as before.
     recorder_cls = MimicRecorderManagerCfg
     if camera_sensors_enabled(args):
-        from isaaclab_arena.utils.isaaclab_utils.recorders import (
-            PreStepFlatCameraObservationsRecorderCfg,
-        )
+        PreStepFlatCameraObservationsRecorderCfg = _camera_recorder_cfg_cls()
 
         @configclass
         class MimicCameraRecorderManagerCfg(MimicRecorderManagerCfg):

@@ -29,7 +29,7 @@ for _path in (str(_REPO), str(_Q3)):
 
 ASSETS = _REPO / "data" / "assets" / "go2_arx5"
 PATCHED = ASSETS / "go2_arx5_patched.usd"
-URDF = ASSETS / "go2_arx5.urdf"
+URDF = ASSETS / "go2_arx5.urdf" if (ASSETS / "go2_arx5.urdf").exists() else ASSETS / "urdf" / "go2_arx5.urdf"
 PADBOXES_5MM = ASSETS / "go2_arx5_padboxes.usd"
 PADBOXES_10MM = ASSETS / "go2_arx5_padboxes10.usd"
 ARTIFACT_10MM = _REPO / "docs" / "arena_spike" / "q4" / "q4_artifact_padboxes10.json"

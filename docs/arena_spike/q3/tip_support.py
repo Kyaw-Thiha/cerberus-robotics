@@ -25,6 +25,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
 DEFAULT_TRACE = HERE / "evidence/arena/trace_V0.jsonl"
 DEFAULT_URDF = REPO / "data/assets/go2_arx5/go2_arx5.urdf"
+if not DEFAULT_URDF.exists():  # review M2: the builder's own output path
+    DEFAULT_URDF = REPO / "data/assets/go2_arx5/urdf/go2_arx5.urdf"
 CUBE_EDGE = 0.052
 PAD_BOX_SIZE = (0.015, 0.005, 0.060)
 PAD_BOX_CENTRE = {  # finger frame, measured in artifact_padboxes.json

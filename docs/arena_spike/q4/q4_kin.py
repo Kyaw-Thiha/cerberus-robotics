@@ -36,6 +36,8 @@ import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_URDF = REPO_ROOT / "data" / "assets" / "go2_arx5" / "go2_arx5.urdf"
+if not DEFAULT_URDF.exists():  # clean checkout: the builder writes the generated file under urdf/ (review M2)
+    DEFAULT_URDF = REPO_ROOT / "data" / "assets" / "go2_arx5" / "urdf" / "go2_arx5.urdf"
 ARM_JOINT_NAMES: tuple[str, ...] = tuple(f"joint{i}" for i in range(1, 7))
 TCP_LINK = "eef_link"
 BASE_LINK = "base"

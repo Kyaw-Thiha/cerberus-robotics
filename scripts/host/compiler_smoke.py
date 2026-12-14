@@ -59,6 +59,7 @@ def guard_package(package, scene: str | None, where: str) -> None:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--package", required=True, help="compiled package directory (contains manifest.json)")
+    p.add_argument("--spawn", default=None, help="X,Y robot spawn when the package has no occupancy.meta.yaml")
     p.add_argument("--scene", default=None,
                    help="optional scene id to cross-check against the package (grscenes:<folder>); a mismatch is an error")
     p.add_argument("--out", required=True, help="where to write smoke.json")
@@ -120,13 +121,26 @@ def peak_vram_mib() -> float:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.spawn is not None and isinstance(args.spawn, str):
+        try:
+            x, y = (float(v) for v in args.spawn.split(","))
+        except ValueError:
+            raise SystemExit(f"--spawn wants X,Y (got {args.spawn!r})") from None
+        args.spawn = (x, y)
     from common.cerberus_worlds.compiler.types import LIGHTING, OCCUPANCY_META, CompiledScene
 
     package = CompiledScene.open(args.package)
     guard_package(package, args.scene, args.package)
     meta = package.read_yaml(OCCUPANCY_META)
     if not meta:
-        raise SystemExit(f"{args.package} has no {OCCUPANCY_META}: run the occupancy stage first")
+        # The publish set does not carry occupancy.meta.yaml, so a package can be complete for the loader and still
+        # have no spawn list. Refusing here made lidar_ok unmeasurable for two published scenes; --spawn lets the
+        # caller name the pose instead, and the run records that the spawn was explicit.
+        if args.spawn is None:
+            raise SystemExit(f"{args.package} has no {OCCUPANCY_META} and no --spawn was given "
+                             f"(the publish set omits it; pass --spawn X,Y)")
+        meta = {"spawn_candidates": [{"x": args.spawn[0], "y": args.spawn[1]}], "explicit_spawn": True}
+        print(f"[smoke] no {OCCUPANCY_META}; using the explicit spawn {args.spawn}", flush=True)
     spawns = meta.get("spawn_candidates") or []
     spawn = spawns[0] if spawns else {"x": 0.0, "y": 0.0}
     # The render layer is the package's visual scene (materials fixed, metres); the backend honours the override.

@@ -146,9 +146,45 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--hover_height", type=float, default=layout.HOVER_HEIGHT)
     p.add_argument("--grasp_z_offset", type=float, default=0.0, help="TCP height above the object root at grasp (m)")
     p.add_argument("--pick_center_dz", type=float, default=0.0, help="object root -> grasp centre z offset (m); tune")
+    p.add_argument(
+        "--cube_z_override",
+        type=float,
+        default=None,
+        help="place the pick object at this world z after each reset. Raises the object instead of raising the riser, "
+             "so one build tests several reach conditions (job-q3 (2))",
+    )
+    p.add_argument(
+        "--grasp_forward_offset_m",
+        type=float,
+        default=0.0,
+        help=(
+            "shift every target back along the robot->object direction by this many metres. The pads sit 0.0636 m "
+            "beyond the eef_link prim (measured, usd_checks.grasp_geometry), so a TCP-at-object grasp closes past the "
+            "object; 0.0636 puts the pads on it without touching the frames."
+        ),
+    )
     p.add_argument("--close_pause_steps", type=int, default=PickPlaceConfig.close_pause_steps)
+    p.add_argument(
+        "--probe_object",
+        action="store_true",
+        help="after the env is built, dump the spawned pick object's prim path, world scale, collision AABB, "
+             "approximation/offsets, mass and material, plus the support top z (job-q3 (1)); no attempts are recorded",
+    )
     p.add_argument("--open_pause_steps", type=int, default=PickPlaceConfig.open_pause_steps)
     p.add_argument("--max_phase_steps", type=int, default=PickPlaceConfig.max_phase_steps)
+    # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
+    # AppLauncher(enable_cameras=True), which costs VRAM and slows the loop.
+    p.add_argument("--capture-dir", type=str, default="", help="write one MP4 per attempt here (empty: no capture)")
+    p.add_argument("--capture-attempts", type=int, default=5, help="first N attempts to film")
+    p.add_argument("--capture-every", type=int, default=3, help="capture one frame every N control steps")
+    p.add_argument("--capture-fps", type=int, default=10, help="playback fps of the MP4")
+    p.add_argument(
+        "--trace",
+        type=str,
+        default="",
+        help="write a per-step JSONL (phase, fingers, pick-object z, eef z, success) for the first --trace-attempts",
+    )
+    p.add_argument("--trace-attempts", type=int, default=2)
 
     p = sub.add_parser("annotate", help="add datagen_info and subtask signals to recorded demos")
     _add_common(p, "annotate")
@@ -246,6 +282,10 @@ def env_cli_args(opts: emb.KitchenOptions) -> list[str]:
         opts.kitchen_scene,
         "--pick_object",
         opts.pick_object,
+        "--pick_kind",
+        opts.pick_kind,
+        "--pick_box_size_m",
+        repr(float(opts.pick_box_size_m)),
         "--robot_xy",
         *[repr(float(v)) for v in opts.robot_xy],
         "--riser_height_m",
@@ -626,6 +666,8 @@ def _launch_app(args: argparse.Namespace):
     app_args.headless = bool(args.headless)
     if hasattr(app_args, "device"):
         app_args.device = args.device
+    # Rendering is off unless asked for; CameraRig.capture() returns empty frames without it.
+    app_args.enable_cameras = bool(getattr(args, "capture_dir", "")) or bool(getattr(app_args, "enable_cameras", False))
     return AppLauncher(app_args).app
 
 
@@ -643,6 +685,91 @@ def _purge_leaked_isaaclab_assets() -> None:
 # ---------------------------------------------------------------------------------------------------------
 # Isaac-side helpers (lazy imports; only after the app launched)
 # ---------------------------------------------------------------------------------------------------------
+def _probe_pick_object(env, opts) -> dict:
+    """What the kitchen env actually spawned for the pick object, and how its bbox sits on the support."""
+    from pxr import Usd, UsdGeom, UsdPhysics
+
+    from common.cerberus_compat.isaac_data import as_tensor
+
+    out: dict = {}
+    stage = env.sim.stage
+    key = emb.pick_entity_name(opts)
+    try:
+        obj = env.scene[key]
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"no scene entity {key!r}: {type(exc).__name__}: {exc}"}
+    prim_path = str(getattr(getattr(obj, "cfg", None), "prim_path", "") or getattr(obj, "prim_path", ""))
+    # scene prim paths are regexes ({ENV_REGEX_NS}); resolve the first env for the bbox read
+    prim_path = prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0").replace("env_[^/]+", "env_0")
+    out["prim_path"] = prim_path
+    out["pose_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_pos_w)[0].tolist()]
+    try:
+        out["mass_kg"] = float(obj.root_physx_view.get_masses()[0].item())
+    except Exception as exc:  # noqa: BLE001 - not citable in the source tree: record it, keep going
+        out["mass_kg"] = f"unavailable: {type(exc).__name__}"
+    try:
+        out["root_velocity_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_vel_w)[0].tolist()]
+        out["root_angular_velocity_w"] = [round(float(v), 5) for v in as_tensor(obj.data.root_ang_vel_w)[0].tolist()]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["is_kinematic"] = bool(obj.root_physx_view.is_kinematic()[0].item())
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        out["rigid_body_enabled"] = bool(obj.root_physx_view.get_rigid_body_enabled()[0].item())
+    except Exception:  # noqa: BLE001
+        pass
+    cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render])
+    prim = None
+    for pr in stage.Traverse():
+        sp = str(pr.GetPath())
+        if prim_path and (sp == prim_path or sp.startswith(prim_path.rstrip("/") + "/")) and pr.HasAPI("UsdPhysics.RigidBodyAPI"):
+            prim = pr
+            break
+    if prim is not None:
+        m = UsdGeom.Xformable(prim).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        out["world_axis_scales"] = [round(float(m.ExtractRotationMatrix().GetRow(i).GetLength()), 6) for i in range(3)]
+        for name, purpose in (("bbox_default", UsdGeom.Tokens.default_), ("bbox_render", UsdGeom.Tokens.render)):
+            try:
+                r = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+                out[name] = {"min": [round(float(v), 5) for v in r.GetMin()],
+                             "max": [round(float(v), 5) for v in r.GetMax()]}
+            except Exception as exc:  # noqa: BLE001
+                out[name] = f"{type(exc).__name__}: {exc}"
+        approx, mats = [], []
+        for pr in Usd.PrimRange(prim):
+            if pr.HasAPI(UsdPhysics.MeshCollisionAPI):
+                approx.append({"path": str(pr.GetPath()),
+                               "approximation": UsdPhysics.MeshCollisionAPI(pr).GetApproximationAttr().Get()})
+            for rel in ("physics:contactOffset", "physics:restOffset"):
+                a = pr.GetAttribute(rel)
+                if a:
+                    approx.append({"path": str(pr.GetPath()), rel: a.Get()})
+            if pr.HasAPI(UsdPhysics.MaterialAPI):
+                api = UsdPhysics.MaterialAPI(pr)
+                mats.append({"path": str(pr.GetPath()),
+                             "static_friction": float(api.GetStaticFrictionAttr().Get()),
+                             "dynamic_friction": float(api.GetDynamicFrictionAttr().Get())})
+        out["collision"] = approx[:12]
+        out["materials"] = mats
+    support: dict = {}
+    for pr in stage.Traverse():
+        if "top_geometry_right" in str(pr.GetPath()):
+            try:
+                r = cache.ComputeWorldBound(pr).ComputeAlignedRange()
+                support = {"path": str(pr.GetPath()), "max_z": round(float(r.GetMax()[2]), 5)}
+            except Exception as exc:  # noqa: BLE001
+                support = {"path": str(pr.GetPath()), "error": f"{type(exc).__name__}: {exc}"}
+            break
+    out["support"] = support
+    if isinstance(out.get("bbox_render"), dict) and "max_z" in support:
+        out["cube_bottom_minus_support_top_mm"] = round(
+            (out["bbox_render"]["min"][2] - support["max_z"]) * 1000.0, 2
+        )
+    return out
+
+
 def _compose_env(args: argparse.Namespace, mimic: bool):
     """Build the Arena environment through Arena's builder and register it with gym.
 
@@ -800,7 +927,7 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
     name, cfg, env_kwargs = _compose_env(args, mimic=mimic)
     stage("make_env")
     env = (gym.make(name, cfg=cfg) if mimic else gym.make(name, cfg=cfg, **env_kwargs)).unwrapped
-    metrics.update(env_kind=args.env_kind, num_envs=env.num_envs, env_class=type(env).__name__, pick_name=opts.pick_object)
+    metrics.update(env_kind=args.env_kind, num_envs=env.num_envs, env_class=type(env).__name__, pick_name=emb.pick_entity_name(opts))
 
     stage("reset")
     obs, _ = reset_all(env)
@@ -839,7 +966,7 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
     metrics["gripper_pos"] = [float(v) for v in obs["policy"]["gripper_pos"][0].tolist()]
     geometry = plan["environment"]["geometry"]
     top = float(geometry["support_top_z"])
-    pick_pos = _env_positions(env, opts.pick_object)
+    pick_pos = _env_positions(env, emb.pick_entity_name(opts))
     plate_pos = _env_positions(env, emb.PLATE_NAME)
     metrics["pick_pos"], metrics["plate_pos"] = pick_pos, plate_pos
     metrics["pick_dz_to_support"] = pick_pos[2] - top
@@ -859,6 +986,102 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
 # ---------------------------------------------------------------------------------------------------------
 # record
 # ---------------------------------------------------------------------------------------------------------
+def _make_capture_rig(env, opts) -> tuple[object | None, str | None]:
+    """A fixed close-up camera on the workspace, or (None, reason).
+
+    Uses the repo's proven CameraRig (house_tour / jeplo_nav / scene_pick_place all capture with it on this
+    image). A capture failure must never fail an attempt, so every caller treats (None, reason) as "no video".
+    """
+    try:
+        import numpy as np
+
+        import common.cerberus_eval.camera_rig as cr
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        robot = env.scene["robot"]
+        base = as_tensor(robot.data.root_pos_w)[0].detach().cpu().numpy()
+        obj = as_tensor(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0].detach().cpu().numpy()
+        fwd = obj - base
+        fwd[2] = 0.0
+        norm = float(np.linalg.norm(fwd))
+        if norm < 1e-6:
+            return None, "robot and object coincide"
+        fwd = fwd / norm
+        side = np.array([-fwd[1], fwd[0], 0.0])
+        eye = base + 0.55 * fwd + 0.60 * side + np.array([0.0, 0.0, 0.80])
+        yaw = float(np.arctan2(obj[1] - eye[1], obj[0] - eye[0]))
+        spec = cr.CameraSpec("work", "overview", (1280, 720), hfov_deg=60.0,
+                             world_pose=(float(eye[0]), float(eye[1]), float(eye[2]), yaw, 26.0))
+        rig = cr.CameraRig(robot_prim_path="/World/envs/env_0/Robot", specs=[spec])
+        return rig, None
+    except BaseException as exc:  # noqa: BLE001 - video is evidence, never a gate
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+class _AttemptVideo:
+    """Streams captured frames of one attempt to an MP4; close() is the only thing that must not be skipped."""
+
+    def __init__(self, path: Path, fps: int):
+        self.path = path
+        self.fps = fps
+        self.frames = 0
+        self.error: str | None = None
+        self._writer = None
+
+    def add(self, frame) -> None:
+        try:
+            import imageio.v2 as imageio
+
+            if getattr(frame, "ndim", 0) != 3 or getattr(frame, "size", 0) == 0:
+                return
+            if self._writer is None:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self._writer = imageio.get_writer(str(self.path), fps=self.fps, macro_block_size=1,
+                                                  quality=6, ffmpeg_log_level="error")
+            self._writer.append_data(frame)
+            self.frames += 1
+        except BaseException as exc:  # noqa: BLE001
+            self.error = f"{type(exc).__name__}: {exc}"
+
+    def close(self) -> None:
+        if self._writer is not None:
+            try:
+                self._writer.close()
+            except BaseException as exc:  # noqa: BLE001
+                self.error = self.error or f"close: {type(exc).__name__}: {exc}"
+
+
+def _trace_row(
+    *,
+    step: int,
+    phase: str,
+    finger_m,
+    eef_z: float,
+    pick_z: float,
+    pick_xy,
+    success: bool,
+    pad_w,
+    pad_q,
+    eef_quat,
+    extra: dict | None = None,
+) -> dict:
+    """Build one trace row. Extracted so a fake-env test can execute the writer path without a simulator."""
+    row = {
+        "step": step,
+        "phase": phase,
+        "finger_m": [round(float(v), 5) for v in finger_m],
+        "eef_z": round(float(eef_z), 4),
+        "pick_z": round(float(pick_z), 4),
+        "pick_xy": [round(float(v), 4) for v in pick_xy],
+        "success": bool(success),
+        "pad_w": [[round(float(v), 4) for v in pad] for pad in pad_w],
+        "pad_q_wxyz": [[round(float(v), 5) for v in q] for q in pad_q],
+        "eef_quat_wxyz": [round(float(v), 5) for v in eef_quat],
+    }
+    row.update(extra or {})
+    return row
+
+
 def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path: Path) -> None:
     import gymnasium as gym
     import torch
@@ -895,7 +1118,39 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     env_cfg.env_name = name
 
     progress["stage"] = "make_env"
+    # Actuator execution path (job-q3): Newton-native actuators are the GA default; CERBERUS_NEWTON_ACTUATORS=off
+    # restores the W2a path. Set on the parsed cfg, which is what SimulationContext reads.
+    if os.environ.get("CERBERUS_NEWTON_ACTUATORS", "").lower() in ("off", "0", "false"):
+        try:
+            env_cfg.sim.use_newton_actuators = False
+            report["metrics"]["use_newton_actuators"] = False
+        except Exception as exc:  # noqa: BLE001
+            report["metrics"]["use_newton_actuators"] = f"failed: {type(exc).__name__}: {exc}"
     env = gym.make(name, cfg=env_cfg).unwrapped
+    try:  # contact sensor sanity: which bodies does it report, and are the pads in there?
+        if "contact_pads" in env.scene:
+            _bodies = list(env.scene["contact_pads"].body_names)
+            _pads_present = [n for n in ("link7", "link8") if n in _bodies]
+            report["metrics"]["contact_sensor_bodies"] = _bodies
+            report["metrics"]["contact_sensor_has_pads"] = _pads_present
+            print(f"[INFO] contact sensor bodies: {_bodies} pads={_pads_present}", flush=True)
+        else:
+            report["metrics"]["contact_sensor_bodies"] = "absent"
+            print("[INFO] contact sensor: absent from the scene", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        report["metrics"]["contact_sensor_bodies"] = f"error: {type(exc).__name__}: {exc}"
+    if args.probe_object:
+        report["object_probe"] = _probe_pick_object(env, opts)
+        print(f"[INFO] object probe: {json.dumps(report['object_probe'])[:900]}", flush=True)
+        report["status"] = "done"
+        return
+    captures: dict[int, dict] = {}
+    rig, rig_error = (None, None)
+    if args.capture_dir:
+        rig, rig_error = _make_capture_rig(env, opts)
+        report["metrics"]["capture_rig_error"] = rig_error
+        print(f"[INFO] capture rig: {'ok' if rig is not None else 'FAILED: ' + str(rig_error)}", flush=True)
+    videos: dict[int, _AttemptVideo] = {}
     machine = ScriptedPickPlace(pick_place_config(args))
     pitch = torch.tensor([math.radians(args.grasp_pitch_deg)], dtype=torch.float32, device=env.device)
     pitch_axis = torch.tensor([[0.0, 1.0, 0.0]], device=env.device)
@@ -915,15 +1170,37 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         obs = reset_env()
         for _ in range(args.pre_settle_steps):  # let the object settle on the riser before planning
             obs, *_ = env.step(hold)
-        pick = _env_positions(env, opts.pick_object)
-        pick_yaw = _yaw_from_quaternion(math_utils, env.scene[opts.pick_object].data.root_quat_w)
+        if args.cube_z_override is not None:
+            import torch as _torch
+
+            from common.cerberus_compat.isaac_data import as_tensor as _t
+
+            _obj = env.scene[emb.pick_entity_name(opts)]
+            _pos = _t(_obj.data.root_pos_w)[0]
+            _obj.write_root_pose_to_sim(
+                _torch.tensor([[_pos[0], _pos[1], args.cube_z_override, 1.0, 0.0, 0.0, 0.0]], device=env.device)
+            )
+            _obj.write_root_velocity_to_sim(_torch.zeros((1, 6), device=env.device))
+            for _ in range(15):  # let it settle at the new height before planning
+                obs, *_ = env.step(hold)
+        pick = _env_positions(env, emb.pick_entity_name(opts))
+        pick_yaw = _yaw_from_quaternion(math_utils, env.scene[emb.pick_entity_name(opts)].data.root_quat_w)
         grasp_yaw = pick_yaw + math.radians(args.grasp_yaw_deg)
         q_yaw = math_utils.quat_from_angle_axis(grasp_yaw, yaw_axis)  # world-Z yaw = object yaw + offset
         plate = _env_positions(env, emb.PLATE_NAME)
-        pick_pos = (pick[0], pick[1], pick[2] + args.pick_center_dz)
-        machine.reset(
-            pick_pos=pick_pos, place_pos=emb.place_reference_pos(plate, opts.plate_thickness_m, opts.object_height_m)
-        )
+        pick_pos = [pick[0], pick[1], pick[2] + args.pick_center_dz]
+        place_pos = list(emb.place_reference_pos(plate, opts.plate_thickness_m, opts.object_height_m))
+        fwd = args.grasp_forward_offset_m
+        if fwd:
+            # unit vector from the robot base to the object, in the env frame; both targets move back along it
+            base_xy = (emb.DEFAULT_ROBOT_XY[0], emb.DEFAULT_ROBOT_XY[1])
+            dx, dy = pick_pos[0] - base_xy[0], pick_pos[1] - base_xy[1]
+            norm = (dx * dx + dy * dy) ** 0.5 or 1.0
+            ux, uy = dx / norm, dy / norm
+            pick_pos = [pick_pos[0] - fwd * ux, pick_pos[1] - fwd * uy, pick_pos[2]]
+            place_pos = [place_pos[0] - fwd * ux, place_pos[1] - fwd * uy, place_pos[2]]
+        pick_pos = tuple(pick_pos)
+        machine.reset(pick_pos=pick_pos, place_pos=tuple(place_pos))
         q_des = _compose_grasp_orientation(math_utils, q_yaw, q_pitch, obs["policy"]["eef_quat"])
         pick_yaw_deg = math.degrees(float(pick_yaw[0].item()))
         record = {
@@ -937,6 +1214,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         }
         success_steps = settle = step = 0
         terminal_target = terminal_phase = terminal_rot_error = None
+        trace_rows: list[dict] = []
         for step in range(1, args.max_episode_steps + 1):
             pol = obs["policy"]
             eef = tuple(pol["eef_pos"][0].tolist())
@@ -952,10 +1230,119 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 break
             action = torch.tensor([act.as_list()], dtype=torch.float32, device=env.device)
             obs, _, terminated, truncated, _ = env.step(action)
+            if rig is not None and index < args.capture_attempts and step % max(1, args.capture_every) == 0:
+                video = videos.get(index)
+                if video is None:
+                    video = videos[index] = _AttemptVideo(
+                        Path(args.capture_dir) / f"attempt_{index:02d}.mp4", args.capture_fps
+                    )
+                try:
+                    env.sim.render()
+                    video.add(rig.capture("work"))
+                except BaseException as exc:  # noqa: BLE001 - never turn a rendering problem into a failed attempt
+                    video.error = video.error or f"capture: {type(exc).__name__}: {exc}"
             if bool(terminated[0]) or bool(truncated[0]):  # e.g. the object fell off the riser
                 record["status"] = "env_terminated"
                 break
-            success_steps = success_steps + 1 if bool(success_term.func(env, **success_term.params)[0]) else 0
+            succeeded = bool(success_term.func(env, **success_term.params)[0])
+            if args.trace and index < args.trace_attempts:
+                # evidence for "why no grasp": finger travel, the object's height, and the TCP height per step
+                from common.cerberus_compat.isaac_data import as_tensor as _t
+
+                _robot = env.scene[emb.ROBOT_SCENE_KEY]
+                _gids, _ = _robot.find_joints(list(emb.GRIPPER_JOINT_NAMES), preserve_order=True)
+                _f = _t(_robot.data.joint_pos)[0, _gids].tolist()
+                # pad-face measurement (job-q3 (B)): the finger BODIES, not the TCP prim, so the vector is the
+                # correction itself: pad midpoint minus cube centre, in the eef frame
+                _names = list(_robot.data.body_names)
+                _pads = [_names.index(n) for n in ("link7", "link8") if n in _names]
+                _pad_w = [_t(_robot.data.body_pos_w)[0, i] for i in _pads]
+                # Quaternions too: the finger hulls' lowest world point (and so contact with the counter) comes
+                # from the body pose plus the STL bbox, not from the body origin. job-q3 (B).
+                _pad_q = [_t(_robot.data.body_quat_w)[0, i] for i in _pads]
+                _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
+                # close-frame evidence (job-q3 (3)): finger velocity, the effort the drive applies against the
+                # effort limit, and each body's net contact force, so a close to exactly 0.0000 can be read as
+                # "nothing was between the fingers" instead of inferred.
+                _close_extra: dict = {}
+                try:
+                    _fq = _t(_robot.data.joint_vel)[0, _gids].tolist()
+                    _close_extra["finger_vel_m_s"] = [round(float(v), 5) for v in _fq]
+                except Exception:  # noqa: BLE001 - diagnostics must never fail the attempt
+                    pass
+                try:
+                    _eff = _t(_robot.data.applied_torque)[0, _gids].tolist()
+                    _close_extra["finger_applied_effort_nm"] = [round(float(v), 4) for v in _eff]
+                    _close_extra["finger_effort_limit_nm"] = [
+                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limits)[0, _gids].tolist()
+                    ]
+                except Exception:  # noqa: BLE001
+                    pass
+                # Pad-versus-cube geometry from body poses only (works on both stacks; see
+                # common/cerberus_compat/contact_geometry.py). Contact forces, when a ContactSensor named
+                # "contact_pads" exists, come from its data.force_matrix_w; otherwise the row records
+                # contact="unavailable" and the run continues.
+                try:
+                    from common.cerberus_compat.contact_geometry import (
+                        pad_cube_geometry,
+                    )
+
+                    _cube = env.scene[emb.pick_entity_name(opts)]
+                    _cube_edge = float(getattr(env, "_probe_cube_edge_m", 0.042))
+                    _close_extra["pad_cube_geometry"] = pad_cube_geometry(
+                        [p for p in _pad_w],
+                        [_t(_robot.data.body_quat_w)[0, i] for i in _pads],
+                        _t(env.obs_buf["policy"]["eef_quat"][0]),
+                        _t(_cube.data.root_pos_w)[0],
+                        _cube_edge,
+                    )
+                except Exception as exc:  # noqa: BLE001 - geometry is arithmetic over proven fields
+                    _close_extra["pad_cube_geometry"] = f"unavailable: {type(exc).__name__}: {exc}"
+                try:
+                    _sensor = env.scene["contact_pads"]
+                    _fm = _t(_sensor.data.force_matrix_w)[0]
+                    _close_extra["pad_cube_force_matrix_n"] = [
+                        [round(float(v), 3) for v in row.norm(dim=-1).tolist()] for row in _fm
+                    ]
+                    _close_extra["pad_cube_net_force_n"] = [
+                        round(float(v), 3) for v in _t(_sensor.data.net_forces_w)[0].norm(dim=-1).tolist()
+                    ]
+                except Exception as exc:  # noqa: BLE001 - no sensor configured on this stack
+                    _close_extra["contact"] = f"unavailable: {type(exc).__name__}"
+                _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
+                # close-frame evidence (job-q3 (3)): finger velocity, the effort the drive applies against the
+                # effort limit, and each body's net contact force, so a close to exactly 0.0000 can be read as
+                # "nothing was between the fingers" instead of inferred.
+                _close_extra: dict = {}
+                try:
+                    _fq = _t(_robot.data.joint_vel)[0, _gids].tolist()
+                    _close_extra["finger_vel_m_s"] = [round(float(v), 5) for v in _fq]
+                except Exception:  # noqa: BLE001 - diagnostics must never fail the attempt
+                    pass
+                try:
+                    _eff = _t(_robot.data.applied_torque)[0, _gids].tolist()
+                    _close_extra["finger_applied_effort_nm"] = [round(float(v), 4) for v in _eff]
+                    _close_extra["finger_effort_limit_nm"] = [
+                        round(float(v), 4) for v in _t(_robot.data.joint_effort_limits)[0, _gids].tolist()
+                    ]
+                except Exception:  # noqa: BLE001
+                    pass
+                trace_rows.append(
+                    _trace_row(
+                        step=step,
+                        phase=machine.phase.value,
+                        finger_m=_f,
+                        eef_z=float(pol["eef_pos"][0][2]),
+                        pick_z=float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]),
+                        pick_xy=_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2],
+                        success=succeeded,
+                        pad_w=_pad_w,
+                        pad_q=_pad_q,
+                        eef_quat=_eef_q,
+                        extra=_close_extra,
+                    )
+                )
+            success_steps = success_steps + 1 if succeeded else 0
             if success_steps >= args.num_success_steps:
                 env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
                 env.recorder_manager.set_success_to_episodes(
@@ -969,13 +1356,25 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 if settle > args.settle_steps:
                     record["status"] = "done_without_success"
                     break
+        if index in videos:
+            videos[index].close()
+            captures[index] = {"path": str(videos[index].path), "frames": videos[index].frames,
+                               "fps": args.capture_fps, "error": videos[index].error}
+        if trace_rows:
+            tp = Path(args.trace)
+            tp.parent.mkdir(parents=True, exist_ok=True)
+            with tp.open("a", encoding="utf-8") as fh:
+                for row in trace_rows:
+                    fh.write(json.dumps({"attempt": index, **row}) + "\n")
         record["steps"], record["phase"] = step, machine.phase.value
-        if record["status"] in ("script_failed", "done_without_success"):
+        # max_episode_steps carries the same evidence: a descent that never converges is exactly the case where the
+        # commanded-vs-achieved gap and the joint-limit numbers matter (job-q3 (1)).
+        if record["status"] in ("script_failed", "done_without_success", "max_episode_steps"):
             record["diagnostics"] = _failure_diagnostics(
                 obs=obs,
                 target_pos=terminal_target,
                 rot_error=terminal_rot_error,
-                pick_pose=_env_pose(env, opts.pick_object),
+                pick_pose=_env_pose(env, emb.pick_entity_name(opts)),
                 phase=terminal_phase or machine.phase.value,
                 joint_state=_arm_joint_state(env),
             )
@@ -1008,6 +1407,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     for a in attempts:
         statuses[a["status"]] = statuses.get(a["status"], 0) + 1
     report["metrics"].update(attempt_status_counts=statuses, hdf5=hdf5, output=str(output))
+    if args.capture_dir:
+        report["metrics"]["captures"] = captures
+        report["metrics"]["captures_used"] = len(captures)
     reasons = evaluate_record(args.num_demos, progress["recorded"], hdf5, error)
     report["passed"] = not reasons
     report["failure_reasons"] = reasons

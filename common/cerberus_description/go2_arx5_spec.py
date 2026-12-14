@@ -184,6 +184,21 @@ GO2_ARX5_MOUNT_RPY_DEG: tuple[float, float, float] = (0.0, 0.0, 0.0)
 # link, nested along the chain); verified by the convert script's conformance check and by the offline test
 # `test_go2_arx5_spec.py::test_default_fused_usd_structure`.
 GO2_ARX5_BASE_PRIM_REL_PATH = "Geometry/base"
+# The URDF patch puts `eef_link` 0.145 m out from link6, but the X5A pads sit closer in. Measured with
+# `common/cerberus_description/usd_checks.grasp_geometry` on data/assets/go2_arx5/go2_arx5.usd (2026-12-02):
+# the TCP prim is 0.0636 m in +X from the mid-point between the two pad bodies, so a grasp commanded at `eef_link`
+# puts the pads 6.4 cm BEHIND the object and they close on air. This offset moves both the commanded frame (IK
+# body_offset) and the observed frame (the ee_frame transformer) onto the pad mid-point, so the controller, the
+# recorder and Mimic all share one grasp point.
+# MEASURED: the TCP prim is 0.0636 m beyond the pad mid-point at the default pose (usd_checks.grasp_geometry).
+# APPLIED AS ZERO until the frame convention is verified: applying it to the IK body_offset while the ee_frame
+# observation did not shift the same way left the controller 6.1 cm short of every target (2026-12-02, box run:
+# descend_pick stalls at eef_z 0.3853 with the object at 0.3240, exactly the offset's magnitude). The number stays
+# here as the calibration constant for the next attempt; the *collider* fix is what this session can test cleanly.
+TCP_TO_PAD_MID_OFFSET_XYZ_M: tuple[float, float, float] = (0.0, 0.0, 0.0)
+TCP_TO_PAD_MID_TOLERANCE_M = 0.008
+"""How close the offset must be to the measured value before it counts as the same point (metres)."""
+
 GO2_ARX5_TCP_PRIM_REL_PATH = (
     "Geometry/base/base_link/link1/link2/link3/link4/link5/link6/eef_link"
 )

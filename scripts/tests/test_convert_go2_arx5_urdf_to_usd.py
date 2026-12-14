@@ -119,18 +119,26 @@ def _make_stage(
             UsdGeom.Xform.Define(stage, "/go2_arx5/base2").GetPrim()
         )
 
-    def body(path, mass):
+    def body(path, mass, collider=True):
         p = UsdGeom.Xform.Define(stage, path).GetPrim()
         UsdPhysics.RigidBodyAPI.Apply(p)
         if mass is not None:
             UsdPhysics.MassAPI.Apply(p).CreateMassAttr(mass)
+        if collider:  # a valid asset has one; the converter now refuses an arm body without one
+            cube = UsdGeom.Cube.Define(stage, f"{path}/collider").GetPrim()
+            UsdGeom.Cube(cube).CreateSizeAttr(0.02)
+            UsdPhysics.CollisionAPI.Apply(cube)
 
     body("/go2_arx5/Geometry/base", 6.0)
     body("/go2_arx5/Geometry/base/FL_hip", 0.5)
     arm = "/go2_arx5/Geometry/base/base_link" if nested else "/go2_arx5"
     if nested:
         UsdGeom.Xform.Define(stage, arm)
-    body(f"{arm}/link1", 1.0)
+    arm_chain = f"{arm}/link1"
+    body(arm_chain, 1.0)
+    for i in range(2, 9):  # link2..link8: the arm bodies the collider gate checks
+        arm_chain = f"{arm_chain}/link{i}"
+        body(arm_chain, 0.1)
     if with_eef:
         eef = (
             f"/go2_arx5/{GO2_ARX5_TCP_PRIM_REL_PATH}"
@@ -155,7 +163,7 @@ def test_inspect_stage_ok_nested():
     stage = _make_stage()
     info = conv.inspect_stage(stage, fix_base=False)
     assert info["default_prim_path"] == "/go2_arx5"
-    assert info["rigid_body_count"] == 4
+    assert info["rigid_body_count"] == 11  # base, hip, link1..8, eef
     assert info["articulation_root_count"] == 1
     assert info["tcp_prim_relative_path"] == GO2_ARX5_TCP_PRIM_REL_PATH
     assert info["base_prim_relative_path"] == GO2_ARX5_BASE_PRIM_REL_PATH
@@ -163,8 +171,8 @@ def test_inspect_stage_ok_nested():
     assert (
         conv.inspect_stage(stage, fix_base=True)["root_joint_must_be_removed"] is False
     )
-    assert info["total_mass_kg"] == pytest.approx(7.501)
-    assert info["mass_by_group_kg"]["arm"] == pytest.approx(1.001)
+    assert info["total_mass_kg"] == pytest.approx(8.201)
+    assert info["mass_by_group_kg"]["arm"] == pytest.approx(1.701)  # link1 1.0 + link2..8 0.7
     assert info["mass_by_group_kg"]["legs"] == pytest.approx(0.5)
     assert info["external_arcs"] == []
     ok, failures = conv.evaluate_checks(info)
@@ -277,3 +285,42 @@ def test_sha256(tmp_path):
     f = tmp_path / "a"
     f.write_bytes(b"abc")
     assert conv.sha256_file(f).startswith("ba7816bf")
+
+
+def test_missing_meshes_are_detected_before_conversion(tmp_path):
+    """The 2026-10-05 defect: an unreadable mesh is skipped silently and the arm ships without colliders."""
+    urdf = tmp_path / "r.urdf"
+    urdf.write_text(
+        '<robot><link name="a"><collision><geometry>'
+        f'<mesh filename="{tmp_path / "absent.STL"}"/>'
+        "</geometry></collision></link></robot>"
+    )
+    assert conv.missing_meshes(urdf) == [str(tmp_path / "absent.STL")]
+    args = conv.build_parser().parse_args(["--urdf", str(urdf), "--out", str(tmp_path / "o.usd")])
+    with pytest.raises(FileNotFoundError, match="silently drop"):
+        conv.validate_plan(conv.build_plan(args))
+
+    (tmp_path / "present.STL").write_bytes(b"solid x\nendsolid x\n")
+    urdf.write_text(
+        '<robot><link name="a"><collision><geometry>'
+        f'<mesh filename="{tmp_path / "present.STL"}"/>'
+        "</geometry></collision></link></robot>"
+    )
+    assert conv.missing_meshes(urdf) == []
+
+
+def test_arm_body_without_a_collider_fails_the_conversion_check():
+    info = {
+        "articulation_root_count": 1,
+        "actuated_joint_names": list(conv.expected_joint_names()),
+        "tcp_prim_relative_path": conv.GO2_ARX5_TCP_PRIM_REL_PATH,
+        "base_prim_relative_path": conv.GO2_ARX5_BASE_PRIM_REL_PATH,
+        "rigid_body_names": [conv.TCP_BODY_NAME],
+        "arm_bodies_without_colliders": ["link7", "link8"],
+    }
+    ok, failures = conv.evaluate_checks(info)
+    assert ok is False
+    assert any("no collider" in f and "link7" in f for f in failures)
+    info["arm_bodies_without_colliders"] = []
+    ok, failures = conv.evaluate_checks(info)
+    assert ok is True, failures

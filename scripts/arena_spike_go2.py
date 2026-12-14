@@ -324,6 +324,11 @@ def _run(args: argparse.Namespace, plan: dict, report: dict, report_path: Path) 
     env = backend.build_env(scene, embodiment, None, args.num_envs)
     metrics["build_env_s"] = round(time.perf_counter() - t0, 2)
     unwrapped = env.unwrapped
+    # The backend returns a built gym env, so the backend is asserted here rather than pinned: Arena can default
+    # an environment to Newton, and every Cerberus number so far is PhysX (see common/cerberus_compat/physics.py).
+    from common.cerberus_compat.physics import assert_physx
+
+    metrics["physics"] = assert_physx(unwrapped.sim.cfg, resolve=False)
     stage("reset")
     t0 = time.perf_counter()
     obs, _ = reset_all(env)

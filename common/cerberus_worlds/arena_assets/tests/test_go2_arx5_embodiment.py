@@ -37,7 +37,11 @@ def test_arm_action_spec_matches_spec():
     )
     assert spec["body_name"] == TCP_BODY_NAME == "eef_link"
     assert spec["scale"] == 0.5 == layout.IK_ACTION_SCALE
-    assert spec["body_offset"] is None
+    # the IK target is the pad mid-point, not the eef_link prim (measured offset, see go2_arx5_spec)
+    from common.cerberus_description.go2_arx5_spec import TCP_TO_PAD_MID_OFFSET_XYZ_M
+
+    assert spec["body_offset_xyz"] == TCP_TO_PAD_MID_OFFSET_XYZ_M  # (0,0,0) until the frame convention is verified
+    assert "body_offset" not in spec  # built into OffsetCfg in make_arm_action_cfg (no isaaclab import here)
     assert spec["asset_name"] == "robot"
     assert spec["controller"] == {
         "command_type": "pose",
@@ -169,12 +173,31 @@ def test_cli_defaults_equal_dataclass_defaults():
     )  # missing attributes: defaults
 
 
-def test_pick_object_choices_are_lightwheel_sdk_objects():
+def test_pick_object_registry_name_is_validated_by_kind():
+    """pick_kind decides which registry the name is checked against (argparse cannot: two registries share the flag)."""
     assert emb.DEFAULT_PICK_OBJECT in emb.LIGHTWHEEL_SDK_OBJECTS
-    with pytest.raises(SystemExit):
-        _parse(
-            "--pick_object", "cracker_box"
-        )  # Arena Nucleus object, not Lightwheel SDK
+    # sdk kind: a name outside the Lightwheel SDK list is refused by validate_options
+    assert emb.validate_options(emb.KitchenOptions(pick_object="cracker_box"))
+    # arena kind: the same name is a valid Arena library object
+    assert emb.validate_options(emb.KitchenOptions(pick_kind="arena", pick_object="cracker_box")) == []
+    # argparse accepts it either way, so the external-environment CLI path works for both registries
+    assert _parse("--pick_object", "dex_cube").pick_object == "dex_cube"
+
+
+def test_pick_box_kind_is_a_procedural_cube_with_its_own_key():
+    """W2b's object was too wide for the jaw; the box kind must be a cube, addressable by one name everywhere."""
+    opts = emb.KitchenOptions(pick_kind=emb.PICK_KIND_BOX, pick_box_size_m=0.05)
+    assert emb.validate_options(opts) == []
+    assert emb.pick_entity_name(opts) == emb.PICK_BOX_NAME
+    assert emb.kitchen_geometry(opts)["pick_object_footprint"] == (0.05, 0.05)
+    # the SDK kind still validates the registry name and keeps the object's own key
+    assert emb.validate_options(emb.KitchenOptions()) == []
+    assert emb.pick_entity_name(emb.KitchenOptions(pick_object="jug")) == "jug"
+    # a box wider than the jaw is refused
+    assert emb.validate_options(emb.KitchenOptions(pick_kind=emb.PICK_KIND_BOX, pick_box_size_m=0.09))
+    # CLI round-trip
+    parsed = emb.options_from_namespace(_parse("--pick_kind", "box", "--pick_box_size_m", "0.04"))
+    assert parsed.pick_kind == "box" and parsed.pick_box_size_m == 0.04
 
 
 def test_validate_options_and_warnings():

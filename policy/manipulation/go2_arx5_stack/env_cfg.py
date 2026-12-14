@@ -1,3 +1,5 @@
+import os
+
 """Fixed-base Go2 + ARX5 (X5A) "put cube_2 on cube_1" task, relative-IK actions (W2a, Isaac Lab 3.0 line).
 
 Imports isaaclab at module level: only import this after the Isaac app has launched (it is loaded lazily through
@@ -46,6 +48,7 @@ from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
+from isaaclab.sensors.contact_sensor.contact_sensor_cfg import ContactSensorCfg
 from isaaclab.sensors.frame_transformer.frame_transformer_cfg import FrameTransformerCfg
 from isaaclab.utils import configclass
 from isaaclab_tasks.contrib.stack import mdp
@@ -129,6 +132,11 @@ def _cube_cfg(
             physics_material=sim_utils.RigidBodyMaterialCfg(
                 static_friction=layout.CUBE_FRICTION,
                 dynamic_friction=layout.CUBE_FRICTION,
+                **(  # job-q3 friction A/B
+                    {"friction_combine_mode": os.environ["CERBERUS_FRICTION_COMBINE"],
+                     "restitution_combine_mode": os.environ["CERBERUS_FRICTION_COMBINE"]}
+                    if os.environ.get("CERBERUS_FRICTION_COMBINE") else {}
+                ),
             ),
             visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
         ),
@@ -142,6 +150,17 @@ class Go2Arx5StackSceneCfg(InteractiveSceneCfg):
     # populated in the env cfg's __post_init__
     robot: ArticulationCfg = MISSING
     ee_frame: FrameTransformerCfg = MISSING
+    # Contact forces between the two pad bodies and the pick object (job-q3). Lab 3.0 GA exposes contact through
+    # ContactSensorCfg (isaaclab/sensors/contact_sensor/contact_sensor_cfg.py:19) and reads
+    # data.force_matrix_w / data.net_forces_w (base_contact_sensor_data.py:236 / :197). The recorder treats a missing
+    # sensor or an empty buffer as "unavailable" and keeps running. Needs activate_contact_sensors on the robot.
+    contact_pads: ContactSensorCfg = ContactSensorCfg(
+        prim_path="{ENV_REGEX_NS}/Robot/.*/link[78]",
+        update_period=0.0,
+        history_length=1,
+        debug_vis=False,
+        filter_prim_paths_expr=["{ENV_REGEX_NS}/Object"],
+    )
 
     table = AssetBaseCfg(
         prim_path="{ENV_REGEX_NS}/Table",
@@ -341,6 +360,32 @@ class Go2Arx5StackEnvCfg(ManagerBasedRLEnvCfg):
         # 50 N effort cap and improve holding force; the force limit itself is unchanged.
         actuators = dict(robot.actuators)
         actuators["arx5_gripper"] = actuators["arx5_gripper"].replace(stiffness=5.0e3)
+        # Job-q3 friction A/B: the patched finger hulls carry no material, so the pad-cube pair uses the PhysX
+        # default with the average combine rule. CERBERUS_PAD_FRICTION / CERBERUS_FRICTION_COMBINE=max override
+        # both sides at build time (read here, on the parsed cfg path, not at spawn time).
+        _pad_friction = os.environ.get("CERBERUS_PAD_FRICTION")
+        _combine = os.environ.get("CERBERUS_FRICTION_COMBINE")
+        if _pad_friction or _combine:
+            mat_kwargs: dict = {}
+            if _pad_friction:
+                mat_kwargs["static_friction"] = float(_pad_friction)
+                mat_kwargs["dynamic_friction"] = float(_pad_friction)
+            if _combine:
+                mat_kwargs["friction_combine_mode"] = _combine
+                mat_kwargs["restitution_combine_mode"] = _combine
+            try:
+                spawn = spawn.replace(physics_material=sim_utils.RigidBodyMaterialCfg(**mat_kwargs))
+            except Exception as exc:
+                raise RuntimeError(
+                    f"CERBERUS_PAD_FRICTION/CERBERUS_FRICTION_COMBINE could not be applied to the robot spawn: "
+                    f"{type(exc).__name__}: {exc}"
+                ) from exc
+        # The ContactSensor only reports if the rigid bodies carry the contact-sensor flag; the spawner default is
+        # False (isaaclab/sim/spawners/spawner_cfg.py:165), so set it here for the robot (pads included).
+        try:
+            spawn = spawn.replace(activate_contact_sensors=True)
+        except Exception:  # noqa: BLE001 - a spawn cfg without the field simply keeps its default
+            pass
         self.scene.robot = robot.replace(
             prim_path="{ENV_REGEX_NS}/Robot",
             spawn=spawn.replace(rigid_props=rigid_props),

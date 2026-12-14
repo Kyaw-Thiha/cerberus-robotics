@@ -1,0 +1,108 @@
+# Draft Arena environment-graph spec: fixed-base Go2 + ARX5 in a Lightwheel kitchen.
+#
+# STATUS: NOT RUN. Written for Isaac Lab Arena `release/0.4.0` (880f5c1) against its pydantic
+# schema `isaaclab_arena/environment_spec/arena_env_graph_spec.py`. It has NOT been schema-validated
+# or built on a pod: `ArenaEnvGraphSpec` validates `registry_name` against the live AssetRegistry,
+# which needs the Isaac app.
+#
+# Fields copied verbatim in shape from Arena's own
+# `isaaclab_arena_environments/kitchen_bench/kitchen_bench_lightwheel_pick_and_place.yaml`
+# (release/0.4.0), which is the closest shipped task. Differences from that file:
+#   - embodiment: our registry_name (`go2_arx5_fixed_base`, registered by
+#     `docs/arena_spike/go2_arx5_arena_embodiment.py`) instead of `droid_abs_joint_pos`;
+#   - object: `dex_cube`, a cube, not the mustard bottle. W2b's 0 successes in ~55 attempts were on
+#     a 125 x 52.7 mm sweet potato against an 88 mm jaw; the cube removes the object-shape variable
+#     from the first spike (see `docs/arena_mimic_check.md`, Q5 "seed demos");
+#   - `placer_params` is omitted (defaults), and no `cli_override_specs` (not an agent-authored spec).
+#
+# The background `lightwheel_kitchen_one_wall_coastal` is layout_id 1 / style_id 1. Its prim paths
+# below are taken from Arena's shipped YAML for the same background, so they are the only kitchen
+# prim paths in this spike that are known to exist. For the other two spike kitchens
+# (u_shaped_with_island_farmhouse2 = 7/10, g_shaped_large_scandinavian = 9/8) the counter/floor prim
+# paths must be read off the downloaded USD first, e.g.
+#   python scripts/scene_prims_near.py --usd <cache>/robocasa-robocasakitchen-7-10/scene.usd --filter floor,counter
+# and substituted here; do not guess them.
+env_name: kitchen_go2_arx5_fixed_base_cube_pick_place
+embodiment:
+  id: go2_arx5_fixed_base
+  registry_name: go2_arx5_fixed_base
+  params: {}
+background:
+  id: kitchen
+  registry_name: lightwheel_kitchen_one_wall_coastal
+  params:
+    collision_mode: mesh
+objects:
+- id: pick_cube
+  registry_name: dex_cube
+  params: {}
+- id: bowl
+  registry_name: bowl_ycb_robolab
+  params: {}
+object_references:
+- id: right_counter_top
+  parent_id: kitchen
+  prim_path: counter_main_main_group/top_geometry_right
+  object_type: base
+  params: {}
+- id: floor
+  parent_id: kitchen
+  prim_path: floor_room/geometry
+  object_type: base
+  params: {}
+relations:
+- kind: is_anchor
+  subject: floor
+  reference: null
+  params: {}
+- kind: is_anchor
+  subject: right_counter_top
+  reference: null
+  params: {}
+# The robot stands on the floor in front of the counter. With a FIXED base there is no navigation
+# and no base action, so this relation decides the whole workspace: the arm's reach measured from the
+# fused USD is the limiting number, and it is UNVERIFIED for this kitchen.
+- kind: 'on'
+  subject: go2_arx5_fixed_base
+  reference: floor
+  params: {}
+- kind: next_to
+  subject: go2_arx5_fixed_base
+  reference: right_counter_top
+  params:
+    side: negative_y
+    distance_m: 0.55
+- kind: rotate_around_solution
+  subject: go2_arx5_fixed_base
+  params:
+    yaw_rad: 1.57
+- kind: 'on'
+  subject: pick_cube
+  reference: right_counter_top
+  params: {}
+- kind: 'on'
+  subject: bowl
+  reference: right_counter_top
+  params: {}
+- kind: position_limits_box
+  subject: pick_cube
+  reference: null
+  params:
+    x_limits: [0.25, 0.45]
+    y_limits: [-0.25, 0.05]
+- kind: position_limits_box
+  subject: bowl
+  reference: null
+  params:
+    x_limits: [0.45, 0.65]
+    y_limits: [-0.25, 0.05]
+task:
+  composition: atomic
+  description: pick up the cube and place it in the bowl
+  subtasks:
+  - kind: PickAndPlaceTask
+    params:
+      pick_up_object: pick_cube
+      destination_location: bowl
+      background_scene: kitchen
+      episode_length_s: 20.0

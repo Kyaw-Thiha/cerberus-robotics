@@ -1,6 +1,7 @@
 """CPU-only tests for the pure-python Go2 + ARX5 camera config (no isaaclab)."""
 
 import math
+import struct
 import subprocess
 import sys
 import textwrap
@@ -159,15 +160,72 @@ def test_urdf_joint6_origin_matches_documented_constant():
     assert origin == pytest.approx(cam.JOINT6_ORIGIN_IN_LINK5_XYZ)
 
 
+def _segment_hits_aabb(eye, target, lo, hi) -> bool:
+    """Slab test: does the eye->target segment intersect the axis-aligned box [lo, hi]?"""
+    tmin, tmax = 0.0, 1.0
+    for axis in range(3):
+        d = target[axis] - eye[axis]
+        if abs(d) < 1e-12:
+            if eye[axis] < lo[axis] or eye[axis] > hi[axis]:
+                return False
+            continue
+        t1 = (lo[axis] - eye[axis]) / d
+        t2 = (hi[axis] - eye[axis]) / d
+        if t1 > t2:
+            t1, t2 = t2, t1
+        tmin, tmax = max(tmin, t1), min(tmax, t2)
+        if tmin > tmax:
+            return False
+    return True
+
+
+def test_wrist_mount_clears_the_link5_housing():
+    """Analytic clearance against the link5 mesh bounds from the USD (rev2's occlusion finding)."""
+    mount = cam.wrist_camera_mount()
+    eye = mount.pos_xyz
+    pad = cam.wrist_pad_midpoint_in_link5()
+    forward = cam.quat_rotate_xyzw(mount.rot_xyzw, (0.0, 0.0, 1.0))
+    beyond = tuple(pad[i] + 0.10 * forward[i] for i in range(3))
+    lo = (-0.0310, -0.0309, 0.0020)
+    hi = (0.0319, 0.0310, 0.1151)
+    assert not _segment_hits_aabb(eye, pad, lo, hi)
+    assert not _segment_hits_aabb(eye, beyond, lo, hi)
+    # The old mount (inside the housing, looking +X) DID intersect: this is the regression lock.
+    assert _segment_hits_aabb((-0.0028, 0.0, -0.0083), pad, lo, hi)
+
+
 def test_wrist_mount_is_ten_cm_proximal_of_joint6():
     mount = cam.wrist_camera_mount()
     joint6 = cam.JOINT6_ORIGIN_IN_LINK5_XYZ
-    assert _norm([m - j for m, j in zip(mount.pos_xyz, joint6)]) == pytest.approx(0.10)
-    # Exact point on the link5->joint6 line: joint6 - 0.10 * unit(joint6).
-    assert mount.pos_xyz == pytest.approx((-0.0028, 0.0, -0.0083), abs=1e-4)
-    # Which lands essentially at link5's origin (the forearm is 9.12 cm long).
-    assert _norm(mount.pos_xyz) < 0.01
-    assert mount.rot_xyzw == cam.ROS_FRONT_ROT_XYZW
+    distance = _norm([m - j for m, j in zip(mount.pos_xyz, joint6)])
+    assert distance == pytest.approx(cam.WRIST_CAMERA_MOUNT_DISTANCE_M)
+    assert 0.08 <= distance <= 0.14  # the required wrist-standoff band
+    # On a mast above the housing, not inside it: above the link5 top cap and link6's top.
+    assert mount.pos_xyz[2] > 0.1151 and mount.pos_xyz[2] > 0.117
+    assert mount.pos_xyz == pytest.approx((0.0, 0.0, 0.19), abs=1e-4)
+
+
+def test_wrist_mount_optical_axis_points_at_the_pad_midpoint():
+    mount = cam.wrist_camera_mount()
+    pad = cam.wrist_pad_midpoint_in_link5()
+    assert pad == pytest.approx((0.17915, 0.0, 0.0865), abs=1e-9)
+    forward = cam.quat_rotate_xyzw(mount.rot_xyzw, (0.0, 0.0, 1.0))
+    want = [p - e for p, e in zip(pad, mount.pos_xyz)]
+    n = _norm(want)
+    axis_error = math.degrees(math.acos(max(-1.0, min(1.0, sum(f * w / n for f, w in zip(forward, want))))))
+    assert axis_error <= 2.0
+    # A look-at, not the blind +X rotation.
+    assert mount.rot_xyzw != cam.ROS_FRONT_ROT_XYZW
+
+
+def test_wrist_mount_quaternion_is_xyzw_and_matches_look_at():
+    mount = cam.wrist_camera_mount()
+    assert len(mount.rot_xyzw) == 4 and _norm(mount.rot_xyzw) == pytest.approx(1.0)
+    assert mount.rot_xyzw == cam.look_at_quat_xyzw(mount.pos_xyz, cam.wrist_pad_midpoint_in_link5())
+    # Round-trip through the w-first form proves the order (a wxyz read would not invert to itself).
+    assert cam.xyzw_to_wxyz(cam.wxyz_to_xyzw(mount.rot_xyzw)) == pytest.approx(mount.rot_xyzw)
+    assert mount.rot_xyzw[3] == pytest.approx(cam.look_at_quat_xyzw(
+        mount.pos_xyz, cam.wrist_pad_midpoint_in_link5())[3])
 
 
 def test_wrist_mount_distance_is_a_parameter():
@@ -192,10 +250,13 @@ def test_wrist_mount_reads_an_explicit_urdf(tmp_path):
           </joint>
         </robot>
     """))
-    mount = cam.wrist_camera_mount(urdf, distance_m=0.10)
-    expected = (0.03, 0.0, 0.09)
-    n = _norm(expected)
-    _close(mount.pos_xyz, tuple(c - 0.10 * c / n for c in expected), 1e-9)
+    mount = cam.wrist_camera_mount(urdf)
+    joint6 = (0.03, 0.0, 0.09)
+    direction = cam._normalize(tuple(e - j for e, j in zip(cam.WRIST_CAMERA_EYE_IN_LINK5_XYZ,
+                                                          cam.JOINT6_ORIGIN_IN_LINK5_XYZ)))
+    _close(mount.pos_xyz, tuple(j + cam.WRIST_CAMERA_MOUNT_DISTANCE_M * d for j, d in zip(joint6, direction)), 1e-9)
+    assert mount.rot_xyzw == cam.look_at_quat_xyzw(
+        mount.pos_xyz, cam.wrist_pad_midpoint_in_link5(joint6))
     with pytest.raises(KeyError):
         cam.read_joint_origin(urdf, "joint5")
 
@@ -253,3 +314,120 @@ def test_embodiment_cli_helper_adds_camera_flags_and_skips_arena_enable_cameras(
     spec = cam.CameraRigSpec.from_args(args)
     assert args.enable_cameras is True
     assert (spec.camera_mode, spec.camera_resolution, spec.camera_randomization) == ("none", 96, "full")
+
+
+# --- wrist mount mesh ray test ------------------------------------------------------------------------------
+MESH_DIR = ROOT / "third_party" / "arx-model" / "X5" / "X5A" / "meshes"
+
+
+def _stl_triangles(path: Path):
+    """Binary STL -> list of triangles (3 vertices), or skip when it is not the expected binary file."""
+    data = path.read_bytes()
+    if len(data) < 84:
+        pytest.skip(f"{path} is not a binary STL")
+    count = struct.unpack_from("<I", data, 80)[0]
+    if len(data) != 84 + 50 * count:
+        pytest.skip(f"{path} is not a binary STL of {count} triangles")
+    out = []
+    for i in range(count):
+        v = struct.unpack_from("<12f", data, 84 + 50 * i)
+        out.append(((v[3], v[4], v[5]), (v[6], v[7], v[8]), (v[9], v[10], v[11])))
+    return out
+
+
+def _to_link5(point, link: str, joint6, joint7, joint8):
+    """Fused-frame transform: joint6 is pi about X from link5; joint7/8 carry a link6 offset."""
+    if link == "link5":
+        return tuple(float(c) for c in point)
+    x, y, z = point
+    ox, oy, oz = {"link6": (0.0, 0.0, 0.0), "link7": joint7, "link8": joint8}[link]
+    px, py, pz = x + ox, y + oy, z + oz
+    return (joint6[0] + px, joint6[1] - py, joint6[2] - pz)
+
+
+def _ray_hit(origin, direction, tri):
+    """Moller-Trumbore; returns t > 0 or None."""
+    a, b, c = tri
+    e1 = [b[i] - a[i] for i in range(3)]
+    e2 = [c[i] - a[i] for i in range(3)]
+    p = (direction[1] * e2[2] - direction[2] * e2[1],
+         direction[2] * e2[0] - direction[0] * e2[2],
+         direction[0] * e2[1] - direction[1] * e2[0])
+    det = sum(e1[i] * p[i] for i in range(3))
+    if abs(det) < 1e-12:
+        return None
+    inv = 1.0 / det
+    tv = [origin[i] - a[i] for i in range(3)]
+    u = sum(tv[i] * p[i] for i in range(3)) * inv
+    if u < 0.0 or u > 1.0:
+        return None
+    q = (tv[1] * e1[2] - tv[2] * e1[1],
+         tv[2] * e1[0] - tv[0] * e1[2],
+         tv[0] * e1[1] - tv[1] * e1[0])
+    v = sum(direction[i] * q[i] for i in range(3)) * inv
+    if v < 0.0 or u + v > 1.0:
+        return None
+    t = sum(e2[i] * q[i] for i in range(3)) * inv
+    return t if t > 0.0 else None
+
+
+def test_wrist_mount_mesh_rays_clear_link5_and_link6():
+    """Ray-test the real STLs (no trimesh here): no link5/link6 hit on eye->pad or eye->pad+10 cm."""
+    needed = [MESH_DIR / f"link{link}.STL" for link in (5, 6, 7, 8)]
+    if not MESH_DIR.is_dir() or not all(p.is_file() for p in needed):
+        pytest.skip(f"ARX5 STL meshes not present under {MESH_DIR}")
+    urdf = cam.DEFAULT_URDF_PATH
+    if not urdf.is_file():
+        pytest.skip("URDF not present to place the finger meshes")
+    joint6 = cam.read_joint_origin(urdf, "joint6")
+    joint7 = cam.read_joint_origin(urdf, "joint7")
+    joint8 = cam.read_joint_origin(urdf, "joint8")
+    mount = cam.wrist_camera_mount()
+    eye = mount.pos_xyz
+    pad = cam.wrist_pad_midpoint_in_link5()
+    forward = cam.quat_rotate_xyzw(mount.rot_xyzw, (0.0, 0.0, 1.0))
+    beyond = tuple(pad[i] + 0.10 * forward[i] for i in range(3))
+
+    def first_hit(target, links):
+        d = [target[i] - eye[i] for i in range(3)]
+        length = _norm(d)
+        direction = [x / length for x in d]
+        best = (float("inf"), None)
+        for link in links:
+            for tri in _stl_triangles(MESH_DIR / f"{link}.STL"):
+                transformed = tuple(_to_link5(v, link, joint6, joint7, joint8) for v in tri)
+                t = _ray_hit(eye, direction, transformed)
+                if t is not None and t < best[0]:
+                    best = (t, link)
+        return best[0], best[1], length
+
+    for target, label in ((pad, "pad midpoint"), (beyond, "10 cm beyond")):
+        t, link, length = first_hit(target, ("link5", "link6"))
+        assert t > length, f"{label}: ray hits {link} at {t:.4f} m (segment {length:.4f} m)"
+
+    # Fingers: their bodies must be at the lower edge, not across the view.
+    d = [pad[i] - eye[i] for i in range(3)]
+    length = _norm(d)
+    direction = [x / length for x in d]
+    up = (0.0, 0.0, 1.0)
+    right = cam._normalize(cam._cross(direction, up))
+    down = cam._cross(direction, right)
+    below = total = 0
+    for link in ("link7", "link8"):
+        for tri in _stl_triangles(MESH_DIR / f"{link}.STL"):
+            for vertex in tri:
+                p = _to_link5(vertex, link, joint6, joint7, joint8)
+                v = [p[i] - eye[i] for i in range(3)]
+                depth = sum(v[i] * direction[i] for i in range(3))
+                if depth <= 0.02:
+                    continue
+                total += 1
+                if sum(v[i] * down[i] for i in range(3)) > 0.0:
+                    below += 1
+    assert total > 0
+    assert below / total >= 0.95, f"only {below}/{total} finger vertices are below the optical axis"
+    # Any finger geometry on the sight line is the grasp itself (the jaw faces at the pad), not a
+    # finger body in front of it: it can only be reached right at the target.
+    t, link, length = first_hit(pad, ("link7", "link8"))
+    if t != float("inf"):
+        assert t > 0.9 * length, f"finger {link} blocks the view {length - t:.3f} m before the pad"

@@ -62,6 +62,14 @@ elapsed_h() { python3 -c "import time; print(round(max(0.0, (time.time()-float('
 remaining_h() { python3 -c "import time; print(round(max(0.0, float('$CAP_H') - (time.time()-float('$SESSION_START'))/3600.0), 4))"; }
 remaining_usd() { python3 -c "import time; print(round(max(0.0, float('$CAP_USD') - (time.time()-float('$SESSION_START'))/3600.0*float('$RATE_USD_PER_H')), 4))"; }
 cap_elapsed_h() { python3 -c "print(round(min(float('$CAP_H'), float('$CAP_USD')/float('$RATE_USD_PER_H')), 4))"; }
+# Seconds any single experiment container may run: the remaining session budget minus a 60 s sweep
+# margin. A hung Kit run then dies at the cap instead of outliving the approved spend.
+budget_timeout_s() {
+  python3 -c "import time
+cap = min(float('$CAP_H'), float('$CAP_USD') / float('$RATE_USD_PER_H'))
+left = cap - (time.time() - float('$SESSION_START')) / 3600.0
+print(int(max(30.0, left * 3600.0 - 60.0)))"
+}
 
 # stop_new: no new run after STOP_H elapsed. Writes the marker once and returns 1 (caller skips the launch).
 STOPPED=0
@@ -111,14 +119,19 @@ run() {  # run <step> <command inside the image>
   local name="$1" cmd="$2"
   stop_new || return 0
   say "step $name start (elapsed $(elapsed_h) h, remaining $(remaining_h) h / \$$(remaining_usd))"
+  local timeout_s
+  timeout_s=$(budget_timeout_s)
   if [ "$DRY" = 1 ]; then
-    echo "[dry-run] $(container_cmd "$cmd")"
+    echo "[dry-run] timeout ${timeout_s}s $(container_cmd "$cmd")"
     sweep
     return 0
   fi
   container_argv "$cmd"
-  "${CONTAINER_ARGV[@]}" > "$DATA/$name.log" 2>&1
+  timeout "$timeout_s" "${CONTAINER_ARGV[@]}" > "$DATA/$name.log" 2>&1
   local rc=$?
+  if [ "$rc" -eq 124 ]; then
+    say "step $name CAPPED by the remaining budget (timeout ${timeout_s}s); still sweeping"
+  fi
   say "step $name rc=$rc"
   sweep
   return $rc
@@ -142,7 +155,7 @@ step_prep() {
 import hashlib, pathlib, sys
 fatal = False
 warnings = []
-required = ('go2_arx5_patched.usd', 'go2_arx5_padboxes.usd', 'go2_arx5.urdf')
+required = ('go2_arx5_patched.usd', 'go2_arx5_padboxes.usd')
 base = pathlib.Path('data/assets/go2_arx5')
 for name in required:
     p = base / name
@@ -150,6 +163,14 @@ for name in required:
         print('MISSING', p); fatal = True
         continue
     print('asset', name, p.stat().st_size, hashlib.md5(p.read_bytes()).hexdigest())
+# Mirror q4_kin.DEFAULT_URDF: the box may ship a top-level copy, a plain checkout has urdf/.
+urdf = base / 'go2_arx5.urdf'
+if not urdf.is_file():
+    urdf = base / 'urdf' / 'go2_arx5.urdf'
+if urdf.is_file():
+    print('asset urdf', urdf, urdf.stat().st_size, hashlib.md5(urdf.read_bytes()).hexdigest())
+else:
+    print('MISSING URDF', urdf); fatal = True
 print('assets_present', sorted(x.name for x in base.glob('*.usd')))
 try:
     import torch

@@ -59,7 +59,6 @@ import subprocess
 import sys
 import time
 import traceback
-from collections import deque
 from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
@@ -1072,6 +1071,17 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
 # ---------------------------------------------------------------------------------------------------------
 # record
 # ---------------------------------------------------------------------------------------------------------
+def _scene_keys(env) -> set[str]:
+    """Scene membership as a set.
+
+    ``InteractiveScene`` implements ``keys()`` and ``__getitem__`` but NOT ``__contains__`` or
+    ``__iter__``, so ``"name" in env.scene`` falls back to the sequence protocol, calls
+    ``env.scene[0]`` and raises ``KeyError: "Scene entity with key '0' not found"`` (the Q3 box
+    logs record exactly that on the old contact-sensor check).
+    """
+    return set(env.scene.keys())
+
+
 def _make_capture_rig(env, opts) -> tuple[object | None, str | None]:
     """A fixed close-up camera on the workspace, or (None, reason).
 
@@ -1152,14 +1162,20 @@ class _CameraProof:
         resolution: int,
         control_dt: float,
         ring: int = camera_proof.MAX_MP4_FRAMES,
+        max_steps: int = 600,
     ):
         self.out_dir = Path(out_dir)
         self.camera_names = [n for n in camera_names]
         self.resolution = int(resolution)
         self.control_dt = float(control_dt)
         self.ring_enabled = int(ring) > 0
-        self._ring: deque = deque(maxlen=int(ring)) if self.ring_enabled else deque()
+        # Even stride over the whole episode budget, not a tail-only deque: an attempt longer than
+        # `ring` steps still gets a video that starts at the beginning.
+        self.stride, self.fps = camera_proof.capture_schedule(max_steps, ring, control_dt)
+        self._frames_max = max(1, int(ring))
+        self._frames: list[np.ndarray] = []
         self._sparse: list[np.ndarray] = []
+        self._seen_steps = 0
         self.captures: dict[str, dict] = {}
         self.errors: list[str] = []
         self.error: str | None = None
@@ -1189,7 +1205,9 @@ class _CameraProof:
                 self._to_numpy(sensor.data.output["rgb"])
             )
         if "wrist_cam" in self.camera_names:
-            frames["depth"] = self._to_numpy(env.scene["wrist_cam"].data.output["depth"])
+            frames["depth"] = camera_proof.first_env_frame(
+                self._to_numpy(env.scene["wrist_cam"].data.output["depth"])
+            )
         return frames
 
     # -- saving --------------------------------------------------------------------------------------------
@@ -1204,10 +1222,15 @@ class _CameraProof:
             imageio.imwrite(path, rgb)
             record[f"{stem}_rgb"] = {**camera_proof.frame_stats(rgb), "path": str(path)}
         if frames["depth"] is not None:
-            depth_u8, stats = camera_proof.depth_to_uint8(frames["depth"])
+            # Raw metric depth, in metres, exactly as the sensor reported it (0 = invalid).
+            depth_raw = np.asarray(frames["depth"], dtype=np.float32).squeeze(-1)
             npy = self.out_dir / f"{label}_wrist_depth.npy"
-            np.save(npy, (depth_u8.astype(np.float32) / 255.0))
-            record["wrist_depth"] = {**stats, "path": str(npy)}
+            np.save(npy, np.ascontiguousarray(depth_raw))
+            # Separate display preview: percentile-normalised, 0 stays the background.
+            depth_u8, stats = camera_proof.depth_to_uint8(depth_raw)
+            png = self.out_dir / f"{label}_wrist_depth_norm.png"
+            imageio.imwrite(png, depth_u8)
+            record["wrist_depth"] = {**stats, "path": str(npy), "preview_path": str(png)}
         record["label"] = label
         self.captures[label] = record
 
@@ -1216,12 +1239,14 @@ class _CameraProof:
         frames = self._grab(env)
         if label is not None:
             self._save_boundary(label, frames)
+        self._seen_steps += 1
         if self.ring_enabled:
-            self._ring.append(
-                camera_proof.side_by_side(
-                    frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
+            if (self._seen_steps - 1) % self.stride == 0 and len(self._frames) < self._frames_max:
+                self._frames.append(
+                    camera_proof.side_by_side(
+                        frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
+                    )
                 )
-            )
         elif label is not None:
             self._sparse.append(
                 camera_proof.side_by_side(
@@ -1231,32 +1256,34 @@ class _CameraProof:
 
     # -- mp4 -----------------------------------------------------------------------------------------------
     def finish(self) -> dict:
-        sequence = list(self._ring) if self.ring_enabled else list(self._sparse)
+        sequence = list(self._frames) if self.ring_enabled else list(self._sparse)
         video: dict = {"path": None, "frames": 0, "fps": None, "error": None}
         if sequence:
             try:
                 import imageio.v2 as imageio
 
-                frames = len(sequence)
-                indices, fps = camera_proof.mp4_schedule(frames, self.control_dt)
                 path = self.out_dir / "side_by_side.mp4"
                 self.out_dir.mkdir(parents=True, exist_ok=True)
+                fps = self.fps if self.ring_enabled else min(
+                    camera_proof.MAX_MP4_FPS, max(1, round(1.0 / max(self.control_dt, 1e-6)))
+                )
                 writer = imageio.get_writer(
                     str(path), fps=fps, macro_block_size=1, quality=6, ffmpeg_log_level="error"
                 )
                 try:
-                    for i in indices:
-                        writer.append_data(sequence[i])
+                    for frame in sequence:
+                        writer.append_data(frame)
                 finally:
                     writer.close()
-                video.update({"path": str(path), "frames": len(indices), "fps": fps})
+                video.update({"path": str(path), "frames": len(sequence), "fps": fps})
             except BaseException as exc:  # noqa: BLE001 - mp4 is evidence, never a gate
                 video["error"] = f"{type(exc).__name__}: {exc}"
         return {
             "captures": self.captures,
             "labels": list(self.captures),
             "video": video,
-            "ring_frames": len(self._ring) if self.ring_enabled else len(self._sparse),
+            "ring_frames": len(self._frames) if self.ring_enabled else len(self._sparse),
+            "ring_stride": self.stride if self.ring_enabled else None,
             "errors": list(self.errors),
             "error": self.error,
         }
@@ -1374,8 +1401,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         except Exception as exc:  # noqa: BLE001
             report["metrics"]["use_newton_actuators"] = f"failed: {type(exc).__name__}: {exc}"
     env = gym.make(name, cfg=env_cfg).unwrapped
+    scene_keys = _scene_keys(env)
     try:  # contact sensor sanity: which bodies does it report, and are the pads in there?
-        if "contact_pads" in env.scene:
+        if "contact_pads" in scene_keys:
             _bodies = list(env.scene["contact_pads"].body_names)
             _pads_present = [n for n in ("link7", "link8") if n in _bodies]
             report["metrics"]["contact_sensor_bodies"] = _bodies
@@ -1403,11 +1431,11 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     _control_dt = float(env.cfg.sim.dt) * int(env.cfg.decimation)
     # Camera proof reads the sensors the embodiment composed, so it needs both switches. --no-stills is the
     # fallback the box session uses when proof output is the suspected OOM cost: cameras stay on, nothing saved.
-    camera_names = [n for n in ("wrist_cam", "global_cam") if n in env.scene]
+    camera_names = [n for n in ("wrist_cam", "global_cam") if n in scene_keys]
     proof_enabled = bool(args.camera_proof_dir) and camera_sensors_enabled(args) and not args.no_stills
     if proof_enabled and not camera_names:
         proof_enabled = False
-        report["metrics"]["camera_proof_error"] = "no configured camera sensor in env.scene"
+        report["metrics"]["camera_proof_error"] = "no configured camera sensor in the scene"
     if args.camera_proof_dir and camera_sensors_enabled(args) and args.no_stills:
         print("[INFO] camera proof: skipped (--no-stills)", flush=True)
     if proof_enabled:
@@ -1487,6 +1515,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     args.camera_resolution,
                     _control_dt,
                     ring=args.camera_proof_ring,
+                    max_steps=args.max_episode_steps,
                 )
             except BaseException as exc:  # noqa: BLE001 - proof is evidence, never a gate
                 record["camera_proof_error"] = f"{type(exc).__name__}: {exc}"

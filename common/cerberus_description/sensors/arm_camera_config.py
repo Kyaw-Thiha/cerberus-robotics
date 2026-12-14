@@ -7,8 +7,9 @@ quaternion conversion here makes all of it unit-testable on a CPU-only box.
 
 Two cameras make up the rig
 ---------------------------
-* ``wrist_cam`` -- RGB + depth on ``link5``, mounted 10 cm proximal of ``joint6`` (the wrist
-  joint), looking along the approach axis (``+X`` of ``link6``/``eef_link``).
+* ``wrist_cam`` -- RGB + depth on ``link5``, on a short mast above the link5 housing ~10.8 cm
+  from ``joint6`` (the wrist joint), aimed by look-at at the TCP/pad midpoint so the jaws sit at
+  the lower edge of the frame instead of occluding it. See :func:`wrist_camera_mount`.
 * ``global_cam`` -- selected by :data:`CAMERA_MODES`:
   ``"fixed"`` (default) a scene camera outside the robot looking at the counter/pick area,
   ``"body"`` the existing Go2 body front camera, or ``"none"`` (wrist only).
@@ -63,13 +64,34 @@ FIXED_GLOBAL_CAMERA_PRIM_PATH = _ENV_NS + "/GlobalCam"
 BODY_GLOBAL_CAMERA_POS_XYZ: tuple[float, float, float] = (0.32, 0.0, 0.05)
 
 # --- wrist mount maths ---------------------------------------------------------------------------------------
-WRIST_CAMERA_MOUNT_DISTANCE_M = 0.10
 WRIST_JOINT_NAME = "joint6"
 WRIST_PARENT_LINK_NAME = WRIST_CAMERA_LINK
 # `<joint name="joint6"><origin xyz="0.02895 0 0.0865" rpy="-3.1416 0 0"/>` in the fused URDF,
 # expressed in link5 (joint6's parent). Used when the URDF is not on disk; the parser below is the
 # source of truth and the tests assert the two agree.
 JOINT6_ORIGIN_IN_LINK5_XYZ: tuple[float, float, float] = (0.02895, 0.0, 0.0865)
+
+# Where the camera sits in link5. Derivation (review rev2, BLOCKER 2):
+#   * the old mount was 10 cm *along the line joint6 -> link5 origin*, i.e. (-0.0028, 0, -0.0083);
+#     that is inside link5's housing (bounds x[-0.0310,0.0319] y[-0.0309,0.0310] z[0.0020,0.1151])
+#     and looked sideways across it, so the forearm occluded the grasp;
+#   * the eye must clear the housing and look at the grasp, so it is on a short mast above the
+#     housing top cap: z = 0.19 (7.5 cm above 0.1151) on the link5 axis, 0.1075 m from joint6
+#     (inside the required 0.08-0.14 m wrist-standoff band);
+#   * a        straight +X rotation would look over the grasp (the pad is 30 deg below the
+#     horizontal from this eye), so the rotation is now a look-at at the pad midpoint.
+WRIST_CAMERA_EYE_IN_LINK5_XYZ: tuple[float, float, float] = (0.0, 0.0, 0.19)
+# |eye - joint6| with the URDF's joint6 origin; the tests recompute it from the URDF.
+WRIST_CAMERA_MOUNT_DISTANCE_M = 0.1075
+
+# TCP/pad midpoint in link5. The spec's TCP is `eef_link` on link6 at GO2_ARX5_TCP_OFFSET_XYZ =
+# (0.1502, 0, 0); joint6's rotation is pi about X, which leaves +X unchanged, so the offset adds
+# directly in link5. TCP_TO_PAD_MID_OFFSET_XYZ_M is still (0, 0, 0) in the spec (the measured
+# 0.0636 m pad-midpoint defect is not yet applied to the action frame), so the look-at target is
+# the TCP itself: joint6 + (0.1502, 0, 0) = (0.17915, 0, 0.0865) in link5.
+TCP_OFFSET_FROM_JOINT6_XYZ: tuple[float, float, float] = (0.1502, 0.0, 0.0)
+TCP_TO_PAD_MID_OFFSET_XYZ: tuple[float, float, float] = (0.0, 0.0, 0.0)
+
 DEFAULT_URDF_PATH = (
     Path(__file__).resolve().parents[3] / "data" / "assets" / "go2_arx5" / "urdf" / "go2_arx5.urdf"
 )
@@ -232,19 +254,35 @@ def read_joint_origin(
     raise KeyError(f"joint {joint_name!r} not found in {urdf_path}")
 
 
+def wrist_pad_midpoint_in_link5(
+    joint6: Sequence[float] = JOINT6_ORIGIN_IN_LINK5_XYZ,
+) -> tuple[float, float, float]:
+    """TCP/pad midpoint in link5: joint6 + TCP offset + the (currently zero) pad offset."""
+    if len(joint6) != 3:
+        raise ValueError(f"joint6 must have 3 components, got {joint6!r}")
+    return tuple(  # type: ignore[return-value]
+        float(a) + float(b) + float(c) for a, b, c in zip(joint6, TCP_OFFSET_FROM_JOINT6_XYZ, TCP_TO_PAD_MID_OFFSET_XYZ)
+    )
+
+
 def wrist_camera_mount(
     urdf_path: str | Path | None = None,
-    distance_m: float = WRIST_CAMERA_MOUNT_DISTANCE_M,
+    distance_m: float | None = None,
 ) -> CameraMount:
-    """Camera pose on ``link5``, ``distance_m`` proximal of ``joint6``, looking along ``+X``.
+    """Camera pose on ``link5`` on a short mast above the housing, aimed at the pad midpoint.
 
-    ``joint6`` sits at :data:`JOINT6_ORIGIN_IN_LINK5_XYZ` in link5, so walking back toward the
-    link5 origin by ``distance_m`` gives the precise 10 cm point. The orientation is the ROS
-    front rotation (xyzw), i.e. the camera looks along ``+X`` of link5; ``link6`` is ``joint6``'s
-    child and is rotated by pi about X, which leaves its X axis unchanged, so this is also the
-    approach axis ``+X`` of ``link6``/``eef_link``.
+    The eye lies on the line from ``joint6`` through :data:`WRIST_CAMERA_EYE_IN_LINK5_XYZ`, at
+    ``distance_m`` (default :data:`WRIST_CAMERA_MOUNT_DISTANCE_M` = 0.1075) from ``joint6``; with
+    the URDF joint6 that is ``(0.0, 0.0, 0.19)`` (within float rounding). That point is 7.5 cm above the link5
+    housing top cap (``z = 0.1151``) and 7.9 mm above link6's bounding-box top, so neither link
+    blocks the sight line (mesh ray test in the tests; rev2 checked the old mount hit link5 at
+    22 mm). The attitude is :func:`look_at_quat_xyzw` from the eye to the pad midpoint, i.e. the
+    camera looks ~30 deg down the approach axis instead of blindly along ``+X``; the finger bodies
+    project below the optical axis (99% of their mesh vertices) with the grasp at frame centre.
+    ``rot_xyzw`` is xyzw (Lab 3.0 order).
     """
-    if not math.isfinite(distance_m) or distance_m <= 0.0:
+    dist = WRIST_CAMERA_MOUNT_DISTANCE_M if distance_m is None else float(distance_m)
+    if not math.isfinite(dist) or dist <= 0.0:
         raise ValueError(f"distance_m must be finite and > 0, got {distance_m!r}")
     if urdf_path is None:
         # The repo URDF is the source of truth; fall back to the documented constant so an
@@ -257,9 +295,12 @@ def wrist_camera_mount(
         )
     else:
         joint6 = read_joint_origin(Path(urdf_path), WRIST_JOINT_NAME)
-    fore = _normalize(joint6)  # link5 origin is the frame origin
-    pos = tuple(float(c) - distance_m * f for c, f in zip(joint6, fore))
-    return CameraMount(pos_xyz=pos, rot_xyzw=ROS_FRONT_ROT_XYZW)  # type: ignore[arg-type]
+    direction = _normalize(
+        tuple(e - j for e, j in zip(WRIST_CAMERA_EYE_IN_LINK5_XYZ, JOINT6_ORIGIN_IN_LINK5_XYZ))
+    )
+    eye = tuple(float(j) + dist * d for j, d in zip(joint6, direction))
+    target = wrist_pad_midpoint_in_link5(joint6)
+    return CameraMount(pos_xyz=eye, rot_xyzw=look_at_quat_xyzw(eye, target))  # type: ignore[arg-type]
 
 
 # --- fixed global camera pose -------------------------------------------------------------------------------

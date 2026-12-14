@@ -80,12 +80,10 @@ def _default_rig(env, width: int, height: int):
 
 
 def _pick_key(env) -> str:
+    # InteractiveScene has keys()/__getitem__ but no __contains__: membership would call scene[0].
+    keys = set(env.scene.keys())
     for key in ("dex_cube", "pick_box"):
-        try:
-            present = key in env.scene
-        except Exception:  # noqa: BLE001 - a scene that cannot answer is treated as absent
-            present = False
-        if present:
+        if key in keys:
             return key
     raise KeyError("no pick object (dex_cube / pick_box) in the scene")
 

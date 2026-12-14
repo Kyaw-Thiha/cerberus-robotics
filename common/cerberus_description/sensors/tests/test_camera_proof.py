@@ -116,3 +116,12 @@ def test_checked_labels_rejects_unknown_labels():
     assert cp.checked_labels(["start", "grasp"]) == ["start", "grasp"]
     with pytest.raises(ValueError):
         cp.checked_labels(["midway"])
+
+
+def test_capture_schedule_covers_the_whole_episode():
+    assert cp.capture_schedule(600, 300, 0.05) == (2, 10)   # 600 steps -> every 2nd at 10 fps
+    assert cp.capture_schedule(600, 300, 0.02) == (2, 15)   # 25 fps would be capped
+    assert cp.capture_schedule(1200, 300, 0.05) == (4, 5)
+    assert cp.capture_schedule(100, 300, 0.05) == (1, 15)
+    assert cp.capture_schedule(0, 300, 0.05) == (1, 15)     # never a zero stride
+    assert cp.capture_schedule(600, 0, 0.05) == (600, 1)    # clamped ring

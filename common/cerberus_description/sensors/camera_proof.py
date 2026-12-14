@@ -156,6 +156,25 @@ def mp4_schedule(
     return indices, max(1, min(max_fps, fps))
 
 
+def capture_schedule(
+    max_steps: int,
+    ring: int,
+    control_dt: float,
+    max_fps: int = MAX_MP4_FPS,
+) -> tuple[int, int]:
+    """Even-stride capture for the proof mp4: ``(stride, fps)``.
+
+    The stride is fixed from the episode budget, so the ring covers the WHOLE attempt instead of
+    only its tail: every ``stride``-th control step is stored, at most ``ring`` frames.
+    """
+    steps = max(1, int(max_steps))
+    limit = max(1, int(ring))
+    stride = max(1, math.ceil(steps / float(limit)))
+    dt = max(float(control_dt), 1e-6)
+    fps = max(1, min(int(max_fps), round(1.0 / (dt * stride))))
+    return stride, fps
+
+
 def boundary_label(
     step_index: int,
     previous_phase: str | None,

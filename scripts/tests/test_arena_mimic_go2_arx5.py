@@ -3,9 +3,11 @@
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import arena_mimic_go2_arx5 as am
+import numpy as np
 import pytest
 
 from common.cerberus_worlds.arena_assets import go2_arx5_embodiment as emb
@@ -474,3 +476,105 @@ def test_main_launch_failure_still_leaves_a_failed_report(monkeypatch, fake_main
     assert state["exit"] == 1 and state["report_at_exit"] is True
     data = json.loads(report_path.read_text())
     assert data["passed"] is False and "no GPU" in json.dumps(data["failure_reasons"])
+
+
+# --- scene membership (BLOCKER 1: InteractiveScene has keys() but no __contains__/__iter__) ------------------
+class _FakeScene:
+    """Only keys() and __getitem__: the exact protocol of Lab 3.0's InteractiveScene."""
+
+    def __init__(self, names):
+        self._entities = {name: object() for name in names}
+
+    def keys(self):
+        return self._entities.keys()
+
+    def __getitem__(self, key):
+        return self._entities[key]
+
+
+class _FakeEnv:
+    def __init__(self, names):
+        self.scene = _FakeScene(names)
+
+
+def test_scene_keys_helper_uses_keys_and_never_membership():
+    env = _FakeEnv(["robot", "contact_pads", "wrist_cam"])
+    assert am._scene_keys(env) == {"robot", "contact_pads", "wrist_cam"}
+    assert "wrist_cam" in am._scene_keys(env)
+    assert "global_cam" not in am._scene_keys(env)
+    # Prove the trap this helper exists for: membership falls back to __getitem__(0) -> KeyError.
+    with pytest.raises(KeyError):
+        assert "wrist_cam" in env.scene
+    with pytest.raises(KeyError):
+        list(env.scene)
+
+
+def test_record_uses_scene_keys_not_in_scene_membership():
+    source = (ROOT / "scripts" / "arena_mimic_go2_arx5.py").read_text()
+    assert 'in env.scene:' not in source  # no membership test (only the docstring mentions the trap)
+    assert "set(env.scene.keys())" in source
+    assert "camera_names = [n for n in (\"wrist_cam\", \"global_cam\") if n in scene_keys]" in source
+
+
+# --- camera proof collector (raw depth, even-stride ring) ----------------------------------------------------
+class _FakeSensor:
+    def __init__(self, size=4):
+        self.data = types.SimpleNamespace(
+            output={
+                "rgb": np.zeros((1, size, size, 3), dtype=np.float32),
+                "depth": np.full((1, size, size, 1), 0.5, dtype=np.float32),
+            }
+        )
+
+
+class _FakeProofEnv:
+    def __init__(self):
+        self.scene = {"wrist_cam": _FakeSensor(), "global_cam": _FakeSensor()}
+
+
+def _fake_imageio(monkeypatch, writes):
+    fake = types.ModuleType("imageio")
+    v2 = types.ModuleType("imageio.v2")
+
+    def imwrite(path, array):
+        writes.append(Path(path))
+
+    v2.imwrite = imwrite
+    fake.v2 = v2
+    monkeypatch.setitem(sys.modules, "imageio", fake)
+    monkeypatch.setitem(sys.modules, "imageio.v2", v2)
+
+
+def test_camera_proof_saves_raw_metric_depth_and_a_preview(tmp_path, monkeypatch):
+    writes = []
+    _fake_imageio(monkeypatch, writes)
+    depth = np.linspace(0.0, 2.0, 16, dtype=np.float32).reshape(1, 4, 4, 1)
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=10, max_steps=10)
+    frames = {
+        "rgb": {"wrist_cam": np.zeros((4, 4, 3), dtype=np.uint8)},
+        "depth": am.camera_proof.first_env_frame(depth),
+    }
+    proof._save_boundary("grasp", frames)
+    raw = np.load(tmp_path / "grasp_wrist_depth.npy")
+    assert raw.shape == (4, 4) and raw.dtype == np.float32
+    assert np.array_equal(raw, depth[0, ..., 0])  # metres, untouched (not 0..1 normalised)
+    assert (tmp_path / "grasp_wrist_depth_norm.png") in writes
+    assert (tmp_path / "grasp_wrist_rgb.png") in writes
+
+
+def test_camera_proof_ring_strides_over_the_whole_episode(tmp_path):
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=3, max_steps=6)
+    assert (proof.stride, proof.fps) == (2, 10)
+    env = _FakeProofEnv()
+    for _ in range(6):
+        proof.observe(env, None)
+    assert len(proof._frames) == 3  # steps 1, 3, 5, not the last three
+
+
+def test_camera_proof_boundary_captures_still_land_with_a_ring(tmp_path, monkeypatch):
+    writes = []
+    _fake_imageio(monkeypatch, writes)
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=3, max_steps=6)
+    proof.observe(_FakeProofEnv(), "start")
+    assert "start" in proof.captures
+    assert len(proof._frames) == 1

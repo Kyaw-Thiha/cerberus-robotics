@@ -657,14 +657,16 @@ def _build_arena_classes() -> dict[str, type]:
         wrist_cam: CameraCfg | None = None
         global_cam: CameraCfg | None = None
 
-    # Short-range pinhole for a 10 cm-standoff wrist view: ~88 deg horizontal FoV on a square
-    # frame, close clipping so the jaws are never cut off.
+    # Short-range pinhole for the ~10.8 cm wrist mast: ~88 deg horizontal FoV on a square frame,
+    # close clipping so the jaws are never cut off. No vertical_aperture: Lab's Camera defaults it
+    # to h_aperture*height/width = 5.376 for a 224x224 frame, and Camera._update_intrinsics ignores
+    # vertical_aperture entirely (fy = fx), so a 3.024 (16:9) value would both crop the square view
+    # vertically and make data.intrinsic_matrices disagree with the render (rev2, MAJOR).
     def _wrist_spawn() -> Any:
         return sim_utils.PinholeCameraCfg(
             focal_length=2.8,
             focus_distance=28.0,
             horizontal_aperture=5.376,
-            vertical_aperture=3.024,
             clipping_range=(0.02, 1.0e3),
         )
 

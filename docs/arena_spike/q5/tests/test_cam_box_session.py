@@ -63,6 +63,9 @@ def test_dry_run_plans_every_step_and_creates_nothing(tmp_path):
     assert "stop new launches at 2.0 h" in out
     assert "r2:my-bucket/s17/q5/cam" in out
     assert "timeout 180 rclone copy" in out
+    # every experiment container is bounded by the remaining session budget
+    assert re.search(r"timeout \d+s docker run", flat), "experiment launches are not wrapped in timeout"
+    assert "CAPPED" not in out  # dry run never executes, so nothing is capped
     # nothing created, nothing secret
     assert not data.exists()
     assert not (tmp_path / "absent-rclone.conf").exists()
@@ -75,6 +78,12 @@ def test_missing_arguments_exit_2(tmp_path):
                           check=False, env=dict(os.environ, DATA=str(tmp_path / "d")))
     assert proc.returncode == 2
     assert "usage:" in proc.stderr
+
+
+def test_urdf_check_accepts_the_repo_layout():
+    source = (Q5 / "cam_box_session.sh").read_text()
+    assert "base / 'urdf' / 'go2_arx5.urdf'" in source
+    assert "required = ('go2_arx5_patched.usd', 'go2_arx5_padboxes.usd')" in source
 
 
 def test_past_two_hours_stops_new_launches_and_prints_the_marker(tmp_path):

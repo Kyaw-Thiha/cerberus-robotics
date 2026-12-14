@@ -492,3 +492,13 @@ def test_object_grasped_by_gripper_with_fakes():
     assert not bool(
         f(fake_env([0.02, 0.044], [0, 0, 0.3], [0, 0, 0.31]), **cfgs)[0]
     )  # one finger open
+
+
+def test_wrist_camera_spawn_uses_a_square_aperture():
+    """No 16:9 vertical aperture on a square frame: Lab ignores it in the intrinsics and crops the view."""
+    source = (ROOT / "common" / "cerberus_worlds" / "arena_assets" / "go2_arx5_embodiment.py").read_text()
+    function = source.split("def _wrist_spawn()", 1)[1].split("def _global_spawn()", 1)[0]
+    assert "vertical_aperture" not in function
+    assert "horizontal_aperture=5.376" in function
+    global_function = source.split("def _global_spawn()", 1)[1].split("def _camera_cfg(", 1)[0]
+    assert "vertical_aperture" not in global_function

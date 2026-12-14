@@ -625,3 +625,205 @@ def test_camera_proof_boundary_captures_still_land_with_a_ring(tmp_path, monkeyp
     proof.observe(_FakeProofEnv(), "start")
     assert "start" in proof.captures
     assert len(proof._frames) == 1
+
+
+# --- Q5 instrumentation helpers (t5) -------------------------------------------------------------------------
+def test_place_forward_offset_shifts_only_the_place_target():
+    pick, place = am.offset_targets_forward([0.3, 0.4, 0.3], [0.5, 0.4, 0.32], (0.0, 0.0), 0.0, 0.05)
+    assert pick == pytest.approx([0.3, 0.4, 0.3])
+    assert place == pytest.approx([0.47, 0.36, 0.32])  # unit base->object (0.6, 0.8)
+    # grasp_forward_offset_m keeps shifting BOTH targets; place_forward_offset_m adds to place only
+    pick2, place2 = am.offset_targets_forward(
+        [0.3, 0.4, 0.3], [0.5, 0.4, 0.32], (0.0, 0.0), 0.02, 0.05
+    )
+    assert pick2 == pytest.approx([0.288, 0.384, 0.3])
+    assert place2 == pytest.approx([0.5 - 0.07 * 0.6, 0.4 - 0.07 * 0.8, 0.32])
+    # zero vector guard: targets unchanged
+    assert am.offset_targets_forward([0.0, 0.0, 0.3], [0.1, 0.1, 0.3], (0.0, 0.0), 0.02, 0.03) == (
+        [0.0, 0.0, 0.3], [0.1, 0.1, 0.3])
+
+
+def test_place_cli_flag_defaults_and_plan():
+    args = parse("record")
+    assert args.place_forward_offset_m == 0.0
+    assert args.debug_closeup_camera is False and args.debug_closeup_resolution == 512
+
+
+def test_debug_closeup_plan_does_not_alter_target_cameras(capsys, tmp_path):
+    rc, plan, err = run_dry(
+        capsys, "record", "--debug_closeup_camera", "--debug_closeup_resolution", "256",
+        "--output", str(tmp_path / "d.hdf5"),
+    )
+    assert rc == 0, err
+    assert plan["debug_closeup_camera"]["enabled"] is True
+    assert plan["debug_closeup_camera"]["resolution"] == 256
+    assert plan["cameras"]["camera_names"] == ["wrist_cam", "global_cam"]
+    assert plan["cameras"]["camera_resolution"] == 224 and plan["cameras"]["enabled"] is False
+    spec = am.debug_closeup_camera_spec(512)
+    assert spec["data_types"] == ["rgb"] and spec["height"] == 512 and spec["width"] == 512
+    assert spec["name"] == am.DEBUG_CLOSEUP_CAMERA_NAME and "wrist_cam" not in spec["prim_path"]
+
+
+def test_contact_sensor_key_lookup_and_real_sensor_conversion():
+    assert am.find_contact_sensor_key(["robot", "dex_cube", "contact_sensor_dex_cube"], "dex_cube") == (
+        "contact_sensor_dex_cube")
+    assert am.find_contact_sensor_key(["robot", "other_sensor"]) is None
+
+    class _Val:
+        def __init__(self, values):
+            self._values = values
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def tolist(self):
+            return self._values
+
+    class _Values:
+        """ProxyArray/torch-like: indexing is not used; .torch holds a convertible tensor."""
+        def __init__(self, values):
+            self.torch = _Val(values)
+
+    class _SensorData:
+        net_forces_w = _Values([[[1.0, 2.0, 2.0], [0.0, 0.0, 4.0]]])
+        force_matrix_w = _Values([[[[3.0, 4.0, 0.0]], [[0.0, 5.0, 0.0]]]])
+
+    class _Sensor:
+        data = _SensorData()
+
+    class _Env:
+        scene = {"contact_sensor_dex_cube": _Sensor()}
+
+    out = am._read_contact_sensor_fields(_Env(), "contact_sensor_dex_cube")
+    assert out["pad_cube_net_force_n"] == pytest.approx([3.0, 4.0], abs=1e-3)
+    assert out["cube_net_force_w"] == pytest.approx([1.0, 2.0, 6.0], abs=1e-3)
+    assert out["pad_cube_force_matrix_n"][0] == pytest.approx([5.0], abs=1e-3)
+    assert out["pad_cube_force_matrix_n"][1] == pytest.approx([5.0], abs=1e-3)
+    with pytest.raises(KeyError):
+        am._read_contact_sensor_fields(_Env(), None)
+
+
+def test_warp_like_contact_array_is_converted_not_indexed():
+    class WarpLike:
+        def __getitem__(self, item):
+            raise RuntimeError("Item indexing is not supported on wp.array objects")
+
+        def numpy(self):
+            return np.asarray([[7.0, 0.0, 0.0]])
+
+    assert am._to_plain(WarpLike()) == [[7.0, 0.0, 0.0]]
+    assert am._first_env_vec(WarpLike(), 3) == [7.0, 0.0, 0.0]
+
+
+def test_place_xy_error_only_in_place_phases():
+    target = [1.0, 2.0, 0.32]
+    cube = [1.03, 1.96, 0.32]
+    assert am.place_xy_error_m("above_place", cube, target) == pytest.approx(0.05, abs=1e-6)
+    assert am.place_xy_error_m("descend_place", cube, target) == pytest.approx(0.05, abs=1e-6)
+    assert am.place_xy_error_m("open", cube, target) == pytest.approx(0.05, abs=1e-6)
+    assert am.place_xy_error_m("retreat", cube, target) == pytest.approx(0.05, abs=1e-6)
+    assert am.place_xy_error_m("above_pick", cube, target) is None
+    assert am.place_xy_error_m("descend_place", cube, None) is None
+
+
+def test_joint_limit_margin_and_names():
+    margin, names = am.joint_limit_margin_rad(
+        [0.0, 0.9, 0.5],
+        [[-1.0, 1.0], [0.0, 1.0], [-1.0, 2.0]],
+        ["joint1", "joint2", "joint3"],
+    )
+    assert margin == pytest.approx(0.1, abs=1e-9)
+    assert names == ["joint2"]
+    # tie -> both names reported
+    margin2, names2 = am.joint_limit_margin_rad(
+        [1.0, -1.0], [[-1.0, 1.0], [-1.0, 1.0]], ["a", "b"]
+    )
+    assert margin2 == pytest.approx(0.0) and names2 == ["a", "b"]
+    assert am.joint_limit_margin_rad([], [], []) == (None, None)
+
+
+def test_overlay_lines_include_phase_cube_contact_and_step():
+    lines = am.build_overlay_lines("descend_place", 0.335, [25.2, 27.1], 194)
+    joined = "\n".join(lines)
+    assert "phase: descend_place" in joined
+    assert "cube_z: 0.3350" in joined
+    assert "25.20" in joined and "27.10" in joined and "N" in joined
+    assert "step: 194" in joined
+    missing = "\n".join(am.build_overlay_lines("lift", None, None, 3))
+    assert "n/a" in missing and "step: 3" in missing
+
+
+def test_camera_proof_closeup_writes_closeup_mp4_and_draws_overlay(tmp_path, monkeypatch):
+    class FakeWriter:
+        def __init__(self, path):
+            self.path = Path(path)
+            self.frames = []
+            FakeWriters.append(self)
+
+        def append_data(self, frame):
+            self.frames.append(frame)
+
+        def close(self):
+            pass
+
+    FakeWriters = []
+    fake = types.ModuleType("imageio")
+    v2 = types.ModuleType("imageio.v2")
+
+    def imwrite(path, array):
+        Path(path).write_bytes(b"png")
+
+    def get_writer(path, **kwargs):
+        return FakeWriter(path)
+
+    v2.imwrite = imwrite
+    v2.get_writer = get_writer
+    fake.v2 = v2
+    monkeypatch.setitem(sys.modules, "imageio", fake)
+    monkeypatch.setitem(sys.modules, "imageio.v2", v2)
+
+    class Env:
+        scene = {"wrist_cam": _FakeSensor(64), "debug_closeup_cam": _FakeSensor(64)}
+
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=3, max_steps=3,
+                            closeup_camera="debug_closeup_cam")
+    proof.add_overlay(1, am.build_overlay_lines("lift", 0.4, [10.0, 12.0], 1))
+    proof.observe(Env(), None, step=1, phase="lift")
+    summary = proof.finish()
+    assert summary["closeup_video"]["path"] == str(tmp_path / "closeup.mp4")
+    assert summary["closeup_video"]["frames"] == 1
+    writers = {w.path.name: w for w in FakeWriters}
+    assert "closeup.mp4" in writers and "side_by_side.mp4" in writers
+    # the overlay was drawn (non-black pixels from text) on a copy, raw frame untouched
+    assert int(writers["closeup.mp4"].frames[0].sum()) > 0
+    assert summary["timeline"]["overlay_steps"] == 1
+
+
+def test_physics_readback_report_records_errors_without_stage():
+    opts = emb.KitchenOptions(object_height_m=0.05, pick_kind="arena", pick_object="dex_cube")
+    env = types.SimpleNamespace(scene={"dex_cube": types.SimpleNamespace()}, _probe_cube_edge_m=0.048)
+    out = am._physics_readback_report(env, opts)
+    assert out["object_height_m"] == 0.05 and out["probe_cube_edge_m"] == 0.048
+    assert "mass_kg_physx" in out["cube"]
+    assert out["errors"]  # no omni.usd/pxr on the laptop -> recorded, not raised
+
+
+def test_contact_from_probe_sample_per_pad_total_and_error():
+    sample = {
+        "pad_cube_contacts": {
+            "available": True,
+            "pairs": [
+                {"pad": "link7", "normal_force_sum_n": 25.5, "force_n": [25.5]},
+                {"pad": "link8", "force_n": [-26.0]},  # fallback sum of abs(force_n)
+            ],
+            "total": 2,
+        }
+    }
+    per_pad, total, status = am.contact_from_probe_sample(sample)
+    assert per_pad == [25.5, 26.0] and total == 51.5 and status == "ok"
+    bad = {"pad_cube_contacts": {"available": False, "error": "RuntimeError: Item indexing"}}
+    assert am.contact_from_probe_sample(bad) == (None, None, "RuntimeError: Item indexing")
+    assert am.contact_from_probe_sample(None) == (None, None, "unavailable: no pad contact probe sample")

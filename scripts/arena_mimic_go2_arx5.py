@@ -74,9 +74,15 @@ for _p in (str(_REPO_ROOT), str(_SCRIPTS_DIR)):
 from record_scripted_demos_go2_arx5 import summarize_hdf5
 
 from common.cerberus_compat.reset import reset_all
-from common.cerberus_description.go2_arx5_spec import GO2_ARX5_EMBODIMENT
+from common.cerberus_description.go2_arx5_spec import (
+    ARX5_ARM_JOINTS,
+    GO2_ARX5_EMBODIMENT,
+)
 from common.cerberus_description.sensors import camera_proof
-from common.cerberus_description.sensors.arm_camera_config import CameraRigSpec
+from common.cerberus_description.sensors.arm_camera_config import (
+    CameraRigSpec,
+    look_at_quat_xyzw,
+)
 from common.cerberus_worlds import registry
 from common.cerberus_worlds.arena_assets import go2_arx5_embodiment as emb
 from policy.manipulation.go2_arx5_stack import layout
@@ -110,6 +116,485 @@ TRACE_META: dict = {"procedure": "pick_pipeline", "variant": "", "hold_mode": "a
 def camera_sensors_enabled(args: argparse.Namespace) -> bool:
     """One switch for camera sensors/observations across record, annotate and _launch_app."""
     return bool(getattr(args, "enable_cameras", False))
+
+
+# --- Q5 instrumentation helpers (pure python; unit-tested without Isaac) -------------------------------------
+PLACE_PHASES = ("above_place", "descend_place", "open", "retreat")
+DEBUG_CLOSEUP_CAMERA_NAME = "debug_closeup_cam"
+DEBUG_CLOSEUP_DEFAULT_RESOLUTION = 512
+DEBUG_CLOSEUP_PRIM_PATH = (
+    "{ENV_REGEX_NS}/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/debug_closeup_cam"
+)
+# Pad midpoint / TCP in link6 is +X 0.1502 m (go2_arx5_spec.GO2_ARX5_TCP_OFFSET_XYZ); look from just above the
+# link6 housing down-forward at the two finger pads.
+DEBUG_CLOSEUP_EYE_IN_LINK6_XYZ = (0.03, 0.0, 0.11)
+DEBUG_CLOSEUP_TARGET_IN_LINK6_XYZ = (0.1502, 0.0, 0.0)
+
+
+def find_contact_sensor_key(scene_keys, pick_name: str | None = None) -> str | None:
+    """Real Arena contact sensor key: ``contact_sensor_<pick_name>`` (else any ``contact_sensor_*``)."""
+    keys = [str(k) for k in (scene_keys or [])]
+    if pick_name and f"contact_sensor_{pick_name}" in keys:
+        return f"contact_sensor_{pick_name}"
+    for key in keys:
+        if key.startswith("contact_sensor_"):
+            return key
+    return None
+
+
+def _to_plain(value):
+    """tensor / ProxyArray / warp / numpy / list -> nested python list or scalar (never throws on None)."""
+    if value is None:
+        return None
+    try:
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        value = as_tensor(value)
+    except Exception:  # noqa: BLE001
+        pass
+    if isinstance(value, (list, tuple)):
+        return [_to_plain(v) for v in value]
+    try:
+        if hasattr(value, "detach"):
+            value = value.detach()
+        if hasattr(value, "cpu"):
+            value = value.cpu()
+        if hasattr(value, "tolist"):
+            return value.tolist()
+        if hasattr(value, "numpy"):
+            return value.numpy().tolist()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import warp as wp
+
+        return wp.to_torch(value).detach().cpu().tolist()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        return float(value)
+    except Exception:  # noqa: BLE001
+        return value
+
+
+def _uniform_list_depth(value) -> int:
+    if not isinstance(value, (list, tuple)) or not value:
+        return 0
+    return 1 + _uniform_list_depth(value[0])
+
+
+def _unwrap_env0(value, depth: int):
+    """Drop ``depth`` leading batch axes (for shape (N, ...))."""
+    out = value
+    for _ in range(max(0, int(depth))):
+        if isinstance(out, (list, tuple)) and out:
+            out = out[0]
+    return out
+
+
+def _norm3(vec) -> float:
+    return math.sqrt(sum(float(v) ** 2 for v in vec[:3]))
+
+
+def _first_env_vec(value, n: int = 3):
+    """First env's vector of length ``n`` as plain floats (unwraps leading batch axes); None if malformed."""
+    data = _to_plain(value)
+    while isinstance(data, (list, tuple)) and data and isinstance(data[0], (list, tuple)):
+        data = data[0]
+    if isinstance(data, (list, tuple)) and len(data) >= n:
+        try:
+            return [float(data[i]) for i in range(n)]
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _read_contact_sensor_fields(env, sensor_key: str | None) -> dict:
+    """Read the real arena contact sensor (``contact_sensor_dex_cube``) with as_tensor conversion."""
+    if not sensor_key:
+        raise KeyError("no contact_sensor_* entity in scene keys")
+    sensor = env.scene[sensor_key]
+    data = sensor.data
+    out: dict = {"contact_sensor_key": sensor_key}
+    net = getattr(data, "net_forces_w", None)
+    if net is None:
+        raise ValueError(f"{sensor_key}.data.net_forces_w is None")
+    net_values = _to_plain(net)
+    env0 = _unwrap_env0(net_values, _uniform_list_depth(net_values) - 2)
+    if env0 and isinstance(env0[0], (list, tuple)):
+        out["pad_cube_net_force_n"] = [round(_norm3(row), 3) for row in env0]
+        out["cube_net_force_w"] = [
+            round(sum(float(row[i]) for row in env0), 4) for i in range(len(env0[0]))
+        ][:3]
+    else:
+        out["pad_cube_net_force_n"] = [round(_norm3(env0), 3)]
+        out["cube_net_force_w"] = [round(float(v), 4) for v in list(env0)[:3]]
+    fm = getattr(data, "force_matrix_w", None)
+    if fm is not None:
+        fm_values = _to_plain(fm)
+        fm_env0 = _unwrap_env0(fm_values, _uniform_list_depth(fm_values) - 3)
+        if fm_env0 and isinstance(fm_env0[0], (list, tuple)):
+            if fm_env0[0] and isinstance(fm_env0[0][0], (list, tuple)):
+                out["pad_cube_force_matrix_n"] = [
+                    [round(_norm3(v), 3) for v in row] for row in fm_env0
+                ]
+            else:
+                out["pad_cube_force_matrix_n"] = [round(_norm3(v), 3) for v in fm_env0]
+        else:
+            out["pad_cube_force_matrix_n"] = [round(_norm3(fm_env0), 3)]
+    return out
+
+
+def contact_from_probe_sample(sample) -> tuple[list[float] | None, float | None, str]:
+    """Per-pad normal forces (N) from the Q3 PadCubeContacts sample merged into STATE by the probe."""
+    if not isinstance(sample, dict):
+        return None, None, "unavailable: no pad contact probe sample"
+    contacts = sample.get("pad_cube_contacts")
+    if not isinstance(contacts, dict):
+        return None, None, "unavailable: no pad contact probe sample"
+    if not contacts.get("available"):
+        return None, None, str(contacts.get("error") or "unavailable: contact probe error")
+    per_pad = []
+    for pair in contacts.get("pairs") or []:
+        value = pair.get("normal_force_sum_n")
+        if value is None:
+            value = sum(abs(float(v)) for v in (pair.get("force_n") or []))
+        per_pad.append(round(float(value), 4))
+    if not per_pad:
+        return None, None, "unavailable: no pads in contact view"
+    return per_pad, round(sum(per_pad), 4), "ok"
+
+
+def offset_targets_forward(
+    pick_pos,
+    place_pos,
+    base_xy=(0.0, 0.0),
+    grasp_forward_offset_m: float = 0.0,
+    place_forward_offset_m: float = 0.0,
+):
+    """Shift pick/place targets back along the base->object xy unit vector.
+
+    ``grasp_forward_offset_m`` shifts BOTH targets (existing behaviour); ``place_forward_offset_m`` shifts
+    ONLY the place target. The unit vector is computed from the original pick position (base->object).
+    """
+    pick = [float(v) for v in pick_pos]
+    place = [float(v) for v in place_pos]
+    grasp = float(grasp_forward_offset_m or 0.0)
+    place_off = float(place_forward_offset_m or 0.0)
+    if grasp == 0.0 and place_off == 0.0:
+        return pick, place
+    dx = pick[0] - float(base_xy[0])
+    dy = pick[1] - float(base_xy[1])
+    norm = math.hypot(dx, dy)
+    if norm <= 1e-12:
+        return pick, place
+    ux, uy = dx / norm, dy / norm
+    if grasp:
+        pick = [pick[0] - grasp * ux, pick[1] - grasp * uy, pick[2]]
+        place = [place[0] - grasp * ux, place[1] - grasp * uy, place[2]]
+    if place_off:
+        place = [place[0] - place_off * ux, place[1] - place_off * uy, place[2]]
+    return pick, place
+
+
+def place_xy_error_m(phase: str, cube_pos, target_pos) -> float | None:
+    """Horizontal cube-to-target error in place phases (None in pick phases / missing data)."""
+    if phase not in PLACE_PHASES or cube_pos is None or target_pos is None:
+        return None
+    try:
+        return round(
+            math.hypot(float(cube_pos[0]) - float(target_pos[0]), float(cube_pos[1]) - float(target_pos[1])),
+            5,
+        )
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def joint_limit_margin_rad(joint_positions, soft_limits, joint_names) -> tuple[float | None, list[str] | None]:
+    """Smallest distance of any arm joint to its soft limit, and the joint name(s) at that margin."""
+    try:
+        margins = []
+        for i, name in enumerate(joint_names):
+            pos = float(joint_positions[i])
+            limits = soft_limits[i]
+            lo, hi = float(limits[0]), float(limits[1])
+            if not (math.isfinite(lo) and math.isfinite(hi) and math.isfinite(pos)):
+                continue
+            margins.append((min(pos - lo, hi - pos), str(name)))
+        if not margins:
+            return None, None
+        margin = min(value for value, _ in margins)
+        names = [name for value, name in margins if abs(value - margin) <= 1e-9]
+        return round(margin, 6), names
+    except Exception:  # noqa: BLE001
+        return None, None
+
+
+def debug_closeup_camera_spec(resolution: int = DEBUG_CLOSEUP_DEFAULT_RESOLUTION) -> dict:
+    """Pure descriptor for the extra pad-closeup camera (RGB only, 512x512 default)."""
+    res = int(resolution)
+    rot = look_at_quat_xyzw(DEBUG_CLOSEUP_EYE_IN_LINK6_XYZ, DEBUG_CLOSEUP_TARGET_IN_LINK6_XYZ)
+    return {
+        "name": DEBUG_CLOSEUP_CAMERA_NAME,
+        "prim_path": DEBUG_CLOSEUP_PRIM_PATH,
+        "parent_link": "link6",
+        "data_types": ["rgb"],
+        "resolution": res,
+        "height": res,
+        "width": res,
+        "update_period": 0.0,
+        "pos_xyz": list(DEBUG_CLOSEUP_EYE_IN_LINK6_XYZ),
+        "rot_xyzw": list(rot),
+        "convention": "ros",
+        "target_in_link6_xyz": list(DEBUG_CLOSEUP_TARGET_IN_LINK6_XYZ),
+        "spawn": {
+            "focal_length": 2.8,
+            "focus_distance": 0.18,
+            "horizontal_aperture": 5.376,
+            "clipping_range": [0.01, 10.0],
+        },
+    }
+
+
+def _debug_closeup_camera_cfg(resolution: int):
+    """Build the Isaac Lab CameraCfg behind --debug_closeup_camera (lazy imports; record only)."""
+    import isaaclab.sim as sim_utils
+    from isaaclab.sensors import CameraCfg
+
+    spec = debug_closeup_camera_spec(resolution)
+    spawn = sim_utils.PinholeCameraCfg(
+        focal_length=spec["spawn"]["focal_length"],
+        focus_distance=spec["spawn"]["focus_distance"],
+        horizontal_aperture=spec["spawn"]["horizontal_aperture"],
+        clipping_range=tuple(spec["spawn"]["clipping_range"]),
+    )
+    return CameraCfg(
+        prim_path=spec["prim_path"],
+        update_period=float(spec["update_period"]),
+        height=int(spec["height"]),
+        width=int(spec["width"]),
+        data_types=list(spec["data_types"]),
+        spawn=spawn,
+        offset=CameraCfg.OffsetCfg(
+            pos=tuple(spec["pos_xyz"]),
+            rot=tuple(spec["rot_xyzw"]),
+            convention="ros",
+        ),
+    )
+
+
+def _add_debug_closeup_camera(env_cfg, resolution: int) -> str:
+    """Attach the extra camera to the composed scene cfg without touching the target camera config."""
+    cfg = _debug_closeup_camera_cfg(resolution)
+    setattr(env_cfg.scene, DEBUG_CLOSEUP_CAMERA_NAME, cfg)
+    return DEBUG_CLOSEUP_CAMERA_NAME
+
+
+def build_overlay_lines(phase, cube_z, contact_force_n, step) -> list[str]:
+    """Per-step overlay lines: phase, cube z, contact N (per pad), step."""
+    return camera_proof.overlay_lines(phase, cube_z, contact_force_n, step)
+
+
+def _material_dict_from_prim(stage, prim) -> dict | None:
+    """Physics material bound to a collider prim (USD static/dynamic friction + combine mode)."""
+    try:
+        from pxr import UsdPhysics
+
+        rel = prim.GetRelationship("material:binding:physics")
+        mat_prim = None
+        if rel and rel.GetTargets():
+            mat_prim = stage.GetPrimAtPath(rel.GetTargets()[0])
+        if not mat_prim or not mat_prim.IsValid():
+            return None
+        api = UsdPhysics.MaterialAPI(mat_prim)
+        combine = None
+        for attr_name in ("physxMaterial:frictionCombineMode", "physics:frictionCombineMode"):
+            attr = mat_prim.GetAttribute(attr_name)
+            if attr and attr.Get() is not None:
+                combine = attr.Get()
+                break
+        return {
+            "material_path": str(mat_prim.GetPath()),
+            "static_friction": float(api.GetStaticFrictionAttr().Get())
+            if api.GetStaticFrictionAttr() and api.GetStaticFrictionAttr().Get() is not None else None,
+            "dynamic_friction": float(api.GetDynamicFrictionAttr().Get())
+            if api.GetDynamicFrictionAttr() and api.GetDynamicFrictionAttr().Get() is not None else None,
+            "friction_combine_mode": combine,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _colliders_materials_under(stage, root_prim) -> list[dict]:
+    from pxr import Usd, UsdPhysics
+
+    out = []
+    if root_prim is None or not root_prim.IsValid():
+        return out
+    for prim in Usd.PrimRange(root_prim, Usd.TraverseInstanceProxies()):
+        if not prim.HasAPI(UsdPhysics.CollisionAPI):
+            continue
+        out.append({"path": str(prim.GetPath()), "material": _material_dict_from_prim(stage, prim)})
+    return out
+
+
+def _physx_material_properties(asset) -> dict:
+    try:
+        view = getattr(asset, "root_view", None)
+        if view is None:
+            view = getattr(asset, "root_physx_view", None)
+        if view is None:
+            return {"error": "no root_view/root_physx_view"}
+        getter = getattr(view, "get_material_properties", None)
+        if getter is None:
+            return {"error": "no get_material_properties on PhysX view"}
+        return {"values": _to_plain(getter())}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
+def _physics_readback_report(env, opts) -> dict:
+    """Once-per-run cube/pad physics read-back from PhysX/USD (errors recorded, never raised)."""
+    out: dict = {
+        "object_height_m": float(opts.object_height_m),
+        "probe_cube_edge_m": getattr(env, "_probe_cube_edge_m", None),
+        "cube": {},
+        "pads": {},
+        "errors": [],
+    }
+    pick_name = emb.pick_entity_name(opts)
+    try:
+        cube = env.scene[pick_name]
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append(f"cube entity: {type(exc).__name__}: {exc}")
+        cube = None
+    if cube is not None:
+        out["cube"]["scene_key"] = pick_name
+        try:
+            view = getattr(cube, "root_view", None)
+            if view is None:
+                view = getattr(cube, "root_physx_view", None)
+            if view is None:
+                raise AttributeError("no root_view/root_physx_view on cube")
+            masses = _to_plain(view.get_masses())
+            if isinstance(masses, list):
+                masses = masses[0] if masses else None
+            out["cube"]["mass_kg_physx"] = float(masses) if masses is not None else None
+        except Exception as exc:  # noqa: BLE001
+            out["cube"]["mass_kg_physx"] = f"unavailable: {type(exc).__name__}: {exc}"
+        out["cube"]["physx_material_properties"] = _physx_material_properties(cube)
+    stage = None
+    try:
+        import omni.usd
+
+        stage = omni.usd.get_context().get_stage()
+    except Exception as exc:  # noqa: BLE001
+        out["errors"].append(f"stage: {type(exc).__name__}: {exc}")
+    if stage is not None:
+        try:
+            from pxr import Usd, UsdGeom
+
+            cube_prim = None
+            if cube is not None:
+                prim_path = str(
+                    getattr(getattr(cube, "cfg", None), "prim_path", "") or getattr(cube, "prim_path", "")
+                )
+                prim_path = prim_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+                if prim_path:
+                    cube_prim = stage.GetPrimAtPath(prim_path)
+            if cube_prim is None or not cube_prim.IsValid():
+                for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+                    if prim.GetName() in (pick_name, "dex_cube", "pick_box") and prim.IsActive():
+                        cube_prim = prim
+                        break
+            if cube_prim is not None and cube_prim.IsValid():
+                out["cube"]["usd_prim_path"] = str(cube_prim.GetPath())
+                mass_attr = cube_prim.GetAttribute("physics:mass")
+                out["cube"]["mass_kg_usd"] = (
+                    float(mass_attr.Get()) if mass_attr and mass_attr.Get() is not None else None
+                )
+                try:
+                    cache = UsdGeom.BBoxCache(
+                        Usd.TimeCode.Default(),
+                        [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy],
+                    )
+                    rng = cache.ComputeWorldBound(cube_prim).ComputeAlignedRange()
+                    if not rng.IsEmpty():
+                        lo, hi = rng.GetMin(), rng.GetMax()
+                        extents = [float(hi[i] - lo[i]) for i in range(3)]
+                        out["cube"]["usd_extents_m"] = extents
+                        out["cube"]["usd_edge_m"] = extents[2]
+                except Exception as exc:  # noqa: BLE001
+                    out["cube"]["usd_edge_error"] = f"{type(exc).__name__}: {exc}"
+                colliders = _colliders_materials_under(stage, cube_prim)
+                out["cube"]["colliders"] = colliders
+                first_mat = next((c.get("material") for c in colliders if c.get("material")), None)
+                if first_mat:
+                    out["cube"].update({
+                        "static_friction": first_mat.get("static_friction"),
+                        "dynamic_friction": first_mat.get("dynamic_friction"),
+                        "friction_combine_mode": first_mat.get("friction_combine_mode"),
+                        "material_path": first_mat.get("material_path"),
+                    })
+                else:
+                    out["cube"]["material_error"] = "no physics material found on cube colliders"
+            else:
+                out["cube"]["usd_error"] = "cube prim not found on stage"
+
+            robot = None
+            try:
+                robot = env.scene[emb.ROBOT_SCENE_KEY]
+            except Exception:  # noqa: BLE001
+                pass
+            robot_path = str(
+                getattr(getattr(robot, "cfg", None), "prim_path", "") or getattr(robot, "prim_path", "")
+            )
+            robot_path = robot_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+            robot_prim = stage.GetPrimAtPath(robot_path) if robot_path else None
+            if robot_prim is None or not robot_prim.IsValid():
+                for prim in Usd.PrimRange(stage.GetPseudoRoot(), Usd.TraverseInstanceProxies()):
+                    if prim.GetName() in ("Robot", "go2_arx5") and prim.IsActive():
+                        robot_prim = prim
+                        break
+            if robot_prim is not None and robot_prim.IsValid():
+                for link in ("link7", "link8"):
+                    link_prim = None
+                    for prim in Usd.PrimRange(robot_prim, Usd.TraverseInstanceProxies()):
+                        if prim.GetName() == link and prim.IsActive():
+                            link_prim = prim
+                            break
+                    entry: dict = {}
+                    if link_prim is None:
+                        entry["error"] = f"{link} prim not found under robot"
+                    else:
+                        colliders = _colliders_materials_under(stage, link_prim)
+                        entry["colliders"] = colliders
+                        mats = [c.get("material") for c in colliders if c.get("material")]
+                        if mats:
+                            entry.update({
+                                "static_friction": mats[0].get("static_friction"),
+                                "dynamic_friction": mats[0].get("dynamic_friction"),
+                                "friction_combine_mode": mats[0].get("friction_combine_mode"),
+                                "material_path": mats[0].get("material_path"),
+                            })
+                        else:
+                            entry["material_error"] = "no physics material found on pad colliders"
+                    out["pads"][link] = entry
+                if robot is not None:
+                    out["pads"]["robot_physx_material_properties"] = _physx_material_properties(robot)
+            else:
+                out["pads"]["error"] = "robot prim not found on stage"
+        except Exception as exc:  # noqa: BLE001
+            out["errors"].append(f"usd: {type(exc).__name__}: {exc}")
+    out["cube_edge_in_use"] = {
+        "object_height_m": float(opts.object_height_m),
+        "usd_edge_m": out["cube"].get("usd_edge_m"),
+        "probe_cube_edge_m": getattr(env, "_probe_cube_edge_m", None),
+        "geometry_edge_m": float(getattr(env, "_probe_cube_edge_m", opts.object_height_m)),
+    }
+    if out["cube"].get("usd_edge_m") is not None:
+        out["cube_edge_comparison"] = dict(out["cube_edge_in_use"])
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -179,6 +664,26 @@ def build_parser() -> argparse.ArgumentParser:
             "beyond the eef_link prim (measured, usd_checks.grasp_geometry), so a TCP-at-object grasp closes past the "
             "object; 0.0636 puts the pads on it without touching the frames."
         ),
+    )
+    p.add_argument(
+        "--place_forward_offset_m",
+        type=float,
+        default=0.0,
+        help="shift ONLY the place target back toward the base along the robot->object unit vector (m); "
+             "the pick target is unchanged (use --grasp_forward_offset_m for both)",
+    )
+    p.add_argument(
+        "--debug_closeup_camera",
+        action="store_true",
+        default=False,
+        help="Run-1 debug: add one extra RGB camera aimed at the two finger pads and write closeup.mp4 "
+             "into the camera proof dir (off by default; does not alter wrist/global cameras)",
+    )
+    p.add_argument(
+        "--debug_closeup_resolution",
+        type=int,
+        default=DEBUG_CLOSEUP_DEFAULT_RESOLUTION,
+        help="square resolution of --debug_closeup_camera (default 512)",
     )
     p.add_argument("--close_pause_steps", type=int, default=PickPlaceConfig.close_pause_steps)
     p.add_argument(
@@ -313,6 +818,10 @@ def validate_args(args: argparse.Namespace) -> list[str]:
                 "--export_all is a diagnostic that exports FAILED episodes and refuses the default "
                 "training output directory (data/demos); pass an explicit diagnostic --output path"
             )
+        if getattr(args, "debug_closeup_camera", False):
+            res = int(getattr(args, "debug_closeup_resolution", DEBUG_CLOSEUP_DEFAULT_RESOLUTION))
+            if not 16 <= res <= 8192:
+                problems.append("--debug_closeup_resolution must be in [16, 8192]")
     for attr in ("output", "input_file", "output_file"):
         value = getattr(args, attr, None)
         if value is not None and not str(value).endswith((".hdf5", ".h5")):
@@ -445,6 +954,11 @@ def resolve_plan(args: argparse.Namespace) -> dict:
     warnings = list(emb.option_warnings(opts))
     if getattr(args, "camera_proof_dir", "") and not camera_sensors_enabled(args):
         warnings.append("--camera-proof-dir needs --enable_cameras; no camera proof will be written")
+    if getattr(args, "debug_closeup_camera", False):
+        if not getattr(args, "camera_proof_dir", ""):
+            warnings.append("--debug_closeup_camera has no --camera-proof-dir; closeup.mp4 will not be written")
+        if getattr(args, "no_stills", False):
+            warnings.append("--debug_closeup_camera is set with --no-stills; no closeup.mp4 will be written")
     if getattr(args, "export_all", False):
         warnings.append(f"{DIAGNOSTIC_EXPORT_ALL_NOTE} (output {args.output})")
     if info.get("kind") != "lightwheel":
@@ -478,6 +992,13 @@ def resolve_plan(args: argparse.Namespace) -> dict:
         "cameras": {
             **CameraRigSpec.from_args(args).to_dict(),
             "enabled": camera_sensors_enabled(args),
+        },
+        "debug_closeup_camera": {
+            "enabled": bool(getattr(args, "debug_closeup_camera", False)),
+            **debug_closeup_camera_spec(
+                int(getattr(args, "debug_closeup_resolution", DEBUG_CLOSEUP_DEFAULT_RESOLUTION))
+            ),
+            **({"output": "closeup.mp4"} if getattr(args, "debug_closeup_camera", False) else {}),
         },
         "camera_proof": {
             "dir": getattr(args, "camera_proof_dir", ""),
@@ -778,6 +1299,7 @@ def _launch_app(args: argparse.Namespace):
     app_args.enable_cameras = (
         camera_sensors_enabled(args)
         or bool(getattr(args, "capture_dir", ""))
+        or bool(getattr(args, "debug_closeup_camera", False))
         or bool(getattr(app_args, "enable_cameras", False))
     )
     return AppLauncher(app_args).app
@@ -1190,9 +1712,11 @@ class _CameraProof:
         control_dt: float,
         ring: int = camera_proof.MAX_MP4_FRAMES,
         max_steps: int = 600,
+        closeup_camera: str | None = None,
     ):
         self.out_dir = Path(out_dir)
         self.camera_names = [n for n in camera_names]
+        self.closeup_camera = closeup_camera
         self.resolution = int(resolution)
         self.control_dt = float(control_dt)
         self.ring_enabled = int(ring) > 0
@@ -1201,11 +1725,16 @@ class _CameraProof:
         self.stride, self.fps = camera_proof.capture_schedule(max_steps, ring, control_dt)
         self._frames_max = max(1, int(ring))
         self._frames: list[np.ndarray] = []
+        self._frame_steps: list[int | None] = []
         self._sparse: list[np.ndarray] = []
+        self._sparse_steps: list[int | None] = []
+        self._closeup_frames: list[np.ndarray] = []
+        self._closeup_steps: list[int | None] = []
         self._seen_steps = 0
         self.captures: dict[str, dict] = {}
         self.errors: list[str] = []
         self.error: str | None = None
+        self.timeline = camera_proof.ProofTimeline()
 
     # -- reading -------------------------------------------------------------------------------------------
     @staticmethod
@@ -1219,13 +1748,13 @@ class _CameraProof:
         return np.asarray(value)
 
     def _grab(self, env) -> dict:
-        """CPU numpy frames from the scene sensors: rgb per camera and the wrist depth."""
-        if self.camera_names and hasattr(env, "sim"):
+        """CPU numpy frames from the scene sensors: rgb per camera, wrist depth and optional closeup."""
+        if (self.camera_names or self.closeup_camera) and hasattr(env, "sim"):
             try:
                 env.sim.render()  # the sensor already updated in env.step; this only guarantees fresh pixels
             except BaseException as exc:  # noqa: BLE001 - rendering is evidence, never a gate
                 self.error = self.error or f"render: {type(exc).__name__}: {exc}"
-        frames: dict = {"rgb": {}, "depth": None}
+        frames: dict = {"rgb": {}, "depth": None, "closeup": None}
         for name in self.camera_names:
             sensor = env.scene[name]
             frames["rgb"][name] = camera_proof.rgb_to_uint8(
@@ -1235,6 +1764,15 @@ class _CameraProof:
             frames["depth"] = camera_proof.first_env_frame(
                 self._to_numpy(env.scene["wrist_cam"].data.output["depth"])
             )
+        if self.closeup_camera:
+            try:
+                frames["closeup"] = camera_proof.rgb_to_uint8(
+                    self._to_numpy(env.scene[self.closeup_camera].data.output["rgb"])
+                )
+            except BaseException as exc:  # noqa: BLE001 - closeup is evidence, never a gate
+                err = f"closeup grab: {type(exc).__name__}: {exc}"
+                if err not in self.errors:
+                    self.errors.append(err)
         return frames
 
     # -- saving --------------------------------------------------------------------------------------------
@@ -1261,54 +1799,99 @@ class _CameraProof:
         record["label"] = label
         self.captures[label] = record
 
-    def observe(self, env, label: str | None) -> None:
+    def note_phase(self, step: int, phase: str | None) -> None:
+        if phase is not None:
+            self.timeline.note_phase(int(step), phase)
+
+    def add_overlay(self, step: int, lines: Sequence[str]) -> None:
+        """Store per-step overlay text (drawn onto frames when finish() writes the mp4s)."""
+        self.timeline.add_overlay(int(step), lines)
+
+    def observe(self, env, label: str | None, step: int | None = None, phase: str | None = None) -> None:
         """Grab one frame set; save PNGs for a boundary label and/or append the side-by-side ring frame."""
         frames = self._grab(env)
         if label is not None:
             self._save_boundary(label, frames)
         self._seen_steps += 1
+        if phase is not None and step is not None:
+            self.timeline.note_phase(int(step), phase)
+        frame_step = int(step) if step is not None else None
+        capture = False
         if self.ring_enabled:
-            if (self._seen_steps - 1) % self.stride == 0 and len(self._frames) < self._frames_max:
-                self._frames.append(
-                    camera_proof.side_by_side(
-                        frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
-                    )
-                )
+            captured = len(self._frames) if self.camera_names else len(self._closeup_frames)
+            capture = (self._seen_steps - 1) % self.stride == 0 and captured < self._frames_max
         elif label is not None:
-            self._sparse.append(
-                camera_proof.side_by_side(
+            capture = True
+        if capture:
+            if self.camera_names:
+                side = camera_proof.side_by_side(
                     frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
                 )
-            )
+                if self.ring_enabled:
+                    self._frames.append(side)
+                    self._frame_steps.append(frame_step)
+                else:
+                    self._sparse.append(side)
+                    self._sparse_steps.append(frame_step)
+            if frames.get("closeup") is not None:
+                self._closeup_frames.append(frames["closeup"])
+                self._closeup_steps.append(frame_step)
+            if frame_step is not None:
+                self.timeline.note_frame(frame_step)
 
     # -- mp4 -----------------------------------------------------------------------------------------------
+    def _draw_overlay(self, frame: np.ndarray, step: int | None) -> np.ndarray:
+        if step is None:
+            return frame
+        try:
+            return self.timeline.draw(frame, int(step))
+        except BaseException as exc:  # noqa: BLE001 - overlay is cosmetic
+            err = f"overlay: {type(exc).__name__}: {exc}"
+            if err not in self.errors:
+                self.errors.append(err)
+            return frame
+
+    def _write_mp4(self, path: Path, frames, steps, fps: int) -> dict:
+        info: dict = {"path": None, "frames": 0, "fps": None, "error": None}
+        if not frames:
+            return info
+        try:
+            import imageio.v2 as imageio
+
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            writer = imageio.get_writer(
+                str(path), fps=fps, macro_block_size=1, quality=6, ffmpeg_log_level="error"
+            )
+            try:
+                for frame, step in zip(frames, steps):
+                    writer.append_data(self._draw_overlay(frame, step))
+            finally:
+                writer.close()
+            info.update({"path": str(path), "frames": len(frames), "fps": fps})
+        except BaseException as exc:  # noqa: BLE001 - mp4 is evidence, never a gate
+            info["error"] = f"{type(exc).__name__}: {exc}"
+        return info
+
     def finish(self) -> dict:
         sequence = list(self._frames) if self.ring_enabled else list(self._sparse)
+        steps = list(self._frame_steps) if self.ring_enabled else list(self._sparse_steps)
         video: dict = {"path": None, "frames": 0, "fps": None, "error": None}
+        fps = self.fps if self.ring_enabled else min(
+            camera_proof.MAX_MP4_FPS, max(1, round(1.0 / max(self.control_dt, 1e-6)))
+        )
         if sequence:
-            try:
-                import imageio.v2 as imageio
-
-                path = self.out_dir / "side_by_side.mp4"
-                self.out_dir.mkdir(parents=True, exist_ok=True)
-                fps = self.fps if self.ring_enabled else min(
-                    camera_proof.MAX_MP4_FPS, max(1, round(1.0 / max(self.control_dt, 1e-6)))
-                )
-                writer = imageio.get_writer(
-                    str(path), fps=fps, macro_block_size=1, quality=6, ffmpeg_log_level="error"
-                )
-                try:
-                    for frame in sequence:
-                        writer.append_data(frame)
-                finally:
-                    writer.close()
-                video.update({"path": str(path), "frames": len(sequence), "fps": fps})
-            except BaseException as exc:  # noqa: BLE001 - mp4 is evidence, never a gate
-                video["error"] = f"{type(exc).__name__}: {exc}"
+            video = self._write_mp4(self.out_dir / "side_by_side.mp4", sequence, steps, fps)
+        closeup_video: dict = {"path": None, "frames": 0, "fps": None, "error": None}
+        if self._closeup_frames:
+            closeup_video = self._write_mp4(
+                self.out_dir / "closeup.mp4", self._closeup_frames, self._closeup_steps, fps
+            )
         return {
             "captures": self.captures,
             "labels": list(self.captures),
             "video": video,
+            "closeup_video": closeup_video,
+            "timeline": self.timeline.summary(),
             "ring_frames": len(self._frames) if self.ring_enabled else len(self._sparse),
             "ring_stride": self.stride if self.ring_enabled else None,
             "errors": list(self.errors),
@@ -1386,6 +1969,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     from isaaclab.utils import math as math_utils
     from isaaclab.utils.configclass import configclass
 
+    report.setdefault("variant", TRACE_META.get("variant", ""))
     progress = report["progress"]
     attempts: list[dict] = []
     progress["attempts"] = attempts
@@ -1403,6 +1987,17 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     # Recording on the mimic env: Arena excludes metrics/recorders from it, so replacing `recorders` is safe, and it is
     # the env class annotate/generate replay on.  UNVERIFIED: dynamics are the same as the plain RL env.
     name, env_cfg, _ = _compose_env(args, mimic=True)
+    if getattr(args, "debug_closeup_camera", False):
+        try:
+            _added = _add_debug_closeup_camera(env_cfg, int(args.debug_closeup_resolution))
+            report["metrics"]["debug_closeup_camera"] = {
+                "enabled": True, "scene_key": _added, "added_before_make": True,
+                "resolution": int(args.debug_closeup_resolution),
+            }
+        except BaseException as exc:  # noqa: BLE001 - debug camera must never break the run
+            report["metrics"]["debug_closeup_camera"] = {
+                "enabled": True, "error": f"{type(exc).__name__}: {exc}",
+            }
     success_term = getattr(env_cfg.terminations, "success", None)
     if success_term is None:
         raise RuntimeError(f"env {name} has no terminations.success; cannot label demos as successful")
@@ -1443,18 +2038,38 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
             report["metrics"]["use_newton_actuators"] = f"failed: {type(exc).__name__}: {exc}"
     env = gym.make(name, cfg=env_cfg).unwrapped
     scene_keys = _scene_keys(env)
-    try:  # contact sensor sanity: which bodies does it report, and are the pads in there?
-        if "contact_pads" in scene_keys:
-            _bodies = list(env.scene["contact_pads"].body_names)
+    _pick_name = emb.pick_entity_name(opts)
+    contact_sensor_key = find_contact_sensor_key(scene_keys, _pick_name)
+    report["metrics"]["contact_sensor_key"] = contact_sensor_key or "absent"
+    try:  # real Arena contact sensor key (contact_sensor_<pick_object>), never a hard-coded contact_pads
+        if contact_sensor_key is not None:
+            _sensor = env.scene[contact_sensor_key]
+            _bodies = list(getattr(_sensor, "body_names", []) or [])
             _pads_present = [n for n in ("link7", "link8") if n in _bodies]
             report["metrics"]["contact_sensor_bodies"] = _bodies
             report["metrics"]["contact_sensor_has_pads"] = _pads_present
-            print(f"[INFO] contact sensor bodies: {_bodies} pads={_pads_present}", flush=True)
+            _filter = getattr(getattr(_sensor, "cfg", None), "filter_prim_paths_expr", None)
+            report["metrics"]["contact_sensor_filter"] = list(_filter) if _filter else None
+            print(f"[INFO] contact sensor {contact_sensor_key} bodies: {_bodies} pads={_pads_present}",
+                  flush=True)
         else:
             report["metrics"]["contact_sensor_bodies"] = "absent"
             print("[INFO] contact sensor: absent from the scene", flush=True)
     except Exception as exc:  # noqa: BLE001
         report["metrics"]["contact_sensor_bodies"] = f"error: {type(exc).__name__}: {exc}"
+    try:  # once-per-run cube/pad physics read-back from PhysX/USD
+        report["metrics"]["physics_readback"] = _physics_readback_report(env, opts)
+        print(f"[INFO] physics read-back: {json.dumps(report['metrics']['physics_readback'])[:900]}", flush=True)
+    except BaseException as exc:  # noqa: BLE001
+        report["metrics"]["physics_readback"] = {"error": f"{type(exc).__name__}: {exc}",
+                                                 "object_height_m": float(opts.object_height_m)}
+    debug_closeup_enabled = bool(getattr(args, "debug_closeup_camera", False))
+    closeup_present = debug_closeup_enabled and DEBUG_CLOSEUP_CAMERA_NAME in scene_keys
+    if debug_closeup_enabled:
+        report["metrics"].setdefault("debug_closeup_camera", {})["present_in_scene"] = closeup_present
+        if not closeup_present:
+            report["metrics"]["debug_closeup_camera"]["error"] = (
+                f"{DEBUG_CLOSEUP_CAMERA_NAME} missing from scene keys after make")
     if args.probe_object:
         report["object_probe"] = _probe_pick_object(env, opts)
         print(f"[INFO] object probe: {json.dumps(report['object_probe'])[:900]}", flush=True)
@@ -1477,10 +2092,16 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     if proof_enabled and not camera_names:
         proof_enabled = False
         report["metrics"]["camera_proof_error"] = "no configured camera sensor in the scene"
+    closeup_proof_enabled = (
+        bool(args.camera_proof_dir) and closeup_present and not args.no_stills
+    )
     if args.camera_proof_dir and camera_sensors_enabled(args) and args.no_stills:
         print("[INFO] camera proof: skipped (--no-stills)", flush=True)
     if proof_enabled:
         print(f"[INFO] camera proof: {camera_names} -> {args.camera_proof_dir}", flush=True)
+    if closeup_proof_enabled:
+        print(f"[INFO] debug closeup camera: {DEBUG_CLOSEUP_CAMERA_NAME} -> "
+              f"{Path(args.camera_proof_dir) / 'attempt_XX' / 'closeup.mp4'}", flush=True)
     proof_summaries: dict[int, dict] = {}
     machine = ScriptedPickPlace(pick_place_config(args, control_dt=_control_dt))
     pitch = torch.tensor([math.radians(args.grasp_pitch_deg)], dtype=torch.float32, device=env.device)
@@ -1521,15 +2142,14 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         plate = _env_positions(env, emb.PLATE_NAME)
         pick_pos = [pick[0], pick[1], pick[2] + args.pick_center_dz]
         place_pos = list(emb.place_reference_pos(plate, opts.plate_thickness_m, opts.object_height_m))
-        fwd = args.grasp_forward_offset_m
-        if fwd:
-            # unit vector from the robot base to the object, in the env frame; both targets move back along it
-            base_xy = (emb.DEFAULT_ROBOT_XY[0], emb.DEFAULT_ROBOT_XY[1])
-            dx, dy = pick_pos[0] - base_xy[0], pick_pos[1] - base_xy[1]
-            norm = (dx * dx + dy * dy) ** 0.5 or 1.0
-            ux, uy = dx / norm, dy / norm
-            pick_pos = [pick_pos[0] - fwd * ux, pick_pos[1] - fwd * uy, pick_pos[2]]
-            place_pos = [place_pos[0] - fwd * ux, place_pos[1] - fwd * uy, place_pos[2]]
+        # base->object xy unit vector: --grasp_forward_offset_m shifts BOTH targets (existing),
+        # --place_forward_offset_m shifts ONLY the place target toward the base.
+        base_xy = (emb.DEFAULT_ROBOT_XY[0], emb.DEFAULT_ROBOT_XY[1])
+        pick_pos, place_pos = offset_targets_forward(
+            pick_pos, place_pos, base_xy,
+            grasp_forward_offset_m=getattr(args, "grasp_forward_offset_m", 0.0),
+            place_forward_offset_m=getattr(args, "place_forward_offset_m", 0.0),
+        )
         pick_pos = tuple(pick_pos)
         machine.reset(pick_pos=pick_pos, place_pos=tuple(place_pos))
         q_des = _compose_grasp_orientation(math_utils, q_yaw, q_pitch, obs["policy"]["eef_quat"])
@@ -1541,6 +2161,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
             "object_yaw_deg": pick_yaw_deg,
             "grasp_yaw_offset_deg": args.grasp_yaw_deg,
             "grasp_yaw_deg": pick_yaw_deg + args.grasp_yaw_deg,
+            "grasp_forward_offset_m": float(getattr(args, "grasp_forward_offset_m", 0.0)),
+            "place_forward_offset_m": float(getattr(args, "place_forward_offset_m", 0.0)),
+            "place_target_m": [float(v) for v in place_pos],
             "status": "max_episode_steps",
         }
         success_steps = settle = step = 0
@@ -1548,15 +2171,16 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         trace_rows: list[dict] = []
         # Camera proof for THIS attempt: labels are deduplicated, so one PNG per boundary.
         proof = None
-        if proof_enabled:
+        if proof_enabled or closeup_proof_enabled:
             try:
                 proof = _CameraProof(
                     Path(args.camera_proof_dir) / f"attempt_{index:02d}",
-                    camera_names,
+                    camera_names if proof_enabled else [],
                     args.camera_resolution,
                     _control_dt,
                     ring=args.camera_proof_ring,
                     max_steps=args.max_episode_steps,
+                    closeup_camera=DEBUG_CLOSEUP_CAMERA_NAME if closeup_proof_enabled else None,
                 )
             except BaseException as exc:  # noqa: BLE001 - proof is evidence, never a gate
                 record["camera_proof_error"] = f"{type(exc).__name__}: {exc}"
@@ -1590,8 +2214,9 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     )
                     if label is not None and label in proof.captures:
                         label = None
+                    proof.note_phase(step, act.phase.value)
                     if label is not None or proof.ring_enabled:
-                        proof.observe(env, label)
+                        proof.observe(env, label, step=step, phase=act.phase.value)
                 except BaseException as exc:  # noqa: BLE001 - a camera problem never fails the attempt
                     proof.error = proof.error or f"{type(exc).__name__}: {exc}"
                     proof.errors.append(proof.error)
@@ -1645,37 +2270,119 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception:  # noqa: BLE001
                     pass
+                _pick_key = emb.pick_entity_name(opts)
+                _cube = env.scene[_pick_key]
+                _cube_edge = float(getattr(env, "_probe_cube_edge_m", opts.object_height_m))
+                _cube_pos = _first_env_vec(_cube.data.root_pos_w, 3)
+                _post_policy = obs.get("policy", {}) if isinstance(obs, dict) else {}
+                _eef_pos = _first_env_vec(_post_policy.get("eef_pos", pol["eef_pos"]), 3)
+                _eef_quat_w = _first_env_vec(_post_policy.get("eef_quat", pol["eef_quat"]), 4)
+                _phase_now = machine.phase.value
                 # Pad-versus-cube geometry from body poses only (works on both stacks; see
-                # common/cerberus_compat/contact_geometry.py). Contact forces, when a ContactSensor named
-                # "contact_pads" exists, come from its data.force_matrix_w; otherwise the row records
-                # contact="unavailable" and the run continues.
+                # common/cerberus_compat/contact_geometry.py); inputs are converted to floats inside.
                 try:
                     from common.cerberus_compat.contact_geometry import (
                         pad_cube_geometry,
                     )
 
-                    _cube = env.scene[emb.pick_entity_name(opts)]
-                    _cube_edge = float(getattr(env, "_probe_cube_edge_m", 0.042))
                     _close_extra["pad_cube_geometry"] = pad_cube_geometry(
-                        [p for p in _pad_w],
-                        [_t(_robot.data.body_quat_w)[0, i] for i in _pads],
-                        _t(env.obs_buf["policy"]["eef_quat"][0]),
-                        _t(_cube.data.root_pos_w)[0],
+                        [_to_plain(p) for p in _pad_w],
+                        [_to_plain(_t(_robot.data.body_quat_w)[0, i]) for i in _pads],
+                        _eef_quat_w if _eef_quat_w else _first_env_vec(pol["eef_quat"], 4),
+                        _cube_pos,
                         _cube_edge,
                     )
                 except Exception as exc:  # noqa: BLE001 - geometry is arithmetic over proven fields
                     _close_extra["pad_cube_geometry"] = f"unavailable: {type(exc).__name__}: {exc}"
+                _close_extra["contact_normal_force_n"] = None
+                _close_extra["contact_status"] = "unavailable: no pad contact probe sample"
+                try:  # real Arena sensor key (contact_sensor_<pick>), converted from ProxyArray/wp first
+                    _close_extra.update(_read_contact_sensor_fields(env, contact_sensor_key))
+                    _close_extra["contact"] = "ok"
+                except Exception as exc:  # noqa: BLE001 - contact is evidence, never a gate
+                    _close_extra["contact"] = f"unavailable: {type(exc).__name__}: {exc}"
+                try:  # per-pad normal force from the Q3 PadCubeContacts probe sample (if installed)
+                    _q3_mod = sys.modules.get("q3_arena_run")
+                    _sample = ((getattr(_q3_mod, "STATE", None) or {}).get("sample")
+                               if _q3_mod is not None else None)
+                    _pp, _ptot, _cstatus = contact_from_probe_sample(_sample)
+                    if _pp is not None:
+                        _close_extra["contact_normal_force_n"] = _pp
+                        _close_extra["contact_normal_force_total_n"] = _ptot
+                        _close_extra["contact_status"] = _cstatus
+                    elif _sample is not None:
+                        _close_extra["contact_status"] = _cstatus
+                except Exception:  # noqa: BLE001
+                    pass
+                # --- Q5 per-step diagnostics ----------------------------------------------------------------
+                _close_extra["eef_pos_w"] = [round(v, 5) for v in _eef_pos] if _eef_pos else None
+                _target_now = machine.target
+                if _target_now is not None and _eef_pos is not None:
+                    _close_extra["pos_err_m"] = round(
+                        math.sqrt(sum((float(_target_now[i]) - float(_eef_pos[i])) ** 2 for i in range(3))), 6
+                    )
+                else:
+                    _close_extra["pos_err_m"] = None
                 try:
-                    _sensor = env.scene["contact_pads"]
-                    _fm = _t(_sensor.data.force_matrix_w)[0]
-                    _close_extra["pad_cube_force_matrix_n"] = [
-                        [round(float(v), 3) for v in row.norm(dim=-1).tolist()] for row in _fm
-                    ]
-                    _close_extra["pad_cube_net_force_n"] = [
-                        round(float(v), 3) for v in _t(_sensor.data.net_forces_w)[0].norm(dim=-1).tolist()
-                    ]
-                except Exception as exc:  # noqa: BLE001 - no sensor configured on this stack
-                    _close_extra["contact"] = f"unavailable: {type(exc).__name__}"
+                    _rr = math_utils.axis_angle_from_quat(
+                        math_utils.quat_mul(q_des, math_utils.quat_inv(obs["policy"]["eef_quat"]))
+                    )
+                    _rr_vec = _first_env_vec(_rr, 3)
+                    _close_extra["rot_err_rad"] = (
+                        round(math.sqrt(sum(v * v for v in _rr_vec)), 6) if _rr_vec else None
+                    )
+                except Exception:  # noqa: BLE001
+                    _close_extra["rot_err_rad"] = (
+                        round(math.sqrt(sum(float(v) ** 2 for v in terminal_rot_error)), 6)
+                        if terminal_rot_error else None
+                    )
+                _close_extra["cube_pos_w"] = [round(v, 5) for v in _cube_pos] if _cube_pos else None
+                try:
+                    _lin = getattr(_cube.data, "root_lin_vel_w", None)
+                    if _lin is None:
+                        _lin = getattr(_cube.data, "root_vel_w", None)
+                    _lin_vec = _first_env_vec(_lin, 3) if _lin is not None else None
+                    _close_extra["cube_lin_vel_w"] = [round(v, 5) for v in _lin_vec] if _lin_vec else None
+                except Exception:  # noqa: BLE001
+                    _close_extra["cube_lin_vel_w"] = None
+                if _cube_pos is not None and _eef_pos is not None:
+                    _delta = [_cube_pos[i] - _eef_pos[i] for i in range(3)]
+                    _close_extra["cube_to_tcp_m"] = round(math.sqrt(sum(v * v for v in _delta)), 6)
+                    _q_for_frame = _eef_quat_w or _first_env_vec(pol["eef_quat"], 4)
+                    if _q_for_frame:
+                        try:
+                            from common.cerberus_compat.contact_geometry import (
+                                vector_in_frame,
+                            )
+
+                            _close_extra["cube_in_eef_m"] = [
+                                round(v, 6) for v in vector_in_frame(_q_for_frame, _delta)
+                            ]
+                        except Exception:  # noqa: BLE001
+                            _close_extra["cube_in_eef_m"] = None
+                    else:
+                        _close_extra["cube_in_eef_m"] = None
+                else:
+                    _close_extra["cube_to_tcp_m"] = None
+                    _close_extra["cube_in_eef_m"] = None
+                _close_extra["place_xy_err_m"] = place_xy_error_m(_phase_now, _cube_pos, _target_now)
+                try:
+                    _arm_ids, _ = _robot.find_joints(list(ARX5_ARM_JOINTS), preserve_order=True)
+                    _jp_all = _to_plain(_t(_robot.data.joint_pos))
+                    _lim_raw = getattr(_robot.data, "soft_joint_pos_limits", None)
+                    _lim_all = _to_plain(_t(_lim_raw)) if _lim_raw is not None else None
+                    if _jp_all is None or _lim_all is None:
+                        raise ValueError("joint_pos/soft_joint_pos_limits unavailable")
+                    _jp0 = _unwrap_env0(_jp_all, _uniform_list_depth(_jp_all) - 1)
+                    _lim0 = _unwrap_env0(_lim_all, _uniform_list_depth(_lim_all) - 2)
+                    _pos_arm = [float(_jp0[int(i)]) for i in _arm_ids]
+                    _lim_arm = [[float(_lim0[int(i)][0]), float(_lim0[int(i)][1])] for i in _arm_ids]
+                    _margin, _mnames = joint_limit_margin_rad(_pos_arm, _lim_arm, list(ARX5_ARM_JOINTS))
+                    _close_extra["joint_limit_margin_rad"] = _margin
+                    _close_extra["arm_joint_names_at_margin"] = _mnames
+                except Exception:  # noqa: BLE001
+                    _close_extra["joint_limit_margin_rad"] = None
+                    _close_extra["arm_joint_names_at_margin"] = None
                 # --- Q4 trace additions (TRACE_SCHEMA.md §C): what the servo was commanded this step ------------
                 _close_extra["procedure"] = TRACE_META.get("procedure", "pick_pipeline")
                 _close_extra["variant"] = TRACE_META.get("variant", "")
@@ -1697,21 +2404,42 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception:  # noqa: BLE001 - a target buffer read is diagnostics only
                     pass
-                trace_rows.append(
-                    _trace_row(
-                        step=step,
-                        phase=machine.phase.value,
-                        finger_m=_f,
-                        eef_z=float(pol["eef_pos"][0][2]),
-                        pick_z=float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]),
-                        pick_xy=_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2],
-                        success=succeeded,
-                        pad_w=_pad_w,
-                        pad_q=_pad_q,
-                        eef_quat=_eef_q,
-                        extra=_close_extra,
-                    )
+                _row = _trace_row(
+                    step=step,
+                    phase=_phase_now,
+                    finger_m=_f,
+                    eef_z=float(pol["eef_pos"][0][2]),
+                    pick_z=float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]),
+                    pick_xy=_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2],
+                    success=succeeded,
+                    pad_w=_pad_w,
+                    pad_q=_pad_q,
+                    eef_quat=_eef_q,
+                    extra=_close_extra,
                 )
+                trace_rows.append(_row)
+                if proof is not None:
+                    try:
+                        _ov_contact = _row.get("contact_normal_force_n")
+                        _ov_lines = build_overlay_lines(
+                            _row.get("phase"), _row.get("pick_z"), _ov_contact, step
+                        )
+                        proof.add_overlay(step, _ov_lines)
+                    except BaseException as exc:  # noqa: BLE001 - overlay is cosmetic
+                        _err = f"overlay: {type(exc).__name__}: {exc}"
+                        if _err not in proof.errors:
+                            proof.errors.append(_err)
+            elif proof is not None:
+                try:
+                    _ov_cube = _first_env_vec(env.scene[_pick_name].data.root_pos_w, 3)
+                    proof.add_overlay(
+                        step,
+                        build_overlay_lines(
+                            act.phase.value, _ov_cube[2] if _ov_cube else None, None, step
+                        ),
+                    )
+                except BaseException:  # noqa: BLE001 - overlay is cosmetic
+                    pass
             success_steps = success_steps + 1 if succeeded else 0
             if success_steps >= args.num_success_steps:
                 env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
@@ -1736,6 +2464,8 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     "dir": str(Path(args.camera_proof_dir) / f"attempt_{index:02d}"),
                     "labels": proof_summaries[index]["labels"],
                     "video": proof_summaries[index]["video"],
+                    "closeup_video": proof_summaries[index].get("closeup_video"),
+                    "timeline": proof_summaries[index].get("timeline"),
                 }
         if index in videos:
             videos[index].close()

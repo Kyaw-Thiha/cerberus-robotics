@@ -2338,14 +2338,14 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                         _cube_pos,
                         _cube_edge,
                     )
-                except Exception as exc:  # noqa: BLE001 - geometry is arithmetic over proven fields
+                except BaseException as exc:  # noqa: BLE001 - geometry is arithmetic over proven fields
                     _close_extra["pad_cube_geometry"] = f"unavailable: {type(exc).__name__}: {exc}"
                 _close_extra["contact_normal_force_n"] = None
                 _close_extra["contact_status"] = "unavailable: no pad contact probe sample"
                 try:  # real Arena sensor key (contact_sensor_<pick>), converted from ProxyArray/wp first
                     _close_extra.update(_read_contact_sensor_fields(env, contact_sensor_key))
                     _close_extra["contact"] = "ok"
-                except Exception as exc:  # noqa: BLE001 - contact is evidence, never a gate
+                except BaseException as exc:  # noqa: BLE001 - contact is evidence, never a gate
                     _close_extra["contact"] = f"unavailable: {type(exc).__name__}: {exc}"
                 try:  # per-pad normal force from the Q3 PadCubeContacts probe sample (if installed)
                     _q3_mod = sys.modules.get("q3_arena_run")

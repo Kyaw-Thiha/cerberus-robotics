@@ -492,3 +492,50 @@ def test_object_grasped_by_gripper_with_fakes():
     assert not bool(
         f(fake_env([0.02, 0.044], [0, 0, 0.3], [0, 0, 0.31]), **cfgs)[0]
     )  # one finger open
+
+
+def test_wrist_camera_spawn_uses_a_square_aperture():
+    """No 16:9 vertical aperture on a square frame: Lab ignores it in the intrinsics and crops the view."""
+    source = (ROOT / "common" / "cerberus_worlds" / "arena_assets" / "go2_arx5_embodiment.py").read_text()
+    function = source.split("def _wrist_spawn()", 1)[1].split("def _global_spawn()", 1)[0]
+    assert "vertical_aperture" not in function
+    assert "horizontal_aperture=5.376" in function
+    global_function = source.split("def _global_spawn()", 1)[1].split("def _camera_cfg(", 1)[0]
+    assert "vertical_aperture" not in global_function
+
+
+def test_camera_spec_composition_wires_embodiment_and_cli_flags():
+    """The embodiment validates --camera_* into CameraRigSpec, gates the rig on enable_cameras, and builds
+    CameraCfg objects with the configured resolution / xyzw offset / ros axis convention."""
+    source = (ROOT / "common" / "cerberus_worlds" / "arena_assets" / "go2_arx5_embodiment.py").read_text()
+    embodiment = source.split("class Go2Arx5Embodiment", 1)[1].split("class ProceduralBoxObject", 1)[0]
+    for token in (
+        "self.camera_spec = CameraRigSpec(",
+        "camera_mode=camera_mode,",
+        "camera_resolution=camera_resolution,",
+        "camera_randomization=camera_randomization,",
+        "if self.enable_cameras",
+        "make_camera_rig(",
+    ):
+        assert token in embodiment
+    env = source.split("class Go2Arx5KitchenPickAndPlaceEnvironment", 1)[1]
+    for token in (
+        "camera_spec = CameraRigSpec.from_args(args_cli)",
+        "camera_mode=camera_spec.camera_mode,",
+        "camera_resolution=camera_spec.camera_resolution,",
+        "camera_randomization=camera_spec.camera_randomization,",
+    ):
+        assert token in env
+    camera_cfg = source.split("def _camera_cfg(", 1)[1].split("def make_camera_rig", 1)[0]
+    for token in (
+        "update_period=CAMERA_UPDATE_PERIOD_S",
+        "height=height",
+        "width=width",
+        "rot=tuple(mount.rot_xyzw)",
+        'convention="ros"',
+        "pos=tuple(mount.pos_xyz)",
+    ):
+        assert token in camera_cfg
+    make_rig = source.split("def make_camera_rig(", 1)[1].split("class Go2Arx5ActionsCfg", 1)[0]
+    assert "camera_rig_placeholders(spec, robot_xy)" in make_rig
+    assert 'spawn = _wrist_spawn() if "depth" in camera["data_types"] else _global_spawn()' in make_rig

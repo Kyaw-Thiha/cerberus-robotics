@@ -209,7 +209,8 @@ def run(args) -> dict:
             d = (cube0[:2] - robot_xy)
             n = float(d.norm()) or 1.0
             cube0 = cube0 + torch.tensor([d[0] / n, d[1] / n, 0.0], device=env.device) * args.grasp_forward_offset_m
-        bowl_pos = _t(env.scene["bowl"].data.root_pos_w[0]).clone() if "bowl" in env.scene else \
+        # InteractiveScene has keys()/__getitem__ but no __contains__ (membership would call scene[0]).
+        bowl_pos = _t(env.scene["bowl"].data.root_pos_w[0]).clone() if "bowl" in set(env.scene.keys()) else \
             cube0 + torch.tensor([0.2, 0.0, 0.0], device=env.device)
 
         phase, closed, opening, close_metrics, lift_z = "approach", CLOSE_STEPS, [], None, None

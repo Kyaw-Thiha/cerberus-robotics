@@ -78,6 +78,16 @@ from common.cerberus_description.go2_arx5_spec import (
     TCP_BODY_NAME,
     TCP_TO_PAD_MID_OFFSET_XYZ_M,
 )
+from common.cerberus_description.sensors.arm_camera_config import (
+    CAMERA_MODES,
+    CAMERA_UPDATE_PERIOD_S,
+    DEFAULT_CAMERA_MODE,
+    DEFAULT_CAMERA_RANDOMIZATION,
+    DEFAULT_CAMERA_RESOLUTION,
+    RANDOMIZATION_PROFILES,
+    CameraRigSpec,
+    camera_rig_placeholders,
+)
 from common.cerberus_worlds.arena_assets.go2_embodiment import (
     GO2_ARX5_ARENA_NAME,
     ROBOT_PRIM_PATH,
@@ -260,6 +270,45 @@ def add_environment_cli_args(parser: argparse.ArgumentParser) -> None:
     )
     group.add_argument("--plate_thickness_m", type=float, default=d.plate_thickness_m)
     group.add_argument("--episode_length_s", type=float, default=d.episode_length_s)
+    add_camera_cli_args(parser)
+
+
+def add_camera_cli_args(parser: argparse.ArgumentParser) -> None:
+    """Camera sensor switches, shared by our script and Arena's external-environment interop.
+
+    ``--enable_cameras`` is skipped when the caller already defined it: Arena's own CLI adds that
+    exact flag when it builds an external environment, and argparse rejects duplicates.
+    """
+    group = parser.add_argument_group("Camera sensors")
+    existing = {option for action in parser._actions for option in action.option_strings}
+    if "--enable_cameras" not in existing:
+        group.add_argument(
+            "--enable_cameras",
+            action="store_true",
+            default=False,
+            help="compose the camera sensors and their observations (also enables the RTX renderer)",
+        )
+    if "--camera_mode" not in existing:
+        group.add_argument(
+            "--camera_mode",
+            choices=CAMERA_MODES,
+            default=DEFAULT_CAMERA_MODE,
+            help="global camera: fixed (scene camera at the counter), body (Go2 front camera) or none (wrist only)",
+        )
+    if "--camera_resolution" not in existing:
+        group.add_argument(
+            "--camera_resolution",
+            type=int,
+            default=DEFAULT_CAMERA_RESOLUTION,
+            help="square RGB/depth frame size in pixels",
+        )
+    if "--camera_randomization" not in existing:
+        group.add_argument(
+            "--camera_randomization",
+            choices=RANDOMIZATION_PROFILES,
+            default=DEFAULT_CAMERA_RANDOMIZATION,
+            help="reserved randomization profile (validated, not implemented yet)",
+        )
 
 
 def options_from_namespace(ns: Any) -> KitchenOptions:
@@ -566,6 +615,7 @@ def _build_arena_classes() -> dict[str, type]:
     from isaaclab.managers import EventTermCfg, SceneEntityCfg
     from isaaclab.managers import ObservationGroupCfg as ObsGroup
     from isaaclab.managers import ObservationTermCfg as ObsTerm
+    from isaaclab.sensors import CameraCfg
     from isaaclab.sensors.frame_transformer.frame_transformer_cfg import (
         FrameTransformerCfg,
     )
@@ -577,6 +627,7 @@ def _build_arena_classes() -> dict[str, type]:
     from isaaclab_arena.embodiments.common.arm_mode import ArmMode
     from isaaclab_arena.embodiments.embodiment_base import EmbodimentBase
     from isaaclab_arena.utils.bounding_box import AxisAlignedBoundingBox
+    from isaaclab_arena.utils.cameras import ArenaCameraCfg
     from isaaclab_arena.utils.pose import Pose, PoseRange
     from isaaclab_arena_environments.example_environment_base import (
         ExampleEnvironmentBase,
@@ -592,6 +643,82 @@ def _build_arena_classes() -> dict[str, type]:
 
         robot: ArticulationCfg | None = None
         ee_frame: FrameTransformerCfg | None = None
+
+    @configclass
+    class Go2Arx5CameraCfg(ArenaCameraCfg):
+        """Camera rig: wrist RGB-D plus an optional global camera selected by ``camera_mode``.
+
+        Both are tiled by Arena's ``ArenaCameraCfg.get_cfg()`` (fine for one env, and what lets
+        ``ArenaEnvRecorderManagerCfg`` record them). ``update_period = 0`` renders every env step,
+        i.e. at the control rate. ``camera_randomization`` is validated and stored on the
+        embodiment but NOT applied: a later Replicator pass will consume it.
+        """
+
+        wrist_cam: CameraCfg | None = None
+        global_cam: CameraCfg | None = None
+
+    # Short-range pinhole for the ~10.8 cm wrist mast: ~88 deg horizontal FoV on a square frame,
+    # close clipping so the jaws are never cut off. No vertical_aperture: Lab's Camera defaults it
+    # to h_aperture*height/width = 5.376 for a 224x224 frame, and Camera._update_intrinsics ignores
+    # vertical_aperture entirely (fy = fx), so a 3.024 (16:9) value would both crop the square view
+    # vertically and make data.intrinsic_matrices disagree with the render (rev2, MAJOR).
+    def _wrist_spawn() -> Any:
+        return sim_utils.PinholeCameraCfg(
+            focal_length=2.8,
+            focus_distance=28.0,
+            horizontal_aperture=5.376,
+            clipping_range=(0.02, 1.0e3),
+        )
+
+    # SHOWCASE_CAMERA_CFG's scene-camera optics (wide, long clipping range).
+    def _global_spawn() -> Any:
+        return sim_utils.PinholeCameraCfg(
+            focal_length=24.0,
+            focus_distance=400.0,
+            horizontal_aperture=20.955,
+            clipping_range=(0.1, 1.0e5),
+        )
+
+    def _camera_cfg(
+        prim_path: str,
+        mount: Any,
+        data_types: list[str],
+        spawn: Any,
+        spec: CameraRigSpec,
+    ) -> Any:
+        height, width = spec.resolution_xy
+        return CameraCfg(
+            prim_path=prim_path,
+            update_period=CAMERA_UPDATE_PERIOD_S,
+            height=height,
+            width=width,
+            data_types=list(data_types),
+            spawn=spawn,
+            offset=CameraCfg.OffsetCfg(
+                pos=tuple(mount.pos_xyz),
+                # xyzw: Lab 3.0 OffsetCfg.rot order (see sensor_configs.py's header note).
+                rot=tuple(mount.rot_xyzw),
+                convention="ros",
+            ),
+        )
+
+    def make_camera_rig(spec: CameraRigSpec, robot_xy: Sequence[float]) -> Any:
+        """Build the rig from the tested pure descriptor. Caller gates it on ``enable_cameras``."""
+        rig = Go2Arx5CameraCfg()
+        for name, camera in camera_rig_placeholders(spec, robot_xy).items():
+            spawn = _wrist_spawn() if "depth" in camera["data_types"] else _global_spawn()
+            setattr(
+                rig,
+                name,
+                _camera_cfg(
+                    camera["prim_path"],
+                    camera["mount"],
+                    camera["data_types"],
+                    spawn,
+                    spec,
+                ),
+            )
+        return rig
 
     @configclass
     class Go2Arx5ActionsCfg:
@@ -683,7 +810,18 @@ def _build_arena_classes() -> dict[str, type]:
             concatenate_observation_terms: bool = False,
             arm_mode: ArmMode | None = None,
             pick_up_object_name: str | None = None,
+            camera_mode: str = DEFAULT_CAMERA_MODE,
+            camera_resolution: int = DEFAULT_CAMERA_RESOLUTION,
+            camera_randomization: str = DEFAULT_CAMERA_RANDOMIZATION,
+            robot_xy: Sequence[float] | None = None,
         ):
+            # Validate the camera switches even with cameras off, so a bad config never silently
+            # falls back to a default mode.
+            self.camera_spec = CameraRigSpec(
+                camera_mode=camera_mode,
+                camera_resolution=camera_resolution,
+                camera_randomization=camera_randomization,
+            )
             super().__init__(
                 enable_cameras, initial_pose, concatenate_observation_terms, arm_mode
             )
@@ -714,6 +852,17 @@ def _build_arena_classes() -> dict[str, type]:
                 plus this embodiment's Mimic methods. Arena `main` (Lab 3.0 GA) task success runs through the
                 progress tracker, so the old hand-rolled shim (ArenaWorld + recorder only) is not enough."""
 
+            # Compose the rig only when cameras are enabled; `camera_mode="none"` is wrist-only,
+            # not "no cameras". `camera_randomization` is stored on `camera_spec` and is NOT
+            # applied (reserved for a later Replicator pass); do not call add_camera_variations.
+            self.camera_config = (
+                make_camera_rig(
+                    self.camera_spec,
+                    tuple(robot_xy) if robot_xy is not None else (0.0, 0.0),
+                )
+                if self.enable_cameras
+                else None
+            )
             self.scene_config = Go2Arx5SceneCfg(
                 robot=make_robot_cfg(), ee_frame=make_ee_frame_cfg()
             )
@@ -909,12 +1058,17 @@ def _build_arena_classes() -> dict[str, type]:
             scene.add_assets(extra)
 
             robot_pos = geometry["robot_pos"]
+            camera_spec = CameraRigSpec.from_args(args_cli)
             embodiment = self.asset_registry.get_asset_by_name(GO2_ARX5_ARENA_NAME)(
                 enable_cameras=bool(getattr(args_cli, "enable_cameras", False)),
                 initial_pose=Pose(
                     position_xyz=tuple(robot_pos), rotation_xyzw=(0.0, 0.0, 0.0, 1.0)
                 ),
                 pick_up_object_name=pick.name,
+                camera_mode=camera_spec.camera_mode,
+                camera_resolution=camera_spec.camera_resolution,
+                camera_randomization=camera_spec.camera_randomization,
+                robot_xy=tuple(robot_pos[:2]),
             )
 
             def mimic_cfg_factory(arm_mode: Any) -> Any:

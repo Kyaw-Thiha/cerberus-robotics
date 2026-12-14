@@ -3,9 +3,11 @@
 import json
 import subprocess
 import sys
+import types
 from pathlib import Path
 
 import arena_mimic_go2_arx5 as am
+import numpy as np
 import pytest
 
 from common.cerberus_worlds.arena_assets import go2_arx5_embodiment as emb
@@ -132,6 +134,30 @@ def test_validate_args():
     assert am.validate_args(parse("generate", "--timeout_s", "0"))
 
 
+def test_export_all_refuses_the_default_training_output_directory():
+    args = parse("record", "--export_all")
+    problems = am.validate_args(args)
+    assert any("--export_all" in p and "data/demos" in p for p in problems)
+    assert am.validate_args(parse("record", "--output", "data/demos/other.hdf5", "--export_all"))
+    assert am.validate_args(parse("record", "--export_all", "--output", "/tmp/q5_diag.hdf5")) == []
+
+
+def test_export_all_explicit_output_is_loud_in_the_plan(capsys, tmp_path):
+    rc, plan, err = run_dry(
+        capsys, "record", "--export_all", "--output", str(tmp_path / "diagnostic.hdf5")
+    )
+    assert rc == 0, err
+    assert plan["diagnostic_export_all"] is True
+    assert any("DIAGNOSTIC --export_all" in w and "NOT training data" in w for w in plan["warnings"])
+    assert "DIAGNOSTIC --export_all" in err and "NOT training data" in err
+
+
+def test_export_all_default_record_dry_run_exits_2(capsys):
+    rc, plan, err = run_dry(capsys, "record", "--export_all")
+    assert rc == 2 and plan is None
+    assert "--export_all" in err and "data/demos" in err
+
+
 def test_attempt_budget_and_waypoint_config():
     assert am.attempt_budget(parse("record", "--num_demos", "4")) == 17
     assert am.attempt_budget(parse("record", "--num_demos", "4", "--max_attempts", "6")) == 6
@@ -163,7 +189,42 @@ def test_smoke_dry_run_resolves_the_plan(capsys):
     assert len(e["joint_groups"]["legs"]) == 12
     assert plan["environment"]["name"] == emb.ENV_NAME and plan["environment"]["options"]["pick_object"] == "sweet_potato"
     assert plan["environment"]["geometry"]["robot_yaw_rad"] == 0.0
+    assert plan["cameras"]["enabled"] is False and plan["cameras"]["camera_mode"] == "fixed"
+    assert plan["cameras"]["camera_resolution"] == 224 and plan["cameras"]["camera_randomization"] == "off"
     assert plan["steps"] == 30 and plan["env_kind"] == "mimic" and plan["problems"] == []
+
+
+def test_camera_flags_flow_into_the_plan_and_lab_command(capsys):
+    rc, plan, err = run_dry(
+        capsys,
+        "generate",
+        "--enable_cameras",
+        "--camera_mode",
+        "body",
+        "--camera_resolution",
+        "96",
+        "--camera_randomization",
+        "light",
+        "--overwrite",
+        "--input_file",
+        "/tmp/none.hdf5",
+        "--output_file",
+        "/tmp/none_out.hdf5",
+    )
+    assert rc == 0, err
+    assert plan["cameras"] == {
+        "camera_mode": "body",
+        "camera_resolution": 96,
+        "camera_randomization": "light",
+        "update_period_s": 0.0,
+        "camera_names": ["wrist_cam", "global_cam"],
+        "enabled": True,
+    }
+    cmd = plan["lab_command"]
+    for expected in ("--enable_cameras", "--camera_mode", "body", "--camera_resolution", "96", "--camera_randomization", "light"):
+        assert expected in cmd
+    assert am.camera_sensors_enabled(parse("smoke")) is False
+    assert am.camera_sensors_enabled(parse("smoke", "--enable_cameras")) is True
 
 
 def test_dry_run_accepts_scene_refs_and_flags(capsys):
@@ -439,3 +500,128 @@ def test_main_launch_failure_still_leaves_a_failed_report(monkeypatch, fake_main
     assert state["exit"] == 1 and state["report_at_exit"] is True
     data = json.loads(report_path.read_text())
     assert data["passed"] is False and "no GPU" in json.dumps(data["failure_reasons"])
+
+
+# --- scene membership (BLOCKER 1: InteractiveScene has keys() but no __contains__/__iter__) ------------------
+class _FakeScene:
+    """Only keys() and __getitem__: the exact protocol of Lab 3.0's InteractiveScene."""
+
+    def __init__(self, names):
+        self._entities = {name: object() for name in names}
+
+    def keys(self):
+        return self._entities.keys()
+
+    def __getitem__(self, key):
+        return self._entities[key]
+
+
+class _FakeEnv:
+    def __init__(self, names):
+        self.scene = _FakeScene(names)
+
+
+def test_scene_keys_helper_uses_keys_and_never_membership():
+    env = _FakeEnv(["robot", "contact_pads", "wrist_cam"])
+    assert am._scene_keys(env) == {"robot", "contact_pads", "wrist_cam"}
+    assert "wrist_cam" in am._scene_keys(env)
+    assert "global_cam" not in am._scene_keys(env)
+    # Prove the trap this helper exists for: membership falls back to __getitem__(0) -> KeyError.
+    with pytest.raises(KeyError):
+        assert "wrist_cam" in env.scene
+    with pytest.raises(KeyError):
+        list(env.scene)
+
+
+def test_record_uses_scene_keys_not_in_scene_membership():
+    source = (ROOT / "scripts" / "arena_mimic_go2_arx5.py").read_text()
+    assert 'in env.scene:' not in source  # no membership test (only the docstring mentions the trap)
+    assert "set(env.scene.keys())" in source
+    assert "camera_names = [n for n in (\"wrist_cam\", \"global_cam\") if n in scene_keys]" in source
+
+
+def test_camera_recorder_import_is_a_single_pinned_path(monkeypatch):
+    source = (ROOT / "scripts" / "arena_mimic_go2_arx5.py").read_text()
+    assert "from isaaclab_arena.terms.recorders import PreStepFlatCameraObservationsRecorderCfg" in source
+    assert "isaaclab_arena.utils.isaaclab_utils.recorders" not in source
+    pin_doc = (ROOT / "docs" / "arena_spike" / "q5" / "ARENA_PIN.md").read_text()
+    assert "276d9731356e77e974173f6c47cf53d719a764a9" in pin_doc
+    assert "isaaclab_arena/terms/recorders.py" in pin_doc
+
+    sentinel = object()
+    pkg = types.ModuleType("isaaclab_arena")
+    pkg.__path__ = []
+    terms = types.ModuleType("isaaclab_arena.terms")
+    terms.__path__ = []
+    recorders = types.ModuleType("isaaclab_arena.terms.recorders")
+    recorders.PreStepFlatCameraObservationsRecorderCfg = sentinel
+    pkg.terms = terms
+    terms.recorders = recorders
+    monkeypatch.setitem(sys.modules, "isaaclab_arena", pkg)
+    monkeypatch.setitem(sys.modules, "isaaclab_arena.terms", terms)
+    monkeypatch.setitem(sys.modules, "isaaclab_arena.terms.recorders", recorders)
+    assert am._camera_recorder_cfg_cls() is sentinel
+
+
+# --- camera proof collector (raw depth, even-stride ring) ----------------------------------------------------
+class _FakeSensor:
+    def __init__(self, size=4):
+        self.data = types.SimpleNamespace(
+            output={
+                "rgb": np.zeros((1, size, size, 3), dtype=np.float32),
+                "depth": np.full((1, size, size, 1), 0.5, dtype=np.float32),
+            }
+        )
+
+
+class _FakeProofEnv:
+    def __init__(self):
+        self.scene = {"wrist_cam": _FakeSensor(), "global_cam": _FakeSensor()}
+
+
+def _fake_imageio(monkeypatch, writes):
+    fake = types.ModuleType("imageio")
+    v2 = types.ModuleType("imageio.v2")
+
+    def imwrite(path, array):
+        writes.append(Path(path))
+
+    v2.imwrite = imwrite
+    fake.v2 = v2
+    monkeypatch.setitem(sys.modules, "imageio", fake)
+    monkeypatch.setitem(sys.modules, "imageio.v2", v2)
+
+
+def test_camera_proof_saves_raw_metric_depth_and_a_preview(tmp_path, monkeypatch):
+    writes = []
+    _fake_imageio(monkeypatch, writes)
+    depth = np.linspace(0.0, 2.0, 16, dtype=np.float32).reshape(1, 4, 4, 1)
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=10, max_steps=10)
+    frames = {
+        "rgb": {"wrist_cam": np.zeros((4, 4, 3), dtype=np.uint8)},
+        "depth": am.camera_proof.first_env_frame(depth),
+    }
+    proof._save_boundary("grasp", frames)
+    raw = np.load(tmp_path / "grasp_wrist_depth.npy")
+    assert raw.shape == (4, 4) and raw.dtype == np.float32
+    assert np.array_equal(raw, depth[0, ..., 0])  # metres, untouched (not 0..1 normalised)
+    assert (tmp_path / "grasp_wrist_depth_norm.png") in writes
+    assert (tmp_path / "grasp_wrist_rgb.png") in writes
+
+
+def test_camera_proof_ring_strides_over_the_whole_episode(tmp_path):
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=3, max_steps=6)
+    assert (proof.stride, proof.fps) == (2, 10)
+    env = _FakeProofEnv()
+    for _ in range(6):
+        proof.observe(env, None)
+    assert len(proof._frames) == 3  # steps 1, 3, 5, not the last three
+
+
+def test_camera_proof_boundary_captures_still_land_with_a_ring(tmp_path, monkeypatch):
+    writes = []
+    _fake_imageio(monkeypatch, writes)
+    proof = am._CameraProof(tmp_path, ["wrist_cam"], 4, 0.05, ring=3, max_steps=6)
+    proof.observe(_FakeProofEnv(), "start")
+    assert "start" in proof.captures
+    assert len(proof._frames) == 1

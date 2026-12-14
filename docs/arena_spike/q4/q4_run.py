@@ -207,9 +207,26 @@ def _recorder_args(args, spec: dict) -> list[str]:
                       ("grasp_z_offset", "--grasp_z_offset"),
                       ("grasp_pitch_deg", "--grasp_pitch_deg"),
                       ("grasp_yaw_deg", "--grasp_yaw_deg"),
-                      ("grasp_forward_offset_m", "--grasp_forward_offset_m")):
+                      ("grasp_forward_offset_m", "--grasp_forward_offset_m"),
+                      ("place_hold_steps", "--place_hold_steps"),
+                      ("descend_place_speed_scale", "--descend_place_speed_scale")):
         if spec.get(key) is not None:
             argv += [flag, str(spec[key])]
+    # Q5: the configured sensor rig and its proof capture (off unless the spec asks; `stills` false keeps the
+    # q4 capture rig out of the way so only these cameras exist).
+    if spec.get("enable_cameras"):
+        argv.append("--enable_cameras")
+    for key, flag in (("camera_mode", "--camera_mode"),
+                      ("camera_resolution", "--camera_resolution"),
+                      ("camera_randomization", "--camera_randomization"),
+                      ("camera_proof_dir", "--camera-proof-dir"),
+                      ("camera_proof_ring", "--camera-proof-ring")):
+        if spec.get(key) not in (None, ""):
+            argv += [flag, str(spec[key])]
+    if spec.get("no_stills"):
+        argv.append("--no-stills")
+    if spec.get("export_all"):
+        argv.append("--export_all")
     return argv
 
 

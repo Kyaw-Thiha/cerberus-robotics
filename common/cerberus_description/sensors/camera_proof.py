@@ -235,3 +235,317 @@ def checked_labels(labels: Iterable[str]) -> list[str]:
             raise ValueError(f"unknown camera-proof label {label!r}; expected one of {BOUNDARY_LABELS}")
         out.append(label)
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Overlay text, event slow-motion window and event stills
+# ---------------------------------------------------------------------------------------------------------
+DEFAULT_SLOW_WINDOW_STEPS = 30
+DEFAULT_SLOW_REPEAT = 4
+DEFAULT_STILL_RADIUS_STEPS = 10
+
+
+def overlay_lines(
+    phase: str | None = None,
+    cube_z_m: float | None = None,
+    contact_force_n: float | Sequence[float] | None = None,
+    step: int | None = None,
+    extra: Sequence[str] | None = None,
+) -> list[str]:
+    """Standard overlay lines: phase, cube height, contact force and step (missing values say n/a)."""
+    out: list[str] = []
+    if phase is not None:
+        out.append(f"phase: {phase}")
+    if cube_z_m is not None:
+        out.append(f"cube_z: {float(cube_z_m):.4f} m")
+    elif phase is not None:
+        out.append("cube_z: n/a")
+    if contact_force_n is not None:
+        if isinstance(contact_force_n, (list, tuple, np.ndarray)):
+            vals = [f"{float(v):.2f}" for v in contact_force_n if v is not None]
+            out.append("contact: [" + ", ".join(vals) + "] N")
+        else:
+            out.append(f"contact: {float(contact_force_n):.2f} N")
+    elif phase is not None:
+        out.append("contact: n/a")
+    if step is not None:
+        out.append(f"step: {int(step)}")
+    for line in extra or ():
+        out.append(str(line))
+    return out
+
+
+def add_overlay(
+    frame: np.ndarray,
+    step: int,
+    lines: Sequence[str] | None = None,
+    *,
+    font_size: int | None = None,
+    origin: tuple[int, int] = (4, 4),
+) -> np.ndarray:
+    """Draw ``step`` and ``lines`` (phase, cube height, contact force, ...) on a uint8 RGB frame.
+
+    Returns a copy; the input array is never mutated. Uses PIL (Pillow) so it works on the same
+    numpy frames the recorder already stores, and is CPU-only/unit-testable without Isaac.
+    """
+    from PIL import Image, ImageDraw, ImageFont
+
+    arr = rgb_to_uint8(frame)
+    if arr.ndim != 3 or arr.shape[2] != 3:
+        raise ValueError(f"overlay frame must be HxWx3, got shape {arr.shape}")
+    img = Image.fromarray(arr.copy(), mode="RGB")
+    draw = ImageDraw.Draw(img)
+    size = int(font_size) if font_size else max(10, min(18, img.height // 16))
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:  # older Pillow has no size argument
+        font = ImageFont.load_default()
+    text_lines = [f"step: {int(step)}"]
+    for line in lines or ():
+        text = str(line)
+        if text.strip().lower().startswith("step:") and len(text_lines) == 1:
+            continue
+        text_lines.append(text)
+    x0, y0 = max(0, int(origin[0])), max(0, int(origin[1]))
+    pad = 2
+    line_h = max(1, size + 2)
+    box_w = 0
+    for text in text_lines:
+        try:
+            bbox = draw.textbbox((0, 0), text, font=font)
+            box_w = max(box_w, int(bbox[2] - bbox[0]))
+        except Exception:  # noqa: BLE001 - measurement is cosmetic
+            box_w = max(box_w, len(text) * max(1, size // 2))
+    box_h = line_h * len(text_lines)
+    right = min(img.width - 1, x0 + box_w + 2 * pad)
+    bottom = min(img.height - 1, y0 + box_h + 2 * pad)
+    if right > x0 and bottom > y0:
+        draw.rectangle([x0, y0, right, bottom], fill=(0, 0, 0))
+    for i, text in enumerate(text_lines):
+        ty = y0 + pad + i * line_h
+        if ty >= img.height:
+            break
+        draw.text((x0 + pad, ty), text, fill=(255, 255, 255), font=font)
+    return np.asarray(img, dtype=np.uint8)
+
+
+def resolve_event_step(marked_event: int | None = None, phase_rows: Sequence[dict] | None = None) -> int | None:
+    """The explicit marked event, else the first ``descend_place`` row's step (None if neither exists)."""
+    if marked_event is not None:
+        return int(marked_event)
+    for index, row in enumerate(phase_rows or ()):
+        if isinstance(row, dict) and str(row.get("phase") or "") == "descend_place":
+            step = row.get("step")
+            return int(step) if step is not None else int(index) + 1
+    return None
+
+
+def slow_window(
+    steps: Sequence[int],
+    event_step: int | None,
+    *,
+    window: int = DEFAULT_SLOW_WINDOW_STEPS,
+    repeat: int = DEFAULT_SLOW_REPEAT,
+) -> list[int]:
+    """Frame indices to write at normal fps, with frames inside ``event_step +- window`` repeated.
+
+    The returned list contains indices into ``steps`` in playback order. Normal frames appear once;
+    every frame whose step is within the inclusive window appears ``repeat`` times (slow motion), while
+    the output fps is unchanged.
+    """
+    n = len(steps)
+    reps = max(1, int(repeat))
+    if event_step is None:
+        return list(range(n))
+    radius = max(0, int(window))
+    event = int(event_step)
+    out: list[int] = []
+    for i, step in enumerate(steps):
+        if abs(int(step) - event) <= radius:
+            out.extend([i] * reps)
+        else:
+            out.append(i)
+    return out
+
+
+def event_still_steps(
+    event_step: int,
+    *,
+    before: int = DEFAULT_STILL_RADIUS_STEPS,
+    after: int = DEFAULT_STILL_RADIUS_STEPS,
+) -> dict[str, int]:
+    """Target step numbers for the ``before``, ``at`` and ``after`` event stills (never below step 1)."""
+    event = int(event_step)
+    return {
+        "before": max(1, event - max(0, int(before))),
+        "at": max(1, event),
+        "after": max(1, event + max(0, int(after))),
+    }
+
+
+def select_event_stills(
+    steps: Sequence[int],
+    event_step: int | None,
+    *,
+    before: int = DEFAULT_STILL_RADIUS_STEPS,
+    after: int = DEFAULT_STILL_RADIUS_STEPS,
+) -> dict[str, int | None]:
+    """Nearest captured-frame index for each of ``before``, ``at``, ``after`` around the event."""
+    out: dict[str, int | None] = {"before": None, "at": None, "after": None}
+    if event_step is None or len(steps) == 0:
+        return out
+    vals = [int(s) for s in steps]
+    targets = event_still_steps(int(event_step), before=before, after=after)
+    for label, target in targets.items():
+        # Exact match wins; otherwise the nearest step, preferring the earlier frame on a tie.
+        best_i = min(range(len(vals)), key=lambda i: (abs(vals[i] - target), vals[i]))
+        out[label] = int(best_i)
+    return out
+
+
+class ProofTimeline:
+    """Pure per-attempt proof bookkeeping: overlay text, event step, slow window and event stills.
+
+    The record script keeps one of these per attempt. ``add_overlay(step, lines)`` stores the text
+    for a step (the same lines phase/cube_z/contact/step are drawn on the composed frame), and
+    ``mark_event(step)`` sets the slip/drop event. If no event is marked, the first ``descend_place``
+    step is the event by default.
+    """
+
+    def __init__(
+        self,
+        *,
+        slow_window_steps: int = DEFAULT_SLOW_WINDOW_STEPS,
+        slow_repeat: int = DEFAULT_SLOW_REPEAT,
+        still_radius_steps: int = DEFAULT_STILL_RADIUS_STEPS,
+        no_stills: bool = False,
+    ) -> None:
+        self.slow_window_steps = max(0, int(slow_window_steps))
+        self.slow_repeat = max(1, int(slow_repeat))
+        self.still_radius_steps = max(0, int(still_radius_steps))
+        self.no_stills = bool(no_stills)
+        self._overlays: dict[int, list[str]] = {}
+        self._event_step: int | None = None
+        self._first_place_step: int | None = None
+        self.frame_steps: list[int] = []
+
+    @property
+    def event_step(self) -> int | None:
+        return self._event_step if self._event_step is not None else self._first_place_step
+
+    def mark_event(self, step: int) -> None:
+        """Set the event step used by the slow window and the before/at/after stills."""
+        self._event_step = int(step)
+
+    def note_phase(self, step: int, phase: str) -> None:
+        if str(phase) == "descend_place" and self._first_place_step is None:
+            self._first_place_step = int(step)
+
+    def note_frame(self, step: int) -> None:
+        """Record that a clip frame was captured at ``step`` (call once per captured frame)."""
+        self.frame_steps.append(int(step))
+
+    def add_overlay(self, step: int, lines: Sequence[str]) -> None:
+        """Store overlay text lines for ``step`` (drawn later with :func:`add_overlay`)."""
+        self._overlays[int(step)] = [str(x) for x in lines]
+
+    def lines_at(self, step: int) -> list[str]:
+        return list(self._overlays.get(int(step), ()))
+
+    def draw(self, frame: np.ndarray, step: int) -> np.ndarray:
+        return add_overlay(frame, int(step), self.lines_at(step))
+
+    def slow_window_indices(self, steps: Sequence[int] | None = None) -> list[int]:
+        return slow_window(
+            self.frame_steps if steps is None else steps,
+            self.event_step,
+            window=self.slow_window_steps,
+            repeat=self.slow_repeat,
+        )
+
+    def still_steps(self) -> dict[str, int] | None:
+        if self.no_stills or self.event_step is None:
+            return None
+        event = int(self.event_step)
+        return event_still_steps(event, before=self.still_radius_steps, after=self.still_radius_steps)
+
+    def still_indices(self, steps: Sequence[int] | None = None) -> dict[str, int | None]:
+        if self.no_stills:
+            return {"before": None, "at": None, "after": None}
+        return select_event_stills(
+            self.frame_steps if steps is None else steps,
+            self.event_step,
+            before=self.still_radius_steps,
+            after=self.still_radius_steps,
+        )
+
+    def save_stills(self, out_dir, frames_by_step) -> dict:
+        """Save the before/at/after event stills for this timeline (no-op when ``no_stills``)."""
+        return save_event_stills(
+            out_dir,
+            frames_by_step,
+            self.event_step,
+            before=self.still_radius_steps,
+            after=self.still_radius_steps,
+            no_stills=self.no_stills,
+            timeline=self,
+        )
+
+    def summary(self) -> dict:
+        return {
+            "event_step": self.event_step,
+            "event_marked": self._event_step is not None,
+            "event_default_descend_place": self._event_step is None and self._first_place_step is not None,
+            "slow_window_steps": self.slow_window_steps,
+            "slow_repeat": self.slow_repeat,
+            "still_radius_steps": self.still_radius_steps,
+            "no_stills": self.no_stills,
+            "still_steps": self.still_steps(),
+            "overlay_steps": len(self._overlays),
+        }
+
+
+def save_event_stills(
+    out_dir,
+    frames_by_step,
+    event_step: int | None,
+    *,
+    before: int = DEFAULT_STILL_RADIUS_STEPS,
+    after: int = DEFAULT_STILL_RADIUS_STEPS,
+    no_stills: bool = False,
+    timeline: ProofTimeline | None = None,
+) -> dict:
+    """Write before/at/after event stills (wrist + global RGB) into ``out_dir``.
+
+    ``frames_by_step`` maps control step -> {name: uint8 RGB frame}. The nearest captured frame to
+    ``event_step - before``, ``event_step`` and ``event_step + after`` is saved as
+    ``<label>_<name>.png``. With ``no_stills=True`` nothing is written (the ``--no-stills``
+    fallback) and the directory is not created. If ``timeline`` is given its per-step overlay lines
+    are drawn on each still.
+    """
+    from pathlib import Path
+
+    from PIL import Image
+
+    out = Path(out_dir)
+    result: dict = {"written": {}, "no_stills": bool(no_stills), "skipped": None}
+    if no_stills:
+        result["skipped"] = "no_stills"
+        return result
+    if event_step is None or not frames_by_step:
+        result["skipped"] = "no event step or no frames"
+        return result
+    steps = sorted(int(s) for s in frames_by_step)
+    selected = select_event_stills(steps, event_step, before=before, after=after)
+    out.mkdir(parents=True, exist_ok=True)
+    for label, index in selected.items():
+        if index is None:
+            continue
+        step = steps[index]
+        frames = frames_by_step.get(step, {})
+        for name, frame in frames.items():
+            img = add_overlay(frame, step, timeline.lines_at(step)) if timeline is not None else rgb_to_uint8(frame)
+            path = out / f"{label}_{name}.png"
+            Image.fromarray(img, mode="RGB").save(path)
+            result["written"].setdefault(label, {"step": step, "files": {}})["files"][name] = str(path)
+    return result

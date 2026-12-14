@@ -45,6 +45,9 @@ def pick_spec(
     place_hold_steps: int | None = None,
     descend_place_speed_scale: float | None = None,
     grasp_forward_offset_m: float | None = None,
+    place_forward_offset_m: float | None = None,
+    debug_closeup_camera: bool = False,
+    debug_closeup_resolution: int | None = None,
     base: dict | None = None,
 ) -> dict:
     """One q4_run spec: the working pick config plus at most one experiment override."""
@@ -70,6 +73,12 @@ def pick_spec(
         spec["descend_place_speed_scale"] = float(descend_place_speed_scale)
     if grasp_forward_offset_m is not None:
         spec["grasp_forward_offset_m"] = float(grasp_forward_offset_m)
+    if place_forward_offset_m is not None:
+        spec["place_forward_offset_m"] = float(place_forward_offset_m)
+    if debug_closeup_camera:
+        spec["debug_closeup_camera"] = True
+        if debug_closeup_resolution is not None:
+            spec["debug_closeup_resolution"] = int(debug_closeup_resolution)
     return spec
 
 
@@ -83,6 +92,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--place-hold-steps", type=int, default=None)
     ap.add_argument("--descend-place-speed-scale", type=float, default=None)
     ap.add_argument("--grasp-forward-offset-m", type=float, default=None)
+    ap.add_argument("--place-forward-offset-m", type=float, default=None)
+    ap.add_argument("--debug-closeup-camera", action="store_true")
+    ap.add_argument("--debug-closeup-resolution", type=int, default=None)
     return ap
 
 
@@ -97,6 +109,9 @@ def main(argv: list[str] | None = None) -> int:
         place_hold_steps=args.place_hold_steps,
         descend_place_speed_scale=args.descend_place_speed_scale,
         grasp_forward_offset_m=args.grasp_forward_offset_m,
+        place_forward_offset_m=args.place_forward_offset_m,
+        debug_closeup_camera=args.debug_closeup_camera,
+        debug_closeup_resolution=args.debug_closeup_resolution,
     )
     print(json.dumps(spec, sort_keys=True))
     return 0

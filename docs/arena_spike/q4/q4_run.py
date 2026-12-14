@@ -201,13 +201,15 @@ def _recorder_args(args, spec: dict) -> list[str]:
         # Cameras are an AppLauncher flag: the recorder's rig is what turns them on. capture_attempts 0 keeps the
         # recorder from filming MP4s; the stills come from q4_stills (one rig per run, review M3).
         argv += ["--capture-dir", str(out / "stills_video"), "--capture-attempts", "0"]
-    for key, flag in (("close_pause_steps", "--close_pause_steps"),
+    for key, flag in (("seed", "--seed"),
+                      ("close_pause_steps", "--close_pause_steps"),
                       ("max_episode_steps", "--max_episode_steps"),
                       ("hover_height", "--hover_height"),
                       ("grasp_z_offset", "--grasp_z_offset"),
                       ("grasp_pitch_deg", "--grasp_pitch_deg"),
                       ("grasp_yaw_deg", "--grasp_yaw_deg"),
                       ("grasp_forward_offset_m", "--grasp_forward_offset_m"),
+                      ("place_forward_offset_m", "--place_forward_offset_m"),
                       ("place_hold_steps", "--place_hold_steps"),
                       ("descend_place_speed_scale", "--descend_place_speed_scale")):
         if spec.get(key) is not None:
@@ -223,6 +225,10 @@ def _recorder_args(args, spec: dict) -> list[str]:
                       ("camera_proof_ring", "--camera-proof-ring")):
         if spec.get(key) not in (None, ""):
             argv += [flag, str(spec[key])]
+    if spec.get("debug_closeup_camera"):
+        argv.append("--debug_closeup_camera")
+        if spec.get("debug_closeup_resolution") is not None:
+            argv += ["--debug_closeup_resolution", str(int(spec["debug_closeup_resolution"]))]
     if spec.get("no_stills"):
         argv.append("--no-stills")
     if spec.get("export_all"):
@@ -716,9 +722,24 @@ def run_pick(args, spec: dict, out: Path, *, physics=None) -> int:
         sample = q3_arena_run.STATE.get("sample") or {}
         if sample:  # the Q3 probe merge (q3_arena_run.py:471-479), reused through its published STATE seam
             row["arm_joint_tracking_err_rad"] = sample.get("arm_joint_tracking")
-            row["pad_cube_contacts"] = sample.get("pad_cube_contacts")
+            contacts = sample.get("pad_cube_contacts") or {}
+            row["pad_cube_contacts"] = contacts
             row["cube_net_force_w"] = sample.get("cube_net_force")
             row["control_step"] = sample.get("step")
+            if contacts.get("available"):
+                per_pad = []
+                for pair in contacts.get("pairs") or []:
+                    value = pair.get("normal_force_sum_n")
+                    if value is None:
+                        value = sum(abs(float(v)) for v in (pair.get("force_n") or []))
+                    per_pad.append(round(float(value), 4))
+                row["contact_normal_force_n"] = per_pad if per_pad else None
+                row["contact_normal_force_total_n"] = round(sum(per_pad), 4) if per_pad else None
+                row["contact_status"] = "ok" if per_pad else "unavailable: no pads in contact view"
+            else:
+                row["contact_normal_force_n"] = None
+                row["contact_normal_force_total_n"] = None
+                row["contact_status"] = contacts.get("error") or "unavailable: contact probe error"
         if row.get("arm_joint_tracking_err_rad") is None and state.get("env") is not None:
             # L4: no probe sample (e.g. the contact view failed) — read the arm error straight from the articulation
             row["arm_joint_tracking_err_rad"] = arm_tracking_from_env(state["env"])

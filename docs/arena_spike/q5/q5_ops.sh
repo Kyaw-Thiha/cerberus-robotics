@@ -166,7 +166,7 @@ launch)
     wait_image || exit 11
     if box 'test -s ~/cerberus-data/s17/q5/cam_verdict.json && grep -q "\"stopped\": true" ~/cerberus-data/s17/q5/ladder_verdict.json' 2>/dev/null && [[ ${FORCE:-0} != 1 ]]; then
         say "the ladder already finished on this box (ladder_verdict.json stopped=true); FORCE=1 to relaunch"; exit 12; fi
-    box "cd ~/cerberus-q5 && mkdir -p ~/cerberus-data/s17/q5 && nohup bash docs/arena_spike/q5/cam_box_session.sh '$(bucket)' '$PREFIX' '$(epoch)' '$CAP_H' '$CAP_USD' > ~/box_session.out 2>&1 &" &&
+    box "cd ~/cerberus-q5 && mkdir -p ~/cerberus-data/s17/q5 && nohup bash docs/arena_spike/q5/${Q5_SESSION_SCRIPT:-cam_box_session.sh} '$(bucket)' '$PREFIX' '$(epoch)' '$CAP_H' '$CAP_USD' > ~/box_session.out 2>&1 &" &&
         say "launched; prefix $PREFIX, start epoch $(epoch)" ;;
 status)
     box 'tail -n 25 ~/cerberus-data/s17/q5/session.log 2>/dev/null; echo ---; tail -n 5 ~/box_session.out 2>/dev/null; echo ---; nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv,noheader'

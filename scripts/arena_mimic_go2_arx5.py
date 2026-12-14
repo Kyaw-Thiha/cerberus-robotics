@@ -59,8 +59,12 @@ import subprocess
 import sys
 import time
 import traceback
+from collections import deque
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
+
+import numpy as np
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPTS_DIR = Path(__file__).resolve().parent
@@ -72,6 +76,7 @@ from record_scripted_demos_go2_arx5 import summarize_hdf5
 
 from common.cerberus_compat.reset import reset_all
 from common.cerberus_description.go2_arx5_spec import GO2_ARX5_EMBODIMENT
+from common.cerberus_description.sensors import camera_proof
 from common.cerberus_description.sensors.arm_camera_config import CameraRigSpec
 from common.cerberus_worlds import registry
 from common.cerberus_worlds.arena_assets import go2_arx5_embodiment as emb
@@ -204,6 +209,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--capture-attempts", type=int, default=5, help="first N attempts to film")
     p.add_argument("--capture-every", type=int, default=3, help="capture one frame every N control steps")
     p.add_argument("--capture-fps", type=int, default=10, help="playback fps of the MP4")
+    # Camera proof: stills/mp4 from the REAL configured sensors (wrist + global), not the capture rig above.
+    p.add_argument(
+        "--camera-proof-dir",
+        type=str,
+        default="",
+        help="save wrist RGB/depth + global RGB PNGs at phase boundaries, per-image stats and one side-by-side mp4 "
+             "per attempt here (only with --enable_cameras)",
+    )
+    p.add_argument(
+        "--camera-proof-ring",
+        type=int,
+        default=camera_proof.MAX_MP4_FRAMES,
+        help="per-step frames kept in memory per attempt for the proof mp4",
+    )
+    p.add_argument(
+        "--no-stills",
+        action="store_true",
+        help="camera-proof fallback: cameras stay composed, but no PNG/npy/mp4 is written",
+    )
     p.add_argument(
         "--trace",
         type=str,
@@ -398,6 +422,8 @@ def resolve_plan(args: argparse.Namespace) -> dict:
     info = backend.describe_scene(scene_id)
     problems = list(emb.validate_options(opts))
     warnings = list(emb.option_warnings(opts))
+    if getattr(args, "camera_proof_dir", "") and not camera_sensors_enabled(args):
+        warnings.append("--camera-proof-dir needs --enable_cameras; no camera proof will be written")
     if info.get("kind") != "lightwheel":
         problems.append(f"the kitchen environment needs a Lightwheel kitchen, got {info.get('kind')!r} ({scene_id})")
     plan: dict = {
@@ -429,6 +455,11 @@ def resolve_plan(args: argparse.Namespace) -> dict:
         "cameras": {
             **CameraRigSpec.from_args(args).to_dict(),
             "enabled": camera_sensors_enabled(args),
+        },
+        "camera_proof": {
+            "dir": getattr(args, "camera_proof_dir", ""),
+            "ring": getattr(args, "camera_proof_ring", camera_proof.MAX_MP4_FRAMES),
+            "no_stills": bool(getattr(args, "no_stills", False)),
         },
         "num_envs": args.num_envs,
         "seed": args.seed,
@@ -1106,6 +1137,131 @@ class _AttemptVideo:
                 self.error = self.error or f"close: {type(exc).__name__}: {exc}"
 
 
+class _CameraProof:
+    """Proof frames from the REAL configured sensors (``wrist_cam`` + optional ``global_cam``).
+
+    One instance per attempt. Every call is the caller's try/except: a rendering/writer problem is
+    recorded and never fails the attempt (same rule as the capture rig). Frames are copied to CPU
+    uint8 numpy immediately; no GPU tensor is kept.
+    """
+
+    def __init__(
+        self,
+        out_dir: Path,
+        camera_names: Sequence[str],
+        resolution: int,
+        control_dt: float,
+        ring: int = camera_proof.MAX_MP4_FRAMES,
+    ):
+        self.out_dir = Path(out_dir)
+        self.camera_names = [n for n in camera_names]
+        self.resolution = int(resolution)
+        self.control_dt = float(control_dt)
+        self.ring_enabled = int(ring) > 0
+        self._ring: deque = deque(maxlen=int(ring)) if self.ring_enabled else deque()
+        self._sparse: list[np.ndarray] = []
+        self.captures: dict[str, dict] = {}
+        self.errors: list[str] = []
+        self.error: str | None = None
+
+    # -- reading -------------------------------------------------------------------------------------------
+    @staticmethod
+    def _to_numpy(value) -> np.ndarray:
+        if hasattr(value, "detach"):
+            value = value.detach()
+        if hasattr(value, "cpu"):
+            value = value.cpu()
+        if hasattr(value, "numpy"):
+            value = value.numpy()
+        return np.asarray(value)
+
+    def _grab(self, env) -> dict:
+        """CPU numpy frames from the scene sensors: rgb per camera and the wrist depth."""
+        if self.camera_names and hasattr(env, "sim"):
+            try:
+                env.sim.render()  # the sensor already updated in env.step; this only guarantees fresh pixels
+            except BaseException as exc:  # noqa: BLE001 - rendering is evidence, never a gate
+                self.error = self.error or f"render: {type(exc).__name__}: {exc}"
+        frames: dict = {"rgb": {}, "depth": None}
+        for name in self.camera_names:
+            sensor = env.scene[name]
+            frames["rgb"][name] = camera_proof.rgb_to_uint8(
+                self._to_numpy(sensor.data.output["rgb"])
+            )
+        if "wrist_cam" in self.camera_names:
+            frames["depth"] = self._to_numpy(env.scene["wrist_cam"].data.output["depth"])
+        return frames
+
+    # -- saving --------------------------------------------------------------------------------------------
+    def _save_boundary(self, label: str, frames: dict) -> None:
+        import imageio.v2 as imageio
+
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        record: dict = {}
+        for name, rgb in frames["rgb"].items():
+            stem = "wrist" if name == "wrist_cam" else name
+            path = self.out_dir / f"{label}_{stem}_rgb.png"
+            imageio.imwrite(path, rgb)
+            record[f"{stem}_rgb"] = {**camera_proof.frame_stats(rgb), "path": str(path)}
+        if frames["depth"] is not None:
+            depth_u8, stats = camera_proof.depth_to_uint8(frames["depth"])
+            npy = self.out_dir / f"{label}_wrist_depth.npy"
+            np.save(npy, (depth_u8.astype(np.float32) / 255.0))
+            record["wrist_depth"] = {**stats, "path": str(npy)}
+        record["label"] = label
+        self.captures[label] = record
+
+    def observe(self, env, label: str | None) -> None:
+        """Grab one frame set; save PNGs for a boundary label and/or append the side-by-side ring frame."""
+        frames = self._grab(env)
+        if label is not None:
+            self._save_boundary(label, frames)
+        if self.ring_enabled:
+            self._ring.append(
+                camera_proof.side_by_side(
+                    frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
+                )
+            )
+        elif label is not None:
+            self._sparse.append(
+                camera_proof.side_by_side(
+                    frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
+                )
+            )
+
+    # -- mp4 -----------------------------------------------------------------------------------------------
+    def finish(self) -> dict:
+        sequence = list(self._ring) if self.ring_enabled else list(self._sparse)
+        video: dict = {"path": None, "frames": 0, "fps": None, "error": None}
+        if sequence:
+            try:
+                import imageio.v2 as imageio
+
+                frames = len(sequence)
+                indices, fps = camera_proof.mp4_schedule(frames, self.control_dt)
+                path = self.out_dir / "side_by_side.mp4"
+                self.out_dir.mkdir(parents=True, exist_ok=True)
+                writer = imageio.get_writer(
+                    str(path), fps=fps, macro_block_size=1, quality=6, ffmpeg_log_level="error"
+                )
+                try:
+                    for i in indices:
+                        writer.append_data(sequence[i])
+                finally:
+                    writer.close()
+                video.update({"path": str(path), "frames": len(indices), "fps": fps})
+            except BaseException as exc:  # noqa: BLE001 - mp4 is evidence, never a gate
+                video["error"] = f"{type(exc).__name__}: {exc}"
+        return {
+            "captures": self.captures,
+            "labels": list(self.captures),
+            "video": video,
+            "ring_frames": len(self._ring) if self.ring_enabled else len(self._sparse),
+            "errors": list(self.errors),
+            "error": self.error,
+        }
+
+
 QUAT_CONVENTION = "xyzw"
 """Isaac Lab 3.0 stores quaternions as (x, y, z, w). Every quaternion this script WRITES must use this order and be
 labelled xyzw; Lab maths (`isaaclab.utils.math`) consumes the same order on this line. The boundary is here: values
@@ -1245,6 +1401,18 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     videos: dict[int, _AttemptVideo] = {}
     # The LIFT ramp and the settle delay are step based: use the env's own control period, not a default.
     _control_dt = float(env.cfg.sim.dt) * int(env.cfg.decimation)
+    # Camera proof reads the sensors the embodiment composed, so it needs both switches. --no-stills is the
+    # fallback the box session uses when proof output is the suspected OOM cost: cameras stay on, nothing saved.
+    camera_names = [n for n in ("wrist_cam", "global_cam") if n in env.scene]
+    proof_enabled = bool(args.camera_proof_dir) and camera_sensors_enabled(args) and not args.no_stills
+    if proof_enabled and not camera_names:
+        proof_enabled = False
+        report["metrics"]["camera_proof_error"] = "no configured camera sensor in env.scene"
+    if args.camera_proof_dir and camera_sensors_enabled(args) and args.no_stills:
+        print("[INFO] camera proof: skipped (--no-stills)", flush=True)
+    if proof_enabled:
+        print(f"[INFO] camera proof: {camera_names} -> {args.camera_proof_dir}", flush=True)
+    proof_summaries: dict[int, dict] = {}
     machine = ScriptedPickPlace(pick_place_config(args, control_dt=_control_dt))
     pitch = torch.tensor([math.radians(args.grasp_pitch_deg)], dtype=torch.float32, device=env.device)
     pitch_axis = torch.tensor([[0.0, 1.0, 0.0]], device=env.device)
@@ -1309,6 +1477,21 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         success_steps = settle = step = 0
         terminal_target = terminal_phase = terminal_rot_error = None
         trace_rows: list[dict] = []
+        # Camera proof for THIS attempt: labels are deduplicated, so one PNG per boundary.
+        proof = None
+        if proof_enabled:
+            try:
+                proof = _CameraProof(
+                    Path(args.camera_proof_dir) / f"attempt_{index:02d}",
+                    camera_names,
+                    args.camera_resolution,
+                    _control_dt,
+                    ring=args.camera_proof_ring,
+                )
+            except BaseException as exc:  # noqa: BLE001 - proof is evidence, never a gate
+                record["camera_proof_error"] = f"{type(exc).__name__}: {exc}"
+        grasp_z = float(pick_pos[2]) + float(args.grasp_z_offset)
+        previous_phase: str | None = None
         for step in range(1, args.max_episode_steps + 1):
             pol = obs["policy"]
             eef = tuple(pol["eef_pos"][0].tolist())
@@ -1324,6 +1507,26 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 break
             action = torch.tensor([act.as_list()], dtype=torch.float32, device=env.device)
             obs, _, terminated, truncated, _ = env.step(action)
+            if proof is not None:
+                try:
+                    _eef_z = float(obs["policy"]["eef_pos"][0][2])
+                    label = camera_proof.boundary_label(
+                        step,
+                        previous_phase,
+                        act.phase.value,
+                        eef_z=_eef_z,
+                        grasp_z=grasp_z,
+                        hover_height=args.hover_height,
+                    )
+                    if label is not None and label in proof.captures:
+                        label = None
+                    if label is not None or proof.ring_enabled:
+                        proof.observe(env, label)
+                except BaseException as exc:  # noqa: BLE001 - a camera problem never fails the attempt
+                    proof.error = proof.error or f"{type(exc).__name__}: {exc}"
+                    proof.errors.append(proof.error)
+                    record["camera_proof_error"] = record.get("camera_proof_error") or proof.error
+                previous_phase = act.phase.value
             if rig is not None and index < args.capture_attempts and step % max(1, args.capture_every) == 0:
                 video = videos.get(index)
                 if video is None:
@@ -1453,6 +1656,17 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 if settle > args.settle_steps:
                     record["status"] = "done_without_success"
                     break
+        if proof is not None:
+            try:
+                proof_summaries[index] = proof.finish()
+            except BaseException as exc:  # noqa: BLE001
+                record["camera_proof_error"] = record.get("camera_proof_error") or f"{type(exc).__name__}: {exc}"
+            else:
+                record["camera_proof"] = {
+                    "dir": str(Path(args.camera_proof_dir) / f"attempt_{index:02d}"),
+                    "labels": proof_summaries[index]["labels"],
+                    "video": proof_summaries[index]["video"],
+                }
         if index in videos:
             videos[index].close()
             captures[index] = {"path": str(videos[index].path), "frames": videos[index].frames,
@@ -1507,6 +1721,26 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     if args.capture_dir:
         report["metrics"]["captures"] = captures
         report["metrics"]["captures_used"] = len(captures)
+    if proof_enabled:
+        try:
+            doc = camera_proof.proof_document(
+                camera_names,
+                args.camera_resolution,
+                {str(k): v for k, v in sorted(proof_summaries.items())},
+                camera_mode=getattr(args, "camera_mode", None),
+            )
+            proof_json = Path(args.camera_proof_dir) / "camera_proof.json"
+            proof_json.parent.mkdir(parents=True, exist_ok=True)
+            proof_json.write_text(json.dumps(doc, indent=2, default=str))
+            report["metrics"]["camera_proof"] = {
+                "dir": str(args.camera_proof_dir),
+                "document": str(proof_json),
+                "attempts": len(proof_summaries),
+                "camera_names": camera_names,
+                "resolution": int(args.camera_resolution),
+            }
+        except BaseException as exc:  # noqa: BLE001 - proof is evidence, never a gate
+            report["metrics"]["camera_proof_error"] = f"{type(exc).__name__}: {exc}"
     reasons = evaluate_record(args.num_demos, progress["recorded"], hdf5, error)
     report["passed"] = not reasons
     report["failure_reasons"] = reasons

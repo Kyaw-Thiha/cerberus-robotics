@@ -201,7 +201,8 @@ def _recorder_args(args, spec: dict) -> list[str]:
         # Cameras are an AppLauncher flag: the recorder's rig is what turns them on. capture_attempts 0 keeps the
         # recorder from filming MP4s; the stills come from q4_stills (one rig per run, review M3).
         argv += ["--capture-dir", str(out / "stills_video"), "--capture-attempts", "0"]
-    for key, flag in (("close_pause_steps", "--close_pause_steps"),
+    for key, flag in (("seed", "--seed"),
+                      ("close_pause_steps", "--close_pause_steps"),
                       ("max_episode_steps", "--max_episode_steps"),
                       ("hover_height", "--hover_height"),
                       ("grasp_z_offset", "--grasp_z_offset"),

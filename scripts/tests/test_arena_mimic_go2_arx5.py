@@ -827,3 +827,80 @@ def test_contact_from_probe_sample_per_pad_total_and_error():
     bad = {"pad_cube_contacts": {"available": False, "error": "RuntimeError: Item indexing"}}
     assert am.contact_from_probe_sample(bad) == (None, None, "RuntimeError: Item indexing")
     assert am.contact_from_probe_sample(None) == (None, None, "unavailable: no pad contact probe sample")
+
+
+def test_read_q5_step_context_returns_plain_values_and_never_raises_on_failure():
+    opts = emb.KitchenOptions(object_height_m=0.05, pick_kind="arena", pick_object="dex_cube")
+    pol = {"eef_pos": [[1.0, 2.0, 0.4]], "eef_quat": [[0.0, 0.0, 0.0, 1.0]]}
+    obs = {"policy": {"eef_pos": [[1.0, 2.0, 0.3]], "eef_quat": [[0.0, 0.0, 0.0, 1.0]]}}
+
+    class Data:
+        root_pos_w = [[1.0, 2.0, 0.32]]
+
+    class Cube:
+        data = Data()
+
+    env = types.SimpleNamespace(scene={"dex_cube": Cube()}, _probe_cube_edge_m=0.048)
+    ok = am.read_q5_step_context(env, opts, pol, obs, "descend_place")
+    assert ok["error"] is None and ok["pick_key"] == "dex_cube"
+    assert ok["cube_edge_m"] == pytest.approx(0.048)
+    assert ok["cube_pos_w"] == pytest.approx([1.0, 2.0, 0.32])
+    assert ok["eef_pos_w"] == pytest.approx([1.0, 2.0, 0.3])
+    assert ok["eef_quat_w"] == pytest.approx([0.0, 0.0, 0.0, 1.0])
+
+    # A missing scene entity must be recorded as an error string, not raised inside the control loop.
+    bad = types.SimpleNamespace(scene={}, _probe_cube_edge_m=0.048)
+    out = am.read_q5_step_context(bad, opts, pol, obs, "lift")
+    assert out["phase"] == "lift" and out["cube"] is None and out["cube_pos_w"] is None
+    assert "KeyError" in out["error"]
+
+
+def test_q5_trace_row_new_fields_are_json_serialisable():
+    sensor = types.SimpleNamespace(
+        data=types.SimpleNamespace(
+            net_forces_w=[[[1.0, 2.0, 2.0]]],
+            force_matrix_w=[[[[0.0, 0.0, 3.0]]]],
+        )
+    )
+    env = types.SimpleNamespace(scene={"contact_sensor_dex_cube": sensor})
+    extra = am._read_contact_sensor_fields(env, "contact_sensor_dex_cube")
+    extra.update({
+        "pad_cube_geometry": "unavailable: synthetic",
+        "contact_normal_force_n": [12.5, 14.0],
+        "contact_normal_force_total_n": 26.5,
+        "contact_status": "ok",
+        "eef_pos_w": [1.0, 2.0, 0.3],
+        "pos_err_m": 0.001,
+        "rot_err_rad": 0.02,
+        "cube_pos_w": [1.0, 2.0, 0.32],
+        "cube_lin_vel_w": [0.0, 0.0, 0.0],
+        "cube_to_tcp_m": 0.02,
+        "cube_in_eef_m": [0.02, 0.0, 0.0],
+        "place_xy_err_m": 0.01,
+        "joint_limit_margin_rad": 0.2,
+        "arm_joint_names_at_margin": ["joint1"],
+    })
+    row = am._trace_row(
+        step=5,
+        phase="descend_place",
+        finger_m=[0.026, 0.026],
+        eef_z=0.3,
+        pick_z=0.32,
+        pick_xy=[1.0, 2.0],
+        success=False,
+        pad_w=[[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]],
+        pad_q=[[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]],
+        eef_quat=[0.0, 0.0, 0.0, 1.0],
+        extra=extra,
+    )
+    assert json.loads(json.dumps(row))["contact_normal_force_n"] == [12.5, 14.0]
+
+
+def test_debug_closeup_presence_keeps_the_add_error_string():
+    metrics = {"debug_closeup_camera": {"enabled": True, "error": "ImportError: no CameraCfg"}}
+    entry = am.mark_debug_closeup_presence(metrics, present=False)
+    assert entry["present_in_scene"] is False
+    assert entry["error"] == "ImportError: no CameraCfg"
+    assert "missing from scene keys" in am.mark_debug_closeup_presence({}, present=False)["error"]
+    ok = am.mark_debug_closeup_presence({}, present=True)
+    assert ok == {"present_in_scene": True}

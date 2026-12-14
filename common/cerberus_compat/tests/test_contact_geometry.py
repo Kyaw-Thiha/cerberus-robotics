@@ -135,3 +135,18 @@ def test_vector_in_frame_accepts_tensor_like_values():
     out = vector_in_frame(q, v)
     assert out == pytest.approx((0.01, 0.0, 0.0), abs=1e-6)
     assert all(isinstance(c, float) for c in out)
+
+
+def test_vector_in_frame_is_inverse_rotation_for_general_quat():
+    """Components in the frame are R(q)^T v, checked against the independent rotation helper."""
+    from common.cerberus_description.sensors.arm_camera_config import quat_rotate_xyzw
+
+    norm = (0.2 ** 2 + 0.3 ** 2 + 0.4 ** 2 + 0.5 ** 2) ** 0.5
+    q = (0.2 / norm, 0.3 / norm, 0.4 / norm, 0.5 / norm)
+    v = (0.3, -0.4, 0.5)
+    local = vector_in_frame(q, v)
+    world_again = quat_rotate_xyzw(q, local)
+    assert world_again == pytest.approx(v, abs=1e-9)
+    # Not the forward rotation: R(q) v differs from the frame components for this q.
+    forward = quat_rotate_xyzw(q, v)
+    assert max(abs(a - b) for a, b in zip(forward, local)) > 1e-3

@@ -58,6 +58,9 @@ def test_dry_run_plans_every_step_and_creates_nothing(tmp_path):
     positions = [flat.index(tok) for tok in order_tokens]
     assert positions == sorted(positions)
     assert "--out-dir /workspace/cerberus-data/s17/q5_place/armP/p0p02" in flat
+    # OOM fallback specs must write proof into the directory that step's scorer/video copy reads.
+    assert "/workspace/cerberus-data/s17/q5_place/run1/baseline_128/proof" in flat
+    assert "/workspace/cerberus-data/s17/q5_place/run1/baseline_nostills/proof" in flat
     # proof clips copied to a flat videos dir per arm/param/attempt, then scored + swept after every step
     assert "side_by_side.mp4" in flat
     assert "videos/armP_p0p02_attempt<k>.mp4" in flat

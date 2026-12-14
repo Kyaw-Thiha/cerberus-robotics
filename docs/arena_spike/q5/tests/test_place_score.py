@@ -238,3 +238,43 @@ def test_release_check_triggers_at_two_of_three():
     assert "trigger=1" in ps.release_summary_line(rel)
     attempts[1]["held_descent_and_reached"] = False
     assert ps.release_check(doc)["triggered"] is False
+
+
+def test_held_width_is_not_tripped_by_split_wobble_or_close_to_lift_change():
+    # Width reference is the first lift row (0.02544 + 0.02650 = 0.05194 in the old baseline trace).
+    rows = [
+        _row(0, 1, "close", finger_m=[0.02700, 0.02700], cube_to_tcp_m=0.004),  # 0.0540 before lift
+        _row(0, 2, "lift", finger_m=[0.02544, 0.02650], cube_to_tcp_m=0.004),
+        _row(0, 3, "above_place", finger_m=[0.02542, 0.02653], cube_to_tcp_m=0.002),
+        _row(0, 4, "descend_place", finger_m=[0.02770, 0.02490], cube_to_tcp_m=0.001),  # split wobble, same sum
+    ]
+    width_ref, _ = ps._width_at_lift_start(rows)
+    assert width_ref == pytest.approx(0.05194, abs=1e-6)
+    for phase in ("lift", "above_place", "descend_place"):
+        held, detail = ps.held_at_phase_end(rows, phase, width_ref)
+        assert held is True, (phase, detail)
+        assert detail["width_delta_m"] <= ps.HELD_WIDTH_TOL_M
+    # The close->lift change (0.0540 vs 0.05194 = 2.06 mm) is not compared because width_ref starts at lift.
+    close_width = ps.finger_width_sum(rows[0])
+    assert close_width > width_ref
+
+
+def test_real_baseline_split_row_stays_held():
+    trace = REAL / "place_baseline" / "trace.jsonl"
+    if not trace.is_file():
+        pytest.skip("local Q5 traces not available")
+    rows = ps.trace_rows(trace)
+    width_ref, _ = ps._width_at_lift_start(rows)
+    assert width_ref == pytest.approx(0.05194, abs=1e-4)
+    split_rows = [
+        r for r in rows
+        if r.get("phase") == "descend_place"
+        and abs((r.get("finger_m") or [0, 0])[0] - 0.0277) < 0.001
+        and abs((r.get("finger_m") or [0, 0])[1] - 0.0249) < 0.001
+    ]
+    assert split_rows, "expected a descend_place row with the 0.0277/0.0249 finger split"
+    split = split_rows[0]
+    width = ps.finger_width_sum(split)
+    assert abs(width - width_ref) <= ps.HELD_WIDTH_TOL_M
+    held, detail = ps.held_at_phase_end(rows, "descend_place", width_ref)
+    assert held is True and detail["width_delta_m"] <= ps.HELD_WIDTH_TOL_M

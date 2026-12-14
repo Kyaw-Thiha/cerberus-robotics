@@ -691,6 +691,13 @@ def test_recorder_args_forward_place_offset_and_debug_closeup(tmp_path):
     assert "--debug_closeup_camera" not in off and "--place_forward_offset_m" not in off
 
 
+def test_recorder_args_forward_spec_seed(tmp_path):
+    argv = q4_run._recorder_args(_args(tmp_path), {"procedure": "pick_pipeline", "seed": 7})
+    assert argv[argv.index("--seed") + 1] == "7"
+    off = q4_run._recorder_args(_args(tmp_path), {"procedure": "pick_pipeline"})
+    assert "--seed" not in off
+
+
 def test_pick_trace_row_gets_per_pad_contact_force_from_probe_sample(tmp_path, fake_pick_world):
     q3 = fake_pick_world["q3"]
     sample = {

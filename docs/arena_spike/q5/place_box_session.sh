@@ -356,10 +356,12 @@ run_camera_step() {  # run_camera_step <arm> <param> <attempts> <overrides json>
   local step="${arm}_${param}"
   local out_rel="$arm/$param"
   local proof="$CONTAINER_DATA/$out_rel/proof"
+  local proof128="$CONTAINER_DATA/$arm/${param}_128/proof"
+  local proof_nostills="$CONTAINER_DATA/$arm/${param}_nostills/proof"
   local spec224 spec128 spec_nostills
   spec224=$(make_place_spec 224 "$proof" 0 "$overrides")
-  spec128=$(make_place_spec 128 "$proof" 0 "$overrides")
-  spec_nostills=$(make_place_spec 128 "$proof" 1 "$overrides")
+  spec128=$(make_place_spec 128 "$proof128" 0 "$overrides")
+  spec_nostills=$(make_place_spec 128 "$proof_nostills" 1 "$overrides")
   if [ "$DRY" = 1 ]; then
     say "step $step plan: q4_run --attempts=$attempts -> recorder --max_attempts=$attempts --num_demos=$attempts; one env fixed global tiled 224x224 seed=1 overrides=$overrides"
     run "$step" "$(q4_cmd "$arm" "$attempts" "$out_rel" "$spec224")"

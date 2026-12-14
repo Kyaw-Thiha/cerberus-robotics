@@ -265,6 +265,35 @@ def contact_from_probe_sample(sample) -> tuple[list[float] | None, float | None,
     return per_pad, round(sum(per_pad), 4), "ok"
 
 
+def read_q5_step_context(env, opts, pol, obs, phase: str) -> dict:
+    """Best-effort cube/eef context for one Q5 trace row; records an error string instead of raising."""
+    out = {
+        "pick_key": None,
+        "cube": None,
+        "cube_edge_m": None,
+        "cube_pos_w": None,
+        "eef_pos_w": None,
+        "eef_quat_w": None,
+        "phase": phase,
+        "error": None,
+    }
+    try:
+        out["pick_key"] = emb.pick_entity_name(opts)
+        edge = getattr(env, "_probe_cube_edge_m", None)
+        if edge is None:
+            edge = getattr(opts, "object_height_m", 0.0)
+        out["cube_edge_m"] = float(edge)
+        cube = env.scene[out["pick_key"]]
+        out["cube"] = cube
+        out["cube_pos_w"] = _first_env_vec(cube.data.root_pos_w, 3)
+        post_policy = obs.get("policy", {}) if isinstance(obs, dict) else {}
+        out["eef_pos_w"] = _first_env_vec(post_policy.get("eef_pos", pol["eef_pos"]), 3)
+        out["eef_quat_w"] = _first_env_vec(post_policy.get("eef_quat", pol["eef_quat"]), 4)
+    except BaseException as exc:  # noqa: BLE001 - per-step diagnostics must never abort an attempt
+        out["error"] = f"{type(exc).__name__}: {exc}"
+    return out
+
+
 def offset_targets_forward(
     pick_pos,
     place_pos,
@@ -388,6 +417,15 @@ def _add_debug_closeup_camera(env_cfg, resolution: int) -> str:
     cfg = _debug_closeup_camera_cfg(resolution)
     setattr(env_cfg.scene, DEBUG_CLOSEUP_CAMERA_NAME, cfg)
     return DEBUG_CLOSEUP_CAMERA_NAME
+
+
+def mark_debug_closeup_presence(metrics: dict, present: bool) -> dict:
+    """Record whether the debug closeup camera survived scene construction; keep any earlier error."""
+    entry = metrics.setdefault("debug_closeup_camera", {})
+    entry["present_in_scene"] = bool(present)
+    if not present:
+        entry.setdefault("error", f"{DEBUG_CLOSEUP_CAMERA_NAME} missing from scene keys after make")
+    return entry
 
 
 def build_overlay_lines(phase, cube_z, contact_force_n, step) -> list[str]:
@@ -2059,17 +2097,15 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         report["metrics"]["contact_sensor_bodies"] = f"error: {type(exc).__name__}: {exc}"
     try:  # once-per-run cube/pad physics read-back from PhysX/USD
         report["metrics"]["physics_readback"] = _physics_readback_report(env, opts)
-        print(f"[INFO] physics read-back: {json.dumps(report['metrics']['physics_readback'])[:900]}", flush=True)
+        print(f"[INFO] physics read-back: "
+              f"{json.dumps(report['metrics']['physics_readback'], default=str)[:900]}", flush=True)
     except BaseException as exc:  # noqa: BLE001
         report["metrics"]["physics_readback"] = {"error": f"{type(exc).__name__}: {exc}",
                                                  "object_height_m": float(opts.object_height_m)}
     debug_closeup_enabled = bool(getattr(args, "debug_closeup_camera", False))
     closeup_present = debug_closeup_enabled and DEBUG_CLOSEUP_CAMERA_NAME in scene_keys
     if debug_closeup_enabled:
-        report["metrics"].setdefault("debug_closeup_camera", {})["present_in_scene"] = closeup_present
-        if not closeup_present:
-            report["metrics"]["debug_closeup_camera"]["error"] = (
-                f"{DEBUG_CLOSEUP_CAMERA_NAME} missing from scene keys after make")
+        mark_debug_closeup_presence(report["metrics"], closeup_present)
     if args.probe_object:
         report["object_probe"] = _probe_pick_object(env, opts)
         print(f"[INFO] object probe: {json.dumps(report['object_probe'])[:900]}", flush=True)
@@ -2270,14 +2306,24 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception:  # noqa: BLE001
                     pass
-                _pick_key = emb.pick_entity_name(opts)
-                _cube = env.scene[_pick_key]
-                _cube_edge = float(getattr(env, "_probe_cube_edge_m", opts.object_height_m))
-                _cube_pos = _first_env_vec(_cube.data.root_pos_w, 3)
-                _post_policy = obs.get("policy", {}) if isinstance(obs, dict) else {}
-                _eef_pos = _first_env_vec(_post_policy.get("eef_pos", pol["eef_pos"]), 3)
-                _eef_quat_w = _first_env_vec(_post_policy.get("eef_quat", pol["eef_quat"]), 4)
                 _phase_now = machine.phase.value
+                _step_ctx = read_q5_step_context(env, opts, pol, obs, _phase_now)
+                _cube = _step_ctx["cube"]
+                _cube_edge = float(_step_ctx["cube_edge_m"] if _step_ctx["cube_edge_m"] is not None
+                                   else opts.object_height_m)
+                _cube_pos = _step_ctx["cube_pos_w"]
+                _eef_pos = _step_ctx["eef_pos_w"]
+                _eef_quat_w = _step_ctx["eef_quat_w"]
+                if _step_ctx["error"]:
+                    _close_extra["q5_diagnostics_error"] = _step_ctx["error"]
+                # Convert the pad tensors once: geometry and the trace row share the plain values.
+                _pad_w_plain = _pad_w
+                _pad_q_plain = _pad_q
+                try:
+                    _pad_w_plain = [_to_plain(p) for p in _pad_w]
+                    _pad_q_plain = [_to_plain(q) for q in _pad_q]
+                except Exception:  # noqa: BLE001 - diagnostics only
+                    pass
                 # Pad-versus-cube geometry from body poses only (works on both stacks; see
                 # common/cerberus_compat/contact_geometry.py); inputs are converted to floats inside.
                 try:
@@ -2286,8 +2332,8 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     )
 
                     _close_extra["pad_cube_geometry"] = pad_cube_geometry(
-                        [_to_plain(p) for p in _pad_w],
-                        [_to_plain(_t(_robot.data.body_quat_w)[0, i]) for i in _pads],
+                        _pad_w_plain,
+                        _pad_q_plain,
                         _eef_quat_w if _eef_quat_w else _first_env_vec(pol["eef_quat"], 4),
                         _cube_pos,
                         _cube_edge,
@@ -2312,60 +2358,72 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                         _close_extra["contact_status"] = _cstatus
                     elif _sample is not None:
                         _close_extra["contact_status"] = _cstatus
-                except Exception:  # noqa: BLE001
-                    pass
+                except BaseException as exc:  # noqa: BLE001 - evidence must never abort an attempt
+                    _close_extra["contact_status"] = f"unavailable: {type(exc).__name__}: {exc}"
                 # --- Q5 per-step diagnostics ----------------------------------------------------------------
-                _close_extra["eef_pos_w"] = [round(v, 5) for v in _eef_pos] if _eef_pos else None
-                _target_now = machine.target
-                if _target_now is not None and _eef_pos is not None:
-                    _close_extra["pos_err_m"] = round(
-                        math.sqrt(sum((float(_target_now[i]) - float(_eef_pos[i])) ** 2 for i in range(3))), 6
-                    )
-                else:
-                    _close_extra["pos_err_m"] = None
+                _close_extra.update({
+                    "eef_pos_w": None,
+                    "pos_err_m": None,
+                    "rot_err_rad": None,
+                    "cube_pos_w": None,
+                    "cube_lin_vel_w": None,
+                    "cube_to_tcp_m": None,
+                    "cube_in_eef_m": None,
+                    "place_xy_err_m": None,
+                })
                 try:
-                    _rr = math_utils.axis_angle_from_quat(
-                        math_utils.quat_mul(q_des, math_utils.quat_inv(obs["policy"]["eef_quat"]))
-                    )
-                    _rr_vec = _first_env_vec(_rr, 3)
-                    _close_extra["rot_err_rad"] = (
-                        round(math.sqrt(sum(v * v for v in _rr_vec)), 6) if _rr_vec else None
-                    )
-                except Exception:  # noqa: BLE001
-                    _close_extra["rot_err_rad"] = (
-                        round(math.sqrt(sum(float(v) ** 2 for v in terminal_rot_error)), 6)
-                        if terminal_rot_error else None
-                    )
-                _close_extra["cube_pos_w"] = [round(v, 5) for v in _cube_pos] if _cube_pos else None
-                try:
-                    _lin = getattr(_cube.data, "root_lin_vel_w", None)
-                    if _lin is None:
-                        _lin = getattr(_cube.data, "root_vel_w", None)
-                    _lin_vec = _first_env_vec(_lin, 3) if _lin is not None else None
-                    _close_extra["cube_lin_vel_w"] = [round(v, 5) for v in _lin_vec] if _lin_vec else None
-                except Exception:  # noqa: BLE001
-                    _close_extra["cube_lin_vel_w"] = None
-                if _cube_pos is not None and _eef_pos is not None:
-                    _delta = [_cube_pos[i] - _eef_pos[i] for i in range(3)]
-                    _close_extra["cube_to_tcp_m"] = round(math.sqrt(sum(v * v for v in _delta)), 6)
-                    _q_for_frame = _eef_quat_w or _first_env_vec(pol["eef_quat"], 4)
-                    if _q_for_frame:
-                        try:
-                            from common.cerberus_compat.contact_geometry import (
-                                vector_in_frame,
-                            )
+                    _close_extra["eef_pos_w"] = [round(v, 5) for v in _eef_pos] if _eef_pos else None
+                    _target_now = machine.target
+                    if _target_now is not None and _eef_pos is not None:
+                        _close_extra["pos_err_m"] = round(
+                            math.sqrt(sum((float(_target_now[i]) - float(_eef_pos[i])) ** 2
+                                          for i in range(3))), 6
+                        )
+                    try:
+                        _rr = math_utils.axis_angle_from_quat(
+                            math_utils.quat_mul(q_des, math_utils.quat_inv(obs["policy"]["eef_quat"]))
+                        )
+                        _rr_vec = _first_env_vec(_rr, 3)
+                        _close_extra["rot_err_rad"] = (
+                            round(math.sqrt(sum(v * v for v in _rr_vec)), 6) if _rr_vec else None
+                        )
+                    except Exception:  # noqa: BLE001
+                        _close_extra["rot_err_rad"] = (
+                            round(math.sqrt(sum(float(v) ** 2 for v in terminal_rot_error)), 6)
+                            if terminal_rot_error else None
+                        )
+                    _close_extra["cube_pos_w"] = [round(v, 5) for v in _cube_pos] if _cube_pos else None
+                    try:
+                        _lin = getattr(_cube.data, "root_lin_vel_w", None)
+                        if _lin is None:
+                            _lin = getattr(_cube.data, "root_vel_w", None)
+                        _lin_vec = _first_env_vec(_lin, 3) if _lin is not None else None
+                        _close_extra["cube_lin_vel_w"] = [round(v, 5) for v in _lin_vec] if _lin_vec else None
+                    except Exception:  # noqa: BLE001
+                        _close_extra["cube_lin_vel_w"] = None
+                    if _cube_pos is not None and _eef_pos is not None:
+                        _delta = [_cube_pos[i] - _eef_pos[i] for i in range(3)]
+                        _close_extra["cube_to_tcp_m"] = round(math.sqrt(sum(v * v for v in _delta)), 6)
+                        _q_for_frame = _eef_quat_w or _first_env_vec(pol["eef_quat"], 4)
+                        if _q_for_frame:
+                            try:
+                                from common.cerberus_compat.contact_geometry import (
+                                    vector_in_frame,
+                                )
 
-                            _close_extra["cube_in_eef_m"] = [
-                                round(v, 6) for v in vector_in_frame(_q_for_frame, _delta)
-                            ]
-                        except Exception:  # noqa: BLE001
+                                _close_extra["cube_in_eef_m"] = [
+                                    round(v, 6) for v in vector_in_frame(_q_for_frame, _delta)
+                                ]
+                            except Exception:  # noqa: BLE001
+                                _close_extra["cube_in_eef_m"] = None
+                        else:
                             _close_extra["cube_in_eef_m"] = None
                     else:
+                        _close_extra["cube_to_tcp_m"] = None
                         _close_extra["cube_in_eef_m"] = None
-                else:
-                    _close_extra["cube_to_tcp_m"] = None
-                    _close_extra["cube_in_eef_m"] = None
-                _close_extra["place_xy_err_m"] = place_xy_error_m(_phase_now, _cube_pos, _target_now)
+                    _close_extra["place_xy_err_m"] = place_xy_error_m(_phase_now, _cube_pos, _target_now)
+                except BaseException as exc:  # noqa: BLE001 - diagnostics must never abort an attempt
+                    _close_extra["q5_diagnostics_error"] = f"{type(exc).__name__}: {exc}"
                 try:
                     _arm_ids, _ = _robot.find_joints(list(ARX5_ARM_JOINTS), preserve_order=True)
                     _jp_all = _to_plain(_t(_robot.data.joint_pos))
@@ -2380,9 +2438,12 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _margin, _mnames = joint_limit_margin_rad(_pos_arm, _lim_arm, list(ARX5_ARM_JOINTS))
                     _close_extra["joint_limit_margin_rad"] = _margin
                     _close_extra["arm_joint_names_at_margin"] = _mnames
-                except Exception:  # noqa: BLE001
+                except BaseException as exc:  # noqa: BLE001
                     _close_extra["joint_limit_margin_rad"] = None
                     _close_extra["arm_joint_names_at_margin"] = None
+                    _close_extra.setdefault(
+                        "q5_diagnostics_error", f"{type(exc).__name__}: {exc}"
+                    )
                 # --- Q4 trace additions (TRACE_SCHEMA.md §C): what the servo was commanded this step ------------
                 _close_extra["procedure"] = TRACE_META.get("procedure", "pick_pipeline")
                 _close_extra["variant"] = TRACE_META.get("variant", "")
@@ -2404,19 +2465,43 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     ]
                 except Exception:  # noqa: BLE001 - a target buffer read is diagnostics only
                     pass
-                _row = _trace_row(
-                    step=step,
-                    phase=_phase_now,
-                    finger_m=_f,
-                    eef_z=float(pol["eef_pos"][0][2]),
-                    pick_z=float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2]),
-                    pick_xy=_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2],
-                    success=succeeded,
-                    pad_w=_pad_w,
-                    pad_q=_pad_q,
-                    eef_quat=_eef_q,
-                    extra=_close_extra,
-                )
+                try:
+                    _pick_z_for_row = (
+                        float(_cube_pos[2])
+                        if _cube_pos and len(_cube_pos) >= 3
+                        else float(_t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][2])
+                    )
+                    _pick_xy_for_row = (
+                        _cube_pos[:2]
+                        if _cube_pos and len(_cube_pos) >= 2
+                        else _t(env.scene[emb.pick_entity_name(opts)].data.root_pos_w)[0][:2]
+                    )
+                except BaseException as exc:  # noqa: BLE001 - diagnostics must never abort an attempt
+                    _close_extra["q5_diagnostics_error"] = f"{type(exc).__name__}: {exc}"
+                    _pick_z_for_row = 0.0
+                    _pick_xy_for_row = [0.0, 0.0]
+                try:
+                    _row = _trace_row(
+                        step=step,
+                        phase=_phase_now,
+                        finger_m=_f,
+                        eef_z=float(pol["eef_pos"][0][2]),
+                        pick_z=_pick_z_for_row,
+                        pick_xy=_pick_xy_for_row,
+                        success=succeeded,
+                        pad_w=_pad_w_plain,
+                        pad_q=_pad_q_plain,
+                        eef_quat=_to_plain(_eef_q),
+                        extra=_close_extra,
+                    )
+                except BaseException as exc:  # noqa: BLE001 - a bad row must not abort the attempt
+                    _err = f"trace_row: {type(exc).__name__}: {exc}"
+                    _row = {
+                        "step": step,
+                        "phase": _phase_now,
+                        "success": bool(succeeded),
+                        "row_error": _err,
+                    }
                 trace_rows.append(_row)
                 if proof is not None:
                     try:

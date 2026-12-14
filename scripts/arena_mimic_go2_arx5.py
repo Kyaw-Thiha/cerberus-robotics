@@ -192,6 +192,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lift_speed_m_s", type=float, default=PickPlaceConfig.lift_speed_m_s,
                    help="closed_loop: commanded z rate of the grasp target during lift (m/s)")
     p.add_argument("--lift_speed_scale", type=float, default=1.0, help="0.5 = half-speed lift")
+    p.add_argument("--place_hold_steps", type=int, default=0,
+                   help="diagnosis: hold still with the gripper closed this many steps after above_place arrival")
+    p.add_argument("--descend_place_speed_scale", type=float, default=1.0,
+                   help="diagnosis: scale the per-step command clip during descend_place only")
     p.add_argument("--settle_delay_s", type=float, default=0.0,
                    help="zero-speed wait between the end of close and the start of lift (s)")
     # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
@@ -298,6 +302,8 @@ def pick_place_config(args: argparse.Namespace, control_dt: float | None = None)
         lift_speed_m_s=getattr(args, "lift_speed_m_s", PickPlaceConfig.lift_speed_m_s),
         lift_speed_scale=getattr(args, "lift_speed_scale", 1.0),
         settle_delay_s=getattr(args, "settle_delay_s", 0.0),
+        place_hold_steps=getattr(args, "place_hold_steps", 0),
+        descend_place_speed_scale=getattr(args, "descend_place_speed_scale", 1.0),
         control_dt=(PickPlaceConfig.control_dt if control_dt is None else float(control_dt)),
     )
 

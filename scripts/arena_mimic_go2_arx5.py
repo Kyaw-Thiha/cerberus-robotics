@@ -610,7 +610,7 @@ def _new_report(args: argparse.Namespace, plan: dict) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     print(f"[INFO] quaternion convention: {QUAT_CONVENTION} (Isaac Lab 3.0 storage; all quaternion fields are "
-          f"labelled xyzw)", flush=True)
+          f"labelled xyzw)", file=sys.stderr, flush=True)
     parser = build_parser()
     args = parser.parse_args(argv)  # exits 2 on bad args
     problems = validate_args(args)

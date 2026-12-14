@@ -319,7 +319,10 @@ def main(argv=None) -> int:
     except BaseException:  # noqa: BLE001
         (out / "error.txt").write_text(traceback.format_exc(), encoding="utf-8")
         log("FAILED: see error.txt")
-        raise
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)  # SimulationApp.close() would swallow the traceback and exit 0
     finally:
         app.close()
 

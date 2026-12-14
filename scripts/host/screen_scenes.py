@@ -40,106 +40,32 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from planning import metrics
+from planning.metrics import grid_metrics as metrics_module_metrics
 from planning.occupancy import load_npz
 
 MIN_AREA_M2 = 5.0
-SIGHTLINE_DIRECTIONS = 16
+SIGHTLINE_DIRECTIONS = metrics.SIGHTLINE_DIRECTIONS
 
-
-def connected_areas(free: np.ndarray, resolution_m: float) -> list[float]:
-    """Areas (m^2) of the free 4-connected components, largest first."""
-    import cv2
-
-    count, labels, stats, _ = cv2.connectedComponentsWithStats(free.astype(np.uint8), connectivity=4)
-    areas = []
-    for idx in range(1, count):
-        cells = int(stats[idx, cv2.CC_STAT_AREA])
-        areas.append(cells * resolution_m * resolution_m)
-    return sorted(areas, reverse=True)
-
-
-def run_lengths(free: np.ndarray, resolution_m: float) -> float:
-    """Longest run of free cells along a row (a straight sight-line along +x for an axis-aligned grid)."""
-    best = 0
-    for row in free:
-        if not row.any():
-            continue
-        edges = np.flatnonzero(np.diff(np.concatenate(([0], row.astype(np.int8), [0]))))
-        best = max(best, int((edges[1::2] - edges[0::2]).max()))
-    return best * resolution_m
-
-
-def sightline(free: np.ndarray, resolution_m: float, directions: int = SIGHTLINE_DIRECTIONS) -> tuple[float, int]:
-    """Longest straight free run over ``directions`` evenly spaced directions (0 = +x), and that direction."""
-    import cv2
-
-    centre = (free.shape[1] / 2.0, free.shape[0] / 2.0)
-    src = free.astype(np.uint8)
-    best, best_deg = 0.0, 0
-    for i in range(directions):
-        deg = round(i * 180.0 / directions) % 180
-        matrix = cv2.getRotationMatrix2D(centre, deg, 1.0)
-        rotated = cv2.warpAffine(src, matrix, (src.shape[1], src.shape[0]),
-                                 flags=cv2.INTER_NEAREST).astype(bool)
-        length = run_lengths(rotated, resolution_m)
-        if length > best:
-            best, best_deg = length, deg
-    return best, best_deg
+# The measuring functions live in ``planning.metrics`` (the compiler's occupancy stage and the catalogue need the same
+# numbers, and one implementation is how two tables cannot disagree). These names are kept because the session-16
+# screen and its tests address them.
+connected_areas = metrics.connected_areas
+run_lengths = metrics.run_lengths
+sightline = metrics.sightline
+pick_spawns = metrics.pick_spawns
 
 
 def metrics(grid: Any, resolution_m: float) -> dict[str, Any]:
     """The screening numbers for one occupancy grid (any object with ``grid``/``free_fraction``)."""
-    from planning.footprint import clearance_field
-
-    free = np.asarray(grid.grid) == 0
-    clearance = clearance_field(np.asarray(grid.grid), resolution_m)
-    widths = 2.0 * clearance[free]
-    areas = connected_areas(free, resolution_m)
-    line, axis = sightline(free, resolution_m)
-    return {
-        "free_fraction": round(float(grid.free_fraction()), 4),
-        "resolution_m": resolution_m,
-        "shape": [int(free.shape[0]), int(free.shape[1])],
-        "extent_m": [round(float(free.shape[0] * resolution_m), 2), round(float(free.shape[1] * resolution_m), 2)],
-        "aisle_p50_m": round(float(np.percentile(widths, 50)), 3) if widths.size else 0.0,
-        "aisle_p90_m": round(float(np.percentile(widths, 90)), 3) if widths.size else 0.0,
-        "open_span_m": round(float(2.0 * clearance.max()), 2) if clearance.size else 0.0,
-        "areas_ge_5m2": [round(a, 1) for a in areas if a >= MIN_AREA_M2],
-        "largest_area_m2": round(areas[0], 1) if areas else 0.0,
-        "sightline_max_m": round(line, 2),
-        "sightline_axis_deg": axis,
-    }
-
-
-def pick_spawns(grid: Any, resolution_m: float, *, count: int = 3, separation_m: float = 2.0) -> list[dict[str, Any]]:
-    """Up to ``count`` free cells with the largest clearance, at least ``separation_m`` apart, best first.
-
-    A spawn needs room around it, so clearance (distance to the nearest blocked cell) is the ranking, and the
-    separation keeps the picks in different places instead of three cells in the same open area.
-    """
-    from planning.footprint import clearance_field
-
-    arr = np.asarray(grid.grid)
-    clearance = clearance_field(arr, resolution_m)
-    picked: list[dict[str, Any]] = []
-    for flat in np.argsort(clearance.ravel())[::-1]:
-        iy, ix = np.unravel_index(int(flat), arr.shape)
-        if clearance[iy, ix] <= 0.0:
-            break
-        x, y = grid.centre_of(int(iy), int(ix))
-        if all(math.hypot(x - p["x"], y - p["y"]) >= separation_m for p in picked):
-            picked.append({"x": round(float(x), 3), "y": round(float(y), 3),
-                           "clearance_m": round(float(clearance[iy, ix]), 3)})
-        if len(picked) >= count:
-            break
-    return picked
+    return metrics_module_metrics(grid, resolution_m, min_area_m2=MIN_AREA_M2)
 
 
 def verdict(m: dict[str, Any], *, min_aisle_m: float, min_areas: int, min_sightline_m: float) -> dict[str, Any]:
     """The Item 2 criteria as explicit pass/fail flags (no silent scoring)."""
     checks = {
         "aisle_ok": m["aisle_p90_m"] >= min_aisle_m,
-        "areas_ok": len(m["areas_ge_5m2"]) >= min_areas,
+        "areas_ok": int(m.get("n_areas_ge_min", len(m.get("areas_ge_min_m2") or []))) >= min_areas,
         "sightline_ok": m["sightline_max_m"] >= min_sightline_m,
         "course_space_ok": m["largest_area_m2"] >= 20.0,
     }

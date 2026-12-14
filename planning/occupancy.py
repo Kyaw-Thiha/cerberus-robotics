@@ -205,6 +205,146 @@ def sample_surfaces(
     }
 
 
+class GridAccumulator:
+    """Incremental form of :func:`build_grid`: feed triangle chunks, then :meth:`finish`.
+
+    Exists because a scene must be rasterised **without materialising its triangles**. Session 16's retail floor has
+    51.7 M triangles; ``gather_world_triangles`` would build one array of them, and every later copy doubles that. Here
+    the caller streams prim by prim (the scene compiler does exactly this -- see
+    ``common/cerberus_worlds/compiler/stages/band_geometry.py``) and only per-cell min/max accumulators survive.
+
+    The cell rules are IDENTICAL to :func:`build_grid`'s: both funnel into :func:`_finalise`, so a streamed grid and a
+    one-shot grid of the same geometry agree cell for cell (there is a test for that).
+
+    One documented difference: when the caller does not pass ``origin_xy``/``shape``, the extent comes from the
+    0.1-99.9 percentile of a deterministic vertex *sample* (:meth:`_origin_frame`), because the full vertex array does
+    not exist. The sample is every vertex for small scenes (the old behaviour exactly) and a fixed-stride subsample of
+    at most ``sample_cap`` vertices for big ones, so a 0.1 % quantile stays stable to millimetres. A consumer that has
+    to compare two grids cell for cell (validate, the lite-scene check) passes an explicit shared frame, which is exact.
+    """
+
+    def __init__(
+        self,
+        *,
+        config: OccupancyConfig | None = None,
+        floor_z: float | None = None,
+        origin_xy: np.ndarray | tuple[float, float] | None = None,
+        shape: tuple[int, int] | None = None,
+        chunk_faces: int = 200_000,
+        sample_cap: int = 2_000_000,
+    ) -> None:
+        self.config = config or OccupancyConfig()
+        self.floor_z = floor_z
+        self.chunk_faces = int(chunk_faces)
+        self.sample_cap = int(sample_cap)
+        self._fixed_frame = origin_xy is not None and shape is not None
+        self.origin = np.asarray(origin_xy, dtype=np.float64)[:2] if self._fixed_frame else None
+        self.shape = (int(shape[0]), int(shape[1])) if self._fixed_frame else None
+        self._sample: list[np.ndarray] = []
+        self._sample_stride = 1
+        self._sample_count = 0
+        self._arrays: dict[str, np.ndarray] | None = None
+        self.chunks = 0
+        self.triangles = 0
+
+    # -- frame -----------------------------------------------------------------------------------------
+    def _origin_frame(self) -> tuple[np.ndarray, int, int]:
+        """``(origin, ny, nx)`` from the vertex sample (or the caller's shared frame)."""
+        if self._fixed_frame and self.origin is not None and self.shape is not None:
+            return self.origin, self.shape[0], self.shape[1]
+        if not self._sample:
+            raise ValueError("no geometry: the accumulator never received a triangle")
+        pts = np.concatenate(self._sample, axis=0)[:, :2]
+        # The same rule as build_grid: 0.1-99.9 percentile so one stray plane (GRScenes ships a ~500 m backdrop)
+        # cannot blow the grid up.
+        lo = np.percentile(pts, 0.1, axis=0) - self.config.resolution_m
+        hi = np.percentile(pts, 99.9, axis=0) + self.config.resolution_m
+        ny = int(np.ceil((hi[1] - lo[1]) / self.config.resolution_m)) + 1
+        nx = int(np.ceil((hi[0] - lo[0]) / self.config.resolution_m)) + 1
+        return np.array([lo[0], lo[1]]), ny, nx
+
+    def _buffer(self, ny: int, nx: int) -> dict[str, np.ndarray]:
+        n = ny * nx
+        return {
+            "up_min": np.full(n, np.inf),
+            "up_max": np.full(n, -np.inf),
+            "vert_min": np.full(n, np.inf),
+            "vert_max": np.full(n, -np.inf),
+            "slant_min": np.full(n, np.inf),
+            "slant_max": np.full(n, -np.inf),
+            "down_min": np.full(n, np.inf),
+            "down_max": np.full(n, -np.inf),
+        }
+
+    def _note_sample(self, points: np.ndarray) -> None:
+        step = points[:: self._sample_stride, :2]
+        if len(step):
+            self._sample.append(np.asarray(step, dtype=np.float64))
+            self._sample_count += len(step)
+        while self._sample_count > self.sample_cap:
+            # deterministic decimation: keep every second sample and double the stride
+            self._sample = [arr[::2] for arr in self._sample]
+            self._sample_count = sum(len(a) for a in self._sample)
+            self._sample_stride *= 2
+
+    # -- feeding ---------------------------------------------------------------------------------------
+    def add(self, points: np.ndarray, faces: np.ndarray, *, where: str = "") -> None:
+        """Rasterise more triangles (metres). Chunked internally; safe to call with any number of prims."""
+        points = np.asarray(points, dtype=np.float64)
+        faces = np.asarray(faces, dtype=np.int64)
+        if len(points) == 0 or len(faces) == 0:
+            return
+        if self._arrays is None:
+            self._note_sample(points)
+            if not self._fixed_frame:
+                origin, ny, nx = self._origin_frame()
+                self.origin, self.shape = origin, (ny, nx)
+            self._arrays = self._buffer(self.shape[0], self.shape[1])
+            self._origin = np.asarray(self.origin, dtype=np.float64)[:2]
+        del where  # kept for symmetry with the guard's `where`; the caller logs its own position
+        origin = self._origin
+        ny, nx = self.shape
+        buff = self._arrays
+        for start in range(0, len(faces), self.chunk_faces):
+            samples = sample_surfaces(points, faces[start:start + self.chunk_faces], self.config,
+                                      spacing_m=self.config.sample_spacing_m)
+            xyz = samples["xyz"]
+            idx = np.floor((xyz[:, :2] - origin) / self.config.resolution_m).astype(np.int64)
+            iy, ix = idx[:, 1], idx[:, 0]
+            inside = (iy >= 0) & (iy < ny) & (ix >= 0) & (ix < nx)
+            if not inside.any():
+                continue
+            iy, ix, xyz = iy[inside], ix[inside], xyz[inside]
+            up, down = samples["up"][inside], samples["down"][inside]
+            vertical, slanted = samples["vertical"][inside], samples["slanted"][inside]
+            flat = iy * nx + ix
+            z = xyz[:, 2]
+            np.minimum.at(buff["up_min"], flat[up], z[up])
+            np.maximum.at(buff["up_max"], flat[up], z[up])
+            np.minimum.at(buff["vert_min"], flat[vertical], z[vertical])
+            np.maximum.at(buff["vert_max"], flat[vertical], z[vertical])
+            np.minimum.at(buff["slant_min"], flat[slanted], z[slanted])
+            np.maximum.at(buff["slant_max"], flat[slanted], z[slanted])
+            np.minimum.at(buff["down_min"], flat[down], z[down])
+            np.maximum.at(buff["down_max"], flat[down], z[down])
+            self.chunks += 1
+        self.triangles += len(faces)
+
+    # -- result ----------------------------------------------------------------------------------------
+    def finish(self, *, scene_id: str = "", collect_diagnostics: bool = False) -> OccupancyGrid:
+        """Apply the cell rules and return the grid (see :func:`_finalise`)."""
+        if self._arrays is None or self.origin is None or self.shape is None:
+            raise ValueError("no geometry: the accumulator never received a triangle")
+        return _finalise(self._arrays, self.origin, self.shape, self.config, scene_id=scene_id,
+                         floor_z=self.floor_z, collect_diagnostics=collect_diagnostics)
+
+    def frame(self) -> dict:
+        """The shared frame, for a second accumulator that must land on the same cells."""
+        if self.origin is None or self.shape is None:
+            raise ValueError("frame() before any geometry was added")
+        return {"origin_xy": tuple(float(v) for v in self.origin), "shape": self.shape}
+
+
 def build_grid(
     points: np.ndarray,
     faces: np.ndarray,
@@ -220,7 +360,8 @@ def build_grid(
     """Rasterise world triangles (metres) into a FREE / BLOCKED / UNKNOWN grid, then inflate.
 
     Triangles are processed in chunks and aggregated per cell, so a 20M-triangle house never materialises all its
-    surface samples at once.
+    surface samples at once. A caller that only has a stream (not one array of triangles) wants
+    :class:`GridAccumulator` instead: the cell rules and the result are the same.
     """
     config = config or OccupancyConfig()
     points = np.asarray(points, dtype=np.float64)
@@ -231,57 +372,37 @@ def build_grid(
     if origin_xy is not None and shape is not None:
         # Shared frame: a filtered (lite) grid must be rasterised on the original's origin and extent, otherwise the
         # two grids have different shapes and any cell-wise comparison is meaningless.
-        origin = np.asarray(origin_xy, dtype=np.float64)[:2]
-        ny, nx = int(shape[0]), int(shape[1])
+        acc = GridAccumulator(config=config, floor_z=floor_z, origin_xy=origin_xy, shape=shape,
+                              chunk_faces=chunk_faces)
     else:
         # Origin and size from the 0.1-99.9 percentile of the vertices, so one stray plane cannot blow the grid up.
         lo = np.percentile(points[:, :2], 0.1, axis=0) - config.resolution_m
         hi = np.percentile(points[:, :2], 99.9, axis=0) + config.resolution_m
         ny = int(np.ceil((hi[1] - lo[1]) / config.resolution_m)) + 1
         nx = int(np.ceil((hi[0] - lo[0]) / config.resolution_m)) + 1
-        origin = np.array([lo[0], lo[1]])
+        acc = GridAccumulator(config=config, floor_z=floor_z, origin_xy=lo, shape=(ny, nx),
+                              chunk_faces=chunk_faces)
+    acc.add(points, faces)
+    return acc.finish(scene_id=scene_id, collect_diagnostics=collect_diagnostics)
+
+
+def _finalise(
+    buff: dict[str, np.ndarray],
+    origin: np.ndarray,
+    shape: tuple[int, int],
+    config: OccupancyConfig,
+    *,
+    scene_id: str = "",
+    floor_z: float | None = None,
+    collect_diagnostics: bool = False,
+) -> OccupancyGrid:
+    """The cell rules: floor level -> local floor -> free/blocked/unknown -> thicken, step rule -> inflate."""
+    ny, nx = int(shape[0]), int(shape[1])
     n_cells = ny * nx
-
-    # Fixed pitch, a fraction of the cell size. It must NOT be derived from the scene's total triangle area: a
-    # single stray plane far outside the house (GRScenes ships a ~500 m backdrop mesh) dominates that area and
-    # would coarsen the pitch past the cell size, leaving most cells unsampled and the map UNKNOWN. Memory is
-    # bounded by chunking instead, and a huge stray triangle cannot ask for millions of samples on its own
-    # (300k covers a 120 m^2 slab at 2 cm).
-    spacing = config.sample_spacing_m
-
-    up_min = np.full(n_cells, np.inf)
-    up_max = np.full(n_cells, -np.inf)
-    vert_min = np.full(n_cells, np.inf)
-    vert_max = np.full(n_cells, -np.inf)
-    slant_min = np.full(n_cells, np.inf)
-    slant_max = np.full(n_cells, -np.inf)
-    down_min = np.full(n_cells, np.inf)
-    down_max = np.full(n_cells, -np.inf)
-
-    for start in range(0, len(faces), chunk_faces):
-        samples = sample_surfaces(points, faces[start:start + chunk_faces], config, spacing_m=spacing)
-        xyz = samples["xyz"]
-        idx = np.floor((xyz[:, :2] - origin) / config.resolution_m).astype(np.int64)
-        iy, ix = idx[:, 1], idx[:, 0]
-        inside = (iy >= 0) & (iy < ny) & (ix >= 0) & (ix < nx)
-        if not inside.any():
-            continue
-        iy, ix, xyz = iy[inside], ix[inside], xyz[inside]
-        up = samples["up"][inside]
-        down = samples["down"][inside]
-        vertical = samples["vertical"][inside]
-        slanted = samples["slanted"][inside]
-        flat = iy * nx + ix
-        z = xyz[:, 2]
-        np.minimum.at(up_min, flat[up], z[up])
-        np.maximum.at(up_max, flat[up], z[up])
-        np.minimum.at(vert_min, flat[vertical], z[vertical])
-        np.maximum.at(vert_max, flat[vertical], z[vertical])
-        np.minimum.at(slant_min, flat[slanted], z[slanted])
-        np.maximum.at(slant_max, flat[slanted], z[slanted])
-        np.minimum.at(down_min, flat[down], z[down])
-        np.maximum.at(down_max, flat[down], z[down])
-
+    up_min, up_max = buff["up_min"], buff["up_max"]
+    vert_min, vert_max = buff["vert_min"], buff["vert_max"]
+    slant_min, slant_max = buff["slant_min"], buff["slant_max"]
+    down_min, down_max = buff["down_min"], buff["down_max"]
     level = estimate_floor_level(up_min[np.isfinite(up_min)], floor_z)
     has_up = np.isfinite(up_min)
     local_floor = np.where(has_up & (np.abs(up_min - level) <= config.floor_window_m), up_min, np.nan)

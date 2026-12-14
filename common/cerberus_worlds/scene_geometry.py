@@ -284,6 +284,7 @@ def write_triangle_mesh_usd(
     meters_per_unit: float = 1.0,
     root_prim: str,
     mesh_prim: str,
+    purpose: str = "default",
 ) -> Path:
     """Write one static triangle Mesh under ``root_prim`` (default prim), nothing else: no physics or material.
 
@@ -301,6 +302,14 @@ def write_triangle_mesh_usd(
     UsdGeom.SetStageMetersPerUnit(stage, float(meters_per_unit))
     root = UsdGeom.Xform.Define(stage, root_prim)
     mesh = UsdGeom.Mesh.Define(stage, mesh_prim)
+    # purpose=guide keeps the mesh out of every camera render ("render" purpose) while it stays in the stage for
+    # traversals that do not filter on purpose -- which is exactly what the sensor proxies want: invisible in a film,
+    # present for the ray caster. Session 17 measured the alternative: `visible=False` also removes it from the ray
+    # caster's target collection (0 of 1500 rays hit), which killed the depth signal.
+    if purpose != "default":
+        # this USD build has the purpose ATTR but no SetPurpose() on Imageable (measured), so author it explicitly
+        for prim in (root.GetPrim(), mesh.GetPrim()):
+            UsdGeom.Imageable(prim).CreatePurposeAttr().Set(purpose)
     mesh.CreatePointsAttr(Vt.Vec3fArray.FromNumpy(np.ascontiguousarray(points, dtype=np.float32)))
     mesh.CreateFaceVertexCountsAttr(Vt.IntArray.FromNumpy(np.full(len(triangles), 3, dtype=np.int32)))
     mesh.CreateFaceVertexIndicesAttr(Vt.IntArray.FromNumpy(np.ascontiguousarray(triangles, dtype=np.int32).reshape(-1)))

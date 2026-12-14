@@ -10,6 +10,15 @@ Scene ids: ``grscenes:<folder>`` (folders under ``data/scenes/<source>/``, ``$CE
 root; ``start_result_navigation.usd`` preferred over ``start_result_raw.usd``) and ``stock`` (a ground plane, the
 no-data control run).
 
+**Compiled packages (session 17).** A scene that has been through the scene compiler
+(``common/cerberus_worlds/compiler/``) is loaded from its package instead of from the raw dataset files: the package's
+``render_layer.usd`` (the raw scene with the dataset's MDL materials replaced by ``UsdPreviewSurface`` preview materials,
+at metres) becomes the visual scene, its ``lidar_proxy.usd`` becomes the ray-caster target, and the grid, doors and rooms
+that the planner needs come from the same directory. ``load_scene``/``describe_scene`` therefore report extra keys when a
+package exists (``compiled_root``, ``render_layer``, ``scan_proxy``, ``floor_proxy``, ``collision_proxy``,
+``occupancy_npz``, ``doors_yaml``, ``rooms_yaml``), and ``variant`` becomes ``"compiled"``. Nothing is invented when no
+package exists: the raw scene loads exactly as before, and the returned dict says ``variant: "navigation"``.
+
 Env layout: the scene USD is spawned ONCE as a shared prim (``/World/Scene``) and the robot is cloned per env at
 ``{ENV_REGEX_NS}/Robot`` (``configure(shared_scene=False)`` spawns one scene copy per env instead). With a shared
 scene the default ``env_spacing`` is 0: every robot starts at the same spawn point and envs are isolated from each
@@ -31,6 +40,7 @@ Not verified: Lab 2.3.2.
 from __future__ import annotations
 
 import itertools
+import json
 import math
 from dataclasses import MISSING
 from pathlib import Path
@@ -55,6 +65,7 @@ from common.cerberus_worlds.arena_assets.go2_embodiment import (
     waypoint_reward,
 )
 from common.cerberus_worlds.base import SceneInfo, WorldBackend
+from common.cerberus_worlds.compiler.types import CompiledScene
 
 STOCK_SCENE_ID = "stock"
 DEFAULT_ENV_SPACING = 30.0
@@ -106,12 +117,15 @@ class PlainUsdBackend(WorldBackend):
     """Plain Isaac Lab worlds. Extra (non-abstract) helpers: ``configure``, ``normalize_scene_ref``,
     ``describe_scene``, ``prepare_scene_env`` -- all pure python."""
 
-    def __init__(self, source: str = DEFAULT_SOURCE, scenes_root: Path | str | None = None) -> None:
+    def __init__(self, source: str = DEFAULT_SOURCE, scenes_root: Path | str | None = None,
+                 compiled_root: Path | str | None = None) -> None:
         self._source = source
         self._scenes_root = Path(scenes_root) if scenes_root is not None else None
+        self._compiled_root = Path(compiled_root) if compiled_root is not None else None
         self._embodiment: EmbodimentCfg | None = None
         self.env_spacing: float | None = None
         self.shared_scene = True
+        self.use_compiled = True  # prefer a compiled package when one exists for the scene id
         self.robot_pose: tuple[float, float, float] | None = None  # (x, y, yaw_rad) in the env frame
 
     def configure(
@@ -127,6 +141,53 @@ class PlainUsdBackend(WorldBackend):
             self.shared_scene = bool(shared_scene)
         if robot_pose is not None:
             self.robot_pose = (float(robot_pose[0]), float(robot_pose[1]), float(robot_pose[2]))
+
+    # ---- compiled packages (pure python) ---------------------------------------------------------------
+    def compiled_package(self, scene_id: str) -> CompiledScene | None:
+        """The compiled package for ``scene_id``, or None (never raises: a raw scene is a valid answer).
+
+        Package layout: ``<compiled_root>/<source>/<scene_id>/<profile_hash>/manifest.json``. When several profiles
+        have compiled the same scene, the one with the highest tier and then the newest manifest wins -- a tier-2
+        package has lighting and a smoke result, which is what a run wants if it exists.
+        """
+        from common.cerberus_worlds.compiler.types import MANIFEST, CompiledScene, compiled_root
+
+        root = self._compiled_root if self._compiled_root is not None else compiled_root()
+        base = root / self._source / scene_id.split(":", 1)[-1]
+        if not base.is_dir():
+            return None
+        candidates = [p for p in base.iterdir() if (p / MANIFEST).is_file()]
+        if not candidates:
+            return None
+
+        def rank(path: Path) -> tuple[int, float]:
+            try:
+                manifest = json.loads((path / MANIFEST).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return (0, 0.0)
+            return (int(manifest.get("tier", 1)), (path / MANIFEST).stat().st_mtime)
+
+        best = max(candidates, key=rank)
+        try:
+            return CompiledScene.open(best)
+        except (OSError, ValueError):
+            return None
+
+    def _compiled_metadata(self, package: CompiledScene) -> dict[str, Any]:
+        """The keys a caller needs to drive the compiled package (paths + the package's own status)."""
+        return {
+            "variant": "compiled",
+            "compiled_root": str(package.root),
+            "compiled_status": package.status,
+            "compiled_profile": package.profile_name,
+            "render_layer": str(package.render_layer) if package.render_layer.is_file() else None,
+            "scan_proxy": str(package.lidar_proxy) if package.lidar_proxy.is_file() else None,
+            "floor_proxy": str(package.floor_proxy) if package.floor_proxy.is_file() else None,
+            "collision_proxy": str(package.collision_proxy) if package.collision_proxy.is_file() else None,
+            "occupancy_npz": str(package.occupancy_npz) if package.occupancy_npz.is_file() else None,
+            "doors_yaml": str(package.doors) if package.doors.is_file() else None,
+            "rooms_yaml": str(package.rooms) if package.rooms.is_file() else None,
+        }
 
     # ---- scenes (pure python) --------------------------------------------------------------------------
     def list_scenes(self) -> list[SceneInfo]:
@@ -157,6 +218,16 @@ class PlainUsdBackend(WorldBackend):
             files = find_scene(scene_id, self._source, self._scenes_root)
         except FileNotFoundError as e:
             return {"scene_id": scene_id, "kind": self._source, "usd_path": None, "mdl_path": None, "error": str(e)}
+        package = self.compiled_package(scene_id) if self.use_compiled else None
+        if package is not None and package.render_layer.is_file():
+            return {
+                "scene_id": scene_id,
+                "kind": self._source,
+                **files.to_metadata(),
+                **self._compiled_metadata(package),
+                "source_usd_path": str(files.usd_path),
+                "usd_path": str(package.render_layer),
+            }
         return {
             "scene_id": scene_id,
             "kind": self._source,
@@ -166,8 +237,15 @@ class PlainUsdBackend(WorldBackend):
         }
 
     def prepare_scene_env(self, scene_id: str) -> None:
-        """Set process env the scene needs; call BEFORE the Isaac app launches (MDL_SYSTEM_PATH)."""
+        """Set process env the scene needs; call BEFORE the Isaac app launches (MDL_SYSTEM_PATH).
+
+        A compiled package's render layer has no MDL bindings left (they are preview surfaces), so it skips the MDL path:
+        pointing Kit at the 800-file dataset ``Materials`` folder crashes it at startup on our image, and a compiled
+        scene has no reason to.
+        """
         info = self.describe_scene(scene_id)
+        if info.get("variant") == "compiled":
+            return
         if info.get("mdl_path"):
             ensure_mdl_system_path(info["mdl_path"])
 
@@ -178,6 +256,23 @@ class PlainUsdBackend(WorldBackend):
         if scene_id == STOCK_SCENE_ID:
             return {"scene_id": scene_id, "usd_path": None, "mdl_path": None, "variant": "stock"}
         files = find_scene(scene_id, self._source, self._scenes_root)
+        package = self.compiled_package(scene_id) if self.use_compiled else None
+        if package is not None and package.render_layer.is_file():
+            # A compiled package carries its own metre-scale render layer (materials already rewritten), so the raw
+            # MDL root is not needed for rendering; it is still reported for the datasets that need it at spawn.
+            spawn = package.read_yaml("occupancy.meta.yaml").get("spawn_candidates") or []
+            first = spawn[0] if spawn else {"x": 0.0, "y": 0.0}
+            return {
+                "scene_id": files.scene_id,
+                "usd_path": str(package.render_layer),
+                "source_usd_path": str(files.usd_path),
+                "mdl_path": str(files.mdl_path) if files.mdl_path else None,
+                **self._compiled_metadata(package),
+                "compiled": True,
+                # the occupancy's own roomiest free cell, not an assumed origin: a compiled package knows where a robot
+                # can stand, and session 16 showed what an invented spawn does.
+                "spawn_pose": (float(first["x"]), float(first["y"]), 0.0),
+            }
         ensure_mdl_system_path(files.mdl_path)
         return {
             "scene_id": files.scene_id,
@@ -185,6 +280,7 @@ class PlainUsdBackend(WorldBackend):
             "source_usd_path": str(files.usd_path),
             "mdl_path": str(files.mdl_path) if files.mdl_path else None,
             "variant": files.variant,
+            "compiled": False,
             "spawn_pose": (0.0, 0.0, 0.0),  # (x, y, yaw) robot start in the scene frame; UNVERIFIED valid per scene
         }
 

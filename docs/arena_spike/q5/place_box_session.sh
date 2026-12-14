@@ -269,6 +269,7 @@ step_gate() {
 score_and_finalize() {  # score_and_finalize <arm> <param> <out_rel>
   local arm="$1" param="$2" out_rel="$3"
   local result_dir="$DATA/$out_rel"
+  [ "$DRY" = 1 ] || sudo chown -R "$(id -u):$(id -g)" "$DATA" 2>/dev/null || true  # container wrote as root
   local score_json="$result_dir/score.json"
   local trace="$result_dir/trace.jsonl"
   local report="$result_dir/report.json"

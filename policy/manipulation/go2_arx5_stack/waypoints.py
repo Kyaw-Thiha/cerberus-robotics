@@ -97,6 +97,7 @@ class PickPlaceConfig:
     hover_pos_tol: float = 0.015
     fine_pos_tol: float = 0.006
     rot_tol: float = 0.08
+    place_rot_tol: float | None = None  # looser rotation tolerance for the place phases only (None = rot_tol)
     close_pause_steps: int = 40  # pod-tested: fingers still ~0.025 m open after 15 steps and slip before lift
     open_pause_steps: int = 12
     max_phase_steps: int = 300
@@ -362,7 +363,10 @@ class ScriptedPickPlace:
         if wp.hold_steps > 0:
             arrived = self._phase_steps >= wp.hold_steps
         else:
-            arrived = _norm(err) <= wp.pos_tol and _norm(rot) <= self.cfg.rot_tol
+            rot_tol = self.cfg.rot_tol
+            if self.cfg.place_rot_tol is not None and wp.phase in (Phase.ABOVE_PLACE, Phase.DESCEND_PLACE):
+                rot_tol = self.cfg.place_rot_tol
+            arrived = _norm(err) <= wp.pos_tol and _norm(rot) <= rot_tol
 
         if arrived and self._place_hold_pending(wp):
             # S17 place hold: arrived above the place point, but freeze the pose (zero action, gripper CLOSE)

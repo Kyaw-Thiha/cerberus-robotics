@@ -50,10 +50,10 @@ def test_dry_run_plans_every_step_and_creates_nothing(tmp_path):
                   '"grasp_forward_offset_m": 0.05', '"grasp_z_offset": -0.01',
                   '"descend_place_speed_scale": 0.5', '"descend_place_speed_scale": 0.25'):
         assert token in flat, token
-    assert "--attempts 3" in flat and "--attempts 10" in flat
-    assert "--max_attempts=3" in out and "--max_attempts=10" in out
+    assert "--attempts 3" in flat and "--attempts 6" in flat
+    assert "--max_attempts=3" in out and "--max_attempts=6" in out
     # order: run1, strict, armP, armB, armD, armA, armC
-    order_tokens = ["--variant run1", "--variant strict", "--variant armP", "--variant armB",
+    order_tokens = ["--variant run1", "--variant armP", "--variant strict", "--variant armB",
                     "--variant armD", "--variant armA", "--variant armC"]
     positions = [flat.index(tok) for tok in order_tokens]
     assert positions == sorted(positions)

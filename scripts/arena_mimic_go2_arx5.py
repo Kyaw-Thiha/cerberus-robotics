@@ -704,6 +704,13 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p.add_argument(
+        "--place_rot_tol",
+        type=float,
+        default=None,
+        help="rotation tolerance (rad) for the ABOVE_PLACE / DESCEND_PLACE arrival test only; default = the pick rot_tol "
+             "(0.08). Q5 run 1: joint6 is pinned at its limit at the plate pose, rot_err stays 0.07-0.28 rad",
+    )
+    p.add_argument(
         "--place_forward_offset_m",
         type=float,
         default=0.0,
@@ -895,6 +902,7 @@ def pick_place_config(args: argparse.Namespace, control_dt: float | None = None)
         lift_speed_scale=getattr(args, "lift_speed_scale", 1.0),
         settle_delay_s=getattr(args, "settle_delay_s", 0.0),
         place_hold_steps=getattr(args, "place_hold_steps", 0),
+        place_rot_tol=getattr(args, "place_rot_tol", None),
         descend_place_speed_scale=getattr(args, "descend_place_speed_scale", 1.0),
         control_dt=(PickPlaceConfig.control_dt if control_dt is None else float(control_dt)),
     )

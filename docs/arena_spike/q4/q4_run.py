@@ -210,6 +210,7 @@ def _recorder_args(args, spec: dict) -> list[str]:
                       ("grasp_yaw_deg", "--grasp_yaw_deg"),
                       ("grasp_forward_offset_m", "--grasp_forward_offset_m"),
                       ("place_forward_offset_m", "--place_forward_offset_m"),
+                      ("place_rot_tol", "--place_rot_tol"),
                       ("place_hold_steps", "--place_hold_steps"),
                       ("descend_place_speed_scale", "--descend_place_speed_scale")):
         if spec.get(key) is not None:

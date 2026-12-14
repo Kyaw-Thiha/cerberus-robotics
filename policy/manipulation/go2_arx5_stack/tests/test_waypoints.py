@@ -457,3 +457,25 @@ def test_s17_config_validation():
     with pytest.raises(ValueError):
         wp.PickPlaceConfig(place_hold_steps=300, max_phase_steps=300)
     assert wp.PickPlaceConfig(place_hold_steps=299, max_phase_steps=300).place_hold_steps == 299
+
+
+def test_place_rot_tol_loosens_only_the_place_arrival():
+    """Q5: joint6 pins at its limit at the plate pose; a place-only rotation tolerance lets descend_place arrive."""
+    from policy.manipulation.go2_arx5_stack.waypoints import Phase, PickPlaceConfig, ScriptedPickPlace
+
+    def run(place_rot_tol):
+        m = ScriptedPickPlace(PickPlaceConfig(place_rot_tol=place_rot_tol, close_pause_steps=1, open_pause_steps=1))
+        m.reset((0.0, 0.0, 0.3), (0.5, 0.0, 0.3))
+        # drive to DESCEND_PLACE by standing on every waypoint exactly, with a 0.2 rad rotation error only in place
+        seen = set()
+        for _ in range(400):
+            tgt = m.target
+            if tgt is None:
+                break
+            rot = (0.2, 0.0, 0.0) if m.phase in (Phase.ABOVE_PLACE, Phase.DESCEND_PLACE) else (0.0, 0.0, 0.0)
+            m.step(tgt, rot)
+            seen.add(m.phase)
+        return Phase.OPEN in seen or Phase.DONE in seen
+
+    assert run(None) is False  # default 0.08 rad: stuck in the place phases (the Q5 failure)
+    assert run(0.3) is True

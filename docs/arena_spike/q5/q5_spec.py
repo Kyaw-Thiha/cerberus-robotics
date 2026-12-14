@@ -46,6 +46,7 @@ def pick_spec(
     descend_place_speed_scale: float | None = None,
     grasp_forward_offset_m: float | None = None,
     place_forward_offset_m: float | None = None,
+    place_rot_tol: float | None = None,
     debug_closeup_camera: bool = False,
     debug_closeup_resolution: int | None = None,
     base: dict | None = None,
@@ -75,6 +76,8 @@ def pick_spec(
         spec["grasp_forward_offset_m"] = float(grasp_forward_offset_m)
     if place_forward_offset_m is not None:
         spec["place_forward_offset_m"] = float(place_forward_offset_m)
+    if place_rot_tol is not None:
+        spec["place_rot_tol"] = float(place_rot_tol)
     if debug_closeup_camera:
         spec["debug_closeup_camera"] = True
         if debug_closeup_resolution is not None:
@@ -92,6 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--place-hold-steps", type=int, default=None)
     ap.add_argument("--descend-place-speed-scale", type=float, default=None)
     ap.add_argument("--grasp-forward-offset-m", type=float, default=None)
+    ap.add_argument("--place-rot-tol", type=float, default=None)
     ap.add_argument("--place-forward-offset-m", type=float, default=None)
     ap.add_argument("--debug-closeup-camera", action="store_true")
     ap.add_argument("--debug-closeup-resolution", type=int, default=None)
@@ -110,6 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         descend_place_speed_scale=args.descend_place_speed_scale,
         grasp_forward_offset_m=args.grasp_forward_offset_m,
         place_forward_offset_m=args.place_forward_offset_m,
+        place_rot_tol=args.place_rot_tol,
         debug_closeup_camera=args.debug_closeup_camera,
         debug_closeup_resolution=args.debug_closeup_resolution,
     )

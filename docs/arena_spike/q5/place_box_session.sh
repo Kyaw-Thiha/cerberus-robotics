@@ -420,19 +420,24 @@ step_gate || { say "gate failed; stopping before any launch"; exit 3; }
 
 # Order: run1, strict, armP, armB, armD, armA, armC (highest prior first).
 # Every step: one launch, same seed (1), fixed global 224x224 tiled cameras, proof clip+overlay+stills.
-say "run1: instrumented baseline with debug close-up camera, 3 attempts"
-run_camera_step run1 baseline 3 '{"debug_closeup_camera": true}'
+say "run1: instrumented baseline (close-up camera run separately: it OOMed the RTX pool together with two 224 cameras on the first launch), 3 attempts"
+run_camera_step run1 baseline 3 '{}'
 
-say "strict: old pick acceptance re-run, baseline config, 10 attempts (128x128 if 224 OOMs)"
-run_camera_step strict baseline 10 '{}'
-
+# highest prior first: the Q5 trace shows the place target at the reach limit
 if skip_if_lower armP p0p02; then :; else run_camera_step armP p0p02 3 '{"place_forward_offset_m": 0.02}'; fi
 if skip_if_lower armP p0p04; then :; else run_camera_step armP p0p04 3 '{"place_forward_offset_m": 0.04}'; fi
 if skip_if_lower armP p0p06; then :; else run_camera_step armP p0p06 3 '{"place_forward_offset_m": 0.06}'; fi
 
+say "strict: old pick acceptance re-run, baseline config, 6 attempts"
+run_camera_step strict baseline 6 '{}'
+
 if skip_if_lower armB stiff2000_eff100; then :; else run_camera_step armB stiff2000_eff100 3 '{"drive_stiffness": 2000.0, "drive_effort": 100.0}'; fi
 
 if skip_if_lower armD s0p5; then :; else run_camera_step armD s0p5 3 '{"descend_place_speed_scale": 0.5}'; fi
+
+say "run1 close-up (debug-only, 256x256): one attempt"
+run_camera_step run1c closeup256 1 '{"debug_closeup_camera": true, "debug_closeup_resolution": 256}'
+
 if skip_if_lower armD s0p25; then :; else run_camera_step armD s0p25 3 '{"descend_place_speed_scale": 0.25}'; fi
 
 # armA is never skipped by the release rule (except the "except armA" clause).

@@ -1,0 +1,79 @@
+{
+  "stage": "S1",
+  "variant": "SMOKE",
+  "verdict_tag": "BLOCKED_ENV_BUILD",
+  "next_stage": "report",
+  "metrics": {
+    "variants_planned": 9,
+    "variants_run": 0,
+    "trials_run": 0,
+    "env_build_attempts": 6,
+    "stack_defects_found": 7,
+    "defects": [
+      {
+        "id": "D1",
+        "where": "isaaclab/envs/manager_based_env.py (SimulationCfg.physics)",
+        "error": "TypeError: SimulationCfg.physics must be a concrete PhysicsCfg, got PhysicsCfg",
+        "fix": "collapse the stack task's PresetCfg to its concrete PhysxCfg"
+      },
+      {
+        "id": "D2",
+        "where": "isaaclab_physx/assets/articulation/articulation_data.py:1194",
+        "error": "RuntimeError: kernel get_joint_acc_from_joint_vel expects wp.array, got ProxyArray",
+        "fix": "bypass joint_acc (unused by S1)"
+      },
+      {
+        "id": "D3",
+        "where": "same kernel with .warp unwrapped",
+        "error": "CUDA illegal memory access",
+        "fix": "bypass joint_acc"
+      },
+      {
+        "id": "D4",
+        "where": "isaaclab_physx/sensors/contact_sensor/contact_sensor.py:216/443",
+        "error": "contact_view None / warp graph launch CUDA error 700; filter pattern '{ENV_REGEX_NS}/Object' matches nothing",
+        "fix": "contact sensor disabled for S1; filter path bug recorded (H11)"
+      },
+      {
+        "id": "D5",
+        "where": "isaaclab_physx/physics/physx_manager.py:584 play/close -> omni.kit.app.update()",
+        "error": "process hangs; faulthandler stack measured",
+        "fix": "SimulationApp(disable_viewport=True); skip the update pump"
+      },
+      {
+        "id": "D6",
+        "where": "isaaclab/actuators/actuator_collection.py:219",
+        "error": "RuntimeError: indices should be either on cpu or on the same device as the indexed tensor",
+        "fix": "not fixed; blocks the first env.step"
+      },
+      {
+        "id": "D7",
+        "where": "isaaclab/app/app_launcher.py (deprecated AppLauncher)",
+        "error": "process exits 139 in 4/4 runs during launch",
+        "fix": "use bare SimulationApp"
+      }
+    ],
+    "box": {
+      "id": 1198108,
+      "created": "2026-12-04T06:07:43Z",
+      "deleted": "2026-12-04T08:23:34Z",
+      "hours": 2.2642,
+      "usd": 2.4602
+    }
+  },
+  "evidence_paths": [
+    "evidence/run6.log",
+    "evidence/run7.log",
+    "evidence/run8.log",
+    "evidence/run9.log",
+    "evidence/run10.log",
+    "evidence/probe5.log",
+    "evidence/probe6.log",
+    "evidence/probe7.log",
+    "evidence/probe8.log",
+    "evidence/probe9.log",
+    "evidence/driver.out"
+  ],
+  "reason": "The GA image (Lab e3f7d9ff, warp 1.17) cannot construct an Isaac Lab environment without six separate stack fixes, and still fails inside Lab's actuator initialisation (D6). No grasp trial was executed, so S1 produced no physics measurement. The blocker is the stack, not the ARX5 asset.",
+  "threshold_overrides": {}
+}

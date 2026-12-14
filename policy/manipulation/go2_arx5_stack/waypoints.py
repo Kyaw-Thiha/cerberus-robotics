@@ -27,6 +27,9 @@ GRIPPER_ACTION_OPEN = 1.0
 GRIPPER_ACTION_CLOSE = -1.0
 ACTION_DIM = 7
 
+# Q4 hold modes (PLAN C1 / CONTRACT 3.1). "as_run" is the behaviour every pre-Q4 caller had.
+HOLD_MODES: tuple[str, ...] = ("as_run", "zero_delta", "closed_loop")
+
 
 class Phase(str, Enum):
     ABOVE_PICK = "above_pick"
@@ -97,6 +100,14 @@ class PickPlaceConfig:
     close_pause_steps: int = 40  # pod-tested: fingers still ~0.025 m open after 15 steps and slip before lift
     open_pause_steps: int = 12
     max_phase_steps: int = 300
+    # --- Q4 hold modes (PLAN C1). Defaults reproduce the pre-Q4 behaviour byte for byte. ---------------------
+    hold_mode: str = (
+        "as_run"  # "as_run" | "zero_delta" | "closed_loop"; see `closed_loop_action`
+    )
+    lift_speed_m_s: float = 0.10  # closed_loop LIFT: commanded z rate of the grasp target (m/s)
+    lift_speed_scale: float = 1.0  # 0.5 = half-speed lift
+    settle_delay_s: float = 0.0  # zero-speed wait after the close, before the lift target moves (s)
+    control_dt: float = 0.05  # seconds per env.step (sim.dt * decimation); only the LIFT ramp uses it
 
     def __post_init__(self) -> None:
         positive = (
@@ -105,6 +116,9 @@ class PickPlaceConfig:
             "ik_scale",
             "max_command_step_m",
             "max_command_rot_rad",
+            "lift_speed_m_s",
+            "lift_speed_scale",
+            "control_dt",
         )
         for name in positive + ("hover_pos_tol", "fine_pos_tol", "rot_tol"):
             if not getattr(self, name) > 0.0:
@@ -115,6 +129,10 @@ class PickPlaceConfig:
             or self.max_phase_steps < 1
         ):
             raise ValueError("pause/timeout step counts must be >= 1")
+        if self.hold_mode not in HOLD_MODES:
+            raise ValueError(f"hold_mode must be one of {HOLD_MODES}, got {self.hold_mode!r}")
+        if self.settle_delay_s < 0.0:
+            raise ValueError(f"settle_delay_s must be >= 0, got {self.settle_delay_s!r}")
 
     @property
     def max_pos_action(self) -> float:
@@ -149,17 +167,37 @@ class Waypoint:
 
 
 def relative_ik_action(
-    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig
+    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig, limit_scale: float = 1.0
 ) -> tuple[Vec3, Vec3]:
-    """Clipped relative-IK position/rotation action for the given errors (target minus current)."""
-    pos = clip_norm(_scale(err_pos, cfg.gain_pos), cfg.max_pos_action)
-    rot = clip_norm(_scale(err_rot, cfg.gain_rot), cfg.max_rot_action)
+    """Clipped relative-IK position/rotation action for the given errors (target minus current).
+
+    ``limit_scale`` shrinks the per-step command limit (used by ``lift_speed_scale`` during LIFT only, Q4 M4).
+    ``1.0`` multiplies by exactly one, so the default path is unchanged.
+    """
+    pos = clip_norm(_scale(err_pos, cfg.gain_pos), cfg.max_pos_action * limit_scale)
+    rot = clip_norm(_scale(err_rot, cfg.gain_rot), cfg.max_rot_action * limit_scale)
     return pos, rot
 
 
 def commanded_delta(action_part: Vec3, ik_scale: float) -> Vec3:
     """What the DiffIK action term adds to the commanded pose for this action part (`scale * action`)."""
     return _scale(action_part, ik_scale)
+
+
+def closed_loop_action(
+    err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig, limit_scale: float = 1.0
+) -> tuple[Vec3, Vec3]:
+    """PLAN C1 servo: the commanded pose delta IS the error, clipped to the per-step command limit.
+
+    The action term moves the commanded pose by `ik_scale * action` per env step, so an action of
+    `clip(err, limit) / ik_scale` commands a full-error step (up to the limit). `as_run` instead commands
+    `ik_scale * clip(err, limit / ik_scale)`, i.e. only a fraction `ik_scale` (0.5) of the error: a first-order
+    servo whose steady-state error under a constant external push is `F / (K * ik_scale)` instead of `F / K`.
+    This mode is therefore strictly stiffer and can never command a zero delta while the error is nonzero.
+    """
+    delta = clip_norm(err_pos, cfg.max_command_step_m * limit_scale)
+    delta_rot = clip_norm(err_rot, cfg.max_command_rot_rad * limit_scale)
+    return (_scale(delta, 1.0 / cfg.ik_scale), _scale(delta_rot, 1.0 / cfg.ik_scale))
 
 
 class ScriptedPickPlace:
@@ -173,6 +211,12 @@ class ScriptedPickPlace:
         self.total_steps = 0
         self.phase: Phase = Phase.DONE
         self.failure_reason: str | None = None
+        self._grasp: Vec3 = (0.0, 0.0, 0.0)
+        # Whole control steps of zero-speed wait after the close; the LIFT target only starts moving after them.
+        self._settle_s = float(self.cfg.settle_delay_s)
+        dt = float(self.cfg.control_dt)
+        self._settle_steps = math.ceil(max(0.0, self._settle_s) / dt - 1e-9) if self._settle_s > 0.0 else 0
+        self.settle_s = self._settle_steps * dt
 
     # -- planning ----------------------------------------------------------------------------------------------
     def reset(self, pick_pos: Vec3, place_pos: Vec3) -> None:
@@ -184,6 +228,7 @@ class ScriptedPickPlace:
         grasp = _up(pick_pos, c.grasp_z_offset)
         release = _up(place_pos, c.cube_size + c.grasp_z_offset + c.place_margin)
         hover, fine = c.hover_pos_tol, c.fine_pos_tol
+        self._grasp = grasp
         self._plan = [
             Waypoint(
                 Phase.ABOVE_PICK, _up(grasp, c.hover_height), GRIPPER_ACTION_OPEN, hover
@@ -232,6 +277,11 @@ class ScriptedPickPlace:
         return self.phase is Phase.DONE
 
     @property
+    def phase_elapsed_s(self) -> float:
+        """Seconds spent in the current phase (control steps x ``control_dt``)."""
+        return self._phase_steps * float(self.cfg.control_dt)
+
+    @property
     def failed(self) -> bool:
         return self.phase is Phase.FAILED
 
@@ -244,6 +294,29 @@ class ScriptedPickPlace:
         return (
             self._plan[self._index].target if self._plan and not self.finished else None
         )
+
+    @property
+    def command_target(self) -> Vec3 | None:
+        """The pose the servo is commanded toward on the next `step()` (the LIFT ramp target, not the endpoint).
+
+        `target` stays the static waypoint (the arrival test and every pre-Q4 caller read it); `command_target`
+        differs only inside LIFT, where `closed_loop` ramps z and any mode holds through `settle_delay_s`.
+        """
+        if not self._plan or self.finished:
+            return None
+        return self._command_target(self._plan[self._index])
+
+    def _command_target(self, wp: Waypoint) -> Vec3:
+        if wp.phase is not Phase.LIFT:
+            return wp.target
+        elapsed_s = self._phase_steps * self.cfg.control_dt
+        if elapsed_s < self._settle_s:
+            return self._grasp  # zero-speed wait at the grasp pose before the lift starts
+        if self.cfg.hold_mode != "closed_loop":
+            return wp.target
+        speed = self.cfg.lift_speed_m_s * self.cfg.lift_speed_scale
+        dz = min(self.cfg.hover_height, speed * (elapsed_s - self._settle_s))
+        return (self._grasp[0], self._grasp[1], self._grasp[2] + dz)
 
     # -- stepping ----------------------------------------------------------------------------------------------
     def step(self, eef_pos: Vec3, rot_err: Vec3 = (0.0, 0.0, 0.0)) -> ScriptedAction:
@@ -287,5 +360,15 @@ class ScriptedPickPlace:
 
         self._phase_steps += 1
         self.total_steps += 1
-        pos_action, rot_action = relative_ik_action(err, rot, self.cfg)
+        cmd_err = _sub(self._command_target(wp), eef)
+        # Q4 M4: the lift speed scale shrinks the per-step command limit during LIFT for EVERY hold mode, so rung 3's
+        # "lift at half speed" is not a silent no-op when the adopted mode is as_run or zero_delta.
+        limit_scale = self.cfg.lift_speed_scale if wp.phase is Phase.LIFT else 1.0
+        if self.cfg.hold_mode == "zero_delta" and wp.phase in (Phase.CLOSE, Phase.LIFT):
+            # CONTRACT 3.1: the literal zero pose command (a joint-space hold in Lab's action term).
+            pos_action, rot_action = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        elif self.cfg.hold_mode == "closed_loop" and wp.phase in (Phase.CLOSE, Phase.LIFT):
+            pos_action, rot_action = closed_loop_action(cmd_err, rot, self.cfg, limit_scale)
+        else:
+            pos_action, rot_action = relative_ik_action(cmd_err, rot, self.cfg, limit_scale)
         return ScriptedAction(pos_action, rot_action, wp.gripper, wp.phase)

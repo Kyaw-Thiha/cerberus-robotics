@@ -1,0 +1,41 @@
+2026-12-04T06:29:14Z [0us] [Info] [omni.telemetry.transmitter] [560] [560] running the RELEASE telemetry transmitter.
+2026-12-04T06:29:14Z [171us] [Info] [omni.telemetry.transmitter] [560] [560] running version '210.4.9+release.15121.28bf60d9.gl'.
+2026-12-04T06:29:14Z [480us] [Info] [omni.telemetry.transmitter] [560] [560] running from the command line '/isaac-sim/extscache/omni.kit.telemetry-0.5.2+187cf21b.lx64.r.cp312/omni.telemetry.transmitter/omni.telemetry.transmitter --/telemetry/allowRoot=true --/telemetry/enableAnonymousData=true --/telemetry/useOpenEndpoint=true --/telemetry/mode=\"\" --/telemetry/logging/warnFilter/0=\"*\" --/telemetry/enableNVDF=false --/telemetry/enableSentry=false --/telemetry/removePIISentry=false --/telemetry/appRootPath=\"\" --/telemetry/dsn=\"https://b61f14dfc36f4beabadf4d9dba8e492b@sentry.perflab.nvidia.com/834\" --/telemetry/openEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-open-collector\" --/telemetry/openTestEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-test-open-collector\" --/telemetry/enterpriseOpenEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-ove-open-collector\" --/telemetry/enterpriseOpenTestEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-ove-test-open-collector\" --/log/debugConsoleLevel=\"Warning\" --/log/fileLogLevel=\"Info\" --/log/fileMaxCount=30 --/log/includeTimeStamp=true --/log/setElapsedTimeUnits=\"milliseconds\" --/log/outputStreamLevel=\"Warn\" --/log/enabled=true --/log/async=false --/log/fileFlushLevel=\"verbose\" --/log/flushStandardStreamOutput=false --/log/enableDebugConsoleOutput=true --/log/enableColorOutput=true --/log/processGroupId=0 --/log/includeSource=true --/log/includeChannel=true --/log/includeFilename=false --/log/includeLineNumber=false --/log/includeFunctionName=false --/log/includeSequenceNumber=false --/log/includeThreadId=false --/log/includeProcessId=false --/log/includeTraceId=false --/log/detail=false --/log/fullDetail=false --/log/forceAnsiColor=false --/log/fileAppend=false --/log/utcTimestamp=true --/log/microsecondTimestamp=false --/log/enableStandardStreamOutput=false --/log/file=/root/.nvidia-omniverse/logs/omni.telemetry.transmitter.log --/log/level=Warn --/log/file=/isaac-sim/kit/logs/omni.telemetry.transmitter.log --/log/level=Warn --/privacy/personalization=true --/privacy/performance=true --/privacy/usage=true --/privacy/userId=9bff11a93c2560b7 --/telemetry/extraFieldsToAdd=schemaid --/structuredLog/extraFields/schemaid=omniverse-team.open.omni-open-collector:1 --/telemetry/runEnvironment=Individual --/telemetry/transmitter/0/authenticate=false --/telemetry/transmitter/0/eventProtocol=defaultWithList --/telemetry/transmitter/0/endpoint=https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-open-collector'.
+2026-12-04T06:29:14Z [541us] [Info] [omni.telemetry.transmitter] [560] [560] writing the log to '/isaac-sim/kit/logs/omni.telemetry.transmitter.log'.
+2026-12-04T06:29:14Z [550us] [Info] [omni.telemetry.transmitter] [560] [560] launched at 2026-12-04T06:29:14Z.  Process ID is 560.
+2026-12-04T06:29:14Z [561us] [Info] [omni.telemetry.transmitter] [560] [560]     '/telemetry/stayAlive' = FALSE
+2026-12-04T06:29:14Z [567us] [Info] [omni.telemetry.transmitter] [560] [560]     '/telemetry/uploadAllAndExit' = FALSE
+2026-12-04T06:29:14Z [573us] [Info] [omni.telemetry.transmitter] [560] [560]     '/telemetry/pollTime' = 60s
+2026-12-04T06:29:14Z [580us] [Info] [omni.telemetry.transmitter] [560] [560]     '/telemetry/mode' = ''
+2026-12-04T06:29:14Z [589us] [Info] [omni.telemetry.transmitter] [560] [560]     '/privacy/usage' = TRUE
+2026-12-04T06:29:14Z [594us] [Info] [omni.telemetry.transmitter] [560] [560]     '/privacy/performance' = TRUE
+2026-12-04T06:29:14Z [600us] [Info] [omni.telemetry.transmitter] [560] [560]     '/privacy/personalization' = TRUE
+2026-12-04T06:29:14Z [606us] [Info] [omni.telemetry.transmitter] [560] [560]     '/privacy/userId' = '9e20dd28499c59f6'
+2026-12-04T06:29:14Z [617us] [Info] [omni.telemetry.transmitter] [560] [560]     Adding 1 Extra Field To Each Message:
+2026-12-04T06:29:14Z [622us] [Info] [omni.telemetry.transmitter] [560] [560]         1) 'schemaid' = 'omniverse-team.open.omni-open-collector:30'
+2026-12-04T06:29:14Z [628us] [Info] [omni.telemetry.transmitter] [560] [560]     '/telemetry/replaceExtraFields' = FALSE
+2026-12-04T06:29:14Z [632us] [Info] [omni.telemetry.transmitter] [560] [560]     initialMode = Prod
+2026-12-04T06:29:14Z [636us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter count = 1
+2026-12-04T06:29:14Z [641us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].endpoints[0] = 'https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-open-collector'
+2026-12-04T06:29:14Z [646us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].protocol = defaultWithList
+2026-12-04T06:29:14Z [651us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].schemaUrls[0] = 'https://nvomnitelemetry.blob.core.windows.net/schemas/prod.schemas'
+2026-12-04T06:29:14Z [656us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].schemaUrls[1] = 'https://dev-carbonite-telemetry.s3-us-west-2.amazonaws.com/prod.schemas'
+2026-12-04T06:29:14Z [660us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].resendEvents = FALSE
+2026-12-04T06:29:14Z [665us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].transmissionLimit = 1000000 bytes
+2026-12-04T06:29:14Z [669us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].queueLimit = 10000 events
+2026-12-04T06:29:14Z [674us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].authenticate = FALSE
+2026-12-04T06:29:14Z [678us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].authType = auto
+2026-12-04T06:29:14Z [683us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].authTokenUrl = ''
+2026-12-04T06:29:14Z [687us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].authTokenKeyName = ''
+2026-12-04T06:29:14Z [691us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].authTokenExpiryName = ''
+2026-12-04T06:29:14Z [696us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].seekTagName = 'seek'
+2026-12-04T06:29:14Z [700us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].retryLimit = 10 attempts
+2026-12-04T06:29:14Z [705us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].oldEventThreshold = 0 days (disabled)
+2026-12-04T06:29:14Z [710us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].oldEventBehavior = anonymize
+2026-12-04T06:29:14Z [714us] [Info] [omni.telemetry.transmitter] [560] [560]     transmitter[0].matchModes = Prod, Dev, Test
+2026-12-04T06:29:14Z [721us] [Info] [omni.telemetry.transmitter] [560] [560] successfully started the transmitter
+2026-12-04T06:29:14Z [790us] [Info] [omni.telemetry.transmitter] [560] [560] the log directory to scan is '/root/.nvidia-omniverse/logs'
+2026-12-04T06:29:14Z [2,785us] [Info] [omni.telemetry.transmitter] [560] [560] transmitting 26 events.
+2026-12-04T06:29:14Z [307,031us] [Info] [omni.telemetry.transmitter] [560] [560]     successfully uploaded 26 events to transmitter 0.
+2026-12-04T06:29:14Z [307,385us] [Info] [omni.telemetry.transmitter] [560] [560]     successfully transmitted a total of 26 events to transmitter 0.
+2026-12-04T06:29:14Z [307,396us] [Info] [omni.telemetry.transmitter] [560] [560] successfully transmitted 26 events to all transmitters.

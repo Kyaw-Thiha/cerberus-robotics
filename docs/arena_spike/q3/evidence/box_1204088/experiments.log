@@ -1,0 +1,29 @@
+[q3a 18:44:07] start mode=real variants=['V0', 'P1', 'P2', 'P3', 'P4'] target=r2:cerberus-robotics/s17/q3/e_series_20261207
+[q3a 18:44:07] E-series start: {'started_epoch': 1796668392.0, 'budget_h': 0.6, 'elapsed_h': 0.1822, 'remaining_h': 0.4178, 'spent_usd': 0.198}
+[q3a 18:44:07] launch E4 (go2_arx5_patched.usd)
+[q3a 18:46:33] E4 launches=1 crashes=0 success=True seconds=[145.32]
+[q3a 18:46:38] E4: rise [23.7, 26.0, 21.3] mm held 0/3 tags={}
+[q3a 18:46:38] R4: fired=False E4 rise 26.0 mm >= 10 mm: Stage A repeats
+[q3a 18:46:38] launch E5 (go2_arx5_patched.usd)
+[q3a 18:47:13] E5 launches=1 crashes=0 success=False seconds=[35.32]
+[q3a 18:47:13] E5 READ-BACK NOT OK: override read-back failed: cube_edge_m: requested 0.04, observed 0.03692307829856878
+[q3a 18:47:17] E5 read-back failed (cube resize not observed): trying the procedural 4.0 cm box, labelled E5B
+[q3a 18:47:17] launch E5B (go2_arx5_patched.usd)
+[q3a 18:47:53] E5B launches=1 crashes=0 success=False seconds=[35.8]
+[q3a 18:47:53] E5B READ-BACK NOT OK: readback.json missing
+[q3a 18:47:57] R5: R5_NO_DATA E5 produced no rise measurement
+[q3a 18:47:57] launch E0 (go2_arx5_patched.usd)
+[q3a 18:49:43] E0 launches=1 crashes=0 success=True seconds=[106.35]
+[q3a 18:49:48] E0: rise [2.4, 2.4, 1.4] mm held 0/3 tags={}
+[q3a 18:49:48] launch E1 (go2_arx5_padboxes.usd)
+[q3a 18:49:51] E1 launches=1 crashes=0 success=False seconds=[2.32]
+[q3a 18:49:51] E1 READ-BACK NOT OK: readback.json missing
+[q3a 18:49:54] launch E2 (go2_arx5_padboxes.usd)
+[q3a 18:49:56] E2 launches=1 crashes=0 success=False seconds=[2.32]
+[q3a 18:49:56] E2 READ-BACK NOT OK: readback.json missing
+[q3a 18:50:00] launch E3 (go2_arx5_patched.usd)
+[q3a 18:50:02] E3 launches=1 crashes=0 success=False seconds=[2.52]
+[q3a 18:50:02] E3 READ-BACK NOT OK: readback.json missing
+[q3a 18:50:06] post-fixed rule: NONE -> stop (missing E2/E4 rise (E2=None, E4=26.0); stop and report)
+[q3a 18:50:07] video plan: ['E4', 'E2']
+[q3a 18:50:07] E-series done: NONE

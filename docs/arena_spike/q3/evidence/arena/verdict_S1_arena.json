@@ -1,0 +1,173 @@
+{
+  "stage": "S1-arena",
+  "variant": "all",
+  "metrics": {
+    "V0": {
+      "sep_end_m": 0.05124333333333333,
+      "cube_disp_m": 0.0015857508029593756,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 0.0010333333333333306
+    },
+    "P1": {
+      "sep_end_m": 0.05124333333333333,
+      "cube_disp_m": 0.0015857508029593756,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 0.0010333333333333306
+    },
+    "P2": {
+      "sep_end_m": 0.05124333333333333,
+      "cube_disp_m": 0.0015857508029593756,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 0.0010333333333333306
+    },
+    "P3": {
+      "sep_end_m": 0.07313333333333333,
+      "cube_disp_m": 0.0,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 0.0001666666666666483
+    },
+    "P4": {
+      "sep_end_m": 0.00067,
+      "cube_disp_m": 0.03291795886787304,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 6.666666666665932e-05
+    }
+  },
+  "verdict_tag": "NO_EXPLANATION",
+  "next_stage": "stage5",
+  "evidence_paths": [
+    "/workspace/cerberus-data/s17/q3/arena/V0/summary.json",
+    "/workspace/cerberus-data/s17/q3/arena/P1/summary.json",
+    "/workspace/cerberus-data/s17/q3/arena/P2/summary.json",
+    "/workspace/cerberus-data/s17/q3/arena/P3/summary.json",
+    "/workspace/cerberus-data/s17/q3/arena/P4/summary.json"
+  ],
+  "reason": "no tag explains the failure: bisect the stack, and run the attach test first (section 7)",
+  "actions": [
+    "run:attach_test",
+    "run:stage5_bisect"
+  ],
+  "variants": {
+    "V0": {
+      "held": 0,
+      "trials": 6,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 2,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      }
+    },
+    "P1": {
+      "held": 0,
+      "trials": 3,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 1,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      }
+    },
+    "P2": {
+      "held": 0,
+      "trials": 3,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 1,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      }
+    },
+    "P3": {
+      "held": 0,
+      "trials": 3,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 0,
+        "EXPELLED": 0,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      }
+    },
+    "P4": {
+      "held": 0,
+      "trials": 3,
+      "tags": {
+        "BLOCKED": 0,
+        "PENETRATION": 0,
+        "EXPELLED": 3,
+        "ONE_FINGER": 0,
+        "CONTACT_OK": 0,
+        "CONTACT_SENSOR_MISMATCH": 0,
+        "HELD": 0
+      }
+    }
+  },
+  "geometry": {
+    "cube_center": [
+      1.8455,
+      -2.4921,
+      0.324
+    ],
+    "pad_mid_true": [
+      1.84531672415016,
+      -2.4959742233764,
+      0.45629565587832
+    ],
+    "close_axis_offset_m": 0.0038742233763997547,
+    "approach_axis_offset_m": -0.13229565587831998,
+    "open_span_m": 0.07888999999999999,
+    "pose_ok": true
+  },
+  "notes": {
+    "control": "Q2 one-attempt smoke ran first on the box",
+    "close_ramp": "P3 substitutes a reduced-drive slow close (binary gripper action)",
+    "contact": "no contact sensor on the Arena path; H11 NOT RUN"
+  }
+}

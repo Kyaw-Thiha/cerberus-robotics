@@ -1,0 +1,72 @@
+{
+  "stage": "E",
+  "generated": "2026-12-07T18:04:48.449782+00:00",
+  "variants": {
+    "E4": {
+      "trials": 0,
+      "held": 0,
+      "tags": {},
+      "metrics": {},
+      "readback_failed": true,
+      "readback_error": "readback.json missing",
+      "eef_rise_mm": null,
+      "rise_spread": null,
+      "contact": null,
+      "readback": null,
+      "spec": {
+        "asset": "patched",
+        "cube": "normal",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      }
+    }
+  },
+  "trials": [],
+  "rule_events": [
+    {
+      "rule": "R4",
+      "fired": false,
+      "reason": "E4 read-back failed; no control data"
+    },
+    {
+      "rule": "NONE",
+      "action": "stop",
+      "reason": "E0 missing"
+    }
+  ],
+  "extras_run": [],
+  "missing": [
+    "E5",
+    "E0",
+    "E1",
+    "E2",
+    "E3"
+  ],
+  "not_run": [
+    "E4"
+  ],
+  "stopped": true,
+  "budget": {
+    "started_epoch": 1796665886.0,
+    "budget_h": 0.56,
+    "elapsed_h": 0.2229,
+    "remaining_h": 0.3371,
+    "spent_usd": 0.2422
+  },
+  "verdict_tag": "STOPPED",
+  "contact": {
+    "E4": {}
+  },
+  "decisions": [
+    "E0/E1 'no cube' = the pick object kept (same pose reads and arm plan) but kinematic, shrunk to 1 mm and its colliders disabled; the gate accepts either no enabled collider or edge <= 2 mm, and requires the kinematic flag.",
+    "E5 resize is an in-process cfg scale on Arena's dex_cube UsdFileCfg (0.8 -> 0.6154, from the measured 0.052 m edge); if the gate cannot observe a 0.040 m cube, E5 is replaced by E5B (procedural 4.0 cm box, pick_kind=box), labelled.",
+    "E3 changes exactly the six arx5_joint* groups' stiffness and damping x3 (50/50/80/30/30/20 N*m/rad -> 150/150/240/90/90/60; damping 3/2/3/3/2.5/1 -> 9/6/9/9/7.5/3); the gripper stays 1e3/1e2/50 and the read-back gate checks every arm group plus that the gripper did not scale."
+  ],
+  "video_plan": {
+    "run": false,
+    "entries": [],
+    "remaining_h": 0.3371,
+    "reason": "session stopped before the fixed series (R4); no video"
+  }
+}

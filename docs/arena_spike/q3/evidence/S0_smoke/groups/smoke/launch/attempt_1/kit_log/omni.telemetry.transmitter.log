@@ -1,0 +1,48 @@
+2026-12-04T06:27:11Z [0us] [Info] [omni.telemetry.transmitter] [196] [196] running the RELEASE telemetry transmitter.
+2026-12-04T06:27:11Z [171us] [Info] [omni.telemetry.transmitter] [196] [196] running version '210.4.9+release.15121.28bf60d9.gl'.
+2026-12-04T06:27:11Z [567us] [Info] [omni.telemetry.transmitter] [196] [196] running from the command line '/isaac-sim/extscache/omni.kit.telemetry-0.5.2+187cf21b.lx64.r.cp312/omni.telemetry.transmitter/omni.telemetry.transmitter --/telemetry/allowRoot=true --/telemetry/enableAnonymousData=true --/telemetry/useOpenEndpoint=true --/telemetry/mode=\"\" --/telemetry/logging/warnFilter/0=\"*\" --/telemetry/enableNVDF=false --/telemetry/enableSentry=false --/telemetry/removePIISentry=false --/telemetry/appRootPath=\"\" --/telemetry/dsn=\"https://b61f14dfc36f4beabadf4d9dba8e492b@sentry.perflab.nvidia.com/834\" --/telemetry/openEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-open-collector\" --/telemetry/openTestEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-test-open-collector\" --/telemetry/enterpriseOpenEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-ove-open-collector\" --/telemetry/enterpriseOpenTestEndpointUrl=\"https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-ove-test-open-collector\" --/log/debugConsoleLevel=\"Warning\" --/log/fileLogLevel=\"Info\" --/log/fileMaxCount=30 --/log/includeTimeStamp=true --/log/setElapsedTimeUnits=\"milliseconds\" --/log/outputStreamLevel=\"Warn\" --/log/enabled=true --/log/async=false --/log/fileFlushLevel=\"verbose\" --/log/flushStandardStreamOutput=false --/log/enableDebugConsoleOutput=true --/log/enableColorOutput=true --/log/processGroupId=0 --/log/includeSource=true --/log/includeChannel=true --/log/includeFilename=false --/log/includeLineNumber=false --/log/includeFunctionName=false --/log/includeSequenceNumber=false --/log/includeThreadId=false --/log/includeProcessId=false --/log/includeTraceId=false --/log/detail=false --/log/fullDetail=false --/log/forceAnsiColor=false --/log/fileAppend=false --/log/utcTimestamp=true --/log/microsecondTimestamp=false --/log/enableStandardStreamOutput=false --/log/file=/root/.nvidia-omniverse/logs/omni.telemetry.transmitter.log --/log/level=Warn --/log/file=/isaac-sim/kit/logs/omni.telemetry.transmitter.log --/log/level=Warn --/privacy/personalization=true --/privacy/performance=true --/privacy/usage=true --/privacy/userId=933967f40864e77a --/telemetry/extraFieldsToAdd=schemaid --/structuredLog/extraFields/schemaid=omniverse-team.open.omni-open-collector:1 --/telemetry/runEnvironment=Individual --/telemetry/transmitter/0/authenticate=false --/telemetry/transmitter/0/eventProtocol=defaultWithList --/telemetry/transmitter/0/endpoint=https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-open-collector'.
+2026-12-04T06:27:11Z [636us] [Info] [omni.telemetry.transmitter] [196] [196] writing the log to '/isaac-sim/kit/logs/omni.telemetry.transmitter.log'.
+2026-12-04T06:27:11Z [648us] [Info] [omni.telemetry.transmitter] [196] [196] launched at 2026-12-04T06:27:11Z.  Process ID is 196.
+2026-12-04T06:27:11Z [660us] [Info] [omni.telemetry.transmitter] [196] [196]     '/telemetry/stayAlive' = FALSE
+2026-12-04T06:27:11Z [667us] [Info] [omni.telemetry.transmitter] [196] [196]     '/telemetry/uploadAllAndExit' = FALSE
+2026-12-04T06:27:11Z [675us] [Info] [omni.telemetry.transmitter] [196] [196]     '/telemetry/pollTime' = 60s
+2026-12-04T06:27:11Z [684us] [Info] [omni.telemetry.transmitter] [196] [196]     '/telemetry/mode' = ''
+2026-12-04T06:27:11Z [693us] [Info] [omni.telemetry.transmitter] [196] [196]     '/privacy/usage' = TRUE
+2026-12-04T06:27:11Z [700us] [Info] [omni.telemetry.transmitter] [196] [196]     '/privacy/performance' = TRUE
+2026-12-04T06:27:11Z [706us] [Info] [omni.telemetry.transmitter] [196] [196]     '/privacy/personalization' = TRUE
+2026-12-04T06:27:11Z [714us] [Info] [omni.telemetry.transmitter] [196] [196]     '/privacy/userId' = '19a2f3de5205f658'
+2026-12-04T06:27:11Z [728us] [Info] [omni.telemetry.transmitter] [196] [196]     Adding 1 Extra Field To Each Message:
+2026-12-04T06:27:11Z [734us] [Info] [omni.telemetry.transmitter] [196] [196]         1) 'schemaid' = 'omniverse-team.open.omni-open-collector:30'
+2026-12-04T06:27:11Z [741us] [Info] [omni.telemetry.transmitter] [196] [196]     '/telemetry/replaceExtraFields' = FALSE
+2026-12-04T06:27:11Z [747us] [Info] [omni.telemetry.transmitter] [196] [196]     initialMode = Prod
+2026-12-04T06:27:11Z [752us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter count = 1
+2026-12-04T06:27:11Z [758us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].endpoints[0] = 'https://opentelemetry.analytics.nvidiagrid.net/api/v3/topic/omniverse-team.open.omni-open-collector'
+2026-12-04T06:27:11Z [764us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].protocol = defaultWithList
+2026-12-04T06:27:11Z [770us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].schemaUrls[0] = 'https://nvomnitelemetry.blob.core.windows.net/schemas/prod.schemas'
+2026-12-04T06:27:11Z [777us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].schemaUrls[1] = 'https://dev-carbonite-telemetry.s3-us-west-2.amazonaws.com/prod.schemas'
+2026-12-04T06:27:11Z [781us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].resendEvents = FALSE
+2026-12-04T06:27:11Z [786us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].transmissionLimit = 1000000 bytes
+2026-12-04T06:27:11Z [790us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].queueLimit = 10000 events
+2026-12-04T06:27:11Z [795us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].authenticate = FALSE
+2026-12-04T06:27:11Z [799us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].authType = auto
+2026-12-04T06:27:11Z [803us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].authTokenUrl = ''
+2026-12-04T06:27:11Z [808us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].authTokenKeyName = ''
+2026-12-04T06:27:11Z [812us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].authTokenExpiryName = ''
+2026-12-04T06:27:11Z [817us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].seekTagName = 'seek'
+2026-12-04T06:27:11Z [821us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].retryLimit = 10 attempts
+2026-12-04T06:27:11Z [826us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].oldEventThreshold = 0 days (disabled)
+2026-12-04T06:27:11Z [830us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].oldEventBehavior = anonymize
+2026-12-04T06:27:11Z [835us] [Info] [omni.telemetry.transmitter] [196] [196]     transmitter[0].matchModes = Prod, Dev, Test
+2026-12-04T06:27:11Z [871us] [Info] [omni.telemetry.transmitter] [196] [196] successfully started the transmitter
+2026-12-04T06:27:11Z [941us] [Info] [omni.telemetry.transmitter] [196] [196] the log directory to scan is '/root/.nvidia-omniverse/logs'
+2026-12-04T06:27:11Z [2,728us] [Info] [omni.telemetry.transmitter] [196] [196] transmitting 24 events.
+2026-12-04T06:27:11Z [352,230us] [Info] [omni.telemetry.transmitter] [196] [196]     successfully uploaded 24 events to transmitter 0.
+2026-12-04T06:27:11Z [352,500us] [Info] [omni.telemetry.transmitter] [196] [196]     successfully transmitted a total of 24 events to transmitter 0.
+2026-12-04T06:27:11Z [352,508us] [Info] [omni.telemetry.transmitter] [196] [196] successfully transmitted 24 events to all transmitters.
+2026-12-04T06:27:13Z [2,001,602us] [Info] [omni.telemetry.transmitter] [196] [202] all clients have exited - poller thread exiting
+2026-12-04T06:27:13Z [2,004,242us] [Info] [omni.telemetry.transmitter] [196] [196] transmitting 27 events.
+2026-12-04T06:27:13Z [2,266,204us] [Info] [omni.telemetry.transmitter] [196] [196]     successfully uploaded 27 events to transmitter 0.
+2026-12-04T06:27:13Z [2,266,411us] [Info] [omni.telemetry.transmitter] [196] [196]     successfully transmitted a total of 27 events to transmitter 0.
+2026-12-04T06:27:13Z [2,266,434us] [Info] [omni.telemetry.transmitter] [196] [196] successfully transmitted 27 events to all transmitters.
+2026-12-04T06:27:13Z [2,266,453us] [Info] [omni.telemetry.transmitter] [196] [196] all clients have exited - shutting down
+2026-12-04T06:27:13Z [2,266,460us] [Info] [omni.telemetry.transmitter] [196] [196] shutting down

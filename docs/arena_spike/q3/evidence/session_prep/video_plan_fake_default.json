@@ -1,0 +1,31 @@
+{
+  "run": true,
+  "entries": [
+    {
+      "name": "E4",
+      "spec": {
+        "asset": "patched",
+        "cube": "normal",
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      },
+      "attempts": 1
+    },
+    {
+      "name": "BEST10",
+      "spec": {
+        "asset": "padboxes",
+        "cube": "normal",
+        "grasp_z_offset": -0.019,
+        "attempts": 10,
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0
+      },
+      "attempts": 1
+    }
+  ],
+  "remaining_h": 0.6992,
+  "reason": "ok"
+}

@@ -16,19 +16,16 @@ mkdir -p "$LOG"
 CONTAINER=(scripts/host/vm_container.sh)
 say() { echo "[box $(date -u +%H:%M:%S)] $*" | tee -a "$LOG/session.log"; }
 
-# R2 credentials come from the repo .env pushed to the VM; they are exported, never echoed.
+# R2 access uses a SCOPED rclone config mounted into the container; the repo .env is never copied to a VM.
 run_container() {  # run one spike step inside the image
   local step="$1"
-  set -a; . "$REPO/.env" >/dev/null 2>&1; set +a
-  export RCLONE_CONFIG_CR2_TYPE=s3 RCLONE_CONFIG_CR2_PROVIDER=Cloudflare \
-         RCLONE_CONFIG_CR2_ACCESS_KEY_ID="$R2_ACCESS_KEY_ID" \
-         RCLONE_CONFIG_CR2_SECRET_ACCESS_KEY="$R2_SECRET_ACCESS_KEY" \
-         RCLONE_CONFIG_CR2_ENDPOINT="https://${R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-  export R2_REMOTE="CR2:${R2_BUCKET}"
+  : "${RCLONE_CONFIG:?s17q_box: set RCLONE_CONFIG to the scoped rclone config path}"
+  : "${Q3_R2_TARGET:?s17q_box: set Q3_R2_TARGET=CR2:<bucket>/s17/q3}"
+  export RCLONE_CONFIG Q3_R2_TARGET
+  export R2_REMOTE="${Q3_R2_TARGET}"
   timeout --signal=KILL "${STEP_TIMEOUT:-5400}" "${CONTAINER[@]}" \
     "export R2_REMOTE='$R2_REMOTE' PICK_KIND='${PICK_KIND:-box}' PICK_BOX_SIZE_M='${PICK_BOX_SIZE_M:-0.05}' PICK_OBJECT='${PICK_OBJECT:-sweet_potato}' CAPTURE='${CAPTURE:-1}' \
-       RCLONE_CONFIG_CR2_TYPE RCLONE_CONFIG_CR2_PROVIDER \
-       RCLONE_CONFIG_CR2_ACCESS_KEY_ID RCLONE_CONFIG_CR2_SECRET_ACCESS_KEY RCLONE_CONFIG_CR2_ENDPOINT \
+       RCLONE_CONFIG Q3_R2_TARGET \
        LW_API_ENDPOINT='${LW_API_ENDPOINT:-https://api-dev.lightwheel.net}'; \
      bash docs/arena_spike/spike_w2_commands.sh $step" 2>&1 | tee -a "$LOG/$step.log"
   return "${PIPESTATUS[0]}"
@@ -51,7 +48,7 @@ step_diagnose() {
   say "diagnose: gather the two hypotheses' evidence (no new spend beyond this)"
   # IK tracking error, grasp pose, mount height/yaw, gripper closing are all in record.json's per-attempt
   # `diagnostics` block. Pull them into one summary so the report does not depend on reading JSON by hand.
-  set -a; . "$REPO/.env" >/dev/null 2>&1; set +a
+  # (no credentials needed: this step only reads the local record.json)
   "${CONTAINER[@]}" "python3 - <<'PY'
 import json, pathlib
 p = pathlib.Path('/workspace/cerberus-data/s17/q/record.json')

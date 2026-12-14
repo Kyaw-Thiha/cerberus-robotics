@@ -1,0 +1,60 @@
+{
+  "variant": "E5",
+  "spec": {
+    "asset": "patched",
+    "cube": "resized",
+    "cube_edge_m": 0.04,
+    "drive_stiffness": 1000.0,
+    "drive_damping": 100.0,
+    "drive_effort": 50.0
+  },
+  "attempts": 3,
+  "trials": 0,
+  "held": 0,
+  "tags": {},
+  "metrics": {},
+  "trials_detail": [],
+  "readback_failed": true,
+  "readback_error": "override read-back failed: cube_edge_m: requested 0.04, observed 0.03692307829856878",
+  "returncode": 1,
+  "launch": {
+    "cmd": [
+      "/isaac-sim/python.sh",
+      "/workspace/cerberus/docs/arena_spike/q3/q3_arena_run.py",
+      "--variant",
+      "E5",
+      "--overrides",
+      "{\"cube_edge_m\": 0.04, \"drive_stiffness\": 1000.0, \"drive_damping\": 100.0, \"drive_effort\": 50.0}",
+      "--attempts",
+      "3",
+      "--out-dir",
+      "/workspace/cerberus-data/s17/q3/E5",
+      "--trace",
+      "/workspace/cerberus-data/s17/q3/E5/trace.jsonl",
+      "--physics-dump",
+      "/workspace/cerberus-data/s17/q3/E5/physics_dump.json",
+      "--contact-normals",
+      "/workspace/cerberus-data/s17/q3/E5/contact_normals.jsonl",
+      "--asset",
+      "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd",
+      "--pick-kind",
+      "arena"
+    ],
+    "launches": [
+      {
+        "index": 1,
+        "rc": 1,
+        "seconds": 2.67,
+        "signature": null,
+        "artifacts": false
+      }
+    ],
+    "launch_count": 1,
+    "crash_count": 0,
+    "success": false,
+    "crashed_all": false,
+    "retry_stopped_by_budget": false,
+    "max_launches": 3,
+    "rc": 1
+  }
+}

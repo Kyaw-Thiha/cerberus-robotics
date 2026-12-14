@@ -1,0 +1,40 @@
+{
+  "cmd": [
+    "/isaac-sim/python.sh",
+    "/workspace/cerberus/docs/arena_spike/q3/q3_arena_run.py",
+    "--variant",
+    "E2",
+    "--overrides",
+    "{\"drive_stiffness\": 1000.0, \"drive_damping\": 100.0, \"drive_effort\": 50.0, \"pad_box\": true}",
+    "--attempts",
+    "3",
+    "--out-dir",
+    "/workspace/cerberus-data/s17/q3/E2",
+    "--trace",
+    "/workspace/cerberus-data/s17/q3/E2/trace.jsonl",
+    "--physics-dump",
+    "/workspace/cerberus-data/s17/q3/E2/physics_dump.json",
+    "--contact-normals",
+    "/workspace/cerberus-data/s17/q3/E2/contact_normals.jsonl",
+    "--asset",
+    "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_padboxes.usd",
+    "--pick-kind",
+    "arena"
+  ],
+  "launches": [
+    {
+      "index": 1,
+      "rc": 1,
+      "seconds": 2.32,
+      "signature": null,
+      "artifacts": false
+    }
+  ],
+  "launch_count": 1,
+  "crash_count": 0,
+  "success": false,
+  "crashed_all": false,
+  "retry_stopped_by_budget": false,
+  "max_launches": 3,
+  "rc": 1
+}

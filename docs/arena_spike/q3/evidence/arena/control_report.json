@@ -1,0 +1,355 @@
+{
+  "gate": "W2b arena kitchen go2_arx5: record",
+  "command": "record",
+  "passed": false,
+  "failure_reasons": [
+    "recorded 0 of 1 requested successful demos"
+  ],
+  "plan": {
+    "command": "record",
+    "backend": "arena",
+    "backend_class": "ArenaBackend",
+    "scene_id": "lightwheel_kitchen_one_wall_coastal",
+    "scene": {
+      "scene_id": "lightwheel_kitchen_one_wall_coastal",
+      "kind": "lightwheel",
+      "arena_asset": "lightwheel_kitchen_one_wall_coastal"
+    },
+    "embodiment": {
+      "name": "go2_arx5",
+      "arena_asset": "go2_arx5",
+      "joint_groups": {
+        "legs": [
+          "FL_hip_joint",
+          "FL_thigh_joint",
+          "FL_calf_joint",
+          "FR_hip_joint",
+          "FR_thigh_joint",
+          "FR_calf_joint",
+          "RL_hip_joint",
+          "RL_thigh_joint",
+          "RL_calf_joint",
+          "RR_hip_joint",
+          "RR_thigh_joint",
+          "RR_calf_joint"
+        ],
+        "arm": [
+          "joint1",
+          "joint2",
+          "joint3",
+          "joint4",
+          "joint5",
+          "joint6"
+        ],
+        "gripper": [
+          "joint7",
+          "joint8"
+        ]
+      },
+      "fixed_base": true,
+      "action_dim": 7,
+      "arm_action": {
+        "asset_name": "robot",
+        "joint_names": [
+          "joint1",
+          "joint2",
+          "joint3",
+          "joint4",
+          "joint5",
+          "joint6"
+        ],
+        "body_name": "eef_link",
+        "scale": 0.5,
+        "body_offset_xyz": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "controller": {
+          "command_type": "pose",
+          "use_relative_mode": true,
+          "ik_method": "dls"
+        }
+      },
+      "gripper_action": {
+        "asset_name": "robot",
+        "joint_names": [
+          "joint7",
+          "joint8"
+        ],
+        "open_command_expr": {
+          "joint7": 0.044,
+          "joint8": 0.044
+        },
+        "close_command_expr": {
+          "joint7": 0.0,
+          "joint8": 0.0
+        }
+      },
+      "leg_action_term": null,
+      "observation_terms": [
+        "actions",
+        "joint_pos",
+        "joint_vel",
+        "eef_pos",
+        "eef_quat",
+        "gripper_pos"
+      ],
+      "subtask_terms": [
+        "grasp_1"
+      ],
+      "ee_frame": {
+        "name": "ee_frame",
+        "source": "{ENV_REGEX_NS}/Robot/Geometry/base",
+        "target": "{ENV_REGEX_NS}/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/eef_link"
+      },
+      "control": {
+        "sim_dt": 0.01,
+        "decimation": 5
+      }
+    },
+    "environment": {
+      "name": "go2_arx5_kitchen_pick_and_place",
+      "factory": "common.cerberus_worlds.arena_assets.go2_arx5_embodiment:Go2Arx5KitchenPickAndPlaceEnvironment",
+      "options": {
+        "kitchen_scene": "lightwheel:1:1",
+        "pick_object": "dex_cube",
+        "pick_kind": "arena",
+        "pick_box_size_m": 0.05,
+        "robot_xy": [
+          1.5,
+          -2.6
+        ],
+        "riser_height_m": 0.3,
+        "object_height_m": 0.04,
+        "plate_size_m": [
+          0.1,
+          0.1
+        ],
+        "plate_thickness_m": 0.01,
+        "episode_length_s": 30.0
+      },
+      "geometry": {
+        "robot_pos": [
+          1.5,
+          -2.6,
+          0.335
+        ],
+        "robot_yaw_rad": 0.0,
+        "support_top_z": 0.3,
+        "riser": {
+          "size": [
+            0.34,
+            0.6,
+            0.3
+          ],
+          "center": [
+            1.93,
+            -2.6,
+            0.15
+          ]
+        },
+        "pick_range_min": [
+          1.82,
+          -2.54,
+          0.33
+        ],
+        "pick_range_max": [
+          1.86,
+          -2.48,
+          0.33
+        ],
+        "pick_yaw_range": [
+          -0.3,
+          -0.3
+        ],
+        "pick_object_footprint": [
+          0.08,
+          0.08
+        ],
+        "plate_size": [
+          0.1,
+          0.1,
+          0.01
+        ],
+        "plate_range_min": [
+          1.82,
+          -2.72,
+          0.306
+        ],
+        "plate_range_max": [
+          1.86,
+          -2.68,
+          0.306
+        ]
+      }
+    },
+    "num_envs": 1,
+    "seed": 1,
+    "device": "cuda:0",
+    "headless": true,
+    "report": "/workspace/cerberus-data/s17/q3/control/report.json",
+    "watchdog_s": 900.0,
+    "problems": [],
+    "warnings": [],
+    "output": "data/demos/arena_go2_arx5_kitchen_scripted.hdf5",
+    "attempt_budget": 1,
+    "num_demos": 1,
+    "waypoints": {
+      "cube_size": 0.04,
+      "hover_height": 0.1,
+      "grasp_z_offset": 0.0,
+      "place_margin": 0.004,
+      "ik_scale": 0.5,
+      "max_command_step_m": 0.015,
+      "max_command_rot_rad": 0.04,
+      "gain_pos": 1.0,
+      "gain_rot": 1.0,
+      "hover_pos_tol": 0.015,
+      "fine_pos_tol": 0.006,
+      "rot_tol": 0.08,
+      "close_pause_steps": 40,
+      "open_pause_steps": 12,
+      "max_phase_steps": 300
+    },
+    "grasp_pitch_deg": 90.0,
+    "grasp_yaw_offset_deg": 90.0,
+    "grasp_yaw_mode": "object_yaw_plus_offset"
+  },
+  "versions": {
+    "python": "3.12.14",
+    "isaaclab": "28.0.0",
+    "isaaclab_mimic": "2.0.12",
+    "isaaclab_tasks": "25.2.0",
+    "isaacsim": null,
+    "isaaclab_arena": "0.3.0",
+    "lightwheel-sdk": "1.0.3",
+    "torch": "2.11.0+cu130",
+    "h5py": "3.16.0"
+  },
+  "progress": {
+    "stage": "attempt_0",
+    "attempts": [
+      {
+        "index": 0,
+        "pick": [
+          1.8460636138916016,
+          -2.4926767349243164,
+          0.3239998519420624
+        ],
+        "plate": [
+          1.8253746032714844,
+          -2.6861026287078857,
+          0.3059999942779541
+        ],
+        "object_yaw_deg": -17.188766980342173,
+        "grasp_yaw_offset_deg": 90.0,
+        "grasp_yaw_deg": 72.81123301965783,
+        "status": "done_without_success",
+        "steps": 262,
+        "phase": "done",
+        "diagnostics": {
+          "phase": "retreat",
+          "eef_position_m": [
+            1.834814429283142,
+            -2.6885833740234375,
+            0.4391109347343445
+          ],
+          "target_eef_position_m": [
+            1.8253746032714844,
+            -2.6861026287078857,
+            0.4349999942779541
+          ],
+          "position_error_vector_m": [
+            -0.009439826011657715,
+            0.002480745315551758,
+            -0.004110940456390377
+          ],
+          "position_error_m": 0.010590762195752897,
+          "rotation_error_vector_rad": [
+            0.01293173898011446,
+            0.04916750267148018,
+            -4.7484713832091074e-06
+          ],
+          "finger_positions_m": [
+            0.04400000348687172,
+            0.043999411165714264
+          ],
+          "pick_object_root_pose": {
+            "position_m": [
+              1.8456710577011108,
+              -2.4921700954437256,
+              0.3239998519420624
+            ],
+            "root_quaternion_wxyz": [
+              4.837928827328142e-06,
+              -2.5053225272131385e-06,
+              -0.1460028439760208,
+              0.9892841577529907
+            ]
+          },
+          "grasp_1_signal": false,
+          "arm_joint_state": [
+            {
+              "name": "joint1",
+              "position_rad": -0.25719937682151794,
+              "soft_limits_rad": [
+                -9.0,
+                9.0
+              ]
+            },
+            {
+              "name": "joint2",
+              "position_rad": 1.8526335954666138,
+              "soft_limits_rad": [
+                0.15700006484985352,
+                2.9830000400543213
+              ]
+            },
+            {
+              "name": "joint3",
+              "position_rad": 1.3315752744674683,
+              "soft_limits_rad": [
+                0.15700006484985352,
+                2.9830000400543213
+              ]
+            },
+            {
+              "name": "joint4",
+              "position_rad": -0.9988986849784851,
+              "soft_limits_rad": [
+                -1.4137166738510132,
+                1.4137166738510132
+              ]
+            },
+            {
+              "name": "joint5",
+              "position_rad": -2.9814600566169247e-06,
+              "soft_limits_rad": [
+                -1.5029999017715454,
+                1.5029999017715454
+              ]
+            },
+            {
+              "name": "joint6",
+              "position_rad": -1.527998924255371,
+              "soft_limits_rad": [
+                -1.4129999876022339,
+                1.4129999876022339
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "recorded": 0
+  },
+  "metrics": {
+    "contact_sensor_bodies": "error: KeyError: \"Scene entity with key '0' not found. Available Entities: '['terrain', 'robot', 'go2_arx5_plate', 'dex_cube', 'contact_sensor_dex_cube', 'ee_frame', 'light', 'lightwheel_kitchen_one_wall_coastal', 'go2_arx5_riser']'\"",
+    "attempt_status_counts": {
+      "done_without_success": 1
+    },
+    "hdf5": null,
+    "output": "/workspace/cerberus/data/demos/arena_go2_arx5_kitchen_scripted.hdf5"
+  }
+}

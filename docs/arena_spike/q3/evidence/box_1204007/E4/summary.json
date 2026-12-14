@@ -1,0 +1,19 @@
+{
+  "variant": "E4",
+  "spec": {
+    "asset": "patched",
+    "cube": "normal",
+    "drive_stiffness": 1000.0,
+    "drive_damping": 100.0,
+    "drive_effort": 50.0
+  },
+  "attempts": 3,
+  "trials": 0,
+  "held": 0,
+  "tags": {},
+  "metrics": {},
+  "trials_detail": [],
+  "readback_failed": true,
+  "readback_error": "readback.json missing",
+  "returncode": 1
+}

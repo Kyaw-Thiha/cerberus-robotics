@@ -1,0 +1,623 @@
+{
+  "variant": "E0",
+  "spec": {
+    "asset": "patched",
+    "cube": "none",
+    "drive_stiffness": 1000.0,
+    "drive_damping": 100.0,
+    "drive_effort": 50.0
+  },
+  "attempts": 3,
+  "returncode": 1,
+  "summary": {
+    "trials": 3,
+    "held": 0,
+    "contact_pads_max": 0,
+    "expelled_one_pad": 0,
+    "tags": {
+      "BLOCKED": 0,
+      "PENETRATION": 0,
+      "EXPELLED": 0,
+      "ONE_FINGER": 0,
+      "CONTACT_OK": 0,
+      "CONTACT_SENSOR_MISMATCH": 0,
+      "HELD": 0
+    },
+    "metrics": {
+      "sep_end_m": 0.008336666666666668,
+      "cube_disp_m": 0.0,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 0.0
+    },
+    "returncode": 1,
+    "readback": {
+      "ok": true,
+      "variant": "E0",
+      "requested": {
+        "drive_stiffness": 1000.0,
+        "drive_damping": 100.0,
+        "drive_effort": 50.0,
+        "cube_mode": "none",
+        "asset": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd"
+      },
+      "observed": {
+        "sim": {
+          "dt": 0.01,
+          "decimation": 5,
+          "solver": {
+            "solver_position_iteration_count": null,
+            "solver_velocity_iteration_count": null
+          }
+        },
+        "robot": {
+          "stage_root_layer": "anon:0x6374a8e7ed70:World0.usd",
+          "layer": "anon:0x6374a8e7ed70:World0.usd",
+          "usd_path": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd"
+        },
+        "pads": {
+          "link7": {
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/link7_1/link7",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              },
+              {
+                "path": "/World/envs/env_0/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link7/colliders/link7_collision",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ]
+          },
+          "link8": {
+            "colliders": [
+              {
+                "path": "/World/envs/env_0/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/link8_1/link8",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": null,
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              },
+              {
+                "path": "/World/envs/env_0/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/link8/colliders/link8_collision",
+                "type": "Mesh",
+                "approximation": "convexHull",
+                "contact_offset": null,
+                "rest_offset": null,
+                "translate": [
+                  0.0,
+                  0.0,
+                  0.0
+                ],
+                "scale": null,
+                "active": true,
+                "collision_enabled": true,
+                "material": null
+              }
+            ]
+          }
+        },
+        "cube": {
+          "path": "/World/envs/env_0/dex_cube",
+          "colliders": [
+            {
+              "path": "/World/envs/env_0/dex_cube/collisions/collisions",
+              "type": "Cube",
+              "approximation": null,
+              "contact_offset": 0.0010000000474974513,
+              "rest_offset": 0.0,
+              "translate": [
+                0.0,
+                0.0,
+                0.0
+              ],
+              "scale": [
+                0.05999999865889549,
+                0.05999999865889549,
+                0.05999999865889549
+              ],
+              "active": true,
+              "collision_enabled": true,
+              "material": null
+            }
+          ],
+          "mass": 0.2160000056028366,
+          "kinematic": true,
+          "edge_m": 0.000923076923936561,
+          "extents_m": [
+            0.0011546369262953604,
+            0.0011546369262953604,
+            0.000923076923936561
+          ],
+          "approximation": null
+        },
+        "drives": {
+          "base_legs": {
+            "stiffness": [
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0,
+              25.0
+            ],
+            "damping": [
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5,
+              0.5
+            ],
+            "effort": [
+              23.700000762939453,
+              23.700000762939453,
+              23.700000762939453,
+              23.700000762939453,
+              23.700000762939453,
+              23.700000762939453,
+              23.700000762939453,
+              23.700000762939453,
+              45.43000030517578,
+              45.43000030517578,
+              45.43000030517578,
+              45.43000030517578
+            ]
+          },
+          "arx5_joint1": {
+            "stiffness": [
+              50.0
+            ],
+            "damping": [
+              3.0
+            ],
+            "effort": [
+              20.0
+            ]
+          },
+          "arx5_joint2": {
+            "stiffness": [
+              50.0
+            ],
+            "damping": [
+              2.0
+            ],
+            "effort": [
+              20.0
+            ]
+          },
+          "arx5_joint3": {
+            "stiffness": [
+              80.0
+            ],
+            "damping": [
+              3.0
+            ],
+            "effort": [
+              20.0
+            ]
+          },
+          "arx5_joint4": {
+            "stiffness": [
+              30.0
+            ],
+            "damping": [
+              3.0
+            ],
+            "effort": [
+              7.0
+            ]
+          },
+          "arx5_joint5": {
+            "stiffness": [
+              30.0
+            ],
+            "damping": [
+              2.5
+            ],
+            "effort": [
+              5.0
+            ]
+          },
+          "arx5_joint6": {
+            "stiffness": [
+              20.0
+            ],
+            "damping": [
+              1.0
+            ],
+            "effort": [
+              5.0
+            ]
+          },
+          "arx5_gripper": {
+            "stiffness": [
+              1000.0,
+              1000.0
+            ],
+            "damping": [
+              100.0,
+              100.0
+            ],
+            "effort": [
+              50.0,
+              50.0
+            ]
+          }
+        },
+        "source": "env",
+        "requested_asset": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd"
+      },
+      "checks": [
+        {
+          "check": "asset",
+          "ok": true,
+          "requested": "go2_arx5_patched.usd",
+          "observed": {
+            "usd_path": "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd",
+            "layer": "anon:0x6374a8e7ed70:World0.usd"
+          }
+        },
+        {
+          "check": "drive_stiffness",
+          "ok": true,
+          "requested": 1000.0,
+          "observed": [
+            1000.0,
+            1000.0
+          ]
+        },
+        {
+          "check": "drive_damping",
+          "ok": true,
+          "requested": 100.0,
+          "observed": [
+            100.0,
+            100.0
+          ]
+        },
+        {
+          "check": "drive_effort",
+          "ok": true,
+          "requested": 50.0,
+          "observed": [
+            50.0,
+            50.0
+          ]
+        },
+        {
+          "check": "cube_no_contact",
+          "ok": true,
+          "requested": "colliders disabled or edge <= 2 mm",
+          "observed": {
+            "collision_enabled": [
+              true
+            ],
+            "edge_m": 0.000923076923936561
+          }
+        },
+        {
+          "check": "cube_kinematic",
+          "ok": true,
+          "requested": true,
+          "observed": true
+        }
+      ],
+      "problems": []
+    },
+    "trials_detail": [
+      {
+        "variant": "E0",
+        "trial": 0,
+        "cube_width_m": 0.000923076923936561,
+        "source": "trace",
+        "close": {
+          "sensor_configured": false,
+          "sep_start_m": 0.05359,
+          "sep_end_m": 0.00825,
+          "cube_disp_m": 0.0,
+          "finger_travel_m": {
+            "joint7": 0.02262,
+            "joint8": 0.02272
+          },
+          "pads_in_sensor": false,
+          "pads_with_contact": 0,
+          "force_filtered_n": {
+            "joint7": null,
+            "joint8": null
+          },
+          "force_raw_n": {
+            "link7": null,
+            "link8": null
+          },
+          "stopped_s": 1.7500000000000009,
+          "at_limit": false
+        },
+        "lift": {
+          "cube_z_start_m": 0.33,
+          "cube_z_top_m": 0.33,
+          "cube_z_rise_m": 0.0,
+          "pad_mid_dist_top_m": 0.005104887026318779,
+          "stable_s": 1.850000000000001
+        },
+        "eef_rise_mm": 2.4,
+        "arm_joint_tracking_err_rad": {
+          "max_abs_rad": 0.00541
+        },
+        "contact": {
+          "available": false,
+          "backend": null,
+          "error": "RuntimeError: prims not found (cube=None, pads=[None, None])",
+          "close_frames_with_contact": 0,
+          "pairs": {}
+        },
+        "geometry": {
+          "cube_center": [
+            1.8461,
+            -2.4927,
+            0.33
+          ],
+          "pad_mid_true": [
+            1.8459767970508798,
+            -2.49298714323456,
+            0.33170028289279996
+          ],
+          "close_axis_offset_m": -3.086811824651957e-05,
+          "approach_axis_offset_m": 0.001700482143720984,
+          "sep_end_m": 0.00825,
+          "fingers": [
+            0.00417,
+            0.00408
+          ],
+          "pose_ok": true,
+          "vertical_offset_m": -0.0017002828927999425
+        },
+        "success": false,
+        "commanded_offset_m": 0.0,
+        "achieved_offset_m": 0.0017002828927999425
+      },
+      {
+        "variant": "E0",
+        "trial": 1,
+        "cube_width_m": 0.000923076923936561,
+        "source": "trace",
+        "close": {
+          "sensor_configured": false,
+          "sep_start_m": 0.0536,
+          "sep_end_m": 0.00824,
+          "cube_disp_m": 0.0,
+          "finger_travel_m": {
+            "joint7": 0.02262,
+            "joint8": 0.02274
+          },
+          "pads_in_sensor": false,
+          "pads_with_contact": 0,
+          "force_filtered_n": {
+            "joint7": null,
+            "joint8": null
+          },
+          "force_raw_n": {
+            "link7": null,
+            "link8": null
+          },
+          "stopped_s": 1.7500000000000009,
+          "at_limit": false
+        },
+        "lift": {
+          "cube_z_start_m": 0.33,
+          "cube_z_top_m": 0.33,
+          "cube_z_rise_m": 0.0,
+          "pad_mid_dist_top_m": 0.005144594428520393,
+          "stable_s": 1.800000000000001
+        },
+        "eef_rise_mm": 2.4,
+        "arm_joint_tracking_err_rad": {
+          "max_abs_rad": 0.00541
+        },
+        "contact": {
+          "available": false,
+          "backend": null,
+          "error": "RuntimeError: prims not found (cube=None, pads=[None, None])",
+          "close_frames_with_contact": 0,
+          "pairs": {}
+        },
+        "geometry": {
+          "cube_center": [
+            1.8561,
+            -2.5382,
+            0.33
+          ],
+          "pad_mid_true": [
+            1.85598357800656,
+            -2.53849529628392,
+            0.33169994345959997
+          ],
+          "close_axis_offset_m": -2.1743865058989907e-05,
+          "approach_axis_offset_m": 0.0017001198027366438,
+          "sep_end_m": 0.00824,
+          "fingers": [
+            0.00417,
+            0.00407
+          ],
+          "pose_ok": true,
+          "vertical_offset_m": -0.0016999434595999507
+        },
+        "success": false,
+        "commanded_offset_m": 0.0,
+        "achieved_offset_m": 0.0016999434595999507
+      },
+      {
+        "variant": "E0",
+        "trial": 2,
+        "cube_width_m": 0.000923076923936561,
+        "source": "trace",
+        "close": {
+          "sensor_configured": false,
+          "sep_start_m": 0.05359,
+          "sep_end_m": 0.00852,
+          "cube_disp_m": 0.0,
+          "finger_travel_m": {
+            "joint7": 0.022490000000000003,
+            "joint8": 0.022580000000000003
+          },
+          "pads_in_sensor": false,
+          "pads_with_contact": 0,
+          "force_filtered_n": {
+            "joint7": null,
+            "joint8": null
+          },
+          "force_raw_n": {
+            "link7": null,
+            "link8": null
+          },
+          "stopped_s": 1.6500000000000008,
+          "at_limit": false
+        },
+        "lift": {
+          "cube_z_start_m": 0.33,
+          "cube_z_top_m": 0.33,
+          "cube_z_rise_m": 0.0,
+          "pad_mid_dist_top_m": 0.005184113772653596,
+          "stable_s": 1.7500000000000009
+        },
+        "eef_rise_mm": 1.4,
+        "arm_joint_tracking_err_rad": {
+          "max_abs_rad": 0.00563
+        },
+        "contact": {
+          "available": false,
+          "backend": null,
+          "error": "RuntimeError: prims not found (cube=None, pads=[None, None])",
+          "close_frames_with_contact": 0,
+          "pairs": {}
+        },
+        "geometry": {
+          "cube_center": [
+            1.8293,
+            -2.5261,
+            0.33
+          ],
+          "pad_mid_true": [
+            1.8291562321180799,
+            -2.52666882514208,
+            0.33144993202432005
+          ],
+          "close_axis_offset_m": 3.251047244209704e-05,
+          "approach_axis_offset_m": 0.0014498923186362154,
+          "sep_end_m": 0.00852,
+          "fingers": [
+            0.0043,
+            0.00422
+          ],
+          "pose_ok": true,
+          "vertical_offset_m": -0.001449932024320033
+        },
+        "success": false,
+        "commanded_offset_m": 0.0,
+        "achieved_offset_m": 0.001449932024320033
+      }
+    ],
+    "cube_width_m": 0.000923076923936561,
+    "eef_rise_mm": [
+      2.4,
+      2.4,
+      1.4
+    ],
+    "rise_spread": {
+      "n": 3,
+      "min_mm": 1.4,
+      "max_mm": 2.4,
+      "range_mm": 1.0,
+      "mean_mm": 2.07
+    },
+    "contact": {
+      "backend": null,
+      "pairs": {},
+      "trials_with_contact": 0
+    },
+    "arm_drive_scale": null,
+    "asset": "go2_arx5_patched.usd",
+    "launch": {
+      "cmd": [
+        "/isaac-sim/python.sh",
+        "/workspace/cerberus/docs/arena_spike/q3/q3_arena_run.py",
+        "--variant",
+        "E0",
+        "--overrides",
+        "{\"drive_stiffness\": 1000.0, \"drive_damping\": 100.0, \"drive_effort\": 50.0, \"cube_mode\": \"none\"}",
+        "--attempts",
+        "3",
+        "--out-dir",
+        "/workspace/cerberus-data/s17/q3/E0",
+        "--trace",
+        "/workspace/cerberus-data/s17/q3/E0/trace.jsonl",
+        "--physics-dump",
+        "/workspace/cerberus-data/s17/q3/E0/physics_dump.json",
+        "--contact-normals",
+        "/workspace/cerberus-data/s17/q3/E0/contact_normals.jsonl",
+        "--asset",
+        "/workspace/cerberus/data/assets/go2_arx5/go2_arx5_patched.usd",
+        "--pick-kind",
+        "arena"
+      ],
+      "launches": [
+        {
+          "index": 1,
+          "rc": 1,
+          "seconds": 2.37,
+          "signature": null,
+          "artifacts": true
+        }
+      ],
+      "launch_count": 1,
+      "crash_count": 0,
+      "success": true,
+      "crashed_all": false,
+      "retry_stopped_by_budget": false,
+      "max_launches": 3,
+      "rc": 1
+    }
+  }
+}

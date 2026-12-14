@@ -1,0 +1,48 @@
+lab root: /home/kevin/cerberus-q-scratch/lab/source (1290 .py files)
+ok   q4_run.py:108 mapped :: joint_pos
+ok   q4_run.py:109 mapped :: joint_pos_target
+ok   docs/arena_spike/q4/q4_rigid.py:313 tree :: entity.data.root_pos_w
+ok   docs/arena_spike/q4/q4_rigid.py:314 tree :: entity.data.root_quat_w
+ok   q4_stills.py:57 mapped :: root_pos_w
+ok   arena_mimic_go2_arx5.py:983 mapped :: joint_pos
+ok   arena_mimic_go2_arx5.py:968 mapped :: joint_pos
+ok   arena_mimic_go2_arx5.py:969 mapped :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1302 mapped :: body_names
+ok   arena_mimic_go2_arx5.py:899 mapped :: joint_pos
+ok   arena_mimic_go2_arx5.py:728 mapped :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1304 mapped :: body_pos_w
+ok   arena_mimic_go2_arx5.py:1307 mapped :: body_quat_w
+ok   arena_mimic_go2_arx5.py:1348 mapped :: force_matrix_w
+ok   arena_mimic_go2_arx5.py:734 mapped :: root_vel_w
+ok   arena_mimic_go2_arx5.py:735 mapped :: root_ang_vel_w
+ok   arena_mimic_go2_arx5.py:1299 mapped :: joint_pos
+ok   arena_mimic_go2_arx5.py:1341 mapped :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1314 mapped :: joint_vel
+ok   arena_mimic_go2_arx5.py:1319 mapped :: applied_torque
+ok   arena_mimic_go2_arx5.py:1339 mapped :: body_quat_w
+ok   arena_mimic_go2_arx5.py:1363 mapped :: joint_vel
+ok   arena_mimic_go2_arx5.py:1368 mapped :: applied_torque
+ok   arena_mimic_go2_arx5.py:985 mapped :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1025 mapped :: root_pos_w
+ok   arena_mimic_go2_arx5.py:1322 mapped :: joint_effort_limits
+ok   arena_mimic_go2_arx5.py:1371 mapped :: joint_effort_limits
+ok   arena_mimic_go2_arx5.py:1392 mapped :: joint_pos_target
+ok   arena_mimic_go2_arx5.py:1353 mapped :: net_forces_w
+ok   scripts/arena_mimic_go2_arx5.py:1224 tree :: _obj.data.root_pos_w
+[status] docs/arena_spike/q4/status/ctrl.md: 2 chains in the attribute section
+ok   docs/arena_spike/q4/status/ctrl.md:129 status[data] :: body_names
+ok   docs/arena_spike/q4/status/ctrl.md:136 status[data] :: root_pos_w
+[status] docs/arena_spike/q4/status/phys.md: 11 chains in the attribute section
+ok   docs/arena_spike/q4/status/phys.md:45 status[usd-schema] :: PhysxSceneAPI
+ok   docs/arena_spike/q4/status/phys.md:47 status[usd-schema] :: PhysxArticulationAPI
+ok   docs/arena_spike/q4/status/phys.md:48 status[usd-schema] :: PhysxRigidBodyAPI
+ok   docs/arena_spike/q4/status/phys.md:49 status[usd-schema] :: PhysxSceneAPI
+ok   docs/arena_spike/q4/status/phys.md:49 status[usd-schema] :: PhysxSceneAPI
+ok   docs/arena_spike/q4/status/phys.md:50 status[usd-schema] :: MaterialAPI
+ok   docs/arena_spike/q4/status/phys.md:50 status[usd-schema] :: UsdPhysics
+ok   docs/arena_spike/q4/status/phys.md:50 status[usd-schema] :: PhysxMaterialAPI
+ok   docs/arena_spike/q4/status/phys.md:51 status[usd-schema] :: PhysxCollisionAPI
+ok   docs/arena_spike/q4/status/phys.md:51 status[usd-schema] :: PhysxCollisionAPI
+ok   docs/arena_spike/q4/status/phys.md:52 status[usd-schema] :: UsdPhysics
+
+checked 43 attribute chains, 0 missing

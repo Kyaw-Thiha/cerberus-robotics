@@ -1,0 +1,7 @@
+asset go2_arx5_patched.usd 13016856 44b8980a9fe6
+asset go2_arx5_padboxes.usd 12879180 54ff359dc7b0
+asset go2_arx5.urdf 25965 8a3480aa7aa9
+torch cuda True NVIDIA L40
+pxr.Usd/UsdPhysics import ok
+WARN PhysxSchema absent in this bare interpreter: cannot import name 'PhysxSchema' from 'pxr' (unknown location)
+PREP_OK_WITH_WARNINGS (assets+torch+Usd ok; PhysxSchema unverified outside Kit)

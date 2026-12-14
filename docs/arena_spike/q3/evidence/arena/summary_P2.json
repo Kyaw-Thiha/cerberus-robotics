@@ -1,0 +1,198 @@
+{
+  "variant": "P2",
+  "spec": {
+    "asset": "padboxes",
+    "pad_friction": 2.0,
+    "cube_friction": 2.0,
+    "combine": "max"
+  },
+  "attempts": 3,
+  "returncode": 1,
+  "summary": {
+    "trials": 3,
+    "held": 0,
+    "contact_pads_max": 0,
+    "expelled_one_pad": 0,
+    "tags": {
+      "BLOCKED": 0,
+      "PENETRATION": 1,
+      "EXPELLED": 0,
+      "ONE_FINGER": 0,
+      "CONTACT_OK": 0,
+      "CONTACT_SENSOR_MISMATCH": 0,
+      "HELD": 0
+    },
+    "metrics": {
+      "sep_end_m": 0.05124333333333333,
+      "cube_disp_m": 0.0015857508029593756,
+      "force_filtered_n": {
+        "joint7": null,
+        "joint8": null
+      },
+      "force_raw_n": {
+        "link7": null,
+        "link8": null
+      },
+      "cube_z_rise_m": 0.0010333333333333306
+    },
+    "returncode": 1,
+    "trials_detail": [
+      {
+        "variant": "P2",
+        "trial": 0,
+        "cube_width_m": 0.052,
+        "source": "trace",
+        "close": {
+          "sensor_configured": false,
+          "sep_start_m": 0.07888999999999999,
+          "sep_end_m": 0.05445,
+          "cube_disp_m": 9.999999999998899e-05,
+          "finger_travel_m": {
+            "joint7": 0.011389999999999997,
+            "joint8": 0.013049999999999996
+          },
+          "pads_in_sensor": false,
+          "pads_with_contact": 0,
+          "force_filtered_n": {
+            "joint7": null,
+            "joint8": null
+          },
+          "force_raw_n": {
+            "link7": null,
+            "link8": null
+          },
+          "stopped_s": 0.0,
+          "at_limit": false
+        },
+        "lift": {
+          "cube_z_start_m": 0.324,
+          "cube_z_top_m": 0.324,
+          "cube_z_rise_m": 0.0,
+          "pad_mid_dist_top_m": 0.1576411393880915,
+          "stable_s": 1.7500000000000009
+        },
+        "geometry": {
+          "cube_center": [
+            1.8455,
+            -2.4921,
+            0.324
+          ],
+          "pad_mid_true": [
+            1.84531672415016,
+            -2.4959742233764,
+            0.45629565587832
+          ],
+          "close_axis_offset_m": 0.0038742233763997547,
+          "approach_axis_offset_m": -0.13229565587831998,
+          "open_span_m": 0.07888999999999999,
+          "pose_ok": true
+        },
+        "success": false
+      },
+      {
+        "variant": "P2",
+        "trial": 1,
+        "cube_width_m": 0.052,
+        "source": "trace",
+        "close": {
+          "sensor_configured": false,
+          "sep_start_m": 0.07866000000000001,
+          "sep_end_m": 0.04253,
+          "cube_disp_m": 0.004657252408878138,
+          "finger_travel_m": {
+            "joint7": 0.01667,
+            "joint8": 0.019459999999999998
+          },
+          "pads_in_sensor": false,
+          "pads_with_contact": 0,
+          "force_filtered_n": {
+            "joint7": null,
+            "joint8": null
+          },
+          "force_raw_n": {
+            "link7": null,
+            "link8": null
+          },
+          "stopped_s": 0.0,
+          "at_limit": false
+        },
+        "lift": {
+          "cube_z_start_m": 0.3279,
+          "cube_z_top_m": 0.331,
+          "cube_z_rise_m": 0.0030999999999999917,
+          "pad_mid_dist_top_m": 0.16474749988909487,
+          "stable_s": 1.6500000000000008
+        },
+        "geometry": {
+          "cube_center": [
+            1.8555,
+            -2.5377,
+            0.324
+          ],
+          "pad_mid_true": [
+            1.85529311033296,
+            -2.54078390944512,
+            0.45649750156304003
+          ],
+          "close_axis_offset_m": 0.0030839094451198257,
+          "approach_axis_offset_m": -0.13249750156304002,
+          "open_span_m": 0.07866000000000001,
+          "pose_ok": true
+        },
+        "success": false
+      },
+      {
+        "variant": "P2",
+        "trial": 2,
+        "cube_width_m": 0.052,
+        "source": "trace",
+        "close": {
+          "sensor_configured": false,
+          "sep_start_m": 0.07891000000000001,
+          "sep_end_m": 0.056749999999999995,
+          "cube_disp_m": 0.0,
+          "finger_travel_m": {
+            "joint7": 0.010189999999999998,
+            "joint8": 0.011970000000000005
+          },
+          "pads_in_sensor": false,
+          "pads_with_contact": 0,
+          "force_filtered_n": {
+            "joint7": null,
+            "joint8": null
+          },
+          "force_raw_n": {
+            "link7": null,
+            "link8": null
+          },
+          "stopped_s": 0.0,
+          "at_limit": false
+        },
+        "lift": {
+          "cube_z_start_m": 0.324,
+          "cube_z_top_m": 0.324,
+          "cube_z_rise_m": 0.0,
+          "pad_mid_dist_top_m": 0.15573681577257215,
+          "stable_s": 1.6500000000000008
+        },
+        "geometry": {
+          "cube_center": [
+            1.8289,
+            -2.5256,
+            0.324
+          ],
+          "pad_mid_true": [
+            1.82861066692712,
+            -2.5288385922368,
+            0.45629637396048
+          ],
+          "close_axis_offset_m": 0.0032385922368001197,
+          "approach_axis_offset_m": -0.13229637396048,
+          "open_span_m": 0.07891000000000001,
+          "pose_ok": true
+        },
+        "success": false
+      }
+    ]
+  }
+}

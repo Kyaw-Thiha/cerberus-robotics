@@ -1,0 +1,8 @@
+[q4d 03:39:12] --accept-config default: running ACCEPT10 only
+[q4d 03:39:12] start phase=rung4 mode=real budget=1.530 h / 2.500 h, $1.662 / $2.70 (62 % of the tighter cap) r2=r2:cerberus-robotics/s17/q4/ladder_20261208
+[q4d 03:39:12] launch ACCEPT10: timeout 3600 s
+[q4d 03:47:59] ACCEPT10: held 10/10 mean rise 1.05 mm tags={'HELD': 10}
+[q4d 03:47:59] rule ACCEPT_PASS -> post_acceptance (adopt None): HELD 10/10 >= 5: acceptance passed
+[q4d 03:48:00] ACCEPTANCE_PASS: held 10/10
+[q4d 03:48:00] STOP: acceptance: HELD 10/10 >= 5: acceptance passed
+[q4d 03:48:02] verdict: stopped stopped=True (acceptance: HELD 10/10 >= 5: acceptance passed)

@@ -1,0 +1,164 @@
+{
+    "persistent": {
+        "simulation": {
+            "minFrameRate": 15,
+            "defaultMetersPerUnit": 1.0
+        },
+        "omnigraph": {
+            "updateToUsd": false,
+            "useSchemaPrims": true,
+            "disablePrimNodes": true
+        },
+        "omni": {
+            "replicator": {
+                "captureOnPlay": true
+            }
+        },
+        "omnihydra": {
+            "useSceneGraphInstancing": true
+        },
+        "renderer": {
+            "startupMessageDisplayed": true
+        },
+        "isaac": {
+            "asset_root": {
+                "default": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2",
+                "cloud": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2",
+                "nvidia": "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.2",
+                "timeout": 10.0,
+                "retry_attempts": 3,
+                "retry_base_delay": 0.5
+            }
+        },
+        "structuredLog": {
+            "userId": "9bff11a93c2560b7"
+        },
+        "UJITSO": {
+            "geometry": false
+        },
+        "app": {
+            "file": {
+                "recentFiles": {}
+            },
+            "transform": {
+                "gizmoUseSRT": true
+            },
+            "window": {
+                "uiStyle": "NvidiaDark"
+            },
+            "primCreation": {
+                "DefaultXformOpType": "Scale, Orient, Translate",
+                "DefaultXformOpOrder": "xformOp:translate, xformOp:orient, xformOp:scale",
+                "typedDefaults": {
+                    "camera": {
+                        "clippingRange": [
+                            0.01,
+                            10000000.0
+                        ],
+                        "focalLength": 18.147562,
+                        "focusDistance": 400
+                    },
+                    "orthoCamera": {
+                        "clippingRange": [
+                            20000.0,
+                            10000000.0
+                        ]
+                    }
+                },
+                "DefaultRotationOrder": "XYZ",
+                "DefaultCameraRotationOrder": "YXZ",
+                "highQuality": true
+            },
+            "omniverse": {
+                "content_browser": {
+                    "options_menu": {
+                        "show_details": true
+                    }
+                },
+                "filepicker": {
+                    "options_menu": {
+                        "show_details": true
+                    }
+                }
+            },
+            "viewport": {
+                "grid": {
+                    "scale": 1.0
+                },
+                "pickingMode": "kind:model.ALL",
+                "camMoveVelocity": 0.05,
+                "gizmo": {
+                    "scale": 0.01
+                },
+                "previewOnPeek": false,
+                "snapToSurface": false,
+                "displayOptions": 3094,
+                "pickingModeNoKinds": true,
+                "pickingModeIncludeRef": true
+            },
+            "camera": {
+                "controllerUseSRT": false
+            },
+            "rendering": {
+                "whiteModeExceptions": "GizmoTex, Gizmo, OmniGlass, SunsetSkyMat"
+            },
+            "stage": {
+                "upAxis": "Z",
+                "movePrimInPlace": false,
+                "instanceableOnCreatingReference": false,
+                "materialStrength": "weakerThanDescendants",
+                "interpolationType": "Linear",
+                "timeCodesPerSecond": 60.0,
+                "timeCodeRange": {
+                    "0": 0.0,
+                    "1": 100.0
+                },
+                "defaultPrimName": "World"
+            },
+            "usd": {
+                "usdLuxUnprefixedCompat": true,
+                "muteUsdCodingError": false,
+                "muteUsdDiagnostics": true
+            }
+        },
+        "physics": {
+            "useActiveCudaContext": false,
+            "visualizationQueryUsdrtForTraversal": false,
+            "visualizationDisplayParticlesShowFluidSurface": false,
+            "visualizationDisplayColliderNormals": false,
+            "visualizationDisplayParticlesShowParticleSetParticles": true,
+            "pvdDebug": true,
+            "pvdMemory": true,
+            "visualizationDisplayParticlesShowDiffuseParticles": false,
+            "pvdProfile": true,
+            "autocreatePhysicsScene": true,
+            "pvdEnabled": false,
+            "pvdStreamToFile": false,
+            "visualizationDisplayJoints": true,
+            "massDistributionManipulator": false,
+            "visualizationSimulationOutput": true,
+            "cooking": {
+                "ujitsoCookingMaxProcessCount": 16
+            },
+            "visualizationDisplayParticlesParticleRadius": 2,
+            "overrideGPUSettings": -1,
+            "visualizationDisplayDeformableAttachments": 0,
+            "numThreads": 8,
+            "visualizationDisplayColliders": 0,
+            "visualizationDisplayParticlesParticlePositions": 0,
+            "visualizationMaxDebugLines": 8000000,
+            "visualizationDisplayMassProperties": 0,
+            "visualizationDisplayTendons": 0,
+            "visualizationDisplayDeformables": 0,
+            "visualizationDisplayDeformableMeshType": 0,
+            "visualizationDisplayParticles": 0,
+            "visualizationSimplifyAtDistance": 2500.0,
+            "visualizationGap": 0.20000000298023224,
+            "omniPvdOvdRecordingDirectory": "",
+            "testRunnerFilter": "",
+            "pvdOutputDirectory": "",
+            "pvdIP": "127.0.0.1",
+            "testRunnerSelection": {}
+        }
+    }
+}

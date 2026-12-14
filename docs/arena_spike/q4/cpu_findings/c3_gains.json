@@ -1,0 +1,423 @@
+{
+  "provenance": {
+    "box_artefacts": "/home/kevin/cerberus-results/q3_e/E4",
+    "box": "1204088 (q3f), driver 580.196.11, image v6-ga",
+    "note": "MEASURED = read back from the built env on the box; SOURCE = read from repo/lab code."
+  },
+  "arm_gains": {
+    "joint1": {
+      "stiffness_nm_per_rad": 50.0,
+      "damping_nms_per_rad": 3.0,
+      "armature_kg_m2": 0.01,
+      "effort_limit_nm": 20.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:154-159",
+      "applied_by": "common/cerberus_description/go2_arx5_cfg.py:37-47 (ImplicitActuatorCfg per joint)"
+    },
+    "joint2": {
+      "stiffness_nm_per_rad": 50.0,
+      "damping_nms_per_rad": 2.0,
+      "armature_kg_m2": 0.01,
+      "effort_limit_nm": 20.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:154-159",
+      "applied_by": "common/cerberus_description/go2_arx5_cfg.py:37-47 (ImplicitActuatorCfg per joint)"
+    },
+    "joint3": {
+      "stiffness_nm_per_rad": 80.0,
+      "damping_nms_per_rad": 3.0,
+      "armature_kg_m2": 0.01,
+      "effort_limit_nm": 20.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:154-159",
+      "applied_by": "common/cerberus_description/go2_arx5_cfg.py:37-47 (ImplicitActuatorCfg per joint)"
+    },
+    "joint4": {
+      "stiffness_nm_per_rad": 30.0,
+      "damping_nms_per_rad": 3.0,
+      "armature_kg_m2": 0.01,
+      "effort_limit_nm": 7.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:154-159",
+      "applied_by": "common/cerberus_description/go2_arx5_cfg.py:37-47 (ImplicitActuatorCfg per joint)"
+    },
+    "joint5": {
+      "stiffness_nm_per_rad": 30.0,
+      "damping_nms_per_rad": 2.5,
+      "armature_kg_m2": 0.01,
+      "effort_limit_nm": 5.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:154-159",
+      "applied_by": "common/cerberus_description/go2_arx5_cfg.py:37-47 (ImplicitActuatorCfg per joint)"
+    },
+    "joint6": {
+      "stiffness_nm_per_rad": 20.0,
+      "damping_nms_per_rad": 1.0,
+      "armature_kg_m2": 0.01,
+      "effort_limit_nm": 5.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:154-159",
+      "applied_by": "common/cerberus_description/go2_arx5_cfg.py:37-47 (ImplicitActuatorCfg per joint)"
+    }
+  },
+  "arm_gains_observed_in_env": {
+    "joint1": {
+      "stiffness": 50.0,
+      "damping": 3.0,
+      "effort_limit": 20.0
+    },
+    "joint2": {
+      "stiffness": 50.0,
+      "damping": 2.0,
+      "effort_limit": 20.0
+    },
+    "joint3": {
+      "stiffness": 80.0,
+      "damping": 3.0,
+      "effort_limit": 20.0
+    },
+    "joint4": {
+      "stiffness": 30.0,
+      "damping": 3.0,
+      "effort_limit": 7.0
+    },
+    "joint5": {
+      "stiffness": 30.0,
+      "damping": 2.5,
+      "effort_limit": 5.0
+    },
+    "joint6": {
+      "stiffness": 20.0,
+      "damping": 1.0,
+      "effort_limit": 5.0
+    }
+  },
+  "arm_velocity_limit_rad_s": {
+    "value": 10.0,
+    "source": "common/cerberus_description/go2_arx5_spec.py:69",
+    "applied": "NOT passed to the actuator cfg (go2_arx5_cfg._actuator_kwargs has no velocity arg); URDF-level only"
+  },
+  "arm_joint_limits_rad": {
+    "value": {
+      "joint1": [
+        -10.0,
+        10.0
+      ],
+      "joint2": [
+        0.0,
+        3.14
+      ],
+      "joint3": [
+        0.0,
+        3.14
+      ],
+      "joint4": [
+        -1.57079632679,
+        1.57079632679
+      ],
+      "joint5": [
+        -1.67,
+        1.67
+      ],
+      "joint6": [
+        -1.57,
+        1.57
+      ]
+    },
+    "source": "common/cerberus_description/go2_arx5_spec.py:59-66"
+  },
+  "ik_action": {
+    "term": "DifferentialInverseKinematicsActionCfg",
+    "scale": {
+      "value": 0.5,
+      "source": "policy/manipulation/go2_arx5_stack/layout.py:108"
+    },
+    "controller": {
+      "command_type": "pose",
+      "use_relative_mode": true,
+      "ik_method": "dls",
+      "lambda_val": {
+        "value": 0.01,
+        "source": "isaaclab/controllers/differential_ik_cfg.py:102 default (not overridden: go2_arx5_embodiment.py:112-116)"
+      }
+    },
+    "body_name": "eef_link",
+    "body_offset_xyz_m": {
+      "value": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "source": "common/cerberus_description/go2_arx5_spec.py:198 (applied as zero)"
+    },
+    "commanded_clip": {
+      "max_command_step_m": 0.015,
+      "max_command_rot_rad": 0.04,
+      "source": "policy/manipulation/go2_arx5_stack/waypoints.py:90-91"
+    },
+    "source": "common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py:102-117, 522-534"
+  },
+  "timing": {
+    "sim_dt_s": {
+      "value": 0.01,
+      "label": "MEASURED",
+      "source": "physics_dump.json:dt"
+    },
+    "decimation": {
+      "value": 5,
+      "label": "MEASURED",
+      "source": "physics_dump.json"
+    },
+    "control_dt_s": {
+      "value": 0.05,
+      "label": "MEASURED",
+      "source": "physics_dump.json:control_dt (dt x decimation)"
+    },
+    "cfg_constants": {
+      "SIM_DT": 0.01,
+      "DECIMATION": 5,
+      "source": "common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py:135-136"
+    }
+  },
+  "gripper": {
+    "action_term": {
+      "value": "BinaryJointPositionActionCfg",
+      "source": "common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py:118-123, 537-540"
+    },
+    "joints": [
+      "joint7",
+      "joint8"
+    ],
+    "open_command_m_per_finger": {
+      "value": 0.044,
+      "source": "common/cerberus_description/go2_arx5_spec.py:39"
+    },
+    "close_command_m_per_finger": {
+      "value": 0.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:40"
+    },
+    "travel_m_per_finger": {
+      "lower": 0.0,
+      "upper": 0.044,
+      "source": "common/cerberus_description/go2_arx5_spec.py:89-92"
+    },
+    "drive": {
+      "stiffness_n_per_m": {
+        "value": 1000.0,
+        "label": "PROVISIONAL, source",
+        "source": "go2_arx5_spec.py:172-174"
+      },
+      "damping_ns_per_m": {
+        "value": 100.0,
+        "label": "PROVISIONAL, source"
+      },
+      "effort_limit_n": {
+        "value": 50.0,
+        "label": "PROVISIONAL, source"
+      },
+      "observed_in_env": {
+        "stiffness": [
+          1000.0,
+          1000.0
+        ],
+        "damping": [
+          100.0,
+          100.0
+        ],
+        "effort_limit": [
+          50.0,
+          50.0
+        ]
+      }
+    },
+    "finger_mass_kg": 0.0648,
+    "finger_effort_and_velocity_placeholders": {
+      "effort_n": 50.0,
+      "velocity_m_s": 1.0,
+      "source": "common/cerberus_description/go2_arx5_spec.py:81-84 (X5A.urdf placeholders)"
+    }
+  },
+  "cube": {
+    "edge_m": {
+      "value": 0.048000000715255786,
+      "label": "MEASURED",
+      "source": "readback.json observed.cube.edge_m"
+    },
+    "extents_m": [
+      0.06004112100612735,
+      0.060041121006127796,
+      0.048000000715255786
+    ],
+    "extents_note": "world-AABB extents; x/y are yaw-inflated (pick pose is yaw-only). edge_m is the z extent and is the true edge (q3_readback.py:334-336).",
+    "mass_kg": {
+      "value": 0.2160000056028366,
+      "label": "MEASURED",
+      "source": "readback.json observed.cube.mass"
+    },
+    "collider": {
+      "type": "Cube",
+      "approximation": null,
+      "contact_offset_m": 0.0010000000474974513,
+      "rest_offset_m": 0.0,
+      "material": null,
+      "scale": [
+        0.05999999865889549,
+        0.05999999865889549,
+        0.05999999865889549
+      ]
+    },
+    "friction": {
+      "value": null,
+      "label": "NOT MEASURED",
+      "note": "the read-back does not sample physicsMaterial; the cube collider reports material=null, so PhysX defaults apply and no friction number exists in any Q3 artefact. Q4's G3 read-back gate needs a friction reader added to q4_readback."
+    },
+    "usd_scale": [
+      0.8,
+      0.8,
+      0.8
+    ]
+  },
+  "pads": {
+    "colliders": "one convexHull Mesh per finger (two collider prims each: the link STL and a copied one)",
+    "approximation": "convexHull",
+    "contact_offset_m": null,
+    "rest_offset_m": null,
+    "material": {
+      "link7": [
+        null,
+        null
+      ],
+      "link8": [
+        null,
+        null
+      ],
+      "label": "MEASURED (static USD audit)",
+      "source": "docs/arena_spike/q3/artifact_audit_patched.json rows collider.link7.material, collider.link8.material (status FAIL: a pad with no material takes the PhysX default and the pair combine rule)",
+      "readback_agrees": null
+    }
+  },
+  "franka_lab_3_0": {
+    "file": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py",
+    "arm_effort_limit_j1_4": {
+      "value": 87.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:116 joint_effort_limit={\"panda_joint[1-4]\": 87.0, \"panda_joint[5-7]\": 12.0},"
+    },
+    "arm_effort_limit_j5_7": {
+      "value": 12.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:116 joint_effort_limit={\"panda_joint[1-4]\": 87.0, \"panda_joint[5-7]\": 12.0},"
+    },
+    "arm_velocity_limit_j1_4": {
+      "value": 20.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:117"
+    },
+    "arm_velocity_limit_j5_7": {
+      "value": 25.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:117"
+    },
+    "high_pd_stiffness": {
+      "value": 400.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:161 FRANKA_PANDA_HIGH_PD_CFG.actuators[\"panda_arm\"].stiffness = 400.0"
+    },
+    "high_pd_damping": {
+      "value": 80.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:162 FRANKA_PANDA_HIGH_PD_CFG.actuators[\"panda_arm\"].damping = 80.0"
+    },
+    "high_pd_disables_gravity": {
+      "value": true,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:160 FRANKA_PANDA_HIGH_PD_CFG.spawn.rigid_props.disable_gravity = True"
+    },
+    "legacy_arm_stiffness_damping_armature": {
+      "value": [
+        80.0,
+        4.0,
+        0.001
+      ],
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:68-70 stiffness=80.0,"
+    },
+    "current_hand_gains": {
+      "value": {
+        "stiffness": null,
+        "damping": null
+      },
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:125-126 (drive taken from the USD)",
+      "text": "stiffness=None,"
+    },
+    "legacy_hand_stiffness": {
+      "value": 2000.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:82"
+    },
+    "legacy_hand_effort_limit": {
+      "value": 200.0,
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_assets/isaaclab_assets/robots/franka.py:81"
+    },
+    "lift_task_used_by_lab_lift_check": {
+      "task": "IsaacContrib-Lift-Cube-Franka-IK-Abs",
+      "evidence": "/home/kevin/cerberus-q-scratch/lab/source/isaaclab_tasks/isaaclab_tasks/contrib/lift/config/franka/ik_abs_env_cfg.py:25-26 (arm 400/80) and :29-34",
+      "action": "DifferentialInverseKinematicsActionCfg(..., use_relative_mode=False) \u2014 ABSOLUTE pose, no scale argument -> default 1.0",
+      "text": "controller=DifferentialIKControllerCfg(command_type=\"pose\", use_relative_mode=False, ik_method=\"dls\"),"
+    }
+  },
+  "franka_vs_arx5": {
+    "per_joint_index": {
+      "joint1": {
+        "stiffness_arx5_over_franka": 0.125,
+        "damping_arx5_over_franka": 0.0375,
+        "effort_arx5_nm": 20.0,
+        "effort_franka_nm": 87.0,
+        "effort_arx5_over_franka": 0.2299
+      },
+      "joint2": {
+        "stiffness_arx5_over_franka": 0.125,
+        "damping_arx5_over_franka": 0.025,
+        "effort_arx5_nm": 20.0,
+        "effort_franka_nm": 87.0,
+        "effort_arx5_over_franka": 0.2299
+      },
+      "joint3": {
+        "stiffness_arx5_over_franka": 0.2,
+        "damping_arx5_over_franka": 0.0375,
+        "effort_arx5_nm": 20.0,
+        "effort_franka_nm": 87.0,
+        "effort_arx5_over_franka": 0.2299
+      },
+      "joint4": {
+        "stiffness_arx5_over_franka": 0.075,
+        "damping_arx5_over_franka": 0.0375,
+        "effort_arx5_nm": 7.0,
+        "effort_franka_nm": 87.0,
+        "effort_arx5_over_franka": 0.0805
+      },
+      "joint5": {
+        "stiffness_arx5_over_franka": 0.075,
+        "damping_arx5_over_franka": 0.0312,
+        "effort_arx5_nm": 5.0,
+        "effort_franka_nm": 12.0,
+        "effort_arx5_over_franka": 0.4167
+      },
+      "joint6": {
+        "stiffness_arx5_over_franka": 0.05,
+        "damping_arx5_over_franka": 0.0125,
+        "effort_arx5_nm": 5.0,
+        "effort_franka_nm": 12.0,
+        "effort_arx5_over_franka": 0.4167
+      }
+    },
+    "caveat": "the index pairing is positional, not anatomical (ARX5 joint4 is a wrist roll; Franka panda_joint4 is an elbow). Use the ranges, not the rows.",
+    "range": {
+      "stiffness_ratio": [
+        0.05,
+        0.2
+      ],
+      "damping_ratio": [
+        0.0125,
+        0.0375
+      ],
+      "effort_ratio": [
+        0.0805,
+        0.4167
+      ]
+    },
+    "verdict": "MEASURED numbers: the ARX5 arm is 5x to 20x softer in joint stiffness and 27x to 80x softer in joint damping than Lab's Franka HIGH_PD config, and its joint effort limits are 2.4x to 12.4x smaller. Whether that is 'far softer' in Cartesian terms is INFERRED (it will be, but the Jacobian was not evaluated).",
+    "franka_finger_note": "the HIGH_PD cfg overrides only panda_arm; the hand keeps stiffness=None/damping=None on the GA tree (USD drive), vs ARX5's 1e3 N/m, 1e2 Ns/m and 50 N cap"
+  },
+  "extra_number_needed": {
+    "what": "per-link mass and COM distance for the Franka (and the ARX5 Jacobian at the grasp pose)",
+    "why": "a stiffness ratio in N*m/rad is not a Cartesian stiffness; K_cart = (J K_q^-1 J^T)^-1 needs the Jacobian at the pose, and a gravity-torque comparison needs link masses x COM distance",
+    "arx5_available": "yes, ARX5_LINK_MASSES_KG (go2_arx5_spec.py:96-106, 3.454 kg total)",
+    "franka_available": "NOT in the tree: the Franka masses live in the Nucleus USD (isaaclab_assets/robots/franka.py:101 usd_path), not in any local file"
+  }
+}

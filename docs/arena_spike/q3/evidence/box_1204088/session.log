@@ -1,0 +1,7 @@
+[box 2026-12-07T18:44:03Z] session start 1796668392, budget 0.6 h, R2 target r2:cerberus-robotics/s17/q3/e_series_20261207
+[box 2026-12-07T18:44:03Z] step prep start (remaining 0.41913728839821285 h)
+[box 2026-12-07T18:44:06Z] step prep rc=0
+[box 2026-12-07T18:44:07Z] step experiments start (remaining 0.41793540610207447 h)
+[box 2026-12-07T18:50:08Z] step experiments rc=0
+[box 2026-12-07T18:50:13Z] experiments rc=0
+[box 2026-12-07T18:50:13Z] step video_E4 start (remaining 0.3162179381979836 h)

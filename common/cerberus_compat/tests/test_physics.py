@@ -38,9 +38,9 @@ def test_lab2_is_a_noop():
 
 
 # --- assert_physx (reviewed 2026-12-14: no tests existed) -------------------------------------------------------
-import pytest  # noqa: E402
+import pytest
 
-from common.cerberus_compat.physics import assert_physx  # noqa: E402
+from common.cerberus_compat.physics import assert_physx
 
 
 class _PhysxCfg:  # name contains "Physx": recognised as PhysX

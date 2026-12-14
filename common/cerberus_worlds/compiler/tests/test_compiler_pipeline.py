@@ -11,6 +11,7 @@ import json
 
 import pytest
 import yaml
+from synth import make_scene_root
 
 from common.cerberus_worlds.compiler.pipeline import package_dir_for, run_scene
 from common.cerberus_worlds.compiler.types import (
@@ -26,7 +27,6 @@ from common.cerberus_worlds.compiler.types import (
     Profile,
     SceneRef,
 )
-from synth import make_scene_root
 
 
 @pytest.fixture(scope="module")

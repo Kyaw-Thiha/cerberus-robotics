@@ -76,7 +76,9 @@ def get_source(name: str) -> SourceAdapter:
 
         return GrScenesSource()
     if name == "lightwheel_arena":
-        from common.cerberus_worlds.compiler.sources.lightwheel_arena import LightwheelArenaSource
+        from common.cerberus_worlds.compiler.sources.lightwheel_arena import (
+            LightwheelArenaSource,
+        )
 
         return LightwheelArenaSource()
     available: list[str] = []
@@ -87,7 +89,9 @@ def get_source(name: str) -> SourceAdapter:
     except ImportError:  # pragma: no cover - cannot happen in a complete install
         pass
     try:
-        from common.cerberus_worlds.compiler.sources.lightwheel_arena import LightwheelArenaSource
+        from common.cerberus_worlds.compiler.sources.lightwheel_arena import (
+            LightwheelArenaSource,
+        )
 
         available.append(LightwheelArenaSource.name)
     except ImportError:  # pragma: no cover

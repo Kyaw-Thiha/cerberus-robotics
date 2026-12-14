@@ -97,7 +97,7 @@ def transform_to_rt(prim):
         order = prim.GetAttribute('xformOpOrder').Get()
 
         if order is None:
-            return None
+            return
 
         new_order = ['xformOp:translate', 'xformOp:orient', 'xformOp:scale']
         data_type = [Sdf.ValueTypeNames.Double3, Sdf.ValueTypeNames.Quatf, Sdf.ValueTypeNames.Double3]
@@ -264,7 +264,7 @@ def bind_articulation(stage, prim, pickable=False, approx=CONVEX_DECOMPOSITION):
         if not childName.lower() in ['group_static', 'group_00'] and child.IsA(UsdGeom.Xform):
             bind_rigid_for_merged_mesh(child, approx)
             dynamic_collision_group = UsdPhysics.CollisionGroup.Define(
-                stage, f'{str(prim.GetPath())}/Collisiion_{childName}'
+                stage, f'{prim.GetPath()!s}/Collisiion_{childName}'
             )
             dynamic_includes_rel = dynamic_collision_group.GetCollidersCollectionAPI().CreateIncludesRel()
             dynamic_includes_rel.AddTarget(child.GetPath())
@@ -434,7 +434,7 @@ def test_scene_for_interaction(scene_abs_path):
     pickable_object_num, articulated_object_num = process_scene_for_interaction(
         scene_abs_path, dest_scene_path, logging_interactive_obj=True
     )
-    print((f'{pickable_object_num} pickable objects\n' f'{articulated_object_num} articulated objects'))
+    print(f'{pickable_object_num} pickable objects\n' f'{articulated_object_num} articulated objects')
 
 
 def test_scene_for_navigation(scene_abs_path):
@@ -453,7 +453,7 @@ def test_all_scenes_for_interaction(src_abs_folder):
         pickable_object_num, articulated_object_num = process_scene_for_interaction(
             scene_path, dest_scene_path, logging_interactive_obj=True
         )
-        print((f'{pickable_object_num} pickable objects\n' f'{articulated_object_num} articulated objects'))
+        print(f'{pickable_object_num} pickable objects\n' f'{articulated_object_num} articulated objects')
 
 
 def test_all_scenes_for_navigation(src_abs_folder):

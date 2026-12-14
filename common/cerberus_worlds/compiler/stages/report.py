@@ -70,7 +70,7 @@ def catalogue_row(ctx) -> dict[str, Any]:
         "materials": mat.get("materials"),
         "materials_textured": mat.get("materials_with_texture"),
         "peak_mib": round(max(peaks), 1) if peaks else 0.0,
-        "validate_passes": bool((val.detail.get("passes") if val else False)),
+        "validate_passes": bool(val.detail.get("passes") if val else False),
         "tour_reachable": (tour.detail.get("reachable") if tour else None),
         "tour_attempted": (tour.detail.get("attempted") if tour else None),
         "report": "report.json",

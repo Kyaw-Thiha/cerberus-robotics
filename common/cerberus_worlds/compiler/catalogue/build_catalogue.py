@@ -23,7 +23,14 @@ import json
 from pathlib import Path
 from typing import Any
 
-from common.cerberus_worlds.compiler.types import MANIFEST, REPORT_JSON, Manifest, compiled_root, repo_root, scenes_root
+from common.cerberus_worlds.compiler.types import (
+    MANIFEST,
+    REPORT_JSON,
+    Manifest,
+    compiled_root,
+    repo_root,
+    scenes_root,
+)
 
 CSV_COLUMNS = (
     "scene_id", "source", "category", "status", "reason", "missing_files", "compile_ran", "assets_present", "tier",

@@ -50,7 +50,11 @@ def decide_shape(
 
 def mesh_world_geometry(prim, time=None) -> dict | None:
     """World-space points, topology and bbox of one mesh prim. None when the prim is not a mesh or has no points."""
-    from pxr import Gf, Usd, UsdGeom  # local: the shape rules stay importable without usd-core
+    from pxr import (  # local: the shape rules stay importable without usd-core
+        Gf,
+        Usd,
+        UsdGeom,
+    )
 
     if time is None:
         time = Usd.TimeCode.Default()

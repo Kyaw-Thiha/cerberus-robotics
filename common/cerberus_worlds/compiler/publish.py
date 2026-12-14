@@ -21,7 +21,12 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from common.cerberus_worlds.compiler.types import MANIFEST, REPORT_JSON, REQUIRED_FILES, CompiledScene
+from common.cerberus_worlds.compiler.types import (
+    MANIFEST,
+    REPORT_JSON,
+    REQUIRED_FILES,
+    CompiledScene,
+)
 
 # Everything a published package must carry: the loader's files, the manifest (provenance) and the report (the numbers).
 PUBLISHED_FILES: tuple[str, ...] = REQUIRED_FILES + (MANIFEST, REPORT_JSON)

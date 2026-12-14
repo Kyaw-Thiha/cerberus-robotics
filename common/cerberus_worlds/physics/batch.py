@@ -23,10 +23,10 @@ import yaml
 from pxr import Usd
 
 from .adapters.grscenes import targets_from_interactive
-from .physics_audit import unresolved_assets
 from .core import overlay as overlay_mod
 from .core import validate_cpu
 from .core.targets import Limits, apply_limits
+from .physics_audit import unresolved_assets
 from .recipes import analyse_scene, build_recipe
 
 VARIANTS = ("interaction", "navigation", "raw")

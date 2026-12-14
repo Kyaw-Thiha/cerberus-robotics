@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 from pathlib import Path
@@ -635,7 +634,7 @@ def run_isaac(args: argparse.Namespace) -> int:  # pragma: no cover - GPU only
         log(f"timing: open {open_s:.1f} s, first step {first_step_s:.1f} s; measured {measured}/{len(objects)} bodies")
         log.close()
         return 0 if all(row["pass"] for row in rows) else 1
-    except BaseException:  # noqa: BLE001 - every failure must land in a file the caller can read
+    except BaseException:
         fail("run")
         log("FAILED: see error.txt")
         log.close()

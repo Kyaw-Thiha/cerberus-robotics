@@ -30,7 +30,6 @@ def main(argv: list[str] | None = None) -> int:
     import numpy as np
     import yaml
 
-    from common.cerberus_worlds.compiler.stages.occupancy import build_from_band
     from common.cerberus_worlds.compiler.types import Profile, SceneRef
     from planning.occupancy import REASON_NAMES, load_npz
 
@@ -68,7 +67,6 @@ def main(argv: list[str] | None = None) -> int:
                                  origin_xy=frame["origin_xy"], shape=tuple(frame["shape"]), collect_diagnostics=True)
     full = both["full"]
     stats = {"band_triangles": len(band_faces), "full_triangles": len(full_faces)}
-    from planning.occupancy import REASON_NAMES
 
     band = both["band"]
     missed = (full.grid == 1) & (band.grid != 1)

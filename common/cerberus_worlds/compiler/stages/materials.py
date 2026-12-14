@@ -146,7 +146,7 @@ def run(ctx) -> dict[str, Any]:
     # is a package-side generated file (not the dataset's), so editing it is safe and it is the layer whose prims exist.
     preview_disabled = 0
     try:
-        from pxr import Sdf, Usd, UsdPhysics
+        from pxr import Usd
 
         ps = Usd.Stage.Open(str(preview))
         if ps is not None:

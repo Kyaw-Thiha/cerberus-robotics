@@ -127,7 +127,11 @@ def main(argv: list[str] | None = None) -> int:
         except ValueError:
             raise SystemExit(f"--spawn wants X,Y (got {args.spawn!r})") from None
         args.spawn = (x, y)
-    from common.cerberus_worlds.compiler.types import LIGHTING, OCCUPANCY_META, CompiledScene
+    from common.cerberus_worlds.compiler.types import (
+        LIGHTING,
+        OCCUPANCY_META,
+        CompiledScene,
+    )
 
     package = CompiledScene.open(args.package)
     guard_package(package, args.scene, args.package)

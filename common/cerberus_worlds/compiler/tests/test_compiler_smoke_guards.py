@@ -15,7 +15,13 @@ import numpy as np
 import pytest
 import yaml
 
-from common.cerberus_worlds.compiler.types import REQUIRED_FILES, CompiledScene, Manifest, SceneRef, StageResult
+from common.cerberus_worlds.compiler.types import (
+    REQUIRED_FILES,
+    CompiledScene,
+    Manifest,
+    SceneRef,
+    StageResult,
+)
 
 _PATH = Path(__file__).resolve().parents[4] / "scripts" / "host" / "compiler_smoke.py"
 

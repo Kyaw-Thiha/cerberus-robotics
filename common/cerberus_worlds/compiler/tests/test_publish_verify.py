@@ -14,7 +14,15 @@ import numpy as np
 import yaml
 
 from common.cerberus_worlds.compiler import publish
-from common.cerberus_worlds.compiler.types import REQUIRED_FILES, MANIFEST, REPORT_JSON, CompiledScene, Manifest, SceneRef, StageResult
+from common.cerberus_worlds.compiler.types import (
+    MANIFEST,
+    REPORT_JSON,
+    REQUIRED_FILES,
+    CompiledScene,
+    Manifest,
+    SceneRef,
+    StageResult,
+)
 
 
 def _package(root: Path) -> Path:

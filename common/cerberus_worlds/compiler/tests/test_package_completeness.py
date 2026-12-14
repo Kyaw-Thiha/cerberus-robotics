@@ -17,7 +17,14 @@ import pytest
 import yaml
 from pxr import Usd, UsdGeom
 
-from common.cerberus_worlds.compiler.types import REQUIRED_FILES, CompiledScene, Manifest, SceneRef, StageResult
+from common.cerberus_worlds.compiler.types import (
+    REQUIRED_FILES,
+    CompiledScene,
+    Manifest,
+    SceneRef,
+    StageResult,
+)
+
 
 def _write_collision_proxy(path: Path, boxes: int = 3) -> int:
     """Write a box proxy the way the compiler's proxies stage does (Xform root + one Mesh)."""

@@ -20,8 +20,8 @@ from pathlib import Path
 import yaml
 from pxr import Usd, UsdGeom
 
-from .core import shapes as shapes_mod
 from .adapters.grscenes import category_from_path
+from .core import shapes as shapes_mod
 
 
 def _face_stats(points, counts, indices) -> dict:

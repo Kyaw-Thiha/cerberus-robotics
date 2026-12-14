@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-
 from pxr import Sdf, Usd, UsdPhysics
 
 from common.cerberus_description import go2_arx5_spec

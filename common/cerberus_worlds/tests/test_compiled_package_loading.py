@@ -7,6 +7,7 @@ any caller changing, and a scene with no package must keep loading from the raw 
 from __future__ import annotations
 
 import yaml
+
 from common.cerberus_worlds.backends.plain_usd_backend import PlainUsdBackend
 from common.cerberus_worlds.compiler.pipeline import run_scene
 from common.cerberus_worlds.compiler.tests.synth import make_scene_root

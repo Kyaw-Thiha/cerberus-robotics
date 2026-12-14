@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import sys
 import traceback
@@ -42,7 +41,7 @@ class Logger:
 
 
 def build_empty_stage(path: Path) -> None:
-    from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdShade
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
     stage = Usd.Stage.CreateNew(str(path))
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
@@ -91,9 +90,8 @@ def mode_cube(log: Logger, out: Path) -> int:
     # The tensor view binds only inside a running Isaac Lab simulation context (measured: outside it, PhysX has no
     # attached stage id; with SimulationContext+reset the view is created, and the "numpy" frontend is refused because
     # the app runs a GPU pipeline, so the torch frontend is used).
-    from isaaclab.sim import SimulationCfg, SimulationContext
-
     import omni.kit.app
+    from isaaclab.sim import SimulationCfg, SimulationContext
 
     app = omni.kit.app.get_app()
     sim = SimulationContext(SimulationCfg(dt=1.0 / 60.0))
@@ -102,7 +100,7 @@ def mode_cube(log: Logger, out: Path) -> int:
     # The tensor view binds to a *running* PhysX simulation. Playing the Kit timeline is not enough in a bare app
     # (measured: create_simulation_view raised until the simulation interface was started explicitly).
     try:
-        import omni.physx  # noqa: PLC0415
+        import omni.physx
 
         omni.physx.get_physx_interface().start_simulation()
         log("omni.physx start_simulation()")

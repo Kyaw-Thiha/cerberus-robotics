@@ -27,8 +27,8 @@ import argparse
 import json
 import os
 import sys
-from pathlib import Path
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Any
 
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
@@ -145,9 +145,7 @@ def load_interactive(path: str | os.PathLike[str]) -> dict[str, list[str]]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     out: dict[str, list[str]] = {}
     for key, value in data.items():
-        if isinstance(value, list):
-            out[str(key)] = [str(item) for item in value]
-        elif isinstance(value, dict):
+        if isinstance(value, (list, dict)):
             out[str(key)] = [str(item) for item in value]
     return out
 

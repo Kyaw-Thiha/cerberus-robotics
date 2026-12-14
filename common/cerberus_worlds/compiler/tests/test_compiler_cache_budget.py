@@ -5,8 +5,14 @@ from __future__ import annotations
 import json
 
 import pytest
+
 from common.cerberus_worlds.compiler.budget import Budget, BudgetExceeded, StageGuard
-from common.cerberus_worlds.compiler.cache import MARKER_SUFFIX, StageCache, source_fingerprint, stage_key
+from common.cerberus_worlds.compiler.cache import (
+    MARKER_SUFFIX,
+    StageCache,
+    source_fingerprint,
+    stage_key,
+)
 
 
 def _key(**over):

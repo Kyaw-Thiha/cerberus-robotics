@@ -150,7 +150,11 @@ class PlainUsdBackend(WorldBackend):
         have compiled the same scene, the one with the highest tier and then the newest manifest wins -- a tier-2
         package has lighting and a smoke result, which is what a run wants if it exists.
         """
-        from common.cerberus_worlds.compiler.types import MANIFEST, CompiledScene, compiled_root
+        from common.cerberus_worlds.compiler.types import (
+            MANIFEST,
+            CompiledScene,
+            compiled_root,
+        )
 
         root = self._compiled_root if self._compiled_root is not None else compiled_root()
         base = root / self._source / scene_id.split(":", 1)[-1]

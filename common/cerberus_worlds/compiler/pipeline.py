@@ -18,10 +18,13 @@ from typing import Any
 
 from common.cerberus_worlds.compiler import COMPILER_VERSION
 from common.cerberus_worlds.compiler.budget import Budget, BudgetExceeded, StageGuard
-from common.cerberus_worlds.compiler.cache import StageCache, source_fingerprint, stage_key
+from common.cerberus_worlds.compiler.cache import (
+    StageCache,
+    source_fingerprint,
+    stage_key,
+)
 from common.cerberus_worlds.compiler.types import (
     MANIFEST,
-    REPORT_JSON,
     STATUS_BUDGET,
     STATUS_CACHED,
     STATUS_FAILED,
@@ -31,7 +34,6 @@ from common.cerberus_worlds.compiler.types import (
     Profile,
     SceneRef,
     StageResult,
-    canonical_json,
     compiled_root,
     utc_now,
 )

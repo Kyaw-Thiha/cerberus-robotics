@@ -86,7 +86,6 @@ def main(argv: list[str] | None = None) -> int:
     matplotlib.use("Agg")
     import matplotlib.image as mpimg
     import matplotlib.pyplot as plt
-    import numpy as np
 
     root = Path(args.compiled)
     packages = sorted(p.parent for p in root.glob("*/*/*/manifest.json"))

@@ -26,7 +26,12 @@ def _norm(v):
 
 
 def simulate(
-    machine, eef0=STOW_TCP, rot0=(0.0, 1.5, 0.0), max_steps=3000, tracking=1.0
+    machine,
+    eef0=STOW_TCP,
+    rot0=(0.0, 1.5, 0.0),
+    max_steps=3000,
+    tracking=1.0,
+    cfg=CFG,
 ):
     """First-order plant: the commanded pose moves by ik_scale * action and the TCP follows it (times `tracking`)."""
     eef, rot = list(eef0), list(rot0)
@@ -36,8 +41,8 @@ def simulate(
         log.append((act, tuple(eef), tuple(rot)))
         if machine.finished:
             break
-        cmd = wp.commanded_delta(act.pos, CFG.ik_scale)
-        cmd_rot = wp.commanded_delta(act.rot, CFG.ik_scale)
+        cmd = wp.commanded_delta(act.pos, cfg.ik_scale)
+        cmd_rot = wp.commanded_delta(act.rot, cfg.ik_scale)
         for i in range(3):
             eef[i] += tracking * cmd[i]
             rot[i] -= tracking * cmd_rot[i]
@@ -240,3 +245,215 @@ def test_reset_clears_previous_episode():
     assert machine.phase is wp.Phase.ABOVE_PICK
     assert machine.total_steps == 0 and not machine.finished
     assert machine.failure_reason is None
+
+
+# ---------------------------------------------------------------------------------------------------------
+# S17 place-phase instrumentation: `place_hold_steps` and `descend_place_speed_scale`
+# ---------------------------------------------------------------------------------------------------------
+def _pre_s17_log(cfg, eef0=STOW_TCP, rot0=(0.0, 1.5, 0.0), max_steps=3000, tracking=1.0):
+    """`ScriptedPickPlace.step` exactly as it stood before the S17 fields, drove by the same fake plant.
+
+    S17 changed no planning code, so the plan (targets, tolerances, per-waypoint gripper) is taken from a real
+    machine and only the stepping logic is reproduced here, line for line from the pre-S17 source.
+    """
+    builder = wp.ScriptedPickPlace(cfg)
+    builder.reset(PICK, PLACE)
+    plan = list(builder.plan)
+    grasp = plan[1].target  # DESCEND_PICK target == the grasp pose
+    settle_s = float(builder.settle_s)
+    index = 0
+    phase_steps = 0
+    phase = plan[0].phase
+    finished = False
+    eef, rot = list(eef0), list(rot0)
+    log = []
+
+    def err_to(target):
+        return (target[0] - eef[0], target[1] - eef[1], target[2] - eef[2])
+
+    for _ in range(max_steps):
+        if finished:
+            log.append(
+                wp.ScriptedAction(
+                    (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), wp.GRIPPER_ACTION_OPEN, phase
+                )
+            )
+            break
+        w = plan[index]
+        err = err_to(w.target)
+        if w.hold_steps > 0:
+            arrived = phase_steps >= w.hold_steps
+        else:
+            arrived = _norm(err) <= w.pos_tol and _norm(rot) <= cfg.rot_tol
+        if arrived:
+            index += 1
+            phase_steps = 0
+            if index >= len(plan):
+                phase = wp.Phase.DONE
+                finished = True
+                log.append(
+                    wp.ScriptedAction(
+                        (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), wp.GRIPPER_ACTION_OPEN, phase
+                    )
+                )
+                break
+            w = plan[index]
+            err = err_to(w.target)
+            phase = w.phase
+        elif phase_steps >= cfg.max_phase_steps:
+            phase = wp.Phase.FAILED
+            finished = True
+            log.append(
+                wp.ScriptedAction(
+                    (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), wp.GRIPPER_ACTION_OPEN, phase
+                )
+            )
+            break
+        phase_steps += 1
+        cmd_target = w.target
+        if w.phase is wp.Phase.LIFT:
+            elapsed = phase_steps * cfg.control_dt
+            if elapsed < settle_s:
+                cmd_target = grasp
+            elif cfg.hold_mode == "closed_loop":
+                speed = cfg.lift_speed_m_s * cfg.lift_speed_scale
+                dz = min(cfg.hover_height, speed * (elapsed - settle_s))
+                cmd_target = (grasp[0], grasp[1], grasp[2] + dz)
+        cmd_err = err_to(cmd_target)
+        limit_scale = cfg.lift_speed_scale if w.phase is wp.Phase.LIFT else 1.0
+        if cfg.hold_mode == "zero_delta" and w.phase in (wp.Phase.CLOSE, wp.Phase.LIFT):
+            pos_a, rot_a = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        elif cfg.hold_mode == "closed_loop" and w.phase in (wp.Phase.CLOSE, wp.Phase.LIFT):
+            pos_a, rot_a = wp.closed_loop_action(cmd_err, tuple(rot), cfg, limit_scale)
+        else:
+            pos_a, rot_a = wp.relative_ik_action(cmd_err, tuple(rot), cfg, limit_scale)
+        log.append(wp.ScriptedAction(pos_a, rot_a, w.gripper, w.phase))
+        for i in range(3):
+            eef[i] += tracking * wp.commanded_delta(pos_a, cfg.ik_scale)[i]
+            rot[i] -= tracking * wp.commanded_delta(rot_a, cfg.ik_scale)[i]
+    return log
+
+
+def _machine(cfg):
+    machine = wp.ScriptedPickPlace(cfg)
+    machine.reset(PICK, PLACE)
+    return machine
+
+
+def _cfg(**kwargs):
+    base = {
+        "cube_size": layout.CUBE_SIZE,
+        "hover_height": layout.HOVER_HEIGHT,
+        "ik_scale": layout.IK_ACTION_SCALE,
+    }
+    base.update(kwargs)
+    return wp.PickPlaceConfig(**base)
+
+
+def test_place_hold_and_descend_scale_default_to_the_pre_s17_values():
+    cfg = wp.PickPlaceConfig()
+    assert cfg.place_hold_steps == 0
+    assert cfg.descend_place_speed_scale == 1.0
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {},
+        {"hold_mode": "closed_loop", "lift_speed_scale": 0.5},
+        {"hold_mode": "zero_delta", "settle_delay_s": 0.1},
+        {"max_command_step_m": 0.02, "open_pause_steps": 5, "close_pause_steps": 10},
+        {"max_phase_steps": 40},
+    ],
+)
+def test_defaults_reproduce_the_pre_s17_action_sequence(kwargs):
+    cfg = _cfg(**kwargs)
+    log = simulate(_machine(cfg), cfg=cfg)
+    ref = _pre_s17_log(cfg)
+    assert [act.as_list() for act, _, _ in log] == [act.as_list() for act in ref]
+    assert [act.phase for act, _, _ in log] == [act.phase for act in ref]
+
+
+def test_place_hold_freezes_the_pose_with_the_gripper_closed_then_descends():
+    n = 25
+    reference = simulate(_machine(_cfg()))
+    cfg = _cfg(place_hold_steps=n)
+    machine = _machine(cfg)
+    log = simulate(machine, cfg=cfg)
+    assert machine.done, machine.failure_reason
+
+    first_descend = next(
+        i for i, (act, _, _) in enumerate(log) if act.phase is wp.Phase.DESCEND_PLACE
+    )
+    hold = log[first_descend - n : first_descend]
+    assert len(hold) == n
+    assert [act.phase for act, _, _ in hold] == [wp.Phase.ABOVE_PLACE] * n
+    for act, eef, _ in hold:
+        assert act.pos == (0.0, 0.0, 0.0) and act.rot == (0.0, 0.0, 0.0)
+        assert act.gripper == wp.GRIPPER_ACTION_CLOSE
+        assert eef == hold[0][1]  # zero motion: the TCP does not move for the whole hold
+    # the hold sits between ABOVE_PLACE tracking and the descent, and adds exactly N steps to the episode
+    assert log[first_descend - n - 1][0].phase is wp.Phase.ABOVE_PLACE
+    assert len(log) == len(reference) + n
+    # the counter is reset on phase entry: a second episode from reset() holds for the same N steps
+    machine.reset(PICK, PLACE)
+    assert len(simulate(machine, cfg=cfg)) == len(log)
+
+
+def test_descend_place_speed_scale_slows_only_the_descent():
+    base_cfg = _cfg()
+    base_log = simulate(_machine(base_cfg), cfg=base_cfg)
+    cfg = _cfg(descend_place_speed_scale=0.5)
+    log = simulate(_machine(cfg), cfg=cfg)
+
+    def first_descent(log_):
+        return next(
+            i for i, (act, _, _) in enumerate(log_) if act.phase is wp.Phase.DESCEND_PLACE
+        )
+
+    scaled_limit = 0.5 * cfg.max_pos_action
+    descent = [(act, eef) for act, eef, _ in log if act.phase is wp.Phase.DESCEND_PLACE]
+    assert descent
+    for act, _ in descent:
+        assert _norm(act.pos) <= scaled_limit + 1e-12
+    # the descent starts a full hover height above the release pose, so its first action IS the halved clip
+    assert _norm(descent[0][0].pos) == pytest.approx(scaled_limit)
+    assert _norm(descent[0][0].rot) <= 0.5 * cfg.max_rot_action + 1e-12
+    # everything before the descent is untouched ...
+    cut_b, cut_s = first_descent(base_log), first_descent(log)
+    assert [act.as_list() for act, _, _ in base_log[:cut_b]] == [
+        act.as_list() for act, _, _ in log[:cut_s]
+    ]
+    # ... and the full clip is still used outside DESCEND_PLACE
+    assert any(
+        _norm(act.pos) == pytest.approx(cfg.max_pos_action) for act, _, _ in base_log
+    )
+    for act, _, _ in log:
+        if act.phase is not wp.Phase.DESCEND_PLACE:
+            assert _norm(act.pos) <= cfg.max_pos_action + 1e-12
+    # the halved clip needs more descent steps, so the episode is longer
+    assert len(descent) > len(
+        [a for a, _, _ in base_log if a.phase is wp.Phase.DESCEND_PLACE]
+    )
+    assert len(log) > len(base_log)
+
+
+def test_place_hold_zero_is_identical_to_omitting_it():
+    a = _cfg()
+    b = _cfg(place_hold_steps=0, descend_place_speed_scale=1.0)
+    assert [act.as_list() for act, _, _ in simulate(_machine(a), cfg=a)] == [
+        act.as_list() for act, _, _ in simulate(_machine(b), cfg=b)
+    ]
+
+
+def test_s17_config_validation():
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(place_hold_steps=-1)
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(descend_place_speed_scale=0.0)
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(descend_place_speed_scale=-0.5)
+    # a hold is a deliberate wait, so it must fit inside the phase timeout budget
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(place_hold_steps=300, max_phase_steps=300)
+    assert wp.PickPlaceConfig(place_hold_steps=299, max_phase_steps=300).place_hold_steps == 299

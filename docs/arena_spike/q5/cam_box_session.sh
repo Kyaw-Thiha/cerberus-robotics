@@ -292,15 +292,21 @@ say "R2 target $Q5_R2_TARGET"
 step_prep || { say "prep failed: assets or GPU missing; stopping"; exit 3; }
 step_gate || { say "gate failed; stopping before any launch"; exit 3; }
 
+# Q5_STEPS (default: everything) selects steps for a re-run on the same box, e.g. Q5_STEPS="cam" or "place".
+STEPS=${Q5_STEPS:-cam place}
+case " $STEPS " in *" cam "*)
 step_camera_fixed
 say "camera proof fixed rc=$?"
 step_camera_body
 say "camera proof body rc=$?"
+;; esac
 
+case " $STEPS " in *" place "*)
 place_case baseline
 place_case hold --place-hold-steps 40
 place_case slow --descend-place-speed-scale 0.5
 place_case fwd --grasp-forward-offset-m 0.0636
+;; esac
 
 sweep
 say "done (elapsed $(elapsed_h) h, remaining $(remaining_h) h / \$$(remaining_usd)); STOPPED_AT_2H=$STOPPED"

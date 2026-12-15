@@ -21,6 +21,11 @@ def test_register_all_ids_and_idempotent():
         "policy.manipulation.skills.articulated_open.env_cfg:ArticulatedOpenDoorEnvCfg"
     )
     assert gym.registry[register.TASK_ID_DRAWER]["entry_point"] == "isaaclab.envs:ManagerBasedRLEnv"
+    assert (
+        gym.registry[register.TASK_ID_DRAWER]["kwargs"]["rsl_rl_cfg_entry_point"]
+        == register.PPO_AGENT_CFG_ENTRY_POINT
+    )
+    assert gym.registry[register.TASK_ID_DRAWER]["kwargs"]["default_agent"] == "rsl_rl"
     assert register.task_ids() == (register.TASK_ID_DRAWER, register.TASK_ID_DOOR)
     register.register_all(gym)
     assert len(gym.calls) == 2

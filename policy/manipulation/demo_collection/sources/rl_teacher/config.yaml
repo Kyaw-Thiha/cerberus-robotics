@@ -7,3 +7,4 @@ entrypoint: TODO_teacher_rollout_recorder.py
 python: python
 supported_skills:
   - pick_place
+  - articulated_open

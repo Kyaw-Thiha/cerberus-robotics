@@ -1,0 +1,9 @@
+# RL teacher configuration for articulated_open (drawer + door variants).
+# Status: CPU_PREP_UNVERIFIED — nothing here has run in a simulator.
+#
+# Staged-reset buffer (DoorMan arXiv 2512.01061): per stage a rolling FIFO of N state snapshots;
+# snapshots are filled by the env (joint states, object states, root pose). Capacity comes from
+# here, not from code. Paper fact (from the handoff): with 100 snapshots/stage the teacher reached
+# all stages in about 1,700 iterations, with 10 over 4,000, and with none it failed.
+staged_reset_buffer:
+  capacity_per_stage: 100

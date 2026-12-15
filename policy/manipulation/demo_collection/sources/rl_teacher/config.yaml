@@ -1,0 +1,9 @@
+# RL teacher demo source adapter slot. No GPU teacher rollout recorder script exists yet in the repo;
+# the entrypoint below is a placeholder to be filled when a teacher checkpoint is trained and recorded.
+# Status: NOT RUN (slot only).
+status: NOT RUN
+description: "RL teacher rollout demo source slot (teacher policy checkpoint rollouts)."
+entrypoint: TODO_teacher_rollout_recorder.py
+python: python
+supported_skills:
+  - pick_place

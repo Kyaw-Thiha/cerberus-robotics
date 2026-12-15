@@ -1,0 +1,4 @@
+# Human teleoperation demo source slot. NOT RUN: no teleop hardware/recorder exists (headless pods have
+# no XR/keyboard/SpaceMouse teleop path; see docs/arena_mimic_check.md "Seed demos with no teleoperation hardware").
+status: NOT RUN
+description: "Human teleoperation demo source slot (NOT RUN)."

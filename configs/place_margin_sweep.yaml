@@ -1,0 +1,45 @@
+# CPU kinematics sweep for the ARX5 joint6 place margin (INFERRED, no simulator).
+# Baseline geometry is MEASURED from the failed q5 run1 attempt 0:
+#   ~/cerberus-results/q5_place/run1/baseline/report.json and trace.jsonl
+#   (world robot base 1.5,-2.6,0.335; pick/plate world; object yaw -17.1888 deg; grasp_yaw_deg 90).
+# The pinch machine/waypoint constants come from policy/manipulation/go2_arx5_stack/{layout,waypoints}.py.
+soft_joint_pos_limit_factor: 0.9
+
+baseline:
+  robot_base_world_m: [1.5, -2.6, 0.335]
+  robot_heading_deg: 0.0
+  pick_world_m: [1.8460636138916016, -2.4926767349243164, 0.3239998519420624]
+  plate_world_m: [1.8253746032714844, -2.6861026287078857, 0.3059999942779541]
+  plate_thickness_m: 0.01
+  object_height_m: 0.04
+  object_yaw_deg: -17.188766980342173
+  grasp_yaw_offset_deg: 90.0
+  initial_eef_quat_xyzw: [-0.00625, 0.00698, 0.00444, 0.99995]
+
+sweep:
+  # Grasp-yaw offset flag (--grasp_yaw_deg), [0, 90) deg per the task; cube symmetry is 90 deg.
+  # The failed baseline uses 90 (the equivalent face grasp with the opposite wrist yaw).
+  grasp_yaw_offset_deg:
+    start: 0.0
+    stop: 90.0
+    step: 5.0
+    stop_inclusive: false
+  # Plate positions in the real-run spawn range (robot_xy 1.5,-2.6 + PLATE_X_RANGE 0.32-0.36 / PLATE_Y_RANGE
+  # -0.12..-0.08 in go2_arx5_embodiment.py); the three q5 attempts lie at x 1.825-1.850, y -2.720..-2.686.
+  plate_xy_world_m:
+    x:
+      start: 1.82
+      stop: 1.86
+      step: 0.02
+      stop_inclusive: true
+    y:
+      start: -2.72
+      stop: -2.68
+      step: 0.02
+      stop_inclusive: true
+  # Robot start pose relative to the nominal q5 base; positive standoff moves the base away from the plate
+  # along the nominal plate->base horizontal unit vector. Heading rotates the base about world z.
+  # (scene_pick_place.robot_start_for defaults stand_off_m=0.50, heading pi; the stack recorder keeps identity yaw.)
+  robot_start:
+    standoff_offset_m: [-0.04, 0.0, 0.04]
+    heading_offset_deg: [-10.0, 0.0, 10.0]

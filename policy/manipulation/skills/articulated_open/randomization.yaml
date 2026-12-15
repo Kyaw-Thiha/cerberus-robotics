@@ -1,0 +1,35 @@
+# Randomization profile references for articulated_open tasks.
+# The profile implementations live in common/cerberus_worlds/randomization/{off,light,full}.yaml
+# (another track owns those files; referenced by name only here).
+# DoorMan Table 3 ranges are NOT known to this track: do NOT invent numbers. The articulation
+# audit / art track fills every `ranges: TODO_FROM_AUDIT` placeholder.
+profiles:
+  "off":
+    config_ref: common/cerberus_worlds/randomization/off.yaml
+    parameters: []
+  "light":
+    config_ref: common/cerberus_worlds/randomization/light.yaml
+    parameters:
+      - name: joint_friction
+        ranges: TODO_FROM_AUDIT
+      - name: joint_damping
+        ranges: TODO_FROM_AUDIT
+      - name: handle_or_knob_pose
+        ranges: TODO_FROM_AUDIT
+      - name: target_initial_joint_pos
+        ranges: TODO_FROM_AUDIT
+  "full":
+    config_ref: common/cerberus_worlds/randomization/full.yaml
+    parameters:
+      - name: joint_friction
+        ranges: TODO_FROM_AUDIT
+      - name: joint_damping
+        ranges: TODO_FROM_AUDIT
+      - name: handle_or_knob_pose
+        ranges: TODO_FROM_AUDIT
+      - name: target_initial_joint_pos
+        ranges: TODO_FROM_AUDIT
+      - name: door_mass
+        ranges: TODO_FROM_AUDIT
+      - name: door_width
+        ranges: TODO_FROM_AUDIT

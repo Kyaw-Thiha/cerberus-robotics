@@ -1,0 +1,15 @@
+# Skill-local randomization profile references. The actual profiles live in
+# common/cerberus_worlds/randomization/{off,light,full}.yaml (another track owns those files);
+# this file only names the profile and lists which parameters it randomizes for this skill.
+profiles:
+  "off":
+    config_ref: common/cerberus_worlds/randomization/off.yaml
+    parameters: []                    # no randomization
+  "light":
+    config_ref: common/cerberus_worlds/randomization/light.yaml
+    parameters:
+      - example_param                  # replace with this skill's light-randomized parameters
+  "full":
+    config_ref: common/cerberus_worlds/randomization/full.yaml
+    parameters:
+      - example_param                  # replace with this skill's full-randomized parameters

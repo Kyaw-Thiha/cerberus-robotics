@@ -452,6 +452,39 @@ def test_sim_runner_module_import_is_heavy_free():
     subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
 
 
+
+def test_apply_cli_overrides_merges_manifest_and_eval_config(tmp_path):
+    import argparse
+
+    eval_cfg = tmp_path / "eval.yaml"
+    eval_cfg.write_text(
+        "eval:\n  plate_center: [0.34, -0.10, 0.42]\n  plate_half_extents: [0.05, 0.05]\n  parallel_envs: 8\n"
+    )
+    args = argparse.Namespace(
+        manifest_path=str(tmp_path / "manifest.yaml"),
+        eval_config=str(eval_cfg),
+        plate_center=None,
+        plate_half_extents=None,
+        parallel_envs=12,
+    )
+    merged = rig.apply_cli_overrides(cfg(), args)
+    assert merged["manifest_path"] == str(tmp_path / "manifest.yaml")
+    assert merged["eval"]["plate_center"] == [0.34, -0.10, 0.42]
+    assert merged["eval"]["plate_half_extents"] == [0.05, 0.05]
+    assert merged["eval"]["parallel_envs"] == 12
+    # original unchanged
+    assert cfg()["eval"]["parallel_envs"] == 8
+
+    args2 = argparse.Namespace(
+        manifest_path=None,
+        eval_config=None,
+        plate_center=[0.30, 0.0, 0.40],
+        plate_half_extents=[0.05, 0.05],
+        parallel_envs=4,
+    )
+    with pytest.raises(ValueError, match="parallel_envs"):
+        rig.apply_cli_overrides(cfg(), args2)
+
 def test_run_il_grid_cli_dry_run(tmp_path):
     out = subprocess.run(
         [

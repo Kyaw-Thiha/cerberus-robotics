@@ -573,6 +573,34 @@ def execute_plan(
     return plan_doc
 
 
+def apply_cli_overrides(cfg: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    """Merge CLI manifest/eval overrides into the grid config (pure; re-validates)."""
+    out = dict(cfg)
+    out["eval"] = dict(cfg.get("eval", {}))
+    if getattr(args, "manifest_path", None):
+        out["manifest_path"] = str(args.manifest_path)
+    eval_config = getattr(args, "eval_config", None)
+    if eval_config:
+        path = Path(eval_config)
+        if not path.is_absolute():
+            path = _REPO_ROOT / path
+        overrides = yaml.safe_load(path.read_text()) or {}
+        if not isinstance(overrides, Mapping):
+            raise ValueError(f"eval config {path} must contain a mapping")
+        ev = overrides.get("eval", overrides)
+        if not isinstance(ev, Mapping):
+            raise ValueError(f"eval config {path} 'eval' entry must be a mapping")
+        out["eval"].update(dict(ev))
+    if getattr(args, "plate_center", None) is not None:
+        out["eval"]["plate_center"] = [float(v) for v in args.plate_center]
+    if getattr(args, "plate_half_extents", None) is not None:
+        out["eval"]["plate_half_extents"] = [float(v) for v in args.plate_half_extents]
+    if getattr(args, "parallel_envs", None) is not None:
+        out["eval"]["parallel_envs"] = int(args.parallel_envs)
+    validate_grid_config(out)
+    return out
+
+
 # ---------------------------------------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------------------------------------
@@ -580,7 +608,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=DEFAULT_CONFIG)
     p.add_argument("--converted-dataset-dir", default=None)
+    p.add_argument("--manifest-path", default=None, help="override dataset manifest path")
     p.add_argument("--output-dir", default=None)
+    p.add_argument("--eval-config", default=None, help="YAML file merged into cfg['eval'] (plate/task facts)")
+    p.add_argument("--plate-center", nargs=3, type=float, default=None, metavar=("X", "Y", "Z"))
+    p.add_argument("--plate-half-extents", nargs=2, type=float, default=None, metavar=("HX", "HY"))
+    p.add_argument("--parallel-envs", type=int, default=None)
     p.add_argument("--algorithms", nargs="*", default=None)
     p.add_argument("--demo-counts", nargs="*", type=int, default=None)
     p.add_argument("--eval-episodes", type=int, default=None)
@@ -600,6 +633,11 @@ def main(argv: list[str] | None = None) -> int:
         cfg_path = _REPO_ROOT / cfg_path
     try:
         cfg = load_grid_config(cfg_path)
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    try:
+        cfg = apply_cli_overrides(cfg, args)
     except Exception as exc:  # noqa: BLE001
         print(f"error: {exc}", file=sys.stderr)
         return 2

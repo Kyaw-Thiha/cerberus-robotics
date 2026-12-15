@@ -116,3 +116,13 @@ budgets:
 # --- stage gating -------------------------------------------------------------------------------------------
 # Tier 2 stages need the Isaac app (Kit). Tier 1 refuses to run them and says so instead of pretending.
 tier2_stages: [lighting, smoke]
+
+# --- articulation audit filter (opt-in, default OFF) -------------------------------------------------------
+# When enabled, the compiler stage reads the audit JSON and keeps only scene-listed articulated objects whose
+# audit verdict is in `accept_verdicts`; everything else is listed under `blocked` with its reason. Only a GPU
+# Box A run promotes CPU candidates to openable_by_drive/openable_by_contact, so CPU-only candidates are NOT
+# accepted by default.
+articulation_audit:
+  enabled: false
+  audit_json: null
+  accept_verdicts: [openable_by_drive, openable_by_contact]

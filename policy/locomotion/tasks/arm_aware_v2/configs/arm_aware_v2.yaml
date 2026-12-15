@@ -1,0 +1,290 @@
+# Arm-aware leg policy v2 — CPU-prep configuration (session 18, track T1).
+# STATUS: NOT RUN. Nothing here has been trained or evaluated in a simulator.
+# Decision (docs/locomotion_v2_recipe.md §4): FALLBACK — Isaac Lab RSL-RL PPO velocity recipe
+# with QuadArm-VLA Appendix D settings + HIT arm-aware terms; navigation (arm-stowed v1) and
+# manipulation (v2) remain two DIFFERENT leg policies switched at skill boundaries with zero velocity.
+#
+# Every leaf key is marked in the trailing `sources:` block with one of:
+#   "QuadArm-VLA App. D" | "HIT" | "ours"
+# (formula/definition provenance is in the referenced module's docstring; HIT penalty FORM is INFERRED —
+# confirm arXiv 2612.16279 before training).
+
+meta:
+  name: arm_aware_v2
+  schema: 1
+  status: CPU_PREP_NOT_RUN
+  decision: FALLBACK
+  decision_doc: docs/locomotion_v2_recipe.md
+
+training:
+  num_envs: 4096
+  num_steps_per_env: 24
+  max_updates: 3000
+  lr_initial: 3.0e-4
+  lr_final: 1.0e-6
+  lr_schedule: linear
+  seed: 42
+  history_length: 5
+  actor_hidden_dims: [512, 256, 128]
+  critic_hidden_dims: [512, 256, 128]
+  activation: elu
+  gamma: 0.99
+  lam: 0.95
+  clip_param: 0.2
+  entropy_coef: 0.01
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  max_grad_norm: 1.0
+  empirical_normalization: false
+
+schedule_arithmetic:
+  updates: 3000
+  steps_per_update: 24
+  num_envs: 4096
+  env_steps_total: 294912000      # 3000 * 24 * 4096
+  formula: "max_updates * num_steps_per_env * num_envs"
+
+observation:
+  # v1 base observation is preserved in order; the arm block is appended per frame.
+  base_v1_terms: [base_lin_vel, base_ang_vel, projected_gravity, velocity_commands, joint_pos, joint_vel, actions, height_scan]
+  base_v1_dim: 235
+  arm_joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+  arm_joint_pos_dim: 6
+  arm_joint_vel_dim: 6
+  dcpc_dim: 5
+  dcpc_terms: [ee_goal_minus_ee_pos_x, ee_goal_minus_ee_pos_y, ee_goal_minus_ee_pos_z, ee_goal_minus_ee_pos_norm, yoshikawa_manipulability]
+  arm_extra_dim: 17
+  frame_dim: 252                  # 235 + 17
+  history_length: 5
+  history_order: newest_first
+  total_dim: 1260                 # 252 * 5
+  arm_joint_pos_scale: 1.0
+  arm_joint_vel_scale: 1.0
+  dcpc_scale: 1.0
+  limb_order_rule: by_name_only
+
+action:
+  dim: 12
+  type: JointPositionAction
+  scale: 0.25
+  use_default_offset: true
+  joints: [FL_hip_joint, FR_hip_joint, RL_hip_joint, RR_hip_joint, FL_thigh_joint, FR_thigh_joint, RL_thigh_joint, RR_thigh_joint, FL_calf_joint, FR_calf_joint, RL_calf_joint, RR_calf_joint]
+  arm_is_not_in_action: true
+
+commands:
+  lin_vel_x: [-1.0, 1.0]
+  lin_vel_y: [-1.0, 1.0]
+  ang_vel_z: [-1.0, 1.0]
+  heading: [-3.141592653589793, 3.141592653589793]
+  resampling_time_s: [10.0, 10.0]
+  rel_standing_envs: 0.02
+  heading_command: true
+  heading_control_stiffness: 0.5
+  stop_is_hard_zero: true
+  min_nonzero_per_axis_speed_mps: 0.5   # JEPLO command rule retained at skill boundaries (COMMON.md)
+
+hit:
+  rho_critical: 0.10
+  rho_soft: 0.20
+  kappa: 0.3
+  lambda: 0.15
+  form: "INFERRED smoothstep; values HIT-published — confirm arXiv 2612.16279 before training"
+  H: 10                          # HIT observation/message horizon noted in COMMON.md (not used by v2 5-step history)
+
+reference_manipulability: 0.02    # placeholder: median-of-top-decile of a rough 2000-sample ARX5 scan (INFERRED);
+                                  # recompute from the reachable_pose_set manifest before training
+
+base_tilt_tolerance:
+  enabled: false
+  tolerance_rad: 0.25
+  weight: 0.0
+
+rewards:
+  # v1 base weights (existing Phase 0 recipe, docs/locomotion_v2_recipe.md §3.3)
+  track_lin_vel_xy_exp: 1.5
+  track_lin_vel_xy_std: 0.5
+  track_ang_vel_z_exp: 0.75
+  track_ang_vel_z_std: 0.5
+  lin_vel_z_l2: -2.0
+  ang_vel_xy_l2: -0.05
+  joint_torques_l2: -0.0002
+  joint_acc_l2: -2.5e-7
+  action_rate_l2: -0.005
+  feet_air_time: 0.01
+  feet_air_time_threshold: 0.5
+  flat_orientation_l2: 0.0
+  joint_pos_limits: 0.0
+  base_height_l2: -30.0
+  base_height_target_m: 0.4
+  # arm-aware additions
+  manipulability_penalty_weight: 1.0
+  base_tilt_penalty_weight: 0.0
+
+reachable_pose_set:
+  sampler: halton_randomized      # documented numpy-only substitute for Sobol (scipy unavailable)
+  seed: 42
+  num_candidates: 4096
+  num_target: 1024
+  workspace_box:                  # Go2 base frame, metres
+    x: [0.10, 0.60]
+    y: [-0.35, 0.35]
+    z: [0.00, 0.60]
+  narrowed_joint_ranges:          # by joint name; all strict subsets of ARX5_JOINT_LIMITS_RAD (spec)
+    joint1: [-1.57, 1.57]
+    joint2: [0.10, 2.40]
+    joint3: [0.10, 2.40]
+    joint4: [-1.20, 1.20]
+    joint5: [-1.40, 1.40]
+    joint6: [-1.30, 1.30]
+  density_cell_size_m: [0.05, 0.05, 0.05]
+  max_per_cell: 4
+  perturbation_std_rad: 0.05
+  resample_interval_s: [3.0, 6.0]
+  contact_reject_threshold_n: 1.0
+  contact_check: null             # GPU run supplies a hook; null -> manifest contact_check: NOT RUN
+
+eval:
+  arm_motion_stability_yaml: policy/locomotion/eval/arm_motion_stability_spec.yaml
+  no_fall_episodes: 4096
+  no_fall_rate_min: 0.95
+  velocity_tracking_worse_fraction_max: 0.25
+  joint_target_interface_episodes: 256
+  adversarial_gate: NOT RUN
+
+runbook:
+  box_a_smoke_envs: 64
+  box_a_smoke_updates: 3
+  box_b_cap_hours: 6.0
+  setup_hours: 0.3
+  eval_hours: 0.5
+  measure_throughput_minutes: 5
+  retry_rule: "one documented change only: longer schedule OR enable base_tilt_tolerance"
+  fail_branch_label: "arm-blind base"
+
+box_b_cap_hours: 6.0
+measure_throughput_minutes: 5
+
+sources:
+  meta.name: ours
+  meta.schema: ours
+  meta.status: ours
+  meta.decision: ours
+  meta.decision_doc: ours
+  training.num_envs: "QuadArm-VLA App. D"
+  training.num_steps_per_env: "QuadArm-VLA App. D"
+  training.max_updates: "QuadArm-VLA App. D"
+  training.lr_initial: "QuadArm-VLA App. D"
+  training.lr_final: "QuadArm-VLA App. D"
+  training.lr_schedule: "QuadArm-VLA App. D"
+  training.seed: ours
+  training.history_length: "QuadArm-VLA App. D"
+  training.actor_hidden_dims: "QuadArm-VLA App. D"
+  training.critic_hidden_dims: "QuadArm-VLA App. D"
+  training.activation: "QuadArm-VLA App. D"
+  training.gamma: ours
+  training.lam: ours
+  training.clip_param: ours
+  training.entropy_coef: ours
+  training.num_learning_epochs: ours
+  training.num_mini_batches: ours
+  training.max_grad_norm: ours
+  training.empirical_normalization: ours
+  schedule_arithmetic.updates: "QuadArm-VLA App. D"
+  schedule_arithmetic.steps_per_update: "QuadArm-VLA App. D"
+  schedule_arithmetic.num_envs: "QuadArm-VLA App. D"
+  schedule_arithmetic.env_steps_total: ours
+  schedule_arithmetic.formula: ours
+  observation.base_v1_terms: ours
+  observation.base_v1_dim: ours
+  observation.arm_joint_names: ours
+  observation.arm_joint_pos_dim: ours
+  observation.arm_joint_vel_dim: ours
+  observation.dcpc_dim: HIT
+  observation.dcpc_terms: HIT
+  observation.arm_extra_dim: ours
+  observation.frame_dim: ours
+  observation.history_length: "QuadArm-VLA App. D"
+  observation.history_order: ours
+  observation.total_dim: ours
+  observation.arm_joint_pos_scale: ours
+  observation.arm_joint_vel_scale: ours
+  observation.dcpc_scale: ours
+  observation.limb_order_rule: ours
+  action.dim: ours
+  action.type: ours
+  action.scale: ours
+  action.use_default_offset: ours
+  action.joints: ours
+  action.arm_is_not_in_action: ours
+  commands.lin_vel_x: ours
+  commands.lin_vel_y: ours
+  commands.ang_vel_z: ours
+  commands.heading: ours
+  commands.resampling_time_s: ours
+  commands.rel_standing_envs: ours
+  commands.heading_command: ours
+  commands.heading_control_stiffness: ours
+  commands.stop_is_hard_zero: ours
+  commands.min_nonzero_per_axis_speed_mps: ours
+  hit.rho_critical: HIT
+  hit.rho_soft: HIT
+  hit.kappa: HIT
+  hit.lambda: HIT
+  hit.form: ours
+  hit.H: HIT
+  reference_manipulability: ours
+  base_tilt_tolerance.enabled: ours
+  base_tilt_tolerance.tolerance_rad: ours
+  base_tilt_tolerance.weight: ours
+  rewards.track_lin_vel_xy_exp: ours
+  rewards.track_lin_vel_xy_std: ours
+  rewards.track_ang_vel_z_exp: ours
+  rewards.track_ang_vel_z_std: ours
+  rewards.lin_vel_z_l2: ours
+  rewards.ang_vel_xy_l2: ours
+  rewards.joint_torques_l2: ours
+  rewards.joint_acc_l2: ours
+  rewards.action_rate_l2: ours
+  rewards.feet_air_time: ours
+  rewards.feet_air_time_threshold: ours
+  rewards.flat_orientation_l2: ours
+  rewards.joint_pos_limits: ours
+  rewards.base_height_l2: ours
+  rewards.base_height_target_m: ours
+  rewards.manipulability_penalty_weight: "QuadArm-VLA App. D"
+  rewards.base_tilt_penalty_weight: ours
+  reachable_pose_set.sampler: "QuadArm-VLA App. D"
+  reachable_pose_set.seed: ours
+  reachable_pose_set.num_candidates: ours
+  reachable_pose_set.num_target: "QuadArm-VLA App. D"
+  reachable_pose_set.workspace_box.x: ours
+  reachable_pose_set.workspace_box.y: ours
+  reachable_pose_set.workspace_box.z: ours
+  reachable_pose_set.narrowed_joint_ranges.joint1: ours
+  reachable_pose_set.narrowed_joint_ranges.joint2: ours
+  reachable_pose_set.narrowed_joint_ranges.joint3: ours
+  reachable_pose_set.narrowed_joint_ranges.joint4: ours
+  reachable_pose_set.narrowed_joint_ranges.joint5: ours
+  reachable_pose_set.narrowed_joint_ranges.joint6: ours
+  reachable_pose_set.density_cell_size_m: ours
+  reachable_pose_set.max_per_cell: "QuadArm-VLA App. D"
+  reachable_pose_set.perturbation_std_rad: ours
+  reachable_pose_set.resample_interval_s: "QuadArm-VLA App. D"
+  reachable_pose_set.contact_reject_threshold_n: "QuadArm-VLA App. D"
+  reachable_pose_set.contact_check: ours
+  eval.arm_motion_stability_yaml: ours
+  eval.no_fall_episodes: ours
+  eval.no_fall_rate_min: ours
+  eval.velocity_tracking_worse_fraction_max: ours
+  eval.joint_target_interface_episodes: ours
+  eval.adversarial_gate: ours
+  runbook.box_a_smoke_envs: ours
+  runbook.box_a_smoke_updates: ours
+  runbook.box_b_cap_hours: ours
+  runbook.setup_hours: ours
+  runbook.eval_hours: ours
+  runbook.measure_throughput_minutes: ours
+  runbook.retry_rule: ours
+  runbook.fail_branch_label: ours
+  box_b_cap_hours: ours
+  measure_throughput_minutes: ours

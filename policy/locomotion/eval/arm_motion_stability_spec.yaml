@@ -1,0 +1,54 @@
+# Arm-motion stability acceptance gate for the arm-aware v2 leg policy (session 18, track T1).
+# Pure spec, no simulator: every criterion is encoded here and evaluated by
+# policy/locomotion/eval/arm_motion_stability_spec.py::verdict(measured, baseline).
+# The verdict REFUSES to run without the Phase 0 baseline numbers supplied, so the gate
+# cannot be moved after the fact.
+schema: cerberus.locomotion.arm_motion_stability_spec/1
+status: NOT_RUN
+policy_under_test: arm_aware_v2
+reference_baseline: phase0_arm_stowed
+command_envelope_ref: configs/capabilities/jeplo_adapted.yaml
+command_envelope_note: "velocity commands sampled inside the measured capability range"
+adversarial_gate: NOT RUN
+
+criteria:
+  a_no_fall:
+    description: "no-fall rate >= 0.95 over >= 4096 env-episodes with random arm motion and velocity commands inside the measured capability range"
+    metric: no_fall_rate
+    min_rate: 0.95
+    min_env_episodes: 4096
+    requires_random_arm_motion: true
+    requires_velocity_commands_in_capability_range: true
+  b_velocity_tracking:
+    description: "base-velocity tracking error not more than 25% worse than the Phase 0 arm-stowed policy measured on the SAME eval"
+    metric: velocity_tracking_error
+    max_worse_fraction: 0.25
+    baseline_required: phase0_arm_stowed_velocity_tracking_error_same_eval
+    same_eval_required: true
+  c_push_recovery_curve:
+    description: "push-recovery curve re-run, reported beside Phase 0"
+    metric: push_recovery_curve
+    report_beside: phase0_arm_stowed_push_recovery_curve
+    mode: rerun_and_report
+  d_arm_stowed_v1_under_random_arm_motion:
+    description: "arm-stowed v1 under the same random arm motion reported (arm-blind comparison, eval only)"
+    metric: arm_stowed_v1
+    mode: report_only_arm_blind_comparison
+  e_joint_target_interface:
+    description: "joint-target interface run with >= 256 env-episodes with arm joint targets commanded directly"
+    metric: joint_target_interface
+    min_env_episodes: 256
+    requires_direct_arm_joint_targets: true
+
+baseline_required_fields:
+  - eval_protocol
+  - velocity_tracking_error
+  - push_recovery_curve
+
+measured_required_fields:
+  - eval_protocol
+  - no_fall
+  - velocity_tracking_error
+  - push_recovery_curve
+  - arm_stowed_v1
+  - joint_target_interface

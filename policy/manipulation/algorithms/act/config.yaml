@@ -1,0 +1,20 @@
+# ACT adapter. FLAG SET UNVERIFIED: lerobot is not installed in the CPU env ($PY) and cannot be
+# downloaded here; flags are best-knowledge LeRobot `lerobot-train` CLI flags and must be checked on the box.
+status: UNVERIFIED
+description: "LeRobot ACT training wrapper (policy.type=act), built as `lerobot-train ...`."
+executable: lerobot-train
+policy_type: act
+dataset_repo_id: local/go2_arx5
+flags:
+  dataset.video_backend: pyav
+  policy.device: cuda
+  policy.chunk_size: 100
+  policy.n_action_steps: 100
+  policy.push_to_hub: false
+  batch_size: 8
+  num_workers: 4
+  steps: 100000
+  save_checkpoint: true
+  save_freq: 5000
+  log_freq: 200
+  wandb.enable: false

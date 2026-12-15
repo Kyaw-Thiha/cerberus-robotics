@@ -1,0 +1,40 @@
+# GR00T N1.6 adapter. Flags read from Arena 0.4.0 docs:
+#   third_party/IsaacLab-Arena/docs/pages/example_workflows/sequential_static_manipulation/step_4_policy_training.rst
+#   (low-hardware 1-GPU variant: global-batch-size 16, max-steps 30000, num-gpus 1, dataloader workers 4)
+#   and third_party/IsaacLab-Arena/isaaclab_arena_gr00t/docker/ci_gr00t_train_and_serve.sh.
+# Arena 0.4.0 pins Isaac-GR00T at commit e29d8fc50b0e4745120ae3fb72447986fe638aa6 (submodules/Isaac-GR00T,
+# not populated locally). FLAG SET UNVERIFIED; HARDWARE FIT NOT RUN until measured.
+status: UNVERIFIED
+hardware_fit: NOT RUN
+description: "Isaac-GR00T N1.6 finetune CLI wrapper (uv run python gr00t/experiment/launch_finetune.py)."
+runner:
+  - uv
+  - run
+  - python
+entrypoint: gr00t/experiment/launch_finetune.py
+pinned_commit: e29d8fc50b0e4745120ae3fb72447986fe638aa6
+flags:
+  # No Go2+ARX5 modality config exists yet (TODO: author for GO2_ARX5_CFG).
+  modality-config-path: TODO_go2_arx5_data_config.py
+  global-batch-size: 16
+  max-steps: 30000
+  num-gpus: 1
+  save-steps: 5000
+  save-total-limit: 5
+  base-model-path: nvidia/GR00T-N1.6-3B
+  no-tune-llm: null
+  tune-visual: null
+  tune-projector: null
+  tune-diffusion-model: null
+  dataloader-num-workers: 4
+  embodiment-tag: NEW_EMBODIMENT
+  color-jitter-params:
+    - brightness
+    - 0.3
+    - contrast
+    - 0.4
+    - saturation
+    - 0.5
+    - hue
+    - 0.08
+  no-use-wandb: null

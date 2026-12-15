@@ -1,0 +1,184 @@
+"""CPU contract tests shared by all six algorithm adapters (pure python)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from policy.manipulation.algorithms.base import (
+    _reset_for_tests,
+    available_algorithms,
+    get_algorithm,
+)
+from policy.manipulation.algorithms.dagger_student.adapter import build_distillation_cfg
+from policy.manipulation.datasets.schema import REQUIRED_FIELDS, ManifestError
+
+ROOT = Path(__file__).resolve().parents[4]
+ADAPTERS = ("act", "diffusion_policy", "bc", "groot", "ppo_teacher", "dagger_student")
+
+
+def tiny_manifest(**overrides):
+    data = {
+        "data_source": "scripted",
+        "skill": "pick_place",
+        "task": "go2_arx5_stack",
+        "n_episodes": 1,
+        "camera_keys": [],
+        "image_shape": [],
+        "fps": 20,
+        "action_dim": 7,
+        "obs_dim": 8,
+        "success_only": True,
+        "predicate_version": "pick_place_strict_v1",
+        "created_with": "test",
+    }
+    data.update(overrides)
+    return data
+
+
+@pytest.fixture(autouse=True)
+def _clean_registry():
+    _reset_for_tests()
+    yield
+    _reset_for_tests()
+
+
+def test_registry_contains_all_six_adapters():
+    assert available_algorithms() == sorted(ADAPTERS)
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_get_algorithm_returns_instance(name):
+    algo = get_algorithm(name)
+    assert algo.name == name
+    described = algo.describe()
+    assert described["name"] == name
+    assert described["status"] == "UNVERIFIED"
+    assert described["required_dataset_fields"] == list(REQUIRED_FIELDS)
+
+
+@pytest.mark.parametrize("bad", ["", "unknown", "ppo", None])
+def test_registry_has_no_silent_default(bad):
+    with pytest.raises(ValueError):
+        get_algorithm(bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_required_dataset_fields_present(name, tmp_path):
+    algo = get_algorithm(name)
+    manifest = tiny_manifest()
+    for field in algo.required_dataset_fields():
+        assert field in manifest
+    cmd = algo.build_train_command(tmp_path / "ds", tmp_path / "out", {"manifest": manifest})
+    assert isinstance(cmd, list) and all(isinstance(token, str) for token in cmd)
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_build_train_command_is_deterministic_with_paths(name, tmp_path):
+    algo = get_algorithm(name)
+    manifest = tiny_manifest()
+    dataset_path = tmp_path / "synthetic_dataset"
+    out_dir = tmp_path / "run_out"
+    cfg = {"manifest": manifest}
+    cmd1 = algo.build_train_command(dataset_path, out_dir, cfg)
+    cmd2 = algo.build_train_command(dataset_path, out_dir, cfg)
+    assert cmd1 == cmd2
+    joined = " ".join(cmd1)
+    assert str(dataset_path) in joined
+    assert str(out_dir) in joined
+    assert cmd1[0] in {"lerobot-train", "python", "py", "uv"}
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_refuses_manifest_without_data_source(name, tmp_path):
+    algo = get_algorithm(name)
+    bad = tiny_manifest()
+    del bad["data_source"]
+    with pytest.raises(ManifestError, match="data_source|missing required field"):
+        algo.build_train_command(tmp_path / "ds", tmp_path / "out", {"manifest": bad})
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_refuses_when_no_manifest_at_all(name, tmp_path):
+    algo = get_algorithm(name)
+    empty = tmp_path / "no_manifest_here"
+    empty.mkdir()
+    with pytest.raises(ManifestError, match="no manifest"):
+        algo.build_train_command(empty, tmp_path / "out")
+
+
+def test_lazy_imports_for_all_adapters():
+    code = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(ROOT)!r})\n"
+        "from policy.manipulation.algorithms.base import available_algorithms, get_algorithm\n"
+        "for name in available_algorithms():\n"
+        "    algo = get_algorithm(name)\n"
+        "    algo.describe()\n"
+        "    algo.build_eval_policy('/tmp/ckpt')\n"
+        "bad = [m for m in sys.modules if m.split('.')[0] in "
+        "('torch', 'lerobot', 'isaaclab', 'isaaclab_arena', 'isaacsim', 'h5py', 'rsl_rl', 'robomimic', 'gr00t')]\n"
+        "assert not bad, bad\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True, cwd=ROOT)
+
+
+@pytest.mark.parametrize("name", ADAPTERS)
+def test_train_executes_through_injected_runner(name, tmp_path):
+    algo = get_algorithm(name)
+    calls = []
+
+    def fake_run(argv, check):
+        calls.append((argv, check))
+        return "ok"
+
+    result = algo.train(
+        tmp_path / "ds",
+        tmp_path / "out",
+        {"manifest": tiny_manifest()},
+        run=fake_run,
+    )
+    assert result == "ok"
+    assert len(calls) == 1
+    assert calls[0][0] == algo.build_train_command(tmp_path / "ds", tmp_path / "out", {"manifest": tiny_manifest()})
+    assert calls[0][1] is True
+
+
+def test_le_robot_adapters_use_lerobot_train_with_policy_types(tmp_path):
+    manifest = {"manifest": tiny_manifest()}
+    act_cmd = get_algorithm("act").build_train_command(tmp_path / "d", tmp_path / "o", manifest)
+    diff_cmd = get_algorithm("diffusion_policy").build_train_command(tmp_path / "d", tmp_path / "o", manifest)
+    assert act_cmd[0] == "lerobot-train" and "--policy.type=act" in act_cmd
+    assert diff_cmd[0] == "lerobot-train" and "--policy.type=diffusion" in diff_cmd
+
+
+def test_bc_uses_robomimic_workflow(tmp_path):
+    cmd = get_algorithm("bc").build_train_command(tmp_path / "d", tmp_path / "o", {"manifest": tiny_manifest()})
+    joined = " ".join(cmd)
+    assert "scripts/imitation_learning/robomimic/train.py" in joined
+    assert "--algo bc" in joined
+
+
+def test_groot_flags_from_arena_docs(tmp_path):
+    cmd = get_algorithm("groot").build_train_command(tmp_path / "d", tmp_path / "o", {"manifest": tiny_manifest()})
+    joined = " ".join(cmd)
+    assert "gr00t/experiment/launch_finetune.py" in joined
+    assert "--base-model-path=nvidia/GR00T-N1.6-3B" in joined
+    assert "--embodiment-tag=NEW_EMBODIMENT" in joined
+    assert "--no-tune-llm" in joined
+    assert "--tune-diffusion-model" in joined
+    assert get_algorithm("groot").describe()["hardware_fit"] == "NOT RUN"
+
+
+def test_dagger_distillation_cfg_builder_matches_rsl_rl_schema():
+    cfg = build_distillation_cfg()
+    assert cfg["student"]["hidden_dims"] == [512, 256, 128]
+    assert cfg["teacher"]["activation"] == "elu"
+    assert cfg["algorithm"]["class_name"] == "Distillation"
+    assert cfg["policy"]["class_name"] == "StudentTeacher"
+    assert cfg["obs_groups"] == {"student": ["policy"], "teacher": ["policy"]}
+    for key in ("num_learning_epochs", "learning_rate", "gradient_length"):
+        assert key in cfg["algorithm"]

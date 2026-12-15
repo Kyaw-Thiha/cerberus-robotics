@@ -1,0 +1,13 @@
+# Behavior cloning adapter. The Isaac Lab robomimic workflow exists in third_party
+# (third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/imitation_learning/robomimic/train.py,
+# flags read from that file), so BC uses it instead of ACT chunk_size=1.
+# FLAG SET UNVERIFIED: never run on CPU; task name must match the registered skill task.
+status: UNVERIFIED
+description: "Behavior cloning via Isaac Lab's robomimic train.py (--algo=bc)."
+python: python
+entrypoint: third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/imitation_learning/robomimic/train.py
+task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-Mimic-v0
+algo: bc
+flags:
+  epochs: 200
+  normalize_training_actions: null

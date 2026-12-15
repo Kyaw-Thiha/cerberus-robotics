@@ -1,0 +1,5 @@
+# Eval harness configuration.
+# z-score for the 95% Wilson score interval.
+wilson_z_95: 1.96
+# Cell result filename pattern (format fields: algorithm, data_source, n_demos, n_eval_episodes).
+cell_filename: "{algorithm}__{data_source}__n{n_demos}__e{n_eval_episodes}.json"

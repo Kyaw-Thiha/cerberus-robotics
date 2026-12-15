@@ -116,9 +116,60 @@ the measured -0.10..-0.157; the sweep below tests it systematically.
 - Soft limits computed with factor 0.9 from the hard limits; joint6 margin is
   `min(q6 - soft_lo6, soft_hi6 - q6)` (negative = outside soft limit).
 
-## 5. Sweep and ranking
+## 5. Sweep and ranking (INFERRED, CPU run 2026-12-15)
 
-(filled after running `scripts/place_margin_sweep.py`; see section 6 below)
+Command (run from the worktree root; CSV written to the ignored `outputs/` dir):
+
+```
+python scripts/place_margin_sweep.py --config configs/place_margin_sweep.yaml \
+    --out-csv outputs/place_margin_sweep.csv --out-md outputs/place_margin_ranking.md --top 10
+```
+
+Config (`configs/place_margin_sweep.yaml`): grasp yaw offset `[0, 90)` step 5 deg; plate world xy
+x 1.82..1.86 step 0.02, y -2.72..-2.68 step 0.02 (the real `PLATE_X_RANGE`/`PLATE_Y_RANGE` around
+robot_xy 1.5,-2.6; real q5 attempts are at x 1.825-1.850, y -2.720..-2.686); robot start standoff offset
+-0.04/0/+0.04 m and heading offset -10/0/+10 deg around the failed-run pose; 1459 combinations total,
+all ran in 39.4 s. Each combination is simulated with the real `waypoints.ScriptedPickPlace` and the
+relative-DLS kinematic plant in `place_margin.py` (section 4).
+
+**Baseline reproduction (MEASURED target vs INFERRED model):** the failed q5 run1 attempt 0 geometry
+with `grasp_yaw_deg=90`, baseline robot pose and baseline plate gives **min joint6 plate margin
+`-0.1202 rad`** (all-joint plate minimum also -0.1202, joint6; final q6 = -1.5332 rad, completed in the
+ideal plant, 143 steps). That lies inside the MEASURED q5 range **-0.10..-0.157 rad**
+(`PLACE_REPORT.md:19`, baseline trace -0.099..-0.115) and matches the measured final q6 configuration;
+the model is treated as reliable for the joint6 margin ranking. The baseline row is also the first row
+(combo_id 0, `is_baseline=True`) of `outputs/place_margin_sweep.csv`.
+
+**Top 10 combinations (ranked by min joint6 margin over the plate approach; descending):**
+
+| rank | grasp yaw offset deg | plate world x,y (m) | plate rel base x,y (m) | standoff off m | heading off deg | min joint6 plate margin (rad) | min all-joint plate (rad) | completed |
+|---|---|---|---|---|---|---|---|---|
+| 1 | 15.0 | 1.860,-2.680 | 0.4083,-0.0196 | +0.04 | -10.0 | 1.1813 | 0.2446 | True |
+| 2 | 15.0 | 1.860,-2.680 | 0.3987,-0.0902 | +0.04 | +0.0 | 1.1813 | 0.2446 | True |
+| 3 | 15.0 | 1.860,-2.680 | 0.3769,-0.1581 | +0.04 | +10.0 | 1.1813 | 0.2446 | True |
+| 4 | 15.0 | 1.840,-2.680 | 0.3886,-0.0231 | +0.04 | -10.0 | 1.1804 | 0.2832 | True |
+| 5 | 15.0 | 1.840,-2.680 | 0.3787,-0.0902 | +0.04 | +0.0 | 1.1804 | 0.2832 | True |
+| 6 | 15.0 | 1.840,-2.680 | 0.3572,-0.1546 | +0.04 | +10.0 | 1.1804 | 0.2832 | True |
+| 7 | 15.0 | 1.820,-2.680 | 0.3689,-0.0266 | +0.04 | -10.0 | 1.1792 | 0.3168 | True |
+| 8 | 15.0 | 1.820,-2.680 | 0.3587,-0.0902 | +0.04 | +0.0 | 1.1792 | 0.3168 | True |
+| 9 | 15.0 | 1.820,-2.680 | 0.3376,-0.1511 | +0.04 | +10.0 | 1.1792 | 0.3168 | True |
+| 10 | 15.0 | 1.860,-2.700 | 0.4118,-0.0393 | +0.04 | -10.0 | 1.1678 | 0.2365 | True |
+
+**Baseline row (failed run): grasp yaw offset 90 deg, plate world 1.8254,-2.6861, plate rel
+0.3254,-0.0861, standoff 0, heading 0 -> min joint6 plate margin -0.1202 rad (NEGATIVE; matches
+MEASURED -0.10..-0.157).**
+
+**Practical (face-aligned) recommendation:** the cube is 90-deg symmetric, so rotating the top-down
+gripper by 90 deg about world Z (`--grasp_yaw_deg` 90 -> 0) is the same physical face grasp but flips
+the wrist configuration. On the **unchanged baseline robot pose and plate**, offset 0 gives a minimum
+joint6 plate margin of **+0.8687 rad** (INFERRED; +0.807 to +0.921 across the whole swept plate/robot
+grid, 81 combinations, all > 0.2). Offsets 0..65 deg all exceed 0.2 in the grid; offsets 70-85 deg drop
+towards/through negative as they approach the failed 90 deg wrist branch. The top overall rows use
+offset 15 deg (a rotated/corner grasp, not face-aligned) and a +0.04 m standoff shift (not a flag of the
+stack recorder); they are reported for the ranking, not recommended over the simple offset-0 change.
+Only joint6 is the pre-registered hard requirement; the all-joint plate margin in the top rows is
+0.24-0.37 rad (other joints, not joint6), and at offset 0 it is 0.364 rad (minimum is another joint, not
+joint6).
 
 ## 6. Step-4 check (intermediate waypoints / joint-limit avoidance)
 
@@ -126,5 +177,9 @@ Checked the pinned Lab source: `DifferentialIKControllerCfg` **does** expose opt
 avoidance (`joint_limit_avoidance_gain=0.0` default, `joint_limit_avoidance_margin=0.3`,
 `differential_ik_cfg.py:75-89`; implemented in `differential_ik.py:213,333+`; the action term injects
 soft limits at `task_space_actions.py:209-212`). Since the current cfg leaves it 0.0, it is inactive.
-Whether an optional new waypoint mode (`place_waypoints_v2.py`) is needed depends on whether the best
-sweep margin is below 0.2 rad; result is recorded below.
+
+**Result of the sweep: the best margin is +1.1813 rad (and the simple face-aligned offset-0 combination
+on the unchanged baseline geometry is +0.8687 rad), both >= 0.2 rad.** The step-4 condition
+("if the best margin < 0.2 rad") is therefore **NOT MET**; no `place_waypoints_v2.py` mode is added and
+`waypoints.py` default behaviour is untouched. No tolerance workarounds (wider joint limit /
+`--place_rot_tol`) are proposed; those are last-resort WORKAROUNDS and are unnecessary here.

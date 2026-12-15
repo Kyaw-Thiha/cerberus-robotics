@@ -35,6 +35,12 @@ class FakeGroup:
     def keys(self):
         return self._children.keys()
 
+    def __iter__(self):
+        return iter(self._children)
+
+    def __len__(self) -> int:
+        return len(self._children)
+
     def create_group(self, name: str) -> FakeGroup:
         group = FakeGroup()
         self._children[name] = group

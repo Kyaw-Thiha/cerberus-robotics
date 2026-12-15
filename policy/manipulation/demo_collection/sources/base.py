@@ -154,6 +154,10 @@ def write_dataset_manifest(
     n_episodes: int,
     predicate_version: str | None = None,
     suffix: str = "",
+    camera_keys: list[str] | tuple[str, ...] | None = None,
+    image_shape: list[int] | tuple[int, ...] | None = None,
+    obs_dim: int | None = None,
+    created_with: str | None = None,
 ) -> Path:
     """Write and validate the dataset manifest (shared defaults from ``sources/config.yaml``)."""
     validate_data_source(data_source)
@@ -166,14 +170,22 @@ def write_dataset_manifest(
             "skill": skill,
             "task": task,
             "n_episodes": int(n_episodes),
-            "camera_keys": list(defaults.get("camera_keys", [])),
-            "image_shape": list(defaults.get("image_shape", [])),
+            "camera_keys": list(
+                defaults.get("camera_keys", []) if camera_keys is None else camera_keys
+            ),
+            "image_shape": list(
+                defaults.get("image_shape", []) if image_shape is None else image_shape
+            ),
             "fps": defaults.get("fps", 20),
             "action_dim": defaults.get("action_dim", 7),
-            "obs_dim": defaults.get("obs_dim", 70),
+            "obs_dim": defaults.get("obs_dim", 70) if obs_dim is None else int(obs_dim),
             "success_only": bool(defaults.get("success_only", True)),
             "predicate_version": predicate_version,
-            "created_with": str(defaults.get("created_with", "UNSPECIFIED_COMMIT")),
+            "created_with": str(
+                defaults.get("created_with", "UNSPECIFIED_COMMIT")
+                if created_with is None
+                else created_with
+            ),
         }
     )
     out = Path(out_dir)

@@ -72,12 +72,12 @@ def joint_fraction(q: float, lower: float, upper: float) -> float:
 
 
 def required_hold_steps(hold_time_s: float, control_dt: float) -> int:
-    """Number of consecutive control steps needed for ``hold_time_s`` (ceil with tolerance)."""
+    """Consecutive control samples needed for ``hold_time_s`` of elapsed time: n samples span (n - 1) * dt, so ceil(hold/dt) + 1."""
     if not math.isfinite(hold_time_s) or hold_time_s <= 0.0:
         raise ValueError(f"hold_time_s must be finite and > 0, got {hold_time_s!r}")
     if not math.isfinite(control_dt) or control_dt <= 0.0:
         raise ValueError(f"control_dt must be finite and > 0, got {control_dt!r}")
-    return math.ceil(hold_time_s / control_dt - 1e-9)
+    return math.ceil(hold_time_s / control_dt - 1e-9) + 1
 
 
 def evaluate_open_success(

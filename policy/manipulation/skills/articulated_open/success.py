@@ -5,7 +5,10 @@ Trajectory keys:
   optional task/variant name (e.g. "drawer" or "close_drawer"; a name starting with "close_"
   selects the close predicate).
 
-Sustained time convention: n consecutive samples at dt last n * dt seconds.
+Sustained time convention: n consecutive samples at dt span (n - 1) * dt seconds of elapsed time.
+The closed pose is assumed at joint_lower; a trajectory that already starts in the target state fails
+(spawned pre-opened, or a joint that opens toward its lower limit: declare it with the limits swapped
+in the env, do not rely on the predicate).
 """
 
 from __future__ import annotations
@@ -102,7 +105,7 @@ def articulated_open_success(
     secondary = _param(p, "secondary_open_threshold")
 
     task_name = str(task or traj.get("task") or traj.get("variant") or "open")
-    mode = "close" if task_name.startswith("close") else "open"
+    mode = "close" if (task_name == "close" or task_name.startswith("close_")) else "open"
     fraction = (q - lower) / (upper - lower)
     max_fraction = float(np.max(fraction))
     min_fraction = float(np.min(fraction))
@@ -118,10 +121,17 @@ def articulated_open_success(
         reached_primary = bool(min_fraction <= threshold + 1e-12)
         reached_75 = False
 
-    held_s = float(_longest_true_run(condition) * dt)
-    success = bool(held_s >= hold_time - 1e-9)
+    # n consecutive samples span (n - 1) * dt of elapsed time, so 50 samples at dt = 0.02 are 0.98 s, not 1.0 s.
+    run = _longest_true_run(condition)
+    held_s = float(max(run - 1, 0) * dt)
+    # The closed pose is assumed at joint_lower (open) / the open pose away from it (close): a trajectory that
+    # already starts in the target state is not a success (spawned pre-opened, or an inverted-direction joint).
+    start_ok = bool(fraction[0] < open_threshold) if mode == "open" else bool(fraction[0] > close_threshold)
+    success = bool(held_s >= hold_time - 1e-9 and start_ok)
     if success:
         reason = "ok"
+    elif held_s >= hold_time - 1e-9 and not start_ok:
+        reason = f"{mode} trajectory already started in the target state (fraction {fraction[0]:.4f})"
     elif not reached_primary:
         reason = f"{mode} threshold {threshold} not reached (max {max_fraction:.4f}, min {min_fraction:.4f})"
     else:

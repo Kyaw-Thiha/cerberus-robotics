@@ -38,8 +38,8 @@ def test_base_velocity_ranges_are_read_from_arm_aware_v2_yaml():
 def test_success_helpers_match_predicate():
     params = env_cfg.success_parameters()
     assert set(params) >= {"open_threshold", "close_threshold", "hold_time_s"}
-    assert env_cfg.required_hold_steps(1.0, 0.05) == 20
-    assert env_cfg.required_hold_steps(1.0, 0.1) == 10
+    assert env_cfg.required_hold_steps(1.0, 0.05) == 21
+    assert env_cfg.required_hold_steps(1.0, 0.1) == 11
     with pytest.raises(ValueError, match="hold_time_s"):
         env_cfg.required_hold_steps(0.0, 0.05)
     with pytest.raises(ValueError, match="control_dt"):
@@ -48,8 +48,8 @@ def test_success_helpers_match_predicate():
     with pytest.raises(ValueError, match="upper"):
         env_cfg.joint_fraction(0.5, 1.0, 1.0)
 
-    # 20 steps at dt=0.05 above the 33% open threshold: predicate says success.
-    q = [0.0] * 5 + [0.5] * 20
+    # 21 samples (1.0 s elapsed) at dt=0.05 above the 33% open threshold: predicate says success.
+    q = [0.0] * 5 + [0.5] * 21
     result = env_cfg.evaluate_open_success(
         q, 0.0, 1.0, 0.05, task="drawer", params=params
     )

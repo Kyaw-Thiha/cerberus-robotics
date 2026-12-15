@@ -8,7 +8,7 @@ Conventions:
   * ``plate_center`` is [x, y, z_plate_top] where ``z_plate_top`` is the top surface of the plate;
     the rest cube centre is at ``z_plate_top + object_height_m / 2``.
   * ``plate_half_extents`` is [half_x, half_y] of the plate footprint in the same frame as cube_pos.
-  * A sustained condition of ``n`` consecutive samples at ``dt`` lasts ``n * dt`` seconds.
+  * A sustained condition of ``n`` consecutive samples at ``dt`` spans ``(n - 1) * dt`` seconds of elapsed time.
 
 The result dataclass exposes each sub-criterion plus ``strict_success`` (all required criteria).
 """
@@ -232,7 +232,8 @@ def pick_place_success(
         rest_mask = np.zeros(n, dtype=bool)
         rest_mask[post] = px[post] & py[post] & pz[post] & slow[post] & no_contact[post]
         run = _longest_true_run(rest_mask[release_idx:])
-        rest_held_s = float(run * dt)
+        # n consecutive samples span (n - 1) * dt of elapsed time (50 samples at dt 0.02 = 0.98 s, not 1.0 s).
+        rest_held_s = float(max(run - 1, 0) * dt)
         rests_on_plate = bool(rest_held_s >= rest_time - 1e-9)
 
     strict = bool(

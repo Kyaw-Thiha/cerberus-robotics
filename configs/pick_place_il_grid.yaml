@@ -1,0 +1,52 @@
+# Box D pick_place IL grid (bc/act/diffusion_policy x 25/50/100/200 demos).
+# Status on CPU: configured; training/eval cells NOT RUN (UNVERIFIED; LeRobot/robomimic absent in $PY).
+# Cost model numbers are INFERRED planning estimates, not measurements (replace once Box D has timings).
+status: UNVERIFIED
+reference_run: NOT RUN
+skill: pick_place
+data_source: scripted
+algorithms: [bc, act, diffusion_policy]
+demos: [25, 50, 100, 200]
+converted_dataset_dir: data/lerobot/pick_place_scripted
+manifest_path: data/demos/pick_place_scripted/manifest.yaml
+output_dir: outputs/il_grid
+
+eval:
+  episodes: 30
+  min_episodes: 20
+  parallel_envs: 8
+  task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+  max_episode_steps: 600
+  # Stratified eval needs these env facts; fill on the box before running closed-loop eval (UNTESTED).
+  plate_center: null
+  plate_half_extents: null
+  object_height_m: 0.04
+  dt: 0.05
+
+# Drop order when --budget-hours is short: drop the 200-demo column first, then BC, then reduce eval
+# episodes in steps down to eval.min_episodes (20, never below).
+drop_order:
+  - demo_count:200
+  - algorithm:bc
+  - eval_episodes:reduce
+eval_episodes_step: 5
+
+# Deterministic planner cost model (INFERRED estimates; fake models are injected in unit tests).
+cost_model:
+  train_hours_base:
+    bc: 0.5
+    act: 2.0
+    diffusion_policy: 2.0
+  train_hours_per_demo:
+    bc: 0.01
+    act: 0.03
+    diffusion_policy: 0.03
+  eval_hours_per_episode:
+    bc: 0.01
+    act: 0.01
+    diffusion_policy: 0.01
+
+checkpoints:
+  bc: model.pth
+  act: pretrained_model
+  diffusion_policy: pretrained_model

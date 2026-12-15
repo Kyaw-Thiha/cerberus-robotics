@@ -74,3 +74,12 @@ tasks:
         reward_weights:
           hold_bonus: TODO_TUNE
           success_hold: TODO_TUNE
+
+# Audited-openable objects only. The art track's articulation audit JSON is named here; the
+# feature is OFF by default until that file exists. Only objects whose verdict is in
+# accept_verdicts may enter training (matching configs/scene_profiles/go2_arx5_jeplo.yaml).
+objects:
+  articulation_audit:
+    enabled: false
+    audit_json: null
+    accept_verdicts: [openable_by_drive, openable_by_contact]

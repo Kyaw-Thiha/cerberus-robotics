@@ -1,15 +1,21 @@
 # Locomotion v2 GPU box runbook (Box A smoke, Box B train/eval)
 
-Status: **CPU-prep only, NOT RUN.** No command below was executed on a GPU by session 18 track T1.
-Where a v2-specific wrapper does not exist yet, the line says `FILL FROM <path>` instead of inventing syntax.
-Decision context and the fixed gate: `docs/locomotion_v2_recipe.md` §4 and
-`policy/locomotion/eval/arm_motion_stability_spec.{py,yaml}`.
+Status: **UNTESTED IN SIMULATOR; NOT RUN.** The simulator-facing code exists (task leg2), but no command below
+was executed on a GPU in this CPU-only session. Decision context and the fixed gate:
+`docs/locomotion_v2_recipe.md` §4 and `policy/locomotion/eval/arm_motion_stability_spec.{py,yaml}`.
+
+New v2 scripts referenced below:
+- `policy/locomotion/tasks/arm_aware_v2/env_cfg.py` — task `Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-v2`
+  (+ `...-Play-v2`), registered via `policy/locomotion/core/platforms/registry.py`;
+- `policy/locomotion/tasks/arm_aware_v2/train_v2.py` — training/smoke/throughput entry point;
+- `policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py` — pose-set generation with the contact hook;
+- `policy/locomotion/eval/arm_motion_stability_eval.py` — stability eval runner + gate verdict.
 
 The existing launch wrappers this runbook uses are:
 - `scripts/host/vm_container.sh` — starts the `v6-ga` image with repo/data/cache mounts
   (usage comment lines 1-9; `CERBERUS_GPUS`, `CERBERUS_CACHE_SUFFIX` lines 15-25; image line 11);
 - `scripts/host/kit_retry.sh` — retries the ~1-in-3 Kit startup SIGSEGV (wraps `scripts/host/kit_retry.py`);
-- `scripts/host/train_arm_retrain.sh` — artifact-based relaunch loop around
+- `scripts/host/train_arm_retrain.sh` — artifact-based relaunch loop around the v1/v0
   `policy/locomotion/train.py` (usage lines 9-13; loop lines 47-73; exact train command lines 65-69);
 - existing evals: `policy/locomotion/eval/push_recovery_eval.py` and `scripts/host/s12b_ppo_finalize.sh`
   (push-recovery sweep commands at `scripts/host/s12b_ppo_finalize.sh:56-62`;
@@ -20,8 +26,8 @@ The existing launch wrappers this runbook uses are:
 ```bash
 cd /home/kevin/Documents/Projects/cerberus-s18-leg
 PY=/home/kevin/Documents/Projects/cerberus-robotics/.pixi/envs/default/bin/python
-$PY -m pytest policy/locomotion/tasks/arm_aware_v2 policy/locomotion/eval/tests/test_arm_motion_stability_spec.py -q
-$PY -m ruff check policy/locomotion/tasks/arm_aware_v2 policy/locomotion/eval/arm_motion_stability_spec.py
+$PY -m pytest policy/locomotion/tasks/arm_aware_v2 policy/locomotion/eval/tests/test_arm_eval_core.py policy/locomotion/eval/tests/test_arm_motion_stability_spec.py -q
+$PY -m ruff check policy/locomotion/tasks/arm_aware_v2 policy/locomotion/eval/arm_eval_core.py policy/locomotion/eval/arm_motion_stability_eval.py policy/locomotion/eval/arm_motion_stability_spec.py
 # optional reachable-set artifact (contact hook is GPU-side; null hook records contact_check: NOT RUN)
 $PY policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py \
     --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml \
@@ -53,139 +59,155 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.s
   'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/_isaac_sim/python.sh scripts/env_report.py --output outputs/env_report.json'
 ```
 
-(The env report is a stack probe, not a training command; for v2 environment registration use
-`FILL FROM docs/locomotion_v2_recipe.md §4` — no v2 task entry point is committed by the CPU-prep task.)
+(The env report is a stack probe, not a training command; v2 registration is
+`policy/locomotion/tasks/arm_aware_v2/register.py`, triggered by importing `policy.locomotion` as usual.)
 
 ## 2. Box A — smoke (small env count, few updates)
 
-### 2.1 Fused-body v1 contract smoke (existing task; catches the known fused-body pitfalls)
+All commands run from the repo root inside the v6-ga container. `P="/workspace/isaaclab/isaaclab.sh -p"`.
+The existing container launcher wrapper is `scripts/host/vm_container.sh` (usage lines 1-9; GPU/cache env vars
+lines 15-25; image line 11). Isaac Lab 3.0 has no `--enable_cameras` CLI flag on this image; the new v2 scripts
+set `enable_cameras=True` on their parsed args themselves (same workaround as
+`policy/locomotion/eval/push_recovery_eval.py:126-129`).
 
-This is the exact existing smoke command shape from `scripts/host/s12b_b3_try.sh:13-18` and the existing
-`train_arm_retrain.sh` wrapper (`scripts/host/train_arm_retrain.sh:65-69`). `CERBERUS_ARM_EVENTS=0` is the
-documented workaround for the torch-index assert in the arm offset event
-(`scripts/host/s12b_b3_try.sh:19-20`; `outputs/s12_status/b.md:75-88`; `go2_arx5/env_cfg.py:86-91`).
-`CERBERUS_PAYLOAD_EVENTS=0` disables the extra payload draw if needed (`go2_arx5/env_cfg.py:99-107`).
+### 2.1 Generate the reachable pose set WITH the contact check hook (before any v2 env creation)
+
+The v2 env reads `reachable_pose_set.npz_path` from the YAML
+(`policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml`, currently
+`outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz`). Generate it with the GPU contact hook:
 
 ```bash
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export REPO_ROOT=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab TERM=xterm PYTHONPATH=/workspace/cerberus CERBERUS_ON_POD=1 CERBERUS_STARTED_MARKER="Learning iteration" PYTHONUNBUFFERED=1 CERBERUS_ARM_EVENTS=0 CERBERUS_PAYLOAD_EVENTS=0 && bash scripts/host/train_arm_retrain.sh --platform go2_arx5 --iterations 3 --envs 64 --seed 42 --run-name s18_v2_smoke'
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set --headless'
 ```
 
-Verify the **artifact**, not the exit code (Kit exits 0 after a loader crash — `NOTES.md` "Session 17"
-and `scripts/host/train_arm_retrain.sh:2-7`):
+This runs `reachable_pose_set.build_reachable_pose_set` with a callable `contact_check(q_batch)` built from the
+Play env's `contact_forces` sensor (rejects arm-link contact force > 1.0 N, threshold from YAML). The manifest
+written next to the npz must report `"contact_check": "RUN"` and the kept counts. A CPU-only local preview (no
+contact hook; manifest `contact_check: NOT RUN`) is also available:
 
 ```bash
-find policy/locomotion/checkpoints -path '*_s18_v2_smoke/*' -name 'model_*.pt' -size +0 -print
+PY=/home/kevin/Documents/Projects/cerberus-robotics/.pixi/envs/default/bin/python
+$PY policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py \
+  --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml \
+  --out-dir outputs/arm_aware_v2/reachable_pose_set
 ```
 
-Pass: a non-empty `model_*.pt` in the timestamped run dir and a `Mean reward`/`Learning iteration` line in the
-log with no `assert`/`Traceback`/`shape mismatch`.
-
-### 2.2 Arm-aware v2 smoke (obs width 1260 = 252 × 5, arm block 17, 12-D leg action)
-
-The v2 task/env registration and agent config (4096/24/3000, lr 3e-4→1e-6, history 5, MLP 512/256/128 ELU)
-are defined by `policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml`; the v2 env/agent module
-entry point is **not committed by this CPU-prep task**:
-
-```text
-FILL FROM docs/locomotion_v2_recipe.md §4 + policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml
-```
-
-Until that wiring exists, run the same wrapper shape with the v2 task once wired (do not claim the v1 smoke
-above as a v2 GPU result):
+### 2.2 Env-creation smoke: 16 envs for 200 steps
 
 ```bash
-# FILL FROM docs/locomotion_v2_recipe.md §4 for the --task / --config v2 names.
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export REPO_ROOT=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab TERM=xterm PYTHONPATH=/workspace/cerberus CERBERUS_ON_POD=1 CERBERUS_STARTED_MARKER="Learning iteration" PYTHONUNBUFFERED=1 CERBERUS_ARM_EVENTS=0 && bash scripts/host/train_arm_retrain.sh --platform go2_arx5 --iterations 3 --envs 64 --seed 42 --run-name s18_v2_arm_aware_smoke'
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/train_v2.py --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-v2 --num_envs 16 --smoke_steps 200 --seed 42 --headless'
 ```
 
-Smoke checks the GPU run must print/assert (from `docs/locomotion_v2_recipe.md` §4):
-- 12-D leg-only action layout; arm joint names resolved **by name**, not position
-  (`common/cerberus_description/go2_arx5_spec.py:36`; `go2_arx5/env_cfg.py:41-83`);
-- observation width 1260 with the 17-D arm block appended per frame (6 arm joint pos + 6 arm joint vel + 5 DCPC)
-  and history newest-first;
-- one checkpoint written, reward curve present, no NaN/assert;
-- `CERBERUS_ARM_EVENTS` status logged (0 or the fixed name-resolved event).
+`train_v2.py` creates the registered v2 env, steps zero policy actions for 200 env steps through
+`RslRlVecEnvWrapper`, and prints `obs_shape`/`action_shape`. Pass conditions (check the log, not just exit 0 —
+Kit exits 0 after a loader crash):
+- task resolves to `policy.locomotion.tasks.arm_aware_v2.env_cfg:UnitreeGo2Arx5ArmAwareFlatCerberusEnvCfg`
+  (Play entry point would be `..._PLAY`);
+- policy observation width is **1260** (= 252 per frame × 5 history: v1 235 + arm pos 6 + arm vel 6 + DCPC 5)
+  and policy action width is **12** (leg joints; the internal arm action is appended by
+  `env_runtime.ArmAwareGo2Arx5Env`);
+- the reachable pose set npz exists (if not, the reset event raises `FileNotFoundError` naming the expected path);
+- no `assert`, `Traceback`, shape mismatch, or NaN in the log.
 
-### 2.3 Throughput probe (5 minutes) and schedule fit
+### 2.3 Throughput measurement (first 5-minute window)
 
-Measure `env_steps_per_second` during a ~5-minute run of the v2 task (same wrapper; the exact v2 run name is
-`FILL FROM policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml:runbook`). Then project with the
-prepared pure script (`measure_throughput_minutes: 5` and `box_b_cap_hours: 6.0` from the config):
+The window length is `runbook.measure_throughput_minutes` (5) in the YAML; during real training `train_v2.py`
+writes `env_steps_per_second` to `training.throughput_json` as soon as the first window elapses. For a
+standalone Box A probe without full training:
 
 ```bash
-# on the laptop: $PY = /home/kevin/Documents/Projects/cerberus-robotics/.pixi/envs/default/bin/python
-# on the box: python3 (this module is pure python; no Isaac import)
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/train_v2.py --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-v2 --num_envs 4096 --throughput_probe_s 300 --throughput_json outputs/arm_aware_v2/throughput.json --headless'
+```
+
+The JSON (written atomically, `label: "MEASURED"`) has `env_steps_per_second`; project it with the prepared pure
+script:
+
+```bash
 python3 policy/locomotion/tasks/arm_aware_v2/throughput_projection.py \
-    --sps <MEASURED_SPS> --total-steps 294912000 --cap-hours 6.0 --setup-hours 0.3 --eval-hours 0.5
+  --sps "$(python3 -c 'import json; print(json.load(open("outputs/arm_aware_v2/throughput.json"))["env_steps_per_second"])')" \
+  --total-steps 294912000 --cap-hours 6.0 --setup-hours 0.3 --eval-hours 0.5
 ```
 
-Record the measured `sps` and the `steps_that_fit` in the run note; if `steps_that_fit` is below the full
-`294,912,000` env steps, shorten the schedule via the box command (`--iterations` = `steps_that_fit //
-(4096*24)`, path `FILL FROM docs/...` if the v2 preset does not expose it).
+Record the measured `sps` and `steps_that_fit`; use `--max_iterations` = `steps_that_fit // (4096*24)` below if it
+is below 3000. Existing wrapper `scripts/host/train_arm_retrain.sh` is only for `policy/locomotion/train.py`
+(v1/v0); the v2 entry point is the standalone `train_v2.py` above.
 
 ## 3. Box B — train and evaluate the v2 policy
 
 ### 3.1 Train
 
-Use the existing `train_arm_retrain.sh` wrapper with the v2 config (same wrapper command pattern as
-`scripts/host/s12b_ppo.sh:24-30`, but the v2 env/agent entry point is
-`FILL FROM docs/locomotion_v2_recipe.md §4 + policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml`):
-
 ```bash
-# Target schedule: 3000 updates * 24 steps * 4096 envs = 294,912,000 env steps
-# (or the shortened iterations from §2.3 that fit the 6.0 h box cap).
-# v2 task/config wiring: FILL FROM docs/locomotion_v2_recipe.md §4 (do not invent --task value here).
+# target: 3000 updates * 24 steps * 4096 envs = 294,912,000 env steps (or <UPDATES_THAT_FIT> from §2.3)
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export REPO_ROOT=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab TERM=xterm PYTHONPATH=/workspace/cerberus CERBERUS_ON_POD=1 CERBERUS_STARTED_MARKER="Learning iteration" PYTHONUNBUFFERED=1 CERBERUS_ARM_EVENTS=0 && bash scripts/host/train_arm_retrain.sh --platform go2_arx5 --iterations <UPDATES_THAT_FIT> --envs 4096 --seed 42 --run-name s18_arm_aware_v2'
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/train_v2.py --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-v2 --num_envs 4096 --max_iterations <UPDATES_THAT_FIT> --seed 42 --run_name s18_arm_aware_v2 --throughput_json outputs/arm_aware_v2/throughput.json --headless'
 ```
 
-The wrapper's own artifact marker is `model_<ITERATIONS>.pt` or `model_<ITERATIONS-1>.pt` in
-`policy/locomotion/checkpoints/.../*_<run-name>/` (`scripts/host/train_arm_retrain.sh:38-45`).
-If the throughput probe or a crash leaves you short of the cap, stop and use the shortened iterations from §2.3;
-do not silently exceed `box_b_cap_hours: 6.0`.
+`train_v2.py` reads every number from `configs/arm_aware_v2.yaml` (4096 envs, 24 steps, 3000 iters, 512/256/128 ELU,
+init std 1.0). **Learning-rate schedule note (documented, not silent):** rsl-rl 5.5.1 PPO supports only
+`adaptive`/`fixed` (upstream docs/source), so `lr_initial=3e-4` is used with `schedule=fixed`; the requested linear
+decay to `lr_final=1e-6` is written to `params/train_v2_note.txt` as **NOT APPLIED**. The throughput JSON is
+written automatically at the first >=5-minute window; checkpoints land under
+`policy/locomotion/checkpoints/arm_aware_v2/<timestamp>_s18_arm_aware_v2/model_<iter>.pt` (0-based iterations, as in
+`scripts/host/train_arm_retrain.sh:38-45`).
 
 ### 3.2 Eval (same-eval baseline + v2 + arm-blind v1 + joint-target interface)
 
-Run the eval pieces on the SAME eval protocol id (`arm_motion_stability_spec.yaml` criterion (b) refuses a
-different protocol). The push-recovery curve command shape is the existing one
-(`docs/reports/phase0_ga_parity.md:98-114`; `scripts/host/s12b_ppo_finalize.sh:56-62`):
+First produce the required baseline JSON (it is **required**; the runner refuses without it). It must come from a
+Phase 0 arm-stowed run on the SAME eval protocol; the minimum schema is documented in
+`policy/locomotion/eval/arm_motion_stability_spec.yaml`:
+
+```json
+{
+  "eval_protocol": "arm_motion_stability_v2",
+  "velocity_tracking_error": <PHASE0_ARM_STOWED_VELOCITY_ERROR>,
+  "push_recovery_curve": {"0N@levelflat": <value>, "...": <value>},
+  "arm_stowed_v1": {"no_fall_rate": <value>, "velocity_tracking_error": <value>, "env_episodes": <int>}
+}
+```
+
+The push-recovery curve is produced by the existing sweep, never rewritten here (`policy/locomotion/eval/push_recovery_eval.py`;
+same grid as `docs/reports/phase0_ga_parity.md:98-114`):
 
 ```bash
 P="/workspace/isaaclab/isaaclab.sh -p"
-# (a)-(c) push-recovery sweep for v2 (and the same sweep for the Phase 0 arm-stowed v1 baseline on the same grid)
 $P policy/locomotion/eval/push_recovery_eval.py \
-    --platform go2_arx5 --terrain rough --checkpoint <V2_CKPT.pt> --headless \
-    --magnitudes 0,40,80,120,160,200 --terrain_levels 0,4,8 --trials_per_cell 100 \
-    --output <report>/v2_push_recovery.csv
+    --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-Play-v2 \
+    --checkpoint <V2_CKPT.pt> --headless \
+    --magnitudes 0,40,80,120,160,200 --trials_per_cell 100 \
+    --output outputs/arm_aware_v2/eval/v2_push_recovery.csv
 
 $P policy/locomotion/eval/push_recovery_eval.py \
-    --platform go2_arx5 --terrain rough --checkpoint <V1_ARM_STOWED_CKPT.pt> --headless \
-    --magnitudes 0,40,80,120,160,200 --terrain_levels 0,4,8 --trials_per_cell 100 \
-    --output <report>/phase0_push_recovery.csv
+    --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-Play-v2 \
+    --checkpoint <V1_ARM_STOWED_CKPT.pt> --headless \
+    --magnitudes 0,40,80,120,160,200 --trials_per_cell 100 \
+    --output outputs/arm_aware_v2/eval/phase0_push_recovery.csv
 ```
 
-Contract check before trusting the sweep: pass `--contract_reference <v2_run_dir>` on the v2 eval
-(flag exists in `policy/locomotion/eval/push_recovery_eval.py:104-112`;
-reproduce block `docs/reports/phase0_ga_parity.md:104`). For the arm-motion stability eval (random arm motion,
-4096 env-episodes no-fall, velocity-tracking error, arm-blind v1 comparison, 256-episode joint-target interface),
-the harness script is **not committed by this CPU-prep task**:
+Joint-target-interface variant (arm joint targets + base velocity, >= 256 env-episodes; the runner rejects fewer):
 
-```text
-FILL FROM policy/locomotion/eval/arm_motion_stability_spec.py + policy/locomotion/eval/arm_motion_stability_spec.yaml
+```bash
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p policy/locomotion/eval/arm_motion_stability_eval.py --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-Play-v2 --checkpoint <V2_CKPT.pt> --policy-mode v2 --joint-target-interface --num-episodes 256 --baseline-json outputs/arm_aware_v2/baseline.json --eval-protocol arm_motion_stability_v2 --seed 42 --output outputs/arm_aware_v2/eval/v2_joint_target_interface.json --headless'
 ```
 
-Gate verdict (CPU python; no sim needed once `measured.json` + `baseline.json` exist):
+Main v2 eval (4096 env-episodes; random arm motion from the pose-set events every 3-6 s; random velocity commands
+inside `configs/capabilities/jeplo_adapted.yaml`; feeds `verdict()`):
 
-```python
-from policy.locomotion.eval.arm_motion_stability_spec import verdict, load_spec
-out = verdict(measured, baseline, spec=load_spec())
-print(out["pass"], out["criteria"], out["adversarial_gate"])   # adversarial_gate is always "NOT RUN"
+```bash
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && /workspace/isaaclab/isaaclab.sh -p policy/locomotion/eval/arm_motion_stability_eval.py --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-Play-v2 --checkpoint <V2_CKPT.pt> --policy-mode v2 --num-episodes 4096 --capability-config configs/capabilities/jeplo_adapted.yaml --baseline-json outputs/arm_aware_v2/baseline.json --eval-protocol arm_motion_stability_v2 --push-recovery-csv outputs/arm_aware_v2/eval/v2_push_recovery.csv --joint-target-json outputs/arm_aware_v2/eval/v2_joint_target_interface.json --arm-stowed-json <V1_ARM_STOWED_EVAL_JSON> --output outputs/arm_aware_v2/eval/v2_arm_motion.json --headless'
 ```
 
-`verdict` RAISES if `baseline` lacks `eval_protocol`, `velocity_tracking_error`, or `push_recovery_curve`, or if
-`eval_protocol` differs from `measured` — that is the anti-gate-moving rule.
+For the arm-blind v1 comparison under the same random arm motion, run the same runner with
+`--policy-mode v1 --checkpoint <V1_ARM_STOWED_CKPT.pt>` (this strips the 17-D arm observation block and its
+history, keeping the v1 235-D contract while the arm event/controller still moves); pass that output as
+`--arm-stowed-json`. The output JSON has `no_fall`, `velocity_tracking_error`, `push_recovery_hook` (exact reuse
+command), `push_recovery_curve` (from the CSV if supplied), `joint_target_interface`, and `verdict` with
+`adversarial_gate: "NOT RUN"`. `verdict()` raises if the baseline lacks required fields or has a different
+`eval_protocol` — that is the anti-gate-moving rule.
 
 ### 3.3 One-retry rule
 
@@ -208,4 +230,4 @@ FAIL BRANCH — label "arm-blind base":
 ### 3.4 Honest result labels
 
 Report every number with MEASURED / INFERRED / NOT RUN and its setting (sim, harness, scripted vs learned).
-The adversarial gate is **NOT RUN** (label it exactly). Do not present the v1 smoke in §2.1 as a v2 result.
+The adversarial gate is **NOT RUN** (label it exactly). Do not present a v1 connection smoke as a v2 result.

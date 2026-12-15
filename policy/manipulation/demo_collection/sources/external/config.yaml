@@ -1,0 +1,7 @@
+# External demo source adapter slot: imports an externally collected HDF5 episode file into a dataset
+# directory, stamps data_source="external" on every episode and writes the manifest.
+# Status: NOT RUN (no external dataset has been imported).
+status: NOT RUN
+description: "External dataset importer slot (copies an external HDF5 episode file, stamps data_source)."
+supported_skills: []
+allowed_any_skill: true

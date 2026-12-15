@@ -1,0 +1,11 @@
+# Scripted demo source: thin wrapper around the EXISTING recorder script (not rewritten).
+# Read scripts/record_scripted_demos_go2_arx5.py and policy/manipulation/go2_arx5_stack/waypoints.py.
+# Status: scripted expert/data source only, never "a learned arm". Reference run on GPU: NOT RUN here.
+status: UNVERIFIED
+description: "Wraps scripts/record_scripted_demos_go2_arx5.py (scripted pick-place expert)."
+script: scripts/record_scripted_demos_go2_arx5.py
+python: python
+supported_skills:
+  - pick_place
+flags:
+  headless: null

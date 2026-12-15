@@ -1,0 +1,16 @@
+# Mimic demo source: thin wrapper around the EXISTING Mimic usage in scripts/arena_mimic_go2_arx5.py
+# (annotate -> generate subcommands; docs/arena_mimic_check.md). Not rewritten.
+# Reference run: NOT RUN. smoke passed on GA (2026-10-25) but annotate/generate were NOT verified on the
+# pinned Lab 3.0 GA stack (Lab Mimic env.reset hits the upstream Arena slice(None) bug; arena_mimic docstring /
+# docs/arena_integration_log.md).
+status: UNVERIFIED
+reference_run: NOT RUN
+description: "Wraps scripts/arena_mimic_go2_arx5.py annotate+generate (Isaac Lab Mimic)."
+script: scripts/arena_mimic_go2_arx5.py
+python: python
+supported_skills:
+  - pick_place
+seed_sep: generation_num_trials
+input_file: data/demos/go2_arx5_stack_scripted.hdf5
+flags:
+  headless: null

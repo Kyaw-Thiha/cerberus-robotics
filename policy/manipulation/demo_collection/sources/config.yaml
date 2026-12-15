@@ -1,0 +1,16 @@
+# Shared demo-collection manifest defaults (pure values, no code numbers).
+# UNVERIFIED until the first real GPU collection run: obs_dim 70 is INFERRED as the sum of the
+# env policy observation terms (actions 7 + joint_pos 20 + joint_vel 20 + cube_positions 6 +
+# cube_orientations 8 + eef_pos 3 + eef_quat 4 + gripper_pos 2); replace from the recorded HDF5.
+manifest:
+  fps: 20
+  action_dim: 7
+  obs_dim: 70
+  image_shape: [224, 224, 3]
+  camera_keys: []
+  success_only: true
+  predicate_version: pick_place_strict_v1
+  created_with: UNSPECIFIED_COMMIT
+tasks:
+  pick_place: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+  articulated_open: Cerberus-Go2Arx5-ArticulatedOpen-v0

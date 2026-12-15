@@ -1,0 +1,70 @@
+# DAgger student adapter: RSL-RL `Distillation` / `StudentTeacher` config builder (config only).
+# Config schema read from Isaac Lab 3.0:
+#   third_party/IsaacLab-Arena/submodules/IsaacLab/source/isaaclab_rl/isaaclab_rl/rsl_rl/distillation_cfg.py
+# Hyperparam shape (MLP 512/256/128 ELU) is a design reference from QuadArm-VLA arXiv 2611.40244 App. D
+# (see COMMON.md); numbers are ours, NOT copied values. FLAG SET UNVERIFIED (never run on CPU).
+status: UNVERIFIED
+description: "RSL-RL Distillation/StudentTeacher config builder + train.py argv (config only)."
+python: python
+entrypoint: third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/reinforcement_learning/train.py
+task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+dataset_flag: --dataset
+output_flag: --experiment_name
+flags:
+  headless: null
+  num_envs: 4096
+  seed: 42
+  max_iterations: 3000
+  logger: tensorboard
+  agent: rsl_rl_cfg_entry_point
+distillation:
+  obs_groups:
+    student:
+      - policy
+    teacher:
+      - policy
+  student:
+    class_name: RslRlMLPModelCfg
+    hidden_dims:
+      - 512
+      - 256
+      - 128
+    activation: elu
+    obs_normalization: true
+    distribution_cfg:
+      class_name: GaussianDistributionCfg
+      init_std: 0.1
+  teacher:
+    class_name: RslRlMLPModelCfg
+    hidden_dims:
+      - 512
+      - 256
+      - 128
+    activation: elu
+    obs_normalization: false
+    distribution_cfg:
+      class_name: GaussianDistributionCfg
+      init_std: 0.0
+  algorithm:
+    class_name: Distillation
+    num_learning_epochs: 2
+    learning_rate: 0.001
+    gradient_length: 15
+    max_grad_norm: 1.0
+    optimizer: adam
+    loss_type: mse
+  legacy_policy:
+    class_name: StudentTeacher
+    init_noise_std: 0.1
+    noise_std_type: scalar
+    student_obs_normalization: true
+    teacher_obs_normalization: false
+    student_hidden_dims:
+      - 512
+      - 256
+      - 128
+    teacher_hidden_dims:
+      - 512
+      - 256
+      - 128
+    activation: elu

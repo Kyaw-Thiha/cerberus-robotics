@@ -36,6 +36,7 @@ training:
   num_mini_batches: 4
   max_grad_norm: 1.0
   empirical_normalization: false
+  throughput_json: outputs/arm_aware_v2/throughput.json
 
 schedule_arithmetic:
   updates: 3000
@@ -56,7 +57,7 @@ observation:
   arm_extra_dim: 17
   frame_dim: 252                  # 235 + 17
   history_length: 5
-  history_order: newest_first
+  history_order: time                 # Lab 3.0 ObservationGroupCfg.history_order: time-major (each frame = 252 dims)
   total_dim: 1260                 # 252 * 5
   arm_joint_pos_scale: 1.0
   arm_joint_vel_scale: 1.0
@@ -70,6 +71,9 @@ action:
   use_default_offset: true
   joints: [FL_hip_joint, FR_hip_joint, RL_hip_joint, RR_hip_joint, FL_thigh_joint, FR_thigh_joint, RL_thigh_joint, RR_thigh_joint, FL_calf_joint, FR_calf_joint, RL_calf_joint, RR_calf_joint]
   arm_is_not_in_action: true
+  arm_ik_scale: 0.5               # copied from manipulation go2_arx5_stack/layout.py IK_ACTION_SCALE
+  arm_max_command_step_m: 0.015   # copied from manipulation waypoints.PickPlaceConfig
+  arm_max_command_rot_rad: 0.04   # copied from manipulation waypoints.PickPlaceConfig
 
 commands:
   lin_vel_x: [-1.0, 1.0]
@@ -142,9 +146,11 @@ reachable_pose_set:
   resample_interval_s: [3.0, 6.0]
   contact_reject_threshold_n: 1.0
   contact_check: null             # GPU run supplies a hook; null -> manifest contact_check: NOT RUN
+  npz_path: outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz
 
 eval:
   arm_motion_stability_yaml: policy/locomotion/eval/arm_motion_stability_spec.yaml
+  capability_config: configs/capabilities/jeplo_adapted.yaml
   no_fall_episodes: 4096
   no_fall_rate_min: 0.95
   velocity_tracking_worse_fraction_max: 0.25
@@ -189,6 +195,7 @@ sources:
   training.num_mini_batches: ours
   training.max_grad_norm: ours
   training.empirical_normalization: ours
+  training.throughput_json: ours
   schedule_arithmetic.updates: "QuadArm-VLA App. D"
   schedule_arithmetic.steps_per_update: "QuadArm-VLA App. D"
   schedule_arithmetic.num_envs: "QuadArm-VLA App. D"
@@ -216,6 +223,9 @@ sources:
   action.use_default_offset: ours
   action.joints: ours
   action.arm_is_not_in_action: ours
+  action.arm_ik_scale: ours
+  action.arm_max_command_step_m: ours
+  action.arm_max_command_rot_rad: ours
   commands.lin_vel_x: ours
   commands.lin_vel_y: ours
   commands.ang_vel_z: ours
@@ -272,7 +282,9 @@ sources:
   reachable_pose_set.resample_interval_s: "QuadArm-VLA App. D"
   reachable_pose_set.contact_reject_threshold_n: "QuadArm-VLA App. D"
   reachable_pose_set.contact_check: ours
+  reachable_pose_set.npz_path: ours
   eval.arm_motion_stability_yaml: ours
+  eval.capability_config: ours
   eval.no_fall_episodes: ours
   eval.no_fall_rate_min: ours
   eval.velocity_tracking_worse_fraction_max: ours

@@ -58,6 +58,37 @@ class PlatformCfg:
 
 
 _PLATFORMS: dict[str, PlatformCfg] = {}
+_REGISTERED_TASK_IDS: set[str] = set()
+
+
+def register_task(
+    task_id: str,
+    env_cfg_entry_point: str,
+    agent_cfg: Any,
+    *,
+    entry_point: str = "isaaclab.envs:ManagerBasedRLEnv",
+    play: bool = False,
+    gym_module: Any = None,
+) -> None:
+    """Register one Gym task through the same convention as ``register_platform``.
+
+    ``play=True`` resolves the env-cfg entry point to ``<env_cfg_entry_point>_PLAY``
+    (Isaac Lab's existing play-variant convention).  Task ids must be unique.
+    """
+    if task_id in _REGISTERED_TASK_IDS:
+        raise ValueError(f"task id '{task_id}' is already registered")
+    _REGISTERED_TASK_IDS.add(task_id)
+    gym_mod = gym if gym_module is None else gym_module
+    resolved_entry_point = f"{env_cfg_entry_point}_PLAY" if play else env_cfg_entry_point
+    gym_mod.register(
+        id=task_id,
+        entry_point=entry_point,
+        disable_env_checker=True,
+        kwargs={
+            "env_cfg_entry_point": resolved_entry_point,
+            "rsl_rl_cfg_entry_point": agent_cfg,
+        },
+    )
 
 
 def register_platform(cfg: PlatformCfg) -> None:
@@ -76,16 +107,7 @@ def register_platform(cfg: PlatformCfg) -> None:
         (cfg.rough_task_id, cfg.rough_env_cfg_entry_point, cfg.rough_agent_cfg, False),
         (cfg.rough_play_task_id, cfg.rough_env_cfg_entry_point, cfg.rough_agent_cfg, True),
     ):
-        resolved_entry_point = f"{env_cfg_entry_point}_PLAY" if is_play else env_cfg_entry_point
-        gym.register(
-            id=task_id,
-            entry_point="isaaclab.envs:ManagerBasedRLEnv",
-            disable_env_checker=True,
-            kwargs={
-                "env_cfg_entry_point": resolved_entry_point,
-                "rsl_rl_cfg_entry_point": agent_cfg,
-            },
-        )
+        register_task(task_id, env_cfg_entry_point, agent_cfg, play=is_play)
 
 
 def get_platform(name: str) -> PlatformCfg:

@@ -12,3 +12,10 @@ from isaaclab_tasks.utils import import_packages
 _BLACKLIST_PKGS = ["registry"]
 
 import_packages(__name__ + ".core.platforms", _BLACKLIST_PKGS)
+
+# Arm-aware v2 flat tasks (registered through the same registry helper; idempotent).
+from policy.locomotion.tasks.arm_aware_v2 import (
+    register as _arm_aware_v2_register,
+)
+
+_arm_aware_v2_register.register_all()

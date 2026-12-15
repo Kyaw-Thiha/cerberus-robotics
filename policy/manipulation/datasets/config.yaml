@@ -1,0 +1,3 @@
+# Dataset loader guard config.
+# SMOKE ONLY: load_public_lerobot_smoke downloads one small public LeRobot dataset for a smoke test.
+smoke_size_limit_mb: 200

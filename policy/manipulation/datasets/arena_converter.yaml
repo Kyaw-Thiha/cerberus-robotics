@@ -1,0 +1,40 @@
+# Arena HDF5 -> LeRobot converter wrapper configuration.
+# The converter exists in MAIN third_party (gitignored, not in worktrees):
+#   third_party/IsaacLab-Arena/isaaclab_arena_gr00t/lerobot/convert_hdf5_to_lerobot.py
+# CLI (read from that file):  python convert_hdf5_to_lerobot.py --yaml_file <config.yaml>
+converter_relpath: third_party/IsaacLab-Arena/isaaclab_arena_gr00t/lerobot/convert_hdf5_to_lerobot.py
+
+# Documented gap (docs/arena_mimic_check.md, "HDF5 -> LeRobot: options compared"):
+# Arena 0.4.0's converter emits LeRobot v2.1 metadata; LeRobot 0.7.1 expects v3.0 and raises
+# BackwardCompatibilityError on v2.1. Upstream provides lerobot/scripts/convert_dataset_v21_to_v30.py.
+arena_output_lerobot_version: v2.1
+expected_lerobot_version: v3.0
+v21_to_v30_script_relpath: lerobot/scripts/convert_dataset_v21_to_v30.py
+
+# Go2+ARX5 defaults: our Arena mimic recorder writes /data/demo_N/{obs/*, actions, camera_obs/*}.
+# The shipped Gr00t configs are DROID/G1/GR1; no Go2+ARX5 joint-space or modality template exists (gap:
+# policy/action/state joint YAMLs and a modality template must be authored before a real conversion).
+defaults:
+  state_name_sim: joint_pos
+  action_name_sim: actions
+  pov_cam_name_sim: wrist_cam_rgb
+  right_eef_pos_name_sim: eef_pos
+  right_eef_quat_name_sim: eef_quat
+  state_name_lerobot: observation.state
+  action_name_lerobot: action
+  video_name_lerobot: observation.images.wrist
+  chunks_size: 1000
+  fps: 20
+  task_index: 0
+  robot_type: go2_arx5
+  policy_joints_config_path: TODO_go2_arx5_policy_joints.yaml
+  action_joints_config_path: TODO_go2_arx5_action_joints.yaml
+  state_joints_config_path: TODO_go2_arx5_state_joints.yaml
+required_fields:
+  - data_root
+  - hdf5_name
+  - language_instruction
+  - state_name_sim
+  - action_name_sim
+  - pov_cam_name_sim
+  - fps

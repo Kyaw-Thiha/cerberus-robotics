@@ -1,0 +1,57 @@
+# Thresholds and assigned-physics parameters for the articulation audit.
+#
+# Every threshold the audit classifies with lives here, not in code. Sources are labelled:
+# - gripper opening comes from the embodiment spec (INFERRED geometry, not measured in sim);
+# - min-range / margin thresholds are ours-INFERRED CPU-stage gates (conservative, tune after a Box A run);
+# - GPU thresholds are UNRUN until the GPU stage (docs/articulation_audit_runbook.md) has measured them.
+
+schema_version: 1
+
+gripper:
+  # Read from common/cerberus_description/go2_arx5_spec.py at runtime:
+  #   GRIPPER_OPEN_M = 0.044 per finger, two independent prismatic fingers -> 0.088 m total opening.
+  # If the spec cannot be imported, this override is used; null means the opening is reported as UNKNOWN.
+  override_max_opening_m: null
+  margin_m: 0.005                     # clearance required between handle grasp dimension and jaw opening
+  source: "common/cerberus_description/go2_arx5_spec.py (GRIPPER_OPEN_M * 2, two fingers)"
+  label: INFERRED
+
+thresholds:
+  # A movable joint must have at least this much range to be worth driving.
+  min_range_revolute_deg: 5.0         # ours-INFERRED: below ~5 deg the opening fraction is noise
+  min_range_prismatic_m: 0.02         # ours-INFERRED: below 2 cm a drawer/door cannot pass a 33% check
+  range_epsilon: 1.0e-6               # exact-zero / float-noise boundary for zero_range
+  min_range_source: ours-INFERRED
+
+handle:
+  # Name heuristics (case-insensitive token match on the prim name / path segment). Logged per audit.
+  tokens: [handle, knob, pull]
+  source: ours-INFERRED (the track specification names these three; no semantic labels in GRScenes USDs)
+
+overlay:
+  # OVERLAY PLAN ONLY: every value produced from this section is labelled `assigned` (not measured).
+  # The mass formula matches scripts/host/add_physics_to_scene.py::default_mass, kept in config so the
+  # plan and the script cannot drift.
+  mass:
+    formula: "clamp(coeff_kg_per_m2 * max_dimension_m**2, min_kg, max_kg)"
+    coeff_kg_per_m2: 3.0              # copied from scripts/host/add_physics_to_scene.py::default_mass
+    min_kg: 0.05
+    max_kg: 8.0
+    default_kg_if_bbox_unknown: 0.5   # ours-INFERRED fallback when a link has no measurable extent
+  damping:
+    # Rigid-body damping assigned per link; within [min, max]. ours-INFERRED starting values.
+    linear_damping: 0.05
+    angular_damping: 0.10
+    min: 0.01
+    max: 1.0
+  source: "mass formula copied from scripts/host/add_physics_to_scene.py::default_mass; damping ours-INFERRED"
+
+gpu:
+  # Box A criteria for merge_gpu_results(). Values are prefixed with UNRUN until measured on GPU.
+  open_success_fraction: 0.33         # OpenHEART: >= 33% of joint range (COMMON.md fixed fact)
+  secondary_fraction: 0.75            # reported as secondary, not a pass gate (COMMON.md)
+  max_penetration_m: 0.005            # UNRUN provisional tolerance; tune on Box A
+  max_pull_force_n: 20.0              # UNRUN bounded pull force; provisional, tune on Box A
+  drive_steps: 200                    # UNRUN physics steps per joint limit target
+  settle_steps: 50                    # UNRUN steps after reaching the limit
+  source: "open_success_fraction from OpenHEART (COMMON.md); remaining values ours-INFERRED UNRUN"

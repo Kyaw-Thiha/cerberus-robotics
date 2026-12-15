@@ -1,0 +1,45 @@
+# Pre-registered pick_place skill (written before any data collection).
+#
+# Predicate in words (COMMON.md pre-registered success predicates):
+#   Strict pick = the cube is held through lift, transport and descent (the existing strict-pick
+#   acceptance: held at the end of lift/above_place/descend_place with the cube tracking the TCP
+#   within held_dist_tol_m and the gripper still in contact, docs/arena_spike/q5/place_score.py:27,120-163).
+#   PLUS place = after the gripper opens and releases, the cube rests inside the plate footprint
+#   (|x-plate_cx| <= plate_half_extents[0], |y-plate_cy| <= plate_half_extents[1]) at plate-top +
+#   object_height/2 within place_z_tol_m, with low speed, for one continuous 1.0 s window, with no
+#   gripper contact during that window.
+name: pick_place
+family: manipulation
+description: >-
+  Pick a cube from a table/surface and place it on a plate; success is the existing strict pick
+  (held through lift, transport and descent) plus the cube resting on the plate for 1 s after release.
+success_predicate_ref: policy.manipulation.skills.pick_place.success:pick_place_success
+strict_success:
+  predicate: >-
+    Cube held through lift, transport and descent (gripper closed, gripper contact true, and
+    |cube_pos - ee_pos| <= held_dist_tol_m throughout), rising at least lift_height_m above the
+    grasp height, translating horizontally at least transport_min_m, and descending at least
+    descent_drop_m before release; then released (gripper opens) and rests within the plate
+    footprint at rest height for rest_time_s with no gripper contact.
+  held_dist_tol_m: 0.02            # docs/arena_spike/q5/place_score.py:27 (HELD_DIST_TOL_M)
+  lift_height_m: 0.05              # scripts/scene_pick_place.py:75 (--lift-m default 0.05)
+  transport_min_m: 0.03            # INFERRED planner choice: strict pick has no transport-distance number (place_score.py:120-163 checks only the held state at phase end); same scale as PLACE_XY_TOL_M
+  descent_drop_m: 0.05             # INFERRED planner choice: same magnitude as lift_height_m so the cube is back at plate height on descent
+  place_z_tol_m: 0.015             # docs/arena_spike/q5/place_score.py:30 (PLACE_Z_TOL_M)
+  object_height_m: 0.04            # policy/manipulation/go2_arx5_stack/layout.py:78 (CUBE_SIZE); rest centre z = plate_center.z + object_height_m/2
+  rest_time_s: 1.0                 # COMMON.md pre-registered: rest within plate footprint for 1 s after release
+  max_rest_speed_m_s: 0.05         # INFERRED planner choice for "rests": cube speed norm <= 0.05 m/s
+  require_no_gripper_contact: true # COMMON.md pre-registered: no gripper contact during the rest window
+  plate_half_extents_m: [0.05, 0.05] # half of DEFAULT_PLATE_SIZE_M (0.10 x 0.10), common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py:176
+randomization_profile_ref: randomization.yaml
+experts:
+  - scripted
+  - rl_teacher
+  - mimic
+  - external
+env_task_id: pick_place
+observation_modes:
+  - proprio
+  - wrist_rgbd
+  - global_rgbd
+version: "0.1.0"

@@ -1,0 +1,59 @@
+# Pre-registered articulated_open skill. The six tasks below share ONE success predicate.
+# Open predicate (COMMON.md pre-registered): the target joint reaches >= 33% of its range and stays
+# there for 1.0 s (OpenHEART openness threshold); 75% is reported as a secondary metric.
+# Close variants: the joint returns to <= 10% of its range and stays there for 1.0 s.
+# INFERRED: the 10% closed threshold is a planner choice (not from OpenHEART); it is logged here
+# and in docs/techniques.md so it can be replaced when the articulation audit supplies real ranges.
+name: articulated_open
+family: manipulation
+description: >-
+  Open or close an articulated object (drawer, cabinet door, room door) with one shared
+  range-fraction predicate; open = >= 33% of joint range held 1 s, close = <= 10% held 1 s.
+success_predicate_ref: policy.manipulation.skills.articulated_open.success:articulated_open_success
+strict_success:
+  predicate: >-
+    For open tasks: the target joint fraction (joint_pos - joint_lower)/(joint_upper - joint_lower)
+    reaches >= open_threshold and stays there continuously for hold_time_s. For close tasks: the
+    fraction returns to <= close_threshold and stays there continuously for hold_time_s.
+    secondary_open_threshold is reported as a flag, not required for success.
+  open_threshold: 0.33             # COMMON.md pre-registered: OpenHEART >= 33% of joint range
+  close_threshold: 0.10            # INFERRED planner choice: "closed" = <= 10% of range
+  hold_time_s: 1.0                 # COMMON.md pre-registered: stays there 1 s
+  secondary_open_threshold: 0.75   # COMMON.md: 75% reported as secondary metric
+randomization_profile_ref: randomization.yaml
+experts:
+  - scripted
+  - rl_teacher
+  - mimic
+  - external
+env_task_id: articulated_open
+observation_modes:
+  - proprio
+  - wrist_rgbd
+  - global_rgbd
+version: "0.1.0"
+tasks:
+  drawer:
+    env_task_id: articulated_open_drawer
+    description: Pull a drawer open.
+    mode: open
+  cabinet_door:
+    env_task_id: articulated_open_cabinet_door
+    description: Swing a cabinet door open.
+    mode: open
+  room_door:
+    env_task_id: articulated_open_room_door
+    description: Open a room door.
+    mode: open
+  close_drawer:
+    env_task_id: articulated_close_drawer
+    description: Push a drawer closed.
+    mode: close
+  close_cabinet_door:
+    env_task_id: articulated_close_cabinet_door
+    description: Close a cabinet door.
+    mode: close
+  close_room_door:
+    env_task_id: articulated_close_room_door
+    description: Close a room door.
+    mode: close

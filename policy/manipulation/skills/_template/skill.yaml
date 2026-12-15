@@ -1,0 +1,21 @@
+# Skill definition template. Copy this directory to policy/manipulation/skills/<skill_name>/,
+# fill every field, and pre-register the success predicate BEFORE collecting any data.
+# All fields below are required except `tasks` (optional sub-task entries).
+name: template_skill                 # unique registry name (snake_case)
+family: manipulation                 # skill family, e.g. manipulation
+description: >-                      # one-line task description
+  Replace with what the skill does and what its pre-registered success means.
+success_predicate_ref: >-            # importable 'module:function' returning the result dataclass
+  policy.manipulation.skills._template.success:success
+strict_success:                      # numbers + predicate text, copied into the pre-registration
+  predicate: >-
+    Replace with the success predicate in words, fixed before data collection.
+  example_threshold_m: 0.01          # replace with the real threshold and cite its source
+randomization_profile_ref: randomization.yaml  # skill-local profile file (refs common/cerberus_worlds/randomization)
+experts:                             # allowed data sources: scripted, rl_teacher, mimic, external
+  - scripted
+env_task_id: template_skill          # Isaac Lab env/task id when an env cfg exists
+observation_modes:                   # observation modalities the skill consumes
+  - proprio
+version: "0.1.0"                     # version of this skill definition; bump on predicate changes
+tasks: {}                            # optional sub-tasks, e.g. {task_name: {env_task_id: ..., mode: open|close}}

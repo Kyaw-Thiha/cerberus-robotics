@@ -205,6 +205,14 @@ class Profile:
     def tier2_stages(self) -> tuple[str, ...]:
         return tuple(self.data.get("tier2_stages") or ())
 
+    @property
+    def articulation_audit(self) -> dict[str, Any]:
+        """Opt-in articulation-audit filter config (default disabled: ``{"enabled": False}``)."""
+        value = self.data.get("articulation_audit")
+        if isinstance(value, dict):
+            return dict(value)
+        return {"enabled": False}
+
     def occupancy_config(self):
         """A ``planning.occupancy.OccupancyConfig`` built from this profile (numpy-free import)."""
         from planning.occupancy import OccupancyConfig
@@ -301,7 +309,7 @@ class Manifest:
         return ((self.stages.get(name) or {}).get("detail") or {}).get(key, default)
 
     #: Skip reasons that mean "not applicable here", not "something is missing".
-    EXPECTED_SKIPS = ("tier ", "--skip")
+    EXPECTED_SKIPS = ("tier ", "--skip", "opt-in: ")
 
     def degraded(self) -> bool:
         """True when a stage did not run cleanly for a reason that matters.

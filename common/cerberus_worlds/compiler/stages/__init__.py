@@ -24,6 +24,7 @@ STAGE_MODULES: tuple[str, ...] = (
     "proxies",
     "occupancy",
     "doors_rooms",
+    "articulation_audit",
     "lighting",
     "validate",
     "smoke",

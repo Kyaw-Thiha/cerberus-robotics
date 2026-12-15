@@ -1,0 +1,76 @@
+# Door / drawer / handle randomization ranges.
+#
+# Template: DoorMan (arXiv 2512.01061) Table 3. The paper's table values are NOT available in this session, so every
+# key carries `value: TODO_FROM_PAPER_TABLE_3`. Do NOT invent replacement numbers: fill them from the paper table
+# before any training run. If a range is later set from our own analysis instead, it MUST carry
+# `source: ours-INFERRED` and a `reasoning:` field explaining the derivation.
+#
+# No GRScenes data belongs here. These are sampling ranges over audited-openable objects only.
+
+schema_version: 1
+template: "DoorMan arXiv 2512.01061 Table 3 (values not available in this session)"
+label: "NOT RUN / keys only"
+
+sections:
+  door:
+    opening_angle_deg:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    hinge_friction:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    joint_damping:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    joint_drive_stiffness:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    mass_kg:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    handle_offset_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    handle_scale:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+
+  drawer:
+    travel_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    slide_friction:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    joint_damping:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    joint_drive_stiffness:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    mass_kg:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    handle_offset_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    handle_scale:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+
+  handle:
+    width_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    height_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    depth_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    position_jitter_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3
+    grasp_width_margin_m:
+      value: TODO_FROM_PAPER_TABLE_3
+      source: TODO_FROM_PAPER_TABLE_3

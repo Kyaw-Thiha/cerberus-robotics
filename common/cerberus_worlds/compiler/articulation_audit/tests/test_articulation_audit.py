@@ -1,0 +1,451 @@
+"""Synthetic-USD tests for the articulation audit (pxr/usd-core only, no Isaac).
+
+Each synthetic stage has a drawer (prismatic), a door (revolute in degrees), a fixed joint, a no-collider object,
+a zero-range joint, a locked joint, and handle-fit / handle-too-large cases. Every verdict, normalisation, overlay
+plan, GPU-merge promotion and CLI/renderer path is exercised without any real scene data.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from pxr import Sdf, Usd, UsdGeom, UsdPhysics
+
+from common.cerberus_worlds.compiler.articulation_audit import cli
+from common.cerberus_worlds.compiler.articulation_audit.assign_missing_physics import (
+    plan_overlay,
+    write_overlay_plan,
+)
+from common.cerberus_worlds.compiler.articulation_audit.classify import verdict_for
+from common.cerberus_worlds.compiler.articulation_audit.gpu_stage import (
+    build_candidates,
+    merge_gpu_results,
+)
+from common.cerberus_worlds.compiler.articulation_audit.schema import (
+    STAGE_CPU,
+    STAGE_GPU,
+    STAGE_NOT_RUN,
+    VERDICT_CANDIDATE,
+    VERDICT_CONTACT,
+    VERDICT_DRIVE,
+    VERDICT_NOT_OPENABLE,
+    AuditDocument,
+    JointAudit,
+    ObjectAudit,
+    validate_document,
+)
+from common.cerberus_worlds.compiler.articulation_audit.table import (
+    render_markdown,
+    summarize_documents,
+)
+from common.cerberus_worlds.compiler.articulation_audit.usd_inspect import (
+    gripper_opening,
+    inspect_model_file,
+    inspect_scene_interaction,
+    load_config,
+)
+
+
+def make_stage(
+    path: Path,
+    *,
+    joint_kind: str | None = "prismatic",
+    lower: float = 0.0,
+    upper: float = 0.4,
+    enabled: bool | None = True,
+    collider: bool = True,
+    mass: bool = True,
+    damping: bool = False,
+    handle_size: float | None = None,
+    drive: bool = False,
+    friction: bool = False,
+) -> Path:
+    stage = Usd.Stage.CreateNew(str(path))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/Root").GetPrim()
+    stage.SetDefaultPrim(root)
+    static = UsdGeom.Xform.Define(stage, "/Root/Instance/Group_static").GetPrim()
+    moving = UsdGeom.Xform.Define(stage, "/Root/Instance/Group_moving").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(moving)
+    body = UsdGeom.Cube.Define(stage, "/Root/Instance/Group_moving/body")
+    body.GetSizeAttr().Set(0.2)
+    if collider:
+        UsdPhysics.CollisionAPI.Apply(body.GetPrim())
+    if mass:
+        UsdPhysics.MassAPI.Apply(moving).CreateMassAttr().Set(1.5)
+    if damping:
+        moving.CreateAttribute("physics:linearDamping", Sdf.ValueTypeNames.Float).Set(0.1)
+    if handle_size is not None:
+        handle = UsdGeom.Cube.Define(stage, "/Root/Instance/Group_moving/handle")
+        handle.GetSizeAttr().Set(handle_size)
+        handle.AddTranslateOp().Set((0.0, 0.0, 0.15))
+    if joint_kind:
+        if joint_kind == "fixed":
+            joint = UsdPhysics.FixedJoint.Define(stage, "/Root/Instance/Constraint_moving")
+        elif joint_kind == "revolute":
+            joint = UsdPhysics.RevoluteJoint.Define(stage, "/Root/Instance/Constraint_moving")
+            joint.CreateAxisAttr("Z")
+            joint.CreateLowerLimitAttr(lower)
+            joint.CreateUpperLimitAttr(upper)
+        else:
+            joint = UsdPhysics.PrismaticJoint.Define(stage, "/Root/Instance/Constraint_moving")
+            joint.CreateAxisAttr("X")
+            joint.CreateLowerLimitAttr(lower)
+            joint.CreateUpperLimitAttr(upper)
+        joint.CreateBody0Rel().SetTargets([Sdf.Path("/Root/Instance/Group_static")])
+        joint.CreateBody1Rel().SetTargets([Sdf.Path("/Root/Instance/Group_moving")])
+        joint.CreateJointEnabledAttr(bool(enabled if enabled is not None else True))
+        if drive:
+            drive_api = UsdPhysics.DriveAPI.Apply(joint.GetPrim(), "linear")
+            drive_api.CreateTypeAttr("force")
+            drive_api.CreateStiffnessAttr(12.0)
+            drive_api.CreateDampingAttr(0.5)
+            drive_api.CreateMaxForceAttr(7.0)
+        if friction:
+            joint.GetPrim().CreateAttribute(
+                "physics:jointFriction", Sdf.ValueTypeNames.Float
+            ).Set(0.25)
+    stage.GetRootLayer().Save()
+    del stage
+    return path
+
+
+def _inspect(tmp_path: Path, name: str, **kwargs):
+    path = make_stage(tmp_path / f"{name}.usda", **kwargs)
+    obj, _logs = inspect_model_file(path, cfg=load_config())
+    return path, obj
+
+
+# ---------------------------------------------------------------------------------------------------------
+# synthetic verdicts
+# ---------------------------------------------------------------------------------------------------------
+def test_prismatic_drawer_is_candidate_with_normalised_metre_limits(tmp_path):
+    _, obj = _inspect(tmp_path, "drawer", joint_kind="prismatic", lower=0.0, upper=0.4,
+                      handle_size=0.02, drive=True, friction=True)
+    assert obj.verdict == VERDICT_CANDIDATE, obj.all_reasons
+    assert obj.reason is None
+    joint = obj.joints[0]
+    assert joint.joint_type == "prismatic"
+    assert joint.raw_units == "stage_units"
+    assert joint.normalized_units == "metres"
+    assert joint.lower == pytest.approx(0.0)
+    assert joint.upper == pytest.approx(0.4)
+    assert joint.range == pytest.approx(0.4)
+    assert joint.joint_enabled is True
+    assert joint.drive["present"] is True
+    assert joint.drive["type"] == "force"
+    assert joint.drive["stiffness"] == pytest.approx(12.0)
+    assert joint.drive["damping"] == pytest.approx(0.5)
+    assert joint.drive["max_force"] == pytest.approx(7.0)
+    assert joint.friction["present"] is True
+    assert joint.friction["attrs"]["physics:jointFriction"] == pytest.approx(0.25)
+    assert joint.moving_link == "/Root/Instance/Group_moving"
+    assert joint.moving_link_source == "joint_body_relation"
+    assert joint.handle is not None and joint.handle.fits_gripper is True
+    assert obj.mass_present is True
+    assert obj.colliders == 1
+
+
+def test_revolute_door_limits_are_degrees_raw_and_radians_normalised(tmp_path):
+    _, obj = _inspect(tmp_path, "door", joint_kind="revolute", lower=0.0, upper=90.0,
+                      handle_size=0.02)
+    assert obj.verdict == VERDICT_CANDIDATE
+    joint = obj.joints[0]
+    assert joint.joint_type == "revolute"
+    assert joint.raw_units == "degrees"
+    assert joint.normalized_units == "radians"
+    assert joint.lower_raw == pytest.approx(0.0)
+    assert joint.upper_raw == pytest.approx(90.0)
+    assert joint.upper == pytest.approx(1.570796, abs=1e-5)
+    assert joint.range == pytest.approx(1.570796, abs=1e-5)
+
+
+def test_fixed_joint_is_not_openable_fixed_joint(tmp_path):
+    _, obj = _inspect(tmp_path, "fixed", joint_kind="fixed")
+    assert obj.verdict == VERDICT_NOT_OPENABLE
+    assert obj.reason == "fixed_joint"
+
+
+def test_no_collider_in_model_file_reports_collider_missing_in_model_file(tmp_path):
+    _, obj = _inspect(tmp_path, "nocollider", joint_kind="prismatic", collider=False)
+    assert obj.verdict == VERDICT_NOT_OPENABLE
+    assert obj.reason == "collider_missing_in_model_file"
+
+
+def test_zero_range_joint_is_not_openable_zero_range(tmp_path):
+    _, obj = _inspect(tmp_path, "zerorange", joint_kind="prismatic", lower=0.0, upper=0.0)
+    assert obj.verdict == VERDICT_NOT_OPENABLE
+    assert obj.reason == "zero_range"
+
+
+def test_disabled_joint_with_real_range_is_candidate_needs_enable(tmp_path):
+    _, obj = _inspect(tmp_path, "disabled_drawer", joint_kind="prismatic", lower=0.0, upper=0.4,
+                      enabled=False, handle_size=0.02)
+    assert obj.verdict == VERDICT_CANDIDATE, obj.all_reasons
+    assert obj.reason is None
+    assert obj.needs_enable is True
+    assert "joint_disabled_in_asset" in obj.all_reasons
+    assert "locked_limits" not in obj.all_reasons
+    assert obj.joints[0].joint_enabled is False
+
+
+def test_disabled_revolute_door_0_to_90_is_candidate_needs_enable(tmp_path):
+    _, obj = _inspect(tmp_path, "disabled_door", joint_kind="revolute", lower=0.0, upper=90.0,
+                      enabled=False, handle_size=0.02)
+    assert obj.verdict == VERDICT_CANDIDATE, obj.all_reasons
+    assert obj.needs_enable is True
+    assert obj.all_reasons == ["joint_disabled_in_asset"]
+    assert obj.joints[0].joint_enabled is False
+    assert obj.joints[0].range == pytest.approx(1.570796, abs=1e-5)
+
+
+def test_below_min_range_is_not_openable_locked_limits(tmp_path):
+    _, obj = _inspect(tmp_path, "tiny_range", joint_kind="prismatic", lower=0.0, upper=0.005,
+                      enabled=True)
+    assert obj.verdict == VERDICT_NOT_OPENABLE
+    assert obj.reason == "locked_limits"
+
+
+def test_handle_too_large_is_not_openable_handle_too_large(tmp_path):
+    _, obj = _inspect(tmp_path, "big_handle", joint_kind="prismatic", handle_size=0.2)
+    assert obj.joints[0].handle is not None
+    assert obj.joints[0].handle.fits_gripper is False
+    assert obj.verdict == VERDICT_NOT_OPENABLE
+    assert obj.reason == "handle_too_large"
+
+
+def test_no_joint_is_not_openable_no_joint(tmp_path):
+    _, obj = _inspect(tmp_path, "nojoint", joint_kind=None)
+    assert obj.verdict == VERDICT_NOT_OPENABLE
+    assert obj.reason == "no_joint"
+    assert "no_collider" not in obj.all_reasons
+    assert "collider_missing_in_model_file" not in obj.all_reasons
+
+
+def test_gripper_opening_comes_from_embodiment_spec():
+    record = gripper_opening(load_config())
+    assert record["status"] == "known"
+    assert record["max_opening_m"] == pytest.approx(0.088)
+    assert record["margin_m"] == pytest.approx(0.005)
+
+
+def test_thresholds_are_in_config_not_code():
+    cfg = load_config()
+    assert cfg["thresholds"]["min_range_revolute_deg"] > 0
+    assert cfg["thresholds"]["min_range_prismatic_m"] > 0
+    assert cfg["gripper"]["margin_m"] >= 0
+    assert cfg["handle"]["tokens"] == ["handle", "knob", "pull"]
+
+
+def test_classify_unknown_limits_as_locked():
+    joint = JointAudit(prim_path="/j", joint_type="prismatic", range=None, joint_enabled=True)
+    verdict, reason, reasons, needs_enable = verdict_for(
+        [joint], colliders=1, thresholds=load_config()["thresholds"]
+    )
+    assert verdict == VERDICT_NOT_OPENABLE
+    assert reason == "locked_limits"
+    assert reasons == ["locked_limits"]
+    assert needs_enable is False
+
+
+# ---------------------------------------------------------------------------------------------------------
+# scene interaction resolution (resolved + unresolved)
+# ---------------------------------------------------------------------------------------------------------
+def _make_composed_scene(tmp_path, *, scene_name: str, enabled: bool = True):
+    scene = tmp_path / "home" / "scenes" / scene_name
+    scene.mkdir(parents=True)
+    model_path = make_stage(scene / "model_door.usda", joint_kind="revolute", lower=0.0, upper=90.0,
+                            enabled=enabled, handle_size=0.02)
+    object_path = "/Root/Meshes/BaseAnimation/door/model_abcdef0123456789_0"
+    missing_path = "/Root/Meshes/BaseAnimation/door/model_ffffffffffffffff_0"
+    interaction = Usd.Stage.CreateNew(str(scene / "start_result_interaction.usd"))
+    UsdGeom.SetStageMetersPerUnit(interaction, 1.0)
+    root = UsdGeom.Xform.Define(interaction, "/Root").GetPrim()
+    interaction.SetDefaultPrim(root)
+    obj = UsdGeom.Xform.Define(interaction, object_path).GetPrim()
+    obj.GetReferences().AddReference(f"./{model_path.name}")
+    missing = UsdGeom.Xform.Define(interaction, missing_path).GetPrim()
+    missing.GetReferences().AddReference("./missing_model.usda")
+    interaction.GetRootLayer().Save()
+    (scene / "interactive_obj_list.json").write_text(json.dumps({
+        "articulated": [object_path, missing_path],
+    }))
+    doc = inspect_scene_interaction(scene / "start_result_interaction.usd", cfg=load_config())
+    return doc.objects
+
+
+def test_composed_scene_resolves_model_and_marks_missing_references(tmp_path):
+    objects = _make_composed_scene(tmp_path, scene_name="SYNTH_usd", enabled=True)
+    assert len(objects) == 2
+    resolved, missing = objects
+    assert resolved.verdict == VERDICT_CANDIDATE
+    assert resolved.joints[0].joint_type == "revolute"
+    assert resolved.joints[0].joint_enabled is True
+    assert resolved.colliders >= 1
+    assert resolved.rigid_bodies >= 1
+    assert resolved.needs_enable is False
+    assert missing.verdict == VERDICT_NOT_OPENABLE
+    assert missing.reason == "unresolved_references"
+
+
+def test_composed_scene_disabled_joint_is_candidate_needs_enable(tmp_path):
+    objects = _make_composed_scene(tmp_path, scene_name="SYNTH_disabled_usd", enabled=False)
+    resolved, missing = objects
+    assert resolved.verdict == VERDICT_CANDIDATE
+    assert resolved.needs_enable is True
+    assert resolved.joints[0].joint_enabled is False
+    assert resolved.colliders >= 1
+    assert "joint_disabled_in_asset" in resolved.all_reasons
+    assert "locked_limits" not in resolved.all_reasons
+    assert missing.reason == "unresolved_references"
+
+
+# ---------------------------------------------------------------------------------------------------------
+# schema / JSON contract
+# ---------------------------------------------------------------------------------------------------------
+def test_document_validates_against_schema_contract(tmp_path):
+    path = make_stage(tmp_path / "schema.usda", joint_kind="prismatic", handle_size=0.02)
+    doc = inspect_model_file(path, cfg=load_config())[0]
+    from common.cerberus_worlds.compiler.articulation_audit.usd_inspect import utc_now
+
+    document = AuditDocument(source_usd=str(path), generated_utc=utc_now(), objects=[doc])
+    data = document.to_dict()
+    assert validate_document(data) == []
+    bad = json.loads(json.dumps(data))
+    bad["objects"][0]["verdict"] = "made_up"
+    bad["objects"][0]["reason"] = "made_up"
+    errors = validate_document(bad)
+    assert any("verdict" in e for e in errors)
+    assert any("reason" in e for e in errors)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# overlay plan
+# ---------------------------------------------------------------------------------------------------------
+def test_overlay_plan_assigns_labelled_mass_and_damping_without_touching_source(tmp_path):
+    path = make_stage(tmp_path / "nomass.usda", joint_kind="prismatic", mass=False, damping=False)
+    before = path.read_bytes()
+    obj, _ = inspect_model_file(path, cfg=load_config())
+    assert "mass" in obj.missing_physics
+    assert "damping" in obj.missing_physics
+    doc = AuditDocument(source_usd=str(path), objects=[obj])
+    cfg = load_config()
+    plan = plan_overlay(doc, cfg)
+    assert plan["plan_type"] == "OVERLAY_PLAN_NOT_APPLIED"
+    assert plan["objects_needing_overlay"] == 1
+    link = plan["objects"][0]["links"][0]
+    for key in ("mass_kg", "linear_damping", "angular_damping"):
+        assert link[key]["label"] == "assigned"
+        assert link[key]["measured"] is False
+        assert isinstance(link[key]["value"], float)
+    assert cfg["overlay"]["mass"]["min_kg"] <= link["mass_kg"]["value"] <= cfg["overlay"]["mass"]["max_kg"]
+    out = write_overlay_plan(plan, tmp_path / "overlay.json")
+    assert out.is_file()
+    assert path.read_bytes() == before  # source USD never modified in place
+
+
+# ---------------------------------------------------------------------------------------------------------
+# GPU merge (pure)
+# ---------------------------------------------------------------------------------------------------------
+def _candidate_doc():
+    return AuditDocument(source_usd="synthetic", objects=[
+        ObjectAudit(object_id="o1", object_kind="drawer", verdict=VERDICT_CANDIDATE, stage=STAGE_CPU,
+                    needs_enable=True,
+                    joints=[JointAudit(prim_path="/j", joint_type="prismatic", lower=0.0, upper=0.4,
+                                       range=0.4, normalized_units="metres")]),
+        ObjectAudit(object_id="o2", object_kind="door", verdict=VERDICT_CANDIDATE, stage=STAGE_CPU),
+        ObjectAudit(object_id="o3", object_kind="door", verdict=VERDICT_NOT_OPENABLE, reason="locked_limits",
+                    stage=STAGE_CPU),
+    ])
+
+
+def test_build_candidates_only_returns_cpu_candidates():
+    candidates = build_candidates(_candidate_doc())
+    assert [c["object_id"] for c in candidates] == ["o1", "o2"]
+    assert candidates[0]["needs_enable"] is True
+
+
+def test_merge_gpu_results_promotes_drive_contact_and_rejects_failures():
+    doc = _candidate_doc()
+    results = {
+        "o1": {"object_id": "o1", "drive": {"attempted": True, "stall": False, "max_penetration_m": 0.0,
+                                            "joints": [{"opened_fraction": 0.9}]}},
+        "o2": {"object_id": "o2", "drive": {"attempted": True, "stall": True, "max_penetration_m": 0.0,
+                                            "joints": [{"opened_fraction": 0.1}]},
+               "contact": {"attempted": True, "opened_fraction": 0.5, "stall": False, "max_penetration_m": 0.0}},
+        "o3": {"object_id": "o3", "drive": {"attempted": True, "stall": False, "max_penetration_m": 0.0,
+                                            "joints": [{"opened_fraction": 1.0}]}},
+    }
+    merged = merge_gpu_results(doc, results)
+    by_id = {o.object_id: o for o in merged.objects}
+    assert by_id["o1"].verdict == VERDICT_DRIVE
+    assert by_id["o1"].stage == STAGE_GPU
+    assert by_id["o2"].verdict == VERDICT_CONTACT
+    assert by_id["o2"].stage == STAGE_GPU
+    assert by_id["o3"].verdict == VERDICT_NOT_OPENABLE
+    assert by_id["o3"].reason == "locked_limits"  # CPU rejection never promoted
+    assert by_id["o3"].stage == STAGE_CPU
+
+
+def test_merge_gpu_results_failure_reasons_and_not_checked_candidate():
+    doc = _candidate_doc()
+    results = {
+        "o1": {"object_id": "o1", "drive": {"attempted": True, "stall": True, "max_penetration_m": 0.0,
+                                            "joints": [{"opened_fraction": 0.1}]}},
+        # o2 has no result -> stays a candidate with not_checked_on_gpu
+    }
+    merged = merge_gpu_results(doc, results)
+    by_id = {o.object_id: o for o in merged.objects}
+    assert by_id["o1"].verdict == VERDICT_NOT_OPENABLE
+    assert by_id["o1"].reason == "gpu_stall"
+    assert by_id["o2"].verdict == VERDICT_CANDIDATE
+    assert by_id["o2"].gpu_status == "not_checked_on_gpu"
+    assert by_id["o2"].stage == STAGE_CPU
+
+    penetration = merge_gpu_results(_candidate_doc(), {
+        "o1": {"object_id": "o1", "drive": {"attempted": True, "stall": False, "max_penetration_m": 0.05,
+                                            "joints": [{"opened_fraction": 1.0}]}},
+    })
+    assert penetration.objects[0].reason == "gpu_penetration"
+    error = merge_gpu_results(_candidate_doc(), {"o1": {"object_id": "o1", "error": "boom"}})
+    assert error.objects[0].reason == "gpu_error"
+
+
+# ---------------------------------------------------------------------------------------------------------
+# CLI + Markdown renderer
+# ---------------------------------------------------------------------------------------------------------
+def test_cli_contract_and_overlay_output(tmp_path):
+    usd = make_stage(tmp_path / "cli.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+                     handle_size=0.02)
+    out = tmp_path / "audit.json"
+    overlay = tmp_path / "overlay.json"
+    rc = cli.main(["--usd", str(usd), "--kind", "drawer", "--out", str(out),
+                   "--overlay-out", str(overlay), "--set-label", "synthetic drawer"])
+    assert rc == 0
+    data = json.loads(out.read_text())
+    assert validate_document(data) == []
+    assert data["objects"][0]["verdict"] == VERDICT_CANDIDATE
+    assert overlay.is_file()
+
+
+def test_table_renderer_has_one_table_per_set_and_stage_labels(tmp_path):
+    usd = make_stage(tmp_path / "table.usda", joint_kind="prismatic", handle_size=0.02)
+    obj = inspect_model_file(usd, cfg=load_config())[0]
+    doc = AuditDocument(source_usd="SECRET/hash/should_not_appear", object_set="GRScenes interaction home",
+                        gripper_opening=gripper_opening(load_config()), objects=[obj])
+    md = tmp_path / "audit.md"
+    render_markdown([doc], md)
+    text = md.read_text()
+    for heading in ("## Isaac Lab cabinet", "## Arena Lightwheel kitchen fixtures",
+                    "## GRScenes interaction home", "## GRScenes interaction restaurant", "## GRScenes retail"):
+        assert heading in text, heading
+    assert STAGE_CPU in text
+    assert STAGE_NOT_RUN in text
+    assert "SECRET" not in text
+    assert text.count("| object | kind |") == 5  # one table header per fixed set
+    summary = summarize_documents([doc])
+    assert "SECRET" not in json.dumps(summary)
+    assert summary["objects_sets"]["GRScenes interaction home"]["objects"] == 1

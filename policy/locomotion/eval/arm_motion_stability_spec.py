@@ -140,6 +140,11 @@ def _curve_comparison(measured_curve: Any, baseline_curve: Any) -> dict[str, Any
     }
 
 
+def validate_baseline(baseline: Mapping[str, Any] | None) -> dict[str, Any]:
+    """Public wrapper around the Phase 0 baseline validation (raises BaselineRequiredError)."""
+    return _validate_baseline(baseline)
+
+
 def verdict(measured: Mapping[str, Any], baseline: Mapping[str, Any], *, spec: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Evaluate the fixed acceptance gate. Raises if the Phase 0 baseline is absent/incomplete.
 
@@ -269,5 +274,6 @@ __all__ = [
     "SPEC_PATH",
     "BaselineRequiredError",
     "load_spec",
+    "validate_baseline",
     "verdict",
 ]

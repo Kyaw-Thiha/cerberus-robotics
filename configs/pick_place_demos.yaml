@@ -1,0 +1,90 @@
+# Box D pick_place scripted demo collection configuration.
+#
+# Status: configured on CPU, GPU collection NOT RUN (UNVERIFIED on the box).
+# Success predicate: policy/manipulation/skills/pick_place/skill.yaml strict_success (pre-registered).
+# Place-fix parameters come from docs/place_box_c_runbook.md section 3: the q4 accepted pick_pipeline
+# baseline (asset padboxes 5 mm, drive 1000/100/50, hold as_run) with grasp yaw 0 deg.
+#
+# Decision (logged in pipe2.md): the runbook's actual plate pick-place recorder is
+# scripts/arena_mimic_go2_arx5.py record (it uses the shared ScriptedPickPlace machine from
+# policy/manipulation/go2_arx5_stack/waypoints.py and has --grasp_yaw_deg / camera sensors).
+# scripts/record_scripted_demos_go2_arx5.py is the older fixed-base two-cube stack task (no plate, no
+# cameras, no grasp-yaw flag); it stays wired in demo_collection/sources/scripted as the legacy
+# command and is NOT used for pick_place-on-plate demos.
+status: UNVERIFIED
+reference_run: NOT RUN
+
+skill: pick_place
+data_source: scripted
+predicate_version: pick_place_strict_v1
+task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+
+output_dir: data/demos/pick_place_scripted
+hdf5_name: pick_place_scripted.hdf5
+manifest_name: manifest.yaml
+state_name: collection_state.json
+
+# Collect sizes used by the Box D IL grid; one cumulative HDF5 holds prefixes 25/50/100/200.
+demos: [25, 50, 100, 200]
+
+eval:
+  episodes: 30
+  episodes_min: 20
+  parallel_envs_min: 8
+
+recorder:
+  script: scripts/arena_mimic_go2_arx5.py
+  legacy_stack_script: scripts/record_scripted_demos_go2_arx5.py
+  shared_machine: policy/manipulation/go2_arx5_stack/waypoints.py:ScriptedPickPlace
+  launcher_script: docs/arena_spike/q4/q4_run.py
+  python: /isaac-sim/python.sh
+  variant: pick_place_demos
+  pick_kind: arena
+  pick_object: dex_cube
+  attempts_per_demo: 3
+  attempts_pad: 5
+  max_episode_steps: 600
+  seed: 1
+  # Place-fix / accepted baseline parameters (runbook section 3).
+  place_fix:
+    procedure: pick_pipeline
+    asset: padboxes
+    pad_box_thickness_mm: 5.0
+    drive_stiffness: 1000.0
+    drive_damping: 100.0
+    drive_effort: 50.0
+    hold: as_run
+    grasp_yaw_deg: 0.0
+    grasp_pitch_deg: 90.0
+    pick_center_dz: 0.0
+    lift_speed_m_s: 0.1
+    lift_speed_scale: 1.0
+    settle_delay_s: 0.0
+    grasp_forward_offset_m: 0.0
+    place_forward_offset_m: 0.0
+    descend_place_speed_scale: 1.0
+    place_hold_steps: 0
+
+launch:
+  # Reuse scripts/host/kit_retry.py (same launch-retry pattern as docs/arena_spike/kit_launch.py).
+  retry_script: scripts/host/kit_retry.py
+  startup_window_s: 300
+  max_startup_launches: 10
+  max_collection_launches: 6
+
+scoring:
+  predicate_ref: policy.manipulation.skills.pick_place.success:pick_place_success
+  contact_force_min_n: 0.0
+  plate_size_m: [0.10, 0.10]
+  plate_thickness_m: 0.01
+  object_height_m: 0.04
+  dt: 0.05
+
+camera:
+  spec_config: policy/manipulation/demo_collection/sources/camera_recorder.yaml
+  resolution: 224
+  success_only: true
+  # q5 MEASURED on the Arena rig: wrist rgb+depth and global rgb. Global depth is part of the desired
+  # RGB-D spec (camera_recorder.yaml) but is NOT provided by the current fixed-camera rig.
+  recorder_keys: [wrist_cam_rgb, wrist_cam_depth, global_cam_rgb]
+  desired_keys_not_in_rig: [global_cam_depth]

@@ -1,0 +1,56 @@
+# ARX5 (X5A) serial kinematic chain, extracted from the fused URDF
+# data/assets/go2_arx5/urdf/go2_arx5.urdf (identical arm origins/axes to ARX Model X5/X5A/urdf/X5A.urdf).
+# Kept in config because the URDF itself lives in the read-only data/ tree (not in git); the loader
+# also parses a URDF directly when a path is supplied.
+frame: base_link
+tcp_link: eef_link
+joints:
+  - name: joint1
+    type: revolute
+    parent: base_link
+    child: link1
+    origin_xyz: [0.0, 0.0, 0.0605]
+    origin_rpy: [0.0, 0.0, 0.0]
+    axis: [0.0, 0.0, 1.0]
+  - name: joint2
+    type: revolute
+    parent: link1
+    child: link2
+    origin_xyz: [0.02, 0.0, 0.04]
+    origin_rpy: [0.0, 0.0, 0.0]
+    axis: [0.0, 1.0, 0.0]
+  - name: joint3
+    type: revolute
+    parent: link2
+    child: link3
+    origin_xyz: [-0.264, 0.0, 0.0]
+    origin_rpy: [3.1416, 0.0, 0.0]
+    axis: [0.0, 1.0, 0.0]
+  - name: joint4
+    type: revolute
+    parent: link3
+    child: link4
+    origin_xyz: [0.245, 0.0, -0.056]
+    origin_rpy: [0.0, 0.0, 0.0]
+    axis: [0.0, 1.0, 0.0]
+  - name: joint5
+    type: revolute
+    parent: link4
+    child: link5
+    origin_xyz: [0.06775, 0.0005, -0.0865]
+    origin_rpy: [0.0, 0.0, 0.0]
+    axis: [0.0, 0.0, 1.0]
+  - name: joint6
+    type: revolute
+    parent: link5
+    child: link6
+    origin_xyz: [0.02895, 0.0, 0.0865]
+    origin_rpy: [-3.1416, 0.0, 0.0]
+    axis: [1.0, 0.0, 0.0]
+  - name: tcp_fixed_joint
+    type: fixed
+    parent: link6
+    child: eef_link
+    origin_xyz: [0.1502, 0.0, 0.0]
+    origin_rpy: [0.0, 0.0, 0.0]
+    axis: null

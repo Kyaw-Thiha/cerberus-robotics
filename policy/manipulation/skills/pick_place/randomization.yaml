@@ -1,0 +1,22 @@
+# Randomization profile references for pick_place. The profile implementations live in
+# common/cerberus_worlds/randomization/{off,light,full}.yaml (owned by another track; referenced
+# by name only here).
+profiles:
+  "off":
+    config_ref: common/cerberus_worlds/randomization/off.yaml
+    parameters: []
+  "light":
+    config_ref: common/cerberus_worlds/randomization/light.yaml
+    parameters:
+      - cube_xy
+      - cube_yaw
+      - plate_xy
+  "full":
+    config_ref: common/cerberus_worlds/randomization/full.yaml
+    parameters:
+      - cube_xy
+      - cube_yaw
+      - plate_xy
+      - cube_mass
+      - cube_friction
+      - gripper_pd_gains

@@ -1,0 +1,22 @@
+# Command specification and limits for the structured "arm joint targets + base velocity" interface.
+# Joint names and joint limits come from common/cerberus_description/go2_arx5_spec.py
+# (ARX5_ARM_JOINTS, ARX5_JOINT_LIMITS_RAD). Roll/pitch is fixed at 0 and is NOT a trained command in v2.
+name: structured_arm_rollpitch
+capabilities: jeplo_adapted
+command:
+  arm_joint_targets:
+    dim: 6
+    joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+    limits_source: common/cerberus_description/go2_arx5_spec.py:ARX5_JOINT_LIMITS_RAD
+  gripper:
+    dim: 1
+    min: -1.0
+    max: 1.0
+  base_vel:
+    dim: 3
+    axes: [vx, vy, wz]
+roll_pitch_deg: [0.0, 0.0]
+env_action_layout:
+  - {name: arm_joint_targets, start: 0, stop: 6}
+  - {name: gripper, start: 6, stop: 7}
+  - {name: base_vel, start: 7, stop: 10}

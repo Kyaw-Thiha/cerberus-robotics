@@ -12,15 +12,22 @@ Otherwise the cell says ``NOT RUN``.  Pure python.
 from __future__ import annotations
 
 import json
+import re
+import xml.etree.ElementTree as ET
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+import yaml
+
+from policy.manipulation.algorithms.base import available_algorithms, get_algorithm
 from policy.manipulation.datasets.schema import DATA_SOURCES
 
 VALIDATED = "VALIDATED"
 NOT_RUN = "NOT RUN"
 EXTRA_COMPONENTS: tuple[str, ...] = ("leg_policy_v2", "place")
+DEFAULT_COMBINATIONS_CONFIG = Path(__file__).with_name("support_matrix.yaml")
+_DEFAULT_COMBINATIONS = object()
 
 
 def load_cell_results(results_dir: str | Path | None) -> list[dict[str, Any]]:
@@ -40,19 +47,161 @@ def load_cell_results(results_dir: str | Path | None) -> list[dict[str, Any]]:
     return cells
 
 
+def _algorithm_token_match(text: str, algorithm: str) -> bool:
+    pattern = rf"(^|[._/\\\-\[\] ]){re.escape(algorithm)}($|[._/\\\-\[\] ])"
+    return re.search(pattern, text) is not None
+
+
+def parse_pytest_junitxml(path: str | Path) -> list[dict[str, Any]]:
+    """Parse a pytest ``--junitxml`` report into a list of testcase outcome dicts (pure stdlib)."""
+    tree = ET.parse(str(path))
+    root = tree.getroot()
+    cases: list[dict[str, Any]] = []
+    for case in root.iter("testcase"):
+        name = str(case.attrib.get("name", ""))
+        classname = str(case.attrib.get("classname", ""))
+        failure = case.find("failure")
+        error = case.find("error")
+        skipped = case.find("skipped")
+        if failure is not None:
+            outcome = "failed"
+        elif error is not None:
+            outcome = "error"
+        elif skipped is not None:
+            outcome = "skipped"
+        else:
+            outcome = "passed"
+        cases.append(
+            {
+                "name": name,
+                "classname": classname,
+                "outcome": outcome,
+            }
+        )
+    return cases
+
+
+def contract_flags_from_junitxml(
+    path: str | Path, algorithms: Sequence[str] | None = None
+) -> dict[str, bool]:
+    """Map each algorithm to True iff pytest recorded >=1 passed test and 0 failed/error tests for it.
+
+    Matches testcase name/classname containing the algorithm token (e.g. parametrized ``[act]`` ids or
+    per-package ``test_<algo>_package`` modules). Skipped tests neither pass nor fail an algorithm.
+    """
+    names = list(available_algorithms() if algorithms is None else sorted({str(a) for a in algorithms}))
+    cases = parse_pytest_junitxml(path)
+    flags: dict[str, bool] = {}
+    for algorithm in names:
+        matched = [
+            case
+            for case in cases
+            if _algorithm_token_match(f"{case['classname']} {case['name']}", algorithm)
+        ]
+        passed = sum(1 for case in matched if case["outcome"] == "passed")
+        failed = sum(1 for case in matched if case["outcome"] in ("failed", "error"))
+        flags[algorithm] = passed >= 1 and failed == 0
+    return flags
+
+
+def adapter_contract_check(name: str) -> bool:
+    """Pure import/call contract check for one adapter (no heavy imports; returns False on any error)."""
+    try:
+        adapter = get_algorithm(name)
+        described = adapter.describe()
+        if not isinstance(described, Mapping) or described.get("name") != name:
+            return False
+        if "data_source" not in set(adapter.required_dataset_fields()):
+            return False
+        policy = adapter.build_eval_policy("contract-check-checkpoint")
+        return callable(policy)
+    except Exception:  # noqa: BLE001 - a broken adapter is a failed contract check, not an exception
+        return False
+
+
+def adapter_contract_checks(algorithms: Sequence[str] | None = None) -> dict[str, bool]:
+    """Run ``adapter_contract_check`` for every requested (default: registered) algorithm."""
+    names = list(available_algorithms() if algorithms is None else sorted({str(a) for a in algorithms}))
+    return {name: adapter_contract_check(name) for name in names}
+
+
 def load_contract_flags(
     source: Mapping[str, Any] | str | Path | None,
+    algorithms: Sequence[str] | None = None,
 ) -> dict[str, bool]:
-    """Load ``{algorithm: bool}`` contract-test flags from a mapping or JSON file."""
+    """Load ``{algorithm: bool}`` from a mapping, a JSON file, or a pytest JUnit XML file."""
     if source is None:
         return {}
     if isinstance(source, Mapping):
         return {str(k): bool(v) for k, v in source.items()}
     path = Path(source)
+    if path.suffix.lower() == ".xml":
+        return contract_flags_from_junitxml(path, algorithms)
     data = json.loads(path.read_text())
     if not isinstance(data, dict):
         raise ValueError(f"contract flags file {path} must contain a JSON object")
     return {str(k): bool(v) for k, v in data.items()}
+
+
+def load_combinations_config(source: Mapping[str, Any] | str | Path | None) -> dict[str, Any]:
+    """Load and validate the meaningful (skill, algorithm, data_source) combinations config."""
+    if source is None:
+        return {}
+    if isinstance(source, Mapping):
+        data: Any = source
+    else:
+        data = yaml.safe_load(Path(source).read_text()) or {}
+    if not isinstance(data, Mapping) or not isinstance(data.get("combinations"), list):
+        raise ValueError("support matrix combinations config must contain a 'combinations' list")
+    known = set(available_algorithms())
+    cleaned = []
+    for idx, entry in enumerate(data["combinations"]):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"combinations[{idx}] must be a mapping")
+        skills = entry.get("skills")
+        algs = entry.get("algorithms")
+        sources = entry.get("data_sources", list(DATA_SOURCES))
+        if not isinstance(skills, list) or not skills or any(not isinstance(v, str) or not v for v in skills):
+            raise ValueError(f"combinations[{idx}].skills must be a non-empty list of strings")
+        if not isinstance(algs, list) or not algs or any(not isinstance(v, str) or not v for v in algs):
+            raise ValueError(f"combinations[{idx}].algorithms must be a non-empty list of strings")
+        if not isinstance(sources, list) or any(not isinstance(v, str) or not v for v in sources):
+            raise ValueError(f"combinations[{idx}].data_sources must be a list of strings")
+        unknown_algs = [a for a in algs if a not in known]
+        if unknown_algs:
+            raise ValueError(f"combinations[{idx}] references unknown algorithm(s) {unknown_algs}")
+        unknown_sources = [s for s in sources if s not in DATA_SOURCES]
+        if unknown_sources:
+            raise ValueError(f"combinations[{idx}] references unknown data_source(s) {unknown_sources}")
+        cleaned.append(
+            {"skills": list(skills), "algorithms": list(algs), "data_sources": list(sources)}
+        )
+    return {"combinations": cleaned}
+
+
+def allowed_combinations(
+    config: Mapping[str, Any],
+    skills: Sequence[str] | None = None,
+    algorithms: Sequence[str] | None = None,
+    data_sources: Sequence[str] | None = None,
+) -> list[tuple[str, str, str]]:
+    """Expand the configured allowed combos, filtered to the requested skills/algorithms/sources."""
+    skill_filter = None if skills is None else {str(s) for s in skills}
+    algo_filter = None if algorithms is None else {str(a) for a in algorithms}
+    source_filter = None if data_sources is None else {str(s) for s in data_sources}
+    combos: set[tuple[str, str, str]] = set()
+    for entry in config.get("combinations", []):
+        for skill in entry["skills"]:
+            if skill_filter is not None and skill not in skill_filter:
+                continue
+            for algorithm in entry["algorithms"]:
+                if algo_filter is not None and algorithm not in algo_filter:
+                    continue
+                for source in entry.get("data_sources", DATA_SOURCES):
+                    if source_filter is not None and source not in source_filter:
+                        continue
+                    combos.add((skill, algorithm, source))
+    return sorted(combos)
 
 
 def load_pinned_configs(
@@ -217,28 +366,47 @@ def build_matrix_rows(
     data_sources: Sequence[str] | None = None,
     contract_flags: Mapping[str, bool] | str | Path | None = None,
     pinned_configs: Mapping[str, str] | str | Path | None = None,
+    combinations_config: Mapping[str, Any] | str | Path | None = _DEFAULT_COMBINATIONS,
 ) -> list[dict[str, Any]]:
-    """Deterministic matrix rows: skills x algorithms x data_source (+ leg_policy_v2/place rows)."""
-    flags = load_contract_flags(contract_flags)
+    """Deterministic matrix rows over allowed (skill, algorithm, data_source) combinations.
+
+    By default only meaningful combinations from policy/manipulation/eval/support_matrix.yaml are
+    emitted; pass ``combinations_config=None`` for the full Cartesian product.
+    """
+    algo_names = sorted({str(a) for a in algorithms})
+    skill_names = sorted(set(_normalize_skills(skills)))
+    sources = list(DATA_SOURCES) if data_sources is None else list(data_sources)
+    flags = load_contract_flags(contract_flags, algorithms=algo_names)
     pinned = load_pinned_configs(pinned_configs)
     cells = load_cell_results(results_dir)
-    sources = list(DATA_SOURCES) if data_sources is None else list(data_sources)
-    skill_names = sorted(set(_normalize_skills(skills)))
-    algo_names = sorted({str(a) for a in algorithms})
+    if combinations_config is _DEFAULT_COMBINATIONS:
+        combinations_config = load_combinations_config(DEFAULT_COMBINATIONS_CONFIG)
+    if combinations_config is None:
+        combos = [
+            (skill, algorithm, source)
+            for skill in skill_names
+            for algorithm in algo_names
+            for source in sources
+        ]
+    else:
+        combos = allowed_combinations(
+            load_combinations_config(combinations_config),
+            skills=skill_names,
+            algorithms=algo_names,
+            data_sources=sources,
+        )
     rows: list[dict[str, Any]] = []
-    for skill in skill_names:
-        for algorithm in algo_names:
-            for source in sources:
-                status, evidence = _status_and_evidence(cells, algorithm, source, flags, pinned)
-                rows.append(
-                    {
-                        "component": skill,
-                        "algorithm": algorithm,
-                        "data_source": source,
-                        "status": status,
-                        "evidence": evidence,
-                    }
-                )
+    for skill, algorithm, source in combos:
+        status, evidence = _status_and_evidence(cells, algorithm, source, flags, pinned)
+        rows.append(
+            {
+                "component": skill,
+                "algorithm": algorithm,
+                "data_source": source,
+                "status": status,
+                "evidence": evidence,
+            }
+        )
     for component in EXTRA_COMPONENTS:
         status, evidence = _status_and_evidence(cells, component, None, flags, pinned)
         rows.append(
@@ -261,6 +429,7 @@ def render_support_matrix(
     data_sources: Sequence[str] | None = None,
     contract_flags: Mapping[str, bool] | str | Path | None = None,
     pinned_configs: Mapping[str, str] | str | Path | None = None,
+    combinations_config: Mapping[str, Any] | str | Path | None = _DEFAULT_COMBINATIONS,
 ) -> str:
     """Generate the markdown support matrix (deterministic; golden-testable)."""
     rows = build_matrix_rows(
@@ -270,6 +439,7 @@ def render_support_matrix(
         data_sources=data_sources,
         contract_flags=contract_flags,
         pinned_configs=pinned_configs,
+        combinations_config=combinations_config,
     )
     lines = [
         "# Support Matrix",
@@ -278,7 +448,9 @@ def render_support_matrix(
         "",
         "A cell is **VALIDATED** only if ALL hold: adapter contract test passed flag, a MEASURED reference-run",
         "JSON exists, and a pinned config hash matches the cell's `config_hash`. Otherwise the cell is **NOT RUN**.",
-        "No GPU reference run has been recorded for any cell in this initial matrix, so every cell is NOT RUN.",
+        "Only the meaningful (skill, algorithm, data_source) combinations in",
+        "`policy/manipulation/eval/support_matrix.yaml` are emitted. No GPU reference run has been recorded for",
+        "any cell in this initial matrix, so every cell is NOT RUN.",
         "",
         "| Component | Algorithm | Data source | Status | Evidence |",
         "|---|---|---|---|---|",

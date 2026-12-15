@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Generate docs/support_matrix.md from skills, algorithms and a directory of cell JSONs (CPU-only)."""
+"""Generate docs/support_matrix.md from skills, algorithms, combos config and cell JSONs (CPU-only).
+
+Contract-test flags: pass ``--contract-flags`` (JSON mapping or pytest --junitxml file) or omit it to run
+each adapter's pure contract check (imports/calls the adapter; no heavy imports). Only meaningful
+(skill, algorithm, data_source) combinations from policy/manipulation/eval/support_matrix.yaml are emitted
+unless ``--all-combos`` is given.
+"""
 
 from __future__ import annotations
 
@@ -14,12 +20,15 @@ if str(_REPO_ROOT) not in sys.path:
 from policy.manipulation.algorithms.base import available_algorithms
 from policy.manipulation.datasets.schema import DATA_SOURCES
 from policy.manipulation.eval.support_matrix import (
+    adapter_contract_checks,
+    load_contract_flags,
     load_skill_names,
     render_support_matrix,
 )
 
 DEFAULT_OUT = "docs/support_matrix.md"
 DEFAULT_RESULTS_DIR = "outputs/support_matrix"
+DEFAULT_COMBINATIONS = "policy/manipulation/eval/support_matrix.yaml"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,8 +62,22 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="data_source values (omit for all schema sources)",
     )
-    parser.add_argument("--contract-flags", default=None, help="JSON file mapping algorithm -> bool")
+    parser.add_argument(
+        "--contract-flags",
+        default=None,
+        help="JSON mapping algorithm -> bool, or a pytest --junitxml file (omit: run adapter contract checks)",
+    )
     parser.add_argument("--pinned-configs", default=None, help="JSON file mapping algorithm -> config hash")
+    parser.add_argument(
+        "--combinations-config",
+        default=DEFAULT_COMBINATIONS,
+        help="YAML config of allowed (skill, algorithm, data_source) combinations (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--all-combos",
+        action="store_true",
+        help="ignore the combinations config and emit the full Cartesian product",
+    )
     return parser
 
 
@@ -73,14 +96,33 @@ def main(argv: list[str] | None = None) -> int:
     out_path = Path(args.out)
     if not out_path.is_absolute():
         out_path = _REPO_ROOT / out_path
-    text = render_support_matrix(
-        skills=skills,
-        algorithms=algorithms,
-        results_dir=results_dir,
-        data_sources=data_sources,
-        contract_flags=args.contract_flags,
-        pinned_configs=args.pinned_configs,
-    )
+    if args.contract_flags:
+        cf_path = Path(args.contract_flags)
+        if not cf_path.is_absolute():
+            cf_path = _REPO_ROOT / cf_path
+        contract_flags = load_contract_flags(cf_path, algorithms=algorithms)
+    else:
+        contract_flags = adapter_contract_checks(algorithms)
+    combinations_config: Path | None
+    if args.all_combos:
+        combinations_config = None
+    else:
+        combinations_config = Path(args.combinations_config)
+        if not combinations_config.is_absolute():
+            combinations_config = _REPO_ROOT / combinations_config
+    try:
+        text = render_support_matrix(
+            skills=skills,
+            algorithms=algorithms,
+            results_dir=results_dir,
+            data_sources=data_sources,
+            contract_flags=contract_flags,
+            pinned_configs=args.pinned_configs,
+            combinations_config=combinations_config,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(text)
     print(f"wrote {out_path} ({len(text.splitlines())} lines)")

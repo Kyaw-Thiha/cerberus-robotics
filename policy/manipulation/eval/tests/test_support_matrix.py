@@ -93,14 +93,25 @@ def test_cell_is_validated_requires_all_three_conditions():
 
 
 def test_initial_matrix_all_not_run_without_results(tmp_path):
+    # default: only allowed combinations from policy/manipulation/eval/support_matrix.yaml
     rows = sm.build_matrix_rows(
+        skills=["pick_place", "articulated_open"],
+        algorithms=["act", "bc", "diffusion_policy", "groot", "ppo_teacher", "dagger_student"],
+        results_dir=tmp_path / "empty",
+    )
+    # pick_place x 4 (bc/act/dp/groot) x 5 + articulated_open x 2 (ppo/dagger) x 5 + 2 extra rows
+    assert len(rows) == 32
+    assert all(row["status"] == sm.NOT_RUN for row in rows)
+    assert {row["component"] for row in rows} >= {"pick_place", "articulated_open", "leg_policy_v2", "place"}
+    assert not any(r["component"] == "articulated_open" and r["algorithm"] == "act" for r in rows)
+    assert not any(r["component"] == "pick_place" and r["algorithm"] == "ppo_teacher" for r in rows)
+    all_rows = sm.build_matrix_rows(
         skills=["pick_place", "articulated_open"],
         algorithms=["act", "bc"],
         results_dir=tmp_path / "empty",
+        combinations_config=None,
     )
-    assert len(rows) == 2 * 2 * 5 + 2
-    assert all(row["status"] == sm.NOT_RUN for row in rows)
-    assert {row["component"] for row in rows} >= {"pick_place", "articulated_open", "leg_policy_v2", "place"}
+    assert len(all_rows) == 2 * 2 * 5 + 2
 
 
 def test_golden_matrix_on_synthetic_results(synthetic_results):
@@ -112,6 +123,7 @@ def test_golden_matrix_on_synthetic_results(synthetic_results):
         data_sources=["scripted", "external"],
         contract_flags=contract_flags,
         pinned_configs=pinned,
+        combinations_config=None,
     )
     assert text == GOLDEN.read_text()
 
@@ -123,6 +135,7 @@ def test_matrix_is_deterministic_under_input_order(synthetic_results):
         "data_sources": ["external", "scripted"],
         "contract_flags": contract_flags,
         "pinned_configs": pinned,
+        "combinations_config": None,
     }
     text1 = sm.render_support_matrix(skills=["pick_place", "articulated_open"], algorithms=["act", "bc"], **kwargs)
     text2 = sm.render_support_matrix(skills=["articulated_open", "pick_place"], algorithms=["bc", "act"], **kwargs)
@@ -160,6 +173,7 @@ def test_gen_support_matrix_cli_is_deterministic(synthetic_results, tmp_path):
         str(contract_flags),
         "--pinned-configs",
         str(pinned),
+        "--all-combos",
         "--out",
         str(out),
     ]
@@ -171,17 +185,130 @@ def test_gen_support_matrix_cli_is_deterministic(synthetic_results, tmp_path):
 
 
 def test_repo_initial_support_matrix_matches_generator():
-    # docs/support_matrix.md in the repo is the no-results output (all NOT RUN).
+    # docs/support_matrix.md in the repo is the no-results output (all NOT RUN) with adapter contract
+    # checks fed in, so it says "no MEASURED reference run; no pinned config hash" (never "contract test not passed").
+    algorithms = [
+        "act",
+        "bc",
+        "dagger_student",
+        "diffusion_policy",
+        "groot",
+        "ppo_teacher",
+    ]
     text = sm.render_support_matrix(
         skills=["articulated_open", "pick_place"],
-        algorithms=[
-            "act",
-            "bc",
-            "dagger_student",
-            "diffusion_policy",
-            "groot",
-            "ppo_teacher",
-        ],
+        algorithms=algorithms,
         results_dir=ROOT / "outputs" / "does_not_exist",
+        contract_flags=sm.adapter_contract_checks(algorithms),
     )
     assert (ROOT / "docs" / "support_matrix.md").read_text() == text
+
+
+def test_allowed_combinations_config_filters_noise():
+    config = sm.load_combinations_config(ROOT / "policy" / "manipulation" / "eval" / "support_matrix.yaml")
+    combos = sm.allowed_combinations(config)
+    assert ("pick_place", "act", "scripted") in combos
+    assert ("pick_place", "groot", "mimic") in combos
+    assert ("articulated_open", "ppo_teacher", "scripted") in combos
+    assert ("articulated_open", "dagger_student", "external") in combos
+    assert ("articulated_open", "act", "scripted") not in combos
+    assert ("pick_place", "ppo_teacher", "scripted") not in combos
+    assert len(combos) == 4 * 5 + 2 * 5
+    filtered = sm.allowed_combinations(config, skills=["pick_place"], algorithms=["bc", "groot"], data_sources=["scripted"])
+    assert filtered == [
+        ("pick_place", "bc", "scripted"),
+        ("pick_place", "groot", "scripted"),
+    ]
+
+
+def test_combinations_config_rejects_unknown_algorithm_or_source(tmp_path):
+    with pytest.raises(ValueError, match="unknown algorithm"):
+        sm.load_combinations_config(
+            {"combinations": [{"skills": ["pick_place"], "algorithms": ["nope"], "data_sources": ["scripted"]}]}
+        )
+    with pytest.raises(ValueError, match="unknown data_source"):
+        sm.load_combinations_config(
+            {"combinations": [{"skills": ["pick_place"], "algorithms": ["act"], "data_sources": ["bogus"]}]}
+        )
+    with pytest.raises(ValueError, match="combinations"):
+        sm.load_combinations_config({"nope": []})
+
+
+JUNIT_XML = """<?xml version="1.0" encoding="utf-8"?>
+<testsuites><testsuite name="pytest" tests="5" failures="1" errors="1" skipped="1">
+  <testcase classname="policy.manipulation.algorithms.tests.test_algorithm_contract" name="test_x[act]"/>
+  <testcase classname="policy.manipulation.algorithms.act.tests.test_act_package" name="test_act_package"/>
+  <testcase classname="policy.manipulation.algorithms.tests.test_algorithm_contract" name="test_x[bc]">
+    <failure message="boom">trace</failure>
+  </testcase>
+  <testcase classname="policy.manipulation.algorithms.diffusion_policy.tests.test_diffusion_policy_package" name="test_dp">
+    <error message="err">trace</error>
+  </testcase>
+  <testcase classname="policy.manipulation.algorithms.tests.test_algorithm_contract" name="test_x[groot]">
+    <skipped message="skip"/>
+  </testcase>
+</testsuite></testsuites>
+"""
+
+
+def test_junitxml_contract_flags(tmp_path):
+    xml = tmp_path / "junit.xml"
+    xml.write_text(JUNIT_XML)
+    cases = sm.parse_pytest_junitxml(xml)
+    assert len(cases) == 5
+    assert [c["outcome"] for c in cases] == ["passed", "passed", "failed", "error", "skipped"]
+    flags = sm.contract_flags_from_junitxml(xml, ["act", "bc", "diffusion_policy", "groot", "ppo_teacher"])
+    assert flags == {
+        "act": True,
+        "bc": False,
+        "diffusion_policy": False,
+        "groot": False,
+        "ppo_teacher": False,
+    }
+    assert sm.load_contract_flags(xml, algorithms=["act", "bc"]) == {"act": True, "bc": False}
+
+
+def test_adapter_contract_checks_pass_for_all_builtins():
+    flags = sm.adapter_contract_checks()
+    assert set(flags) == set(sm.available_algorithms())
+    assert all(flags.values()), flags
+
+
+def test_cli_feeds_contract_flags_and_filters_combos(tmp_path):
+    xml = tmp_path / "junit.xml"
+    xml.write_text(JUNIT_XML)
+    results = tmp_path / "results"
+    write_cell(results, MEASURED_ACT)
+    out = tmp_path / "matrix.md"
+    cmd = [
+        sys.executable,
+        str(ROOT / "scripts" / "gen_support_matrix.py"),
+        "--skills",
+        "pick_place",
+        "articulated_open",
+        "--algorithms",
+        "act",
+        "bc",
+        "ppo_teacher",
+        "--data-sources",
+        "scripted",
+        "--contract-flags",
+        str(xml),
+        "--results-dir",
+        str(results),
+        "--out",
+        str(out),
+    ]
+    subprocess.run(cmd, check=True, cwd=ROOT)
+    text = out.read_text()
+    # act passed the contract check -> no "contract test not passed" on act rows
+    act_row = next(line for line in text.splitlines() if line.startswith("| pick_place | act | scripted |"))
+    assert "contract test not passed" not in act_row
+    assert "no pinned config hash" in act_row
+    # bc failed in XML
+    bc_row = next(line for line in text.splitlines() if line.startswith("| pick_place | bc | scripted |"))
+    assert "contract test not passed" in bc_row
+    # ppo_teacher is allowed only for articulated_open, not pick_place
+    assert "| pick_place | ppo_teacher |" not in text
+    assert "| articulated_open | ppo_teacher | scripted |" in text
+    assert "| articulated_open | act |" not in text

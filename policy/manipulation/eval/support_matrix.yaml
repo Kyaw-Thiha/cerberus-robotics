@@ -1,0 +1,10 @@
+# Meaningful (skill, algorithm, data_source) combinations emitted in docs/support_matrix.md.
+# Reduces matrix noise: only the algorithms that are actually planned/tested for each skill appear.
+# data_sources omitted/empty means all DATA_SOURCES from policy/manipulation/datasets/schema.py.
+combinations:
+  - skills: [pick_place]
+    algorithms: [bc, act, diffusion_policy, groot]
+    data_sources: [scripted, rl_teacher, mimic, external, human_teleop]
+  - skills: [articulated_open]
+    algorithms: [ppo_teacher, dagger_student]
+    data_sources: [scripted, rl_teacher, mimic, external, human_teleop]

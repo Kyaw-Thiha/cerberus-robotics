@@ -12,8 +12,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-torch = pytest.importorskip("torch", reason="torch is only installed on the GPU box")
-
 _V2 = Path(__file__).resolve().parents[1]
 
 
@@ -39,6 +37,7 @@ def _qs():
 
 
 def test_torch_ops_fk_jacobian_match_numpy():
+    torch = pytest.importorskip("torch", reason="torch is only installed on the GPU box")
     q = _qs()
     pos_np, rot_np = npkin.forward_kinematics(q)
     jac_np = npkin.geometric_jacobian(q)
@@ -59,6 +58,7 @@ def test_torch_ops_fk_jacobian_match_numpy():
 
 
 def test_torch_ops_manipulability_dcpc_and_penalty_match_numpy():
+    torch = pytest.importorskip("torch", reason="torch is only installed on the GPU box")
     q = _qs()
     goal = npkin.sampled_q_for_tests(3)
     goal_pos, _ = npkin.forward_kinematics(goal)
@@ -84,6 +84,7 @@ def test_torch_ops_manipulability_dcpc_and_penalty_match_numpy():
 
 
 def test_torch_ops_quat_xyzw_helpers():
+    torch = pytest.importorskip("torch", reason="torch is only installed on the GPU box")
     theta = np.pi / 2
     q = torch.tensor([[0.0, 0.0, np.sin(theta / 2), np.cos(theta / 2)]], dtype=torch.float64)
     rot = tops.quat_to_matrix(q)
@@ -99,6 +100,7 @@ def test_torch_ops_quat_xyzw_helpers():
 
 
 def test_torch_ops_rotation_matrix_to_axis_angle_roundtrip():
+    torch = pytest.importorskip("torch", reason="torch is only installed on the GPU box")
     axis = np.array([0.3, -0.5, 0.8])
     axis = axis / np.linalg.norm(axis)
     angle = 0.7
@@ -109,6 +111,7 @@ def test_torch_ops_rotation_matrix_to_axis_angle_roundtrip():
 
 
 def test_torch_ops_relative_pose_action_clips_and_scales():
+    torch = pytest.importorskip("torch", reason="torch is only installed on the GPU box")
     ik_scale, max_m, max_rad = 0.5, 0.015, 0.04
     cur_pos = torch.zeros((1, 3))
     cur_rot = torch.eye(3).unsqueeze(0)

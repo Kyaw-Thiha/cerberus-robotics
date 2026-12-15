@@ -365,7 +365,9 @@ current image (§3.6). The evidence is sufficient, so FALLBACK is chosen.
    (`policy/locomotion` PPO path) + the QuadArm-VLA Appendix D hyperparameters and HIT arm-aware settings recorded
    in `policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml`: **4096 envs, 24 steps/update, 3000 updates,
    lr `3e-4 → 1e-6`, 5-step history, MLP `512/256/128` ELU** (source: QuadArm-VLA App. D / COMMON.md) and the HIT
-   constants `rho_critical 0.10, rho_soft 0.20, kappa 0.3, lambda 0.15` (form INFERRED; confirm paper).
+   constants `rho_critical 0.10, rho_soft 0.20, kappa 0.3, lambda 0.15`. **HIT penalty: FORM INFERRED, values
+   HIT-published; confirm against the paper (arXiv 2612.16279) before training** — the exact functional form is
+   not in the repo; `rewards.py` implements the simplest monotone graded smoothstep consistent with those values.
 2. Observation = the existing 235-D v1 observation (same terms/order, §3.2) **with** per frame the appended
    17-D arm block: arm joint positions (6) + arm joint velocities (6) + 5-D DCPC message (EE-goal-minus-current-EE
    position (3), its norm (1), Yoshikawa manipulability of the arm Jacobian (1)), history 5 → planned total

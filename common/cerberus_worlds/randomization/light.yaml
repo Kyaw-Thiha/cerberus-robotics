@@ -1,0 +1,36 @@
+# Randomization profile: light. Low-cost visual/physics variation only.
+# No numeric ranges are invented here: unresolved ranges point at articulated_ranges.yaml (paper TODO) or stay null.
+schema_version: 1
+name: light
+description: "light randomization: physics mass/friction/damping + PBR materials; no dome-light/camera jitter"
+
+physics_events:
+  enabled: true
+  domains:
+    mass:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    friction:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    damping:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    joint_limits:
+      enabled: false
+    joint_drive:
+      enabled: false
+  ranges_ref: common/cerberus_worlds/randomization/articulated_ranges.yaml
+
+visual:
+  replicator:
+    enabled: true
+    pbr_materials:
+      enabled: true
+      range_ref: null
+    dome_light_textures:
+      enabled: false
+    camera_jitter:
+      enabled: false
+      translation_m: null
+      rotation_deg: null

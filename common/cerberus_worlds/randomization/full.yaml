@@ -1,0 +1,39 @@
+# Randomization profile: full. All domains enabled; numeric ranges remain TODO until sourced.
+schema_version: 1
+name: full
+description: "full physics events + Replicator visual randomization (ranges TODO)"
+
+physics_events:
+  enabled: true
+  domains:
+    mass:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    friction:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    damping:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    joint_limits:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+    joint_drive:
+      enabled: true
+      range_ref: articulated_ranges.yaml
+  ranges_ref: common/cerberus_worlds/randomization/articulated_ranges.yaml
+
+visual:
+  replicator:
+    enabled: true
+    pbr_materials:
+      enabled: true
+      range_ref: null
+    dome_light_textures:
+      enabled: true
+      range_ref: null
+    camera_jitter:
+      enabled: true
+      translation_m: null
+      rotation_deg: null
+      range_ref: articulated_ranges.yaml

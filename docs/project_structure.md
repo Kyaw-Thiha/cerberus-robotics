@@ -409,3 +409,20 @@ with a support level (L0-L3); `docs/backend_support.md` is generated from the ca
 
 `slam/slam/` keeps a placeholder name: six backend adapters exist (`slam/slam/backends/`), but the final
 selection is still an ablation, not a lock. Rename the package once an approach is chosen.
+
+## S18 additions (planned)
+
+All paths below are planned (other tracks), not present on this branch yet. Diff of the
+current doc vs the real tree: `docs/structure_reconciliation_s18.md`.
+
+```
+policy/
+  locomotion/{tasks/(flat_v1, arm_aware_v2), eval/(push + arm-motion stability), checkpoints/}
+  interfaces/{ee_pose_base_vel.py, structured_arm_rollpitch.py}
+  manipulation/
+    skills/{registry.py, _template/, pick_place/, articulated_open/}   # skill.yaml, success.py, randomization.yaml, env_cfg.py, experts/
+    demo_collection/sources/{scripted, rl_teacher, mimic, external}
+    datasets/   algorithms/{bc, act, diffusion_policy, groot, ppo_teacher, dagger_student}   eval/
+common/cerberus_worlds/{compiler/articulation_audit/, randomization/{off,light,full}.yaml}
+docs/{techniques.md, support_matrix.md (generated), skills.md}
+```

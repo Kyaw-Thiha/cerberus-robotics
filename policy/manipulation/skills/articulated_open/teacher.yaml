@@ -1,0 +1,85 @@
+# RL teacher configuration for articulated_open (drawer + door variants).
+# Status: CPU_PREP_UNVERIFIED — nothing here has run in a simulator.
+#
+# Staged-reset buffer (DoorMan arXiv 2512.01061): per stage a rolling FIFO of N state snapshots;
+# snapshots are filled by the env (joint states, object states, root pose). Capacity comes from
+# here, not from code. Paper fact (from the handoff): with 100 snapshots/stage the teacher reached
+# all stages in about 1,700 iterations, with 10 over 4,000, and with none it failed.
+staged_reset_buffer:
+  capacity_per_stage: 100
+
+# Stage definitions (DoorMan-style stage-conditioned rewards). Entry conditions are names resolved to
+# the callables in stages.py::ENTRY_CONDITIONS; every callable takes a plain state dict (documented in
+# stages.py). Reward weights are deliberately TODO_TUNE placeholders: no numbers are invented here.
+tasks:
+  drawer:
+    skill: articulated_open
+    variant: drawer
+    stages:
+      - name: approach_handle
+        description: Move the end-effector to the drawer handle.
+        entry_condition: always
+        reward_weights:
+          approach_ee_handle: TODO_TUNE
+          align_ee_handle: TODO_TUNE
+      - name: grasp_handle
+        description: Grasp the handle (pinch) or engage a hook.
+        entry_condition: ee_at_handle
+        reward_weights:
+          grasp_handle: TODO_TUNE
+          align_grasp_around_handle: TODO_TUNE
+      - name: pull_to_33pct
+        description: Pull the drawer until the target joint reaches 33% of its range.
+        entry_condition: grasp_acquired
+        reward_weights:
+          stage_progress: TODO_TUNE
+          joint_vel_l2: TODO_TUNE
+      - name: hold_1s
+        description: Hold the joint at or above 33% of range for 1 s (success predicate).
+        entry_condition: reached_open_fraction
+        reward_weights:
+          hold_bonus: TODO_TUNE
+          success_hold: TODO_TUNE
+  door:
+    skill: articulated_open
+    variant: cabinet_door
+    stages:
+      - name: approach
+        description: Move the end-effector to the door handle.
+        entry_condition: always
+        reward_weights:
+          approach_ee_handle: TODO_TUNE
+          align_ee_handle: TODO_TUNE
+      - name: grasp_handle
+        description: Grasp the door handle.
+        entry_condition: ee_at_handle
+        reward_weights:
+          grasp_handle: TODO_TUNE
+          align_grasp_around_handle: TODO_TUNE
+      - name: unlatch_turn
+        description: Unlatch the door or turn the handle/knob.
+        entry_condition: grasp_acquired
+        reward_weights:
+          unlatch_turn: TODO_TUNE
+          handle_contact_bonus: TODO_TUNE
+      - name: swing_to_33pct
+        description: Swing the door until the target joint reaches 33% of its range.
+        entry_condition: unlatched
+        reward_weights:
+          stage_progress: TODO_TUNE
+          joint_vel_l2: TODO_TUNE
+      - name: hold_1s
+        description: Hold the joint at or above 33% of range for 1 s (success predicate).
+        entry_condition: reached_open_fraction
+        reward_weights:
+          hold_bonus: TODO_TUNE
+          success_hold: TODO_TUNE
+
+# Audited-openable objects only. The art track's articulation audit JSON is named here; the
+# feature is OFF by default until that file exists. Only objects whose verdict is in
+# accept_verdicts may enter training (matching configs/scene_profiles/go2_arx5_jeplo.yaml).
+objects:
+  articulation_audit:
+    enabled: false
+    audit_json: null
+    accept_verdicts: [openable_by_drive, openable_by_contact]

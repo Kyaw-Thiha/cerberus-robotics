@@ -34,8 +34,10 @@ def test_rl_teacher_build_command_deterministic(tmp_path):
     assert str(tmp_path / "pick_place_rl_teacher.hdf5") in joined
     with pytest.raises(ValueError, match="checkpoint"):
         source.build_command("pick_place", 2, 3, tmp_path, checkpoint="")
+    cmd_art = source.build_command("articulated_open", 2, 3, tmp_path, checkpoint="ckpt.pt")
+    assert "articulated_open_rl_teacher.hdf5" in " ".join(cmd_art)
     with pytest.raises(ValueError, match="supports"):
-        source.build_command("articulated_open", 2, 3, tmp_path, checkpoint="ckpt.pt")
+        source.build_command("push_block", 2, 3, tmp_path, checkpoint="ckpt.pt")
 
 
 def test_rl_teacher_collect_requires_checkpoint(tmp_path):

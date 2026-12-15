@@ -3,6 +3,12 @@
 Nothing can be ``openable_by_drive`` / ``openable_by_contact`` from CPU alone (that requires the Isaac Lab GPU
 stage). The CPU classifier only rejects what USD already proves cannot work and leaves the rest as candidates for
 Box A. The reason enum and precedence live here so every caller (CLI, compiler stage, table renderer) agrees.
+
+A disabled joint (``physics:jointEnabled = false``) is NOT a ``locked_limits`` blocker: an object with a real
+range but disabled joints is ``candidate_openable`` with ``needs_enable=true``; the GPU stage enables joints
+before testing. Model-only USD files have no colliders by construction in GRScenes, so a missing collider is
+reported as ``collider_missing_in_model_file``; when the composed interaction stage contributes colliders the
+object is not penalised for the model file's missing collision schemas.
 """
 
 from __future__ import annotations
@@ -18,18 +24,23 @@ from .schema import (
 )
 
 #: Primary-reason precedence. ``unresolved_references`` dominates because nothing inside an unresolved asset could be
-#: inspected; after that the order follows the task's enum (fixed/zero/locked/handle/collider).
+#: inspected; after that the order follows the task's enum (fixed/zero/locked/handle/collider/disabled).
 REASON_PRECEDENCE: tuple[str, ...] = (
     "unresolved_references",
     "no_joint",
     "fixed_joint",
     "zero_range",
     "locked_limits",
-    "no_collider",
     "handle_too_large",
+    "collider_missing_in_model_file",
+    "no_collider",
+    "joint_disabled_in_asset",
     "not_checked_on_gpu",
 )
 
+#: ``joint_disabled_in_asset`` is a flag, not a blocker: GPU enables the joint before testing it.
+NON_BLOCKING_REASONS: frozenset[str] = frozenset({"joint_disabled_in_asset"})
+DISABLED_REASON = "joint_disabled_in_asset"
 MOVABLE_JOINT_TYPES = frozenset({"revolute", "prismatic"})
 
 
@@ -41,7 +52,7 @@ def _min_range(joint_type: str, thresholds: dict[str, Any]) -> float:
 
 
 def joint_reasons(joint: JointAudit, thresholds: dict[str, Any]) -> list[str]:
-    """Every CPU blocker on one joint (empty when the joint is a candidate)."""
+    """Every CPU condition on one joint (empty when the joint has no concerns)."""
     reasons: list[str] = []
     if joint.joint_type not in MOVABLE_JOINT_TYPES:
         return reasons
@@ -55,7 +66,7 @@ def joint_reasons(joint: JointAudit, thresholds: dict[str, Any]) -> list[str]:
     elif rng < _min_range(joint.joint_type, thresholds):
         reasons.append("locked_limits")
     if joint.joint_enabled is False:
-        reasons.append("locked_limits")
+        reasons.append(DISABLED_REASON)
     handle = joint.handle
     if handle is not None and handle.fits_gripper is False:
         reasons.append("handle_too_large")
@@ -69,8 +80,9 @@ def collect_reasons(
     colliders: int,
     thresholds: dict[str, Any],
     unresolved: bool = False,
+    model_only: bool = False,
 ) -> list[str]:
-    """All CPU blockers for one object, in primary-reason precedence order."""
+    """All CPU conditions for one object, in primary-reason precedence order."""
     found: set[str] = set()
     if unresolved:
         found.add("unresolved_references")
@@ -83,7 +95,7 @@ def collect_reasons(
     for joint in movable:
         found.update(joint_reasons(joint, thresholds))
     if colliders <= 0 and not unresolved:
-        found.add("no_collider")
+        found.add("collider_missing_in_model_file" if model_only else "no_collider")
     return [r for r in REASON_PRECEDENCE if r in found]
 
 
@@ -93,12 +105,17 @@ def verdict_for(
     colliders: int,
     thresholds: dict[str, Any],
     unresolved: bool = False,
-) -> tuple[str, str | None, list[str]]:
-    """Return ``(verdict, primary_reason, all_reasons)`` for the CPU stage."""
-    reasons = collect_reasons(joints, colliders=colliders, thresholds=thresholds, unresolved=unresolved)
-    if reasons:
-        return VERDICT_NOT_OPENABLE, reasons[0], reasons
-    return VERDICT_CANDIDATE, None, []
+    model_only: bool = False,
+) -> tuple[str, str | None, list[str], bool]:
+    """Return ``(verdict, primary_reason, all_reasons, needs_enable)`` for the CPU stage."""
+    reasons = collect_reasons(
+        joints, colliders=colliders, thresholds=thresholds, unresolved=unresolved, model_only=model_only
+    )
+    blocking = [r for r in reasons if r not in NON_BLOCKING_REASONS]
+    needs_enable = DISABLED_REASON in reasons
+    if blocking:
+        return VERDICT_NOT_OPENABLE, blocking[0], reasons, needs_enable
+    return VERDICT_CANDIDATE, None, reasons, needs_enable
 
 
 def is_known_reason(reason: str | None) -> bool:

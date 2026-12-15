@@ -68,6 +68,7 @@ def build_candidates(document: AuditDocument | dict[str, Any]) -> list[dict[str,
             "source_asset": obj.source_asset,
             "joints": joints,
             "handle_prim_path": handle_path,
+            "needs_enable": obj.needs_enable,
         })
     return candidates
 
@@ -225,6 +226,17 @@ def _run_candidate_in_sim(app, candidate: dict[str, Any], cfg: dict[str, Any], a
     from isaaclab.assets import Articulation, ArticulationCfg  # lazy
 
     gpu_cfg = dict(cfg.get("gpu") or {})
+    if candidate.get("needs_enable"):
+        # UNRUN: enable disabled joints in the in-memory staged asset before testing, as the CPU audit flagged.
+        import omni.usd  # lazy
+
+        stage = omni.usd.get_context().get_stage()
+        for entry in candidate.get("joints") or []:
+            prim = stage.GetPrimAtPath(entry["prim_path"]) if stage is not None else None
+            if prim is not None:
+                attr = prim.GetAttribute("physics:jointEnabled")
+                if attr is not None and attr.IsValid():
+                    attr.Set(True)
     steps = int(gpu_cfg.get("drive_steps", 200))
     settle = int(gpu_cfg.get("settle_steps", 50))
     max_force = float(gpu_cfg.get("max_pull_force_n", 20.0))

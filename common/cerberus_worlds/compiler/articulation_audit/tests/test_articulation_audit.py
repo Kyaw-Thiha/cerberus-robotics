@@ -69,6 +69,7 @@ def make_stage(
     stage.SetDefaultPrim(root)
     static = UsdGeom.Xform.Define(stage, "/Root/Instance/Group_static").GetPrim()
     moving = UsdGeom.Xform.Define(stage, "/Root/Instance/Group_moving").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(moving)
     body = UsdGeom.Cube.Define(stage, "/Root/Instance/Group_moving/body")
     body.GetSizeAttr().Set(0.2)
     if collider:
@@ -168,10 +169,10 @@ def test_fixed_joint_is_not_openable_fixed_joint(tmp_path):
     assert obj.reason == "fixed_joint"
 
 
-def test_no_collider_is_not_openable_no_collider(tmp_path):
+def test_no_collider_in_model_file_reports_collider_missing_in_model_file(tmp_path):
     _, obj = _inspect(tmp_path, "nocollider", joint_kind="prismatic", collider=False)
     assert obj.verdict == VERDICT_NOT_OPENABLE
-    assert obj.reason == "no_collider"
+    assert obj.reason == "collider_missing_in_model_file"
 
 
 def test_zero_range_joint_is_not_openable_zero_range(tmp_path):
@@ -180,8 +181,30 @@ def test_zero_range_joint_is_not_openable_zero_range(tmp_path):
     assert obj.reason == "zero_range"
 
 
-def test_locked_joint_is_not_openable_locked_limits(tmp_path):
-    _, obj = _inspect(tmp_path, "locked", joint_kind="prismatic", enabled=False)
+def test_disabled_joint_with_real_range_is_candidate_needs_enable(tmp_path):
+    _, obj = _inspect(tmp_path, "disabled_drawer", joint_kind="prismatic", lower=0.0, upper=0.4,
+                      enabled=False, handle_size=0.02)
+    assert obj.verdict == VERDICT_CANDIDATE, obj.all_reasons
+    assert obj.reason is None
+    assert obj.needs_enable is True
+    assert "joint_disabled_in_asset" in obj.all_reasons
+    assert "locked_limits" not in obj.all_reasons
+    assert obj.joints[0].joint_enabled is False
+
+
+def test_disabled_revolute_door_0_to_90_is_candidate_needs_enable(tmp_path):
+    _, obj = _inspect(tmp_path, "disabled_door", joint_kind="revolute", lower=0.0, upper=90.0,
+                      enabled=False, handle_size=0.02)
+    assert obj.verdict == VERDICT_CANDIDATE, obj.all_reasons
+    assert obj.needs_enable is True
+    assert obj.all_reasons == ["joint_disabled_in_asset"]
+    assert obj.joints[0].joint_enabled is False
+    assert obj.joints[0].range == pytest.approx(1.570796, abs=1e-5)
+
+
+def test_below_min_range_is_not_openable_locked_limits(tmp_path):
+    _, obj = _inspect(tmp_path, "tiny_range", joint_kind="prismatic", lower=0.0, upper=0.005,
+                      enabled=True)
     assert obj.verdict == VERDICT_NOT_OPENABLE
     assert obj.reason == "locked_limits"
 
@@ -199,6 +222,7 @@ def test_no_joint_is_not_openable_no_joint(tmp_path):
     assert obj.verdict == VERDICT_NOT_OPENABLE
     assert obj.reason == "no_joint"
     assert "no_collider" not in obj.all_reasons
+    assert "collider_missing_in_model_file" not in obj.all_reasons
 
 
 def test_gripper_opening_comes_from_embodiment_spec():
@@ -218,37 +242,64 @@ def test_thresholds_are_in_config_not_code():
 
 def test_classify_unknown_limits_as_locked():
     joint = JointAudit(prim_path="/j", joint_type="prismatic", range=None, joint_enabled=True)
-    verdict, reason, reasons = verdict_for([joint], colliders=1, thresholds=load_config()["thresholds"])
+    verdict, reason, reasons, needs_enable = verdict_for(
+        [joint], colliders=1, thresholds=load_config()["thresholds"]
+    )
     assert verdict == VERDICT_NOT_OPENABLE
     assert reason == "locked_limits"
     assert reasons == ["locked_limits"]
+    assert needs_enable is False
 
 
 # ---------------------------------------------------------------------------------------------------------
 # scene interaction resolution (resolved + unresolved)
 # ---------------------------------------------------------------------------------------------------------
-def test_scene_interaction_resolves_model_and_marks_missing_references(tmp_path):
-    scene = tmp_path / "home" / "scenes" / "SYNTH_usd"
-    model_dir = scene / "models" / "layout" / "articulated" / "door" / "abcdef0123456789"
-    model_dir.mkdir(parents=True)
-    make_stage(model_dir / "instance.usd", joint_kind="revolute", lower=0.0, upper=90.0,
-               handle_size=0.02)
-    (scene / "metadata.json").write_text(json.dumps({
-        "models": ["models/layout/articulated/door/abcdef0123456789/instance.usd"],
-    }))
+def _make_composed_scene(tmp_path, *, scene_name: str, enabled: bool = True):
+    scene = tmp_path / "home" / "scenes" / scene_name
+    scene.mkdir(parents=True)
+    model_path = make_stage(scene / "model_door.usda", joint_kind="revolute", lower=0.0, upper=90.0,
+                            enabled=enabled, handle_size=0.02)
+    object_path = "/Root/Meshes/BaseAnimation/door/model_abcdef0123456789_0"
+    missing_path = "/Root/Meshes/BaseAnimation/door/model_ffffffffffffffff_0"
+    interaction = Usd.Stage.CreateNew(str(scene / "start_result_interaction.usd"))
+    UsdGeom.SetStageMetersPerUnit(interaction, 1.0)
+    root = UsdGeom.Xform.Define(interaction, "/Root").GetPrim()
+    interaction.SetDefaultPrim(root)
+    obj = UsdGeom.Xform.Define(interaction, object_path).GetPrim()
+    obj.GetReferences().AddReference(f"./{model_path.name}")
+    missing = UsdGeom.Xform.Define(interaction, missing_path).GetPrim()
+    missing.GetReferences().AddReference("./missing_model.usda")
+    interaction.GetRootLayer().Save()
     (scene / "interactive_obj_list.json").write_text(json.dumps({
-        "articulated": [
-            "/Root/Meshes/BaseAnimation/door/model_abcdef0123456789_0",
-            "/Root/Meshes/BaseAnimation/door/model_ffffffffffffffff_0",
-        ],
+        "articulated": [object_path, missing_path],
     }))
-    (scene / "start_result_interaction.usd").write_text("#usda 1.0\n")
     doc = inspect_scene_interaction(scene / "start_result_interaction.usd", cfg=load_config())
-    assert len(doc.objects) == 2
-    resolved, missing = doc.objects
+    return doc.objects
+
+
+def test_composed_scene_resolves_model_and_marks_missing_references(tmp_path):
+    objects = _make_composed_scene(tmp_path, scene_name="SYNTH_usd", enabled=True)
+    assert len(objects) == 2
+    resolved, missing = objects
     assert resolved.verdict == VERDICT_CANDIDATE
     assert resolved.joints[0].joint_type == "revolute"
+    assert resolved.joints[0].joint_enabled is True
+    assert resolved.colliders >= 1
+    assert resolved.rigid_bodies >= 1
+    assert resolved.needs_enable is False
     assert missing.verdict == VERDICT_NOT_OPENABLE
+    assert missing.reason == "unresolved_references"
+
+
+def test_composed_scene_disabled_joint_is_candidate_needs_enable(tmp_path):
+    objects = _make_composed_scene(tmp_path, scene_name="SYNTH_disabled_usd", enabled=False)
+    resolved, missing = objects
+    assert resolved.verdict == VERDICT_CANDIDATE
+    assert resolved.needs_enable is True
+    assert resolved.joints[0].joint_enabled is False
+    assert resolved.colliders >= 1
+    assert "joint_disabled_in_asset" in resolved.all_reasons
+    assert "locked_limits" not in resolved.all_reasons
     assert missing.reason == "unresolved_references"
 
 
@@ -302,6 +353,7 @@ def test_overlay_plan_assigns_labelled_mass_and_damping_without_touching_source(
 def _candidate_doc():
     return AuditDocument(source_usd="synthetic", objects=[
         ObjectAudit(object_id="o1", object_kind="drawer", verdict=VERDICT_CANDIDATE, stage=STAGE_CPU,
+                    needs_enable=True,
                     joints=[JointAudit(prim_path="/j", joint_type="prismatic", lower=0.0, upper=0.4,
                                        range=0.4, normalized_units="metres")]),
         ObjectAudit(object_id="o2", object_kind="door", verdict=VERDICT_CANDIDATE, stage=STAGE_CPU),
@@ -313,6 +365,7 @@ def _candidate_doc():
 def test_build_candidates_only_returns_cpu_candidates():
     candidates = build_candidates(_candidate_doc())
     assert [c["object_id"] for c in candidates] == ["o1", "o2"]
+    assert candidates[0]["needs_enable"] is True
 
 
 def test_merge_gpu_results_promotes_drive_contact_and_rejects_failures():

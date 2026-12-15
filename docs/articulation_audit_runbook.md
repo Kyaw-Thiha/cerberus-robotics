@@ -8,14 +8,28 @@ here was executed in a simulator. Every row in `docs/articulation_audit.md` is l
 
 ## What was measured on CPU (do not mistake it for a sim result)
 
-`usd-core` inspection of the 273 local GRScenes articulated model USDs (shared home/commercial model tree) found:
-535 joints (289 revolute, 246 prismatic), all 535 with `physics:jointEnabled = False`; 45 models with no joint;
-0 `DriveAPI`, 0 joint-friction attributes, 0 `MassAPI`, 0 `CollisionAPI`, 0 `RigidBodyAPI`; no prim name
-matched the handle heuristic tokens (`handle`, `knob`, `pull`). So CPU verdicts are `not_openable` with reasons
-`locked_limits`/`no_joint`/`unresolved_references`; there are **0 candidates from these models** until an overlay
-layer enables joints and authors colliders/rigid bodies/mass/damping. The mass/damping overlay plan
-(`assign_missing_physics.py`) is **plan-only** and does not add colliders, rigid bodies, enabled joints or
-ArticulationRootAPI; that authoring is still a prerequisite for a meaningful Box A run.
+**Composed interaction scenes (authoritative for runtime):** opening the local 38 GRScenes
+`start_result_interaction.usd` files with `Usd.Stage.Open` (references resolved where local files exist) and
+inspecting each listed articulated object's composed subtree found 1,109 listed paths -> **327 resolved**
+(782 unresolved because referenced model assets are not local). On the resolved objects: **910 colliders**,
+**640 rigid bodies**, **584 joints (320 revolute, 264 prismatic), all `physics:jointEnabled=True` (0 disabled)**;
+**326/327** resolved objects have colliders, **290/327** have a rigid body. Composed verdicts: **273
+`candidate_openable`** (41 home, 231 restaurant, 1 retail) and 54 resolved `not_openable` (53 no_joint, 1
+zero_range) plus 782 unresolved. Still absent in composed scenes: 0 `DriveAPI`, 0 joint-friction attributes,
+7 objects with `MassAPI`, 0 handle-name matches (`handle`/`knob`/`pull`). Physical openability remains unmeasured
+until Box A runs on GPU.
+
+**Model-only USDs (shared `models` tree, audited separately):** 470 `instance.usd` files, 921 joints (487
+revolute, 434 prismatic), all 921 `physics:jointEnabled=False`; 0 colliders, 0 rigid bodies, 0 `MassAPI`,
+0 drives/friction, 0 handle matches. Model-only verdicts are `not_openable` with
+`collider_missing_in_model_file` (396), `no_joint` (72), `zero_range` (2); 398 objects carry `needs_enable=true`
+(disabled joints with real ranges). `jointEnabled=false` is NOT `locked_limits`: disabled joints with real range
+are `candidate_openable` + `needs_enable=true` when colliders come from the composed stage. Model-only missing
+colliders are not counted against the composed interaction object.
+
+The mass/damping overlay plan (`assign_missing_physics.py`) is **plan-only** and does not add colliders, rigid
+bodies, enabled joints or ArticulationRootAPI; that authoring is still a prerequisite for a meaningful Box A run
+on assets that lack composed physics.
 
 ## 1. CPU audit (works on the laptop)
 
@@ -83,9 +97,10 @@ Notes / honesty:
 - The sim body of `gpu_stage.py` has only been checked for lazy imports and pure merge behavior on CPU; it has
   **never** been executed. `contact` in `_run_candidate_in_sim` currently records an honest zero until the
   bounded-force pull is implemented/validated on Box A; `drive` is the first measurement to run.
-- GRScenes interaction scenes ship no colliders/rigid bodies/mass on articulated model USDs (measured above). A
-  Box A run before the overlay authors those properties will report stalls/no opening; do not interpret that as
-  "the object cannot open".
+- Model-only GRScenes articulated USDs ship no colliders/rigid bodies/mass and have joints disabled (measured
+  above), while the composed interaction scene variant supplies colliders/rigid bodies and enabled joints for the
+  327 resolved objects. Run Box A against the interaction scene USD (composed), not the standalone model files;
+  unresolved scene references (782 objects) need their model assets present first.
 
 ## 3. Merge GPU results and promote verdicts (pure, CPU-testable)
 

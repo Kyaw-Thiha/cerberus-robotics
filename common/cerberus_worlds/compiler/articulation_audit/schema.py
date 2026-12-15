@@ -37,6 +37,8 @@ REASONS: tuple[str, ...] = (
     "locked_limits",
     "handle_too_large",
     "no_collider",
+    "collider_missing_in_model_file",
+    "joint_disabled_in_asset",
     "unresolved_references",
     "not_checked_on_gpu",
     "asset_not_local",
@@ -125,6 +127,7 @@ class ObjectAudit:
     verdict: str = VERDICT_NOT_OPENABLE
     reason: str | None = None
     all_reasons: list[str] = field(default_factory=list)
+    needs_enable: bool = False
     stage: str = STAGE_CPU
     gpu_status: str = "not_checked_on_gpu"
     gpu_result: dict[str, Any] | None = None
@@ -282,8 +285,8 @@ OBJECT_SCHEMA: dict[str, Any] = {
     "required": [
         "object_id", "object_kind", "object_path", "source_usd", "source_asset", "joints", "links",
         "colliders", "rigid_bodies", "mass_api_count", "mass_present", "damping_present", "missing_physics",
-        "verdict", "reason", "all_reasons", "stage", "gpu_status", "gpu_result", "cpu_verdict", "cpu_reason",
-        "notes",
+        "verdict", "reason", "all_reasons", "needs_enable", "stage", "gpu_status", "gpu_result", "cpu_verdict",
+        "cpu_reason", "notes",
     ],
     "properties": {
         "object_id": {"type": "string"},
@@ -302,6 +305,7 @@ OBJECT_SCHEMA: dict[str, Any] = {
         "verdict": {"type": "string", "enum": list(VERDICTS)},
         "reason": {"type": ["string", "null"], "enum": [*REASONS, None]},
         "all_reasons": {"type": "array", "items": {"type": "string", "enum": list(REASONS)}},
+        "needs_enable": {"type": "boolean"},
         "stage": {"type": "string", "enum": list(STAGES)},
         "gpu_status": {"type": "string"},
         "gpu_result": {"type": ["object", "null"]},

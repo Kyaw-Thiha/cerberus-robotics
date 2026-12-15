@@ -3,6 +3,7 @@
 Honesty: every row carries the stage that produced it (``CPU INFERRED`` / ``GPU MEASURED`` / ``NOT RUN``). The
 committed Markdown/JSON never carry hashes, source paths, USD or mesh data: GRScenes is CC BY-NC-SA 4.0, so only
 object kinds and joint numbers are emitted here (full per-asset audit JSONs stay outside git in the status dir).
+Rows are compact: one line per object, joints shortened to counts plus the principal joint's limits.
 """
 
 from __future__ import annotations
@@ -57,54 +58,74 @@ def _as_doc(item: AuditDocument | dict[str, Any]) -> AuditDocument:
     return item if isinstance(item, AuditDocument) else AuditDocument.from_dict(item)
 
 
-def _fmt_limits(joint: JointAudit) -> str:
+def _principal_joint(obj: ObjectAudit) -> JointAudit | None:
+    movable = [j for j in obj.joints if j.joint_type in ("revolute", "prismatic")]
+    if movable:
+        return movable[0]
+    return obj.joints[0] if obj.joints else None
+
+
+def _fmt_principal(joint: JointAudit | None) -> str:
+    if joint is None:
+        return "0 joints"
     if joint.joint_type not in ("revolute", "prismatic"):
-        return f"{joint.joint_type}"
-    unit = joint.normalized_units or ""
-    raw_unit = joint.raw_units or ""
+        return f"principal {joint.joint_type}"
+    unit = "rad" if joint.joint_type == "revolute" else "m"
     lo = "-" if joint.lower is None else f"{joint.lower:.3f}"
     hi = "-" if joint.upper is None else f"{joint.upper:.3f}"
-    rlo = "-" if joint.lower_raw is None else f"{joint.lower_raw:g}"
-    rhi = "-" if joint.upper_raw is None else f"{joint.upper_raw:g}"
-    enabled = "?" if joint.joint_enabled is None else str(bool(joint.joint_enabled)).lower()
-    return f"{joint.joint_type} {lo}..{hi} {unit} (raw {rlo}..{rhi} {raw_unit}); enabled={enabled}"
+    return f"principal {joint.joint_type[:4]} {lo}..{hi} {unit}"
 
 
 def _joints_cell(obj: ObjectAudit) -> str:
     if not obj.joints:
-        return "none"
-    parts: list[str] = []
-    for joint in obj.joints[:3]:
-        parts.append(_fmt_limits(joint))
-    if len(obj.joints) > 3:
-        parts.append(f"(+{len(obj.joints) - 3} more)")
-    return "; ".join(parts)
+        return "0 joints"
+    counts = Counter(j.joint_type for j in obj.joints)
+    count_text = ", ".join(f"{counts[t]} {t}" for t in ("revolute", "prismatic", "fixed", "other") if counts[t])
+    total = len(obj.joints)
+    return f"{total} joints ({count_text}); {_fmt_principal(_principal_joint(obj))}"
+
+
+def _enabled_cell(obj: ObjectAudit) -> str:
+    if not obj.joints:
+        return "-"
+    enabled = sum(1 for j in obj.joints if j.joint_enabled is True)
+    total = len(obj.joints)
+    if enabled == total:
+        return "all"
+    if enabled == 0:
+        return f"0/{total}"
+    return f"{enabled}/{total}"
 
 
 def _drive_cell(obj: ObjectAudit) -> str:
     present = [j.drive for j in obj.joints if (j.drive or {}).get("present")]
     if not present:
         return "none"
-    first = present[0]
-    return (f"{first.get('type') or 'drive'}(stiff={first.get('stiffness')}, "
-            f"damp={first.get('damping')}, maxF={first.get('max_force')})")
+    return f"yes({present[0].get('type') or 'drive'})"
 
 
 def _handle_cell(obj: ObjectAudit) -> str:
     handles = [j.handle for j in obj.joints if j.handle is not None]
     if not handles:
-        return "no prim"
+        return "none"
     handle = handles[0]
-    fit = "UNKNOWN" if handle.fits_gripper is None else ("fits" if handle.fits_gripper else "too_large")
-    size = "-" if handle.grasp_dimension_m is None else f"{handle.grasp_dimension_m:.3f} m"
-    return f"{fit} ({size})"
+    if handle.fits_gripper is None:
+        return "UNKNOWN"
+    return "fits" if handle.fits_gripper else "too_large"
 
 
 def _reason_cell(obj: ObjectAudit) -> str:
-    if obj.reason is None:
-        return "-"
-    extra = [r for r in obj.all_reasons if r != obj.reason]
-    return obj.reason + (f" (+{','.join(extra)})" if extra else "")
+    parts: list[str] = []
+    if obj.reason is not None:
+        parts.append(obj.reason)
+        extra = [r for r in obj.all_reasons if r != obj.reason]
+        if extra:
+            parts.append(f"(+{','.join(extra)})")
+    elif obj.all_reasons:
+        parts.append(f"({','.join(obj.all_reasons)})")
+    if obj.needs_enable:
+        parts.append("needs_enable")
+    return " ".join(parts) if parts else "-"
 
 
 def _object_row(obj: ObjectAudit, label: str) -> str:
@@ -113,8 +134,10 @@ def _object_row(obj: ObjectAudit, label: str) -> str:
         label,
         kind,
         _joints_cell(obj),
-        _drive_cell(obj),
+        _enabled_cell(obj),
         str(obj.colliders),
+        str(obj.rigid_bodies),
+        _drive_cell(obj),
         "yes" if obj.mass_present else "missing",
         _handle_cell(obj),
         obj.verdict,
@@ -126,8 +149,8 @@ def _object_row(obj: ObjectAudit, label: str) -> str:
 
 def _table_header() -> list[str]:
     return [
-        "| object | kind | joints / limits | drive | colliders | mass | handle fit | verdict | reason | stage |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| object | kind | joints | enabled | colliders | rigid | drive | mass | handle | verdict | reason | stage |",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
 
 
@@ -135,7 +158,7 @@ def _placeholder_rows(rows: list[dict[str, str]]) -> list[str]:
     lines: list[str] = []
     for row in rows:
         cells = [
-            row["object"], row["kind"], "-", "-", "0", "missing", "no prim",
+            row["object"], row["kind"], "-", "-", "0", "0", "none", "missing", "none",
             "NOT RUN", row["reason"], STAGE_NOT_RUN,
         ]
         lines.append("| " + " | ".join(cells) + " |")
@@ -150,8 +173,8 @@ def _rows_for_doc(doc: AuditDocument, title: str) -> list[str]:
     lines: list[str] = []
     if unresolved:
         cells = [
-            f"unresolved scene refs ({len(unresolved)} objects)", "multiple", "-", "-", "0", "missing",
-            "no prim", "not_openable", "unresolved_references", STAGE_CPU,
+            f"unresolved scene refs ({len(unresolved)} objects)", "multiple", "-", "-", "0", "0", "none",
+            "missing", "none", "not_openable", "unresolved_references", STAGE_CPU,
         ]
         lines.append("| " + " | ".join(cells) + " |")
     if resolved:
@@ -184,7 +207,9 @@ def render_markdown(
     lines.append("Generated by `python -m common.cerberus_worlds.compiler.articulation_audit.cli`. "
                  "Labels: **CPU INFERRED** = `usd-core` inspection on CPU, never a simulator; "
                  "**GPU MEASURED** = Box A Isaac Lab run (not run in this CPU stage); "
-                 "**NOT RUN** = asset not present locally or target not exercised.")
+                 "**NOT RUN** = asset not present locally or target not exercised. "
+                 "GRScenes interaction rows audit the composed interaction scene with `Usd.Stage.Open` "
+                 "(references/payloads resolved where local files exist); model-only USDs are summarized separately.")
     lines.append("")
     grippers = {json.dumps(d.gripper_opening, sort_keys=True) for d in docs if d.gripper_opening}
     if grippers:
@@ -235,6 +260,8 @@ def summarize_documents(documents: list[AuditDocument | dict[str, Any]]) -> dict
             "joint_types": Counter(), "joints_enabled_false": 0, "joints_enabled_true": 0,
             "joints_enabled_unknown": 0, "drives_present": 0, "friction_present": 0,
             "mass_present": 0, "colliders_present": 0, "rigid_bodies_present": 0,
+            "collider_count_total": 0, "rigid_body_count_total": 0, "mass_api_count_total": 0,
+            "needs_enable_objects": 0,
             "handle_matches": 0, "handle_too_large": 0,
             "limits": {"revolute_deg": {"min": None, "max": None, "count": 0},
                        "prismatic_m": {"min": None, "max": None, "count": 0}},
@@ -249,12 +276,17 @@ def summarize_documents(documents: list[AuditDocument | dict[str, Any]]) -> dict
             bucket["kinds"][obj.object_kind or "unknown"] += 1
             bucket["verdicts"][obj.verdict] += 1
             bucket["reasons"][obj.reason or "none"] += 1
+            if obj.needs_enable:
+                bucket["needs_enable_objects"] += 1
             if obj.mass_present:
                 bucket["mass_present"] += 1
             if obj.colliders > 0:
                 bucket["colliders_present"] += 1
             if obj.rigid_bodies > 0:
                 bucket["rigid_bodies_present"] += 1
+            bucket["collider_count_total"] += obj.colliders
+            bucket["rigid_body_count_total"] += obj.rigid_bodies
+            bucket["mass_api_count_total"] += obj.mass_api_count
             for joint in obj.joints:
                 bucket["joint_types"][joint.joint_type] += 1
                 if joint.joint_enabled is False:

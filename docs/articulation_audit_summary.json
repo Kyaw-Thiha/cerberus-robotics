@@ -2,6 +2,7 @@
   "label": "INFERRED (CPU usd-core inspection, never run in a simulator) unless a row says GPU MEASURED / NOT RUN",
   "objects_sets": {
     "GRScenes articulated model assets": {
+      "collider_count_total": 0,
       "colliders_present": 0,
       "documents": 470,
       "drives_present": 0,
@@ -56,22 +57,26 @@
           "min": -45.0
         }
       },
+      "mass_api_count_total": 0,
       "mass_present": 0,
+      "needs_enable_objects": 398,
       "objects": 470,
       "reasons": {
-        "locked_limits": 396,
+        "collider_missing_in_model_file": 396,
         "no_joint": 72,
         "zero_range": 2
       },
       "resolved": 470,
       "rigid_bodies_present": 0,
+      "rigid_body_count_total": 0,
       "unresolved": 0,
       "verdicts": {
         "not_openable": 470
       }
     },
     "GRScenes interaction home": {
-      "colliders_present": 0,
+      "collider_count_total": 170,
+      "colliders_present": 49,
       "documents": 8,
       "drives_present": 0,
       "friction_present": 0,
@@ -81,8 +86,8 @@
         "prismatic": 49,
         "revolute": 71
       },
-      "joints_enabled_false": 120,
-      "joints_enabled_true": 0,
+      "joints_enabled_false": 0,
+      "joints_enabled_true": 120,
       "joints_enabled_unknown": 0,
       "kinds": {
         "cabinet": 69,
@@ -123,22 +128,27 @@
           "min": -45.0
         }
       },
-      "mass_present": 0,
+      "mass_api_count_total": 5,
+      "mass_present": 3,
+      "needs_enable_objects": 0,
       "objects": 364,
       "reasons": {
-        "locked_limits": 41,
         "no_joint": 8,
+        "none": 41,
         "unresolved_references": 315
       },
       "resolved": 49,
-      "rigid_bodies_present": 0,
+      "rigid_bodies_present": 42,
+      "rigid_body_count_total": 123,
       "unresolved": 315,
       "verdicts": {
-        "not_openable": 364
+        "candidate_openable": 41,
+        "not_openable": 323
       }
     },
     "GRScenes interaction restaurant": {
-      "colliders_present": 0,
+      "collider_count_total": 737,
+      "colliders_present": 276,
       "documents": 29,
       "drives_present": 0,
       "friction_present": 0,
@@ -148,8 +158,8 @@
         "prismatic": 214,
         "revolute": 248
       },
-      "joints_enabled_false": 462,
-      "joints_enabled_true": 0,
+      "joints_enabled_false": 0,
+      "joints_enabled_true": 462,
       "joints_enabled_unknown": 0,
       "kinds": {
         "basket": 57,
@@ -192,23 +202,28 @@
           "min": 0.0
         }
       },
-      "mass_present": 0,
+      "mass_api_count_total": 8,
+      "mass_present": 4,
+      "needs_enable_objects": 0,
       "objects": 722,
       "reasons": {
-        "locked_limits": 231,
         "no_joint": 45,
+        "none": 231,
         "unresolved_references": 445,
         "zero_range": 1
       },
       "resolved": 277,
-      "rigid_bodies_present": 0,
+      "rigid_bodies_present": 247,
+      "rigid_body_count_total": 514,
       "unresolved": 445,
       "verdicts": {
-        "not_openable": 722
+        "candidate_openable": 231,
+        "not_openable": 491
       }
     },
     "GRScenes retail": {
-      "colliders_present": 0,
+      "collider_count_total": 3,
+      "colliders_present": 1,
       "documents": 1,
       "drives_present": 0,
       "friction_present": 0,
@@ -218,8 +233,8 @@
         "prismatic": 1,
         "revolute": 1
       },
-      "joints_enabled_false": 2,
-      "joints_enabled_true": 0,
+      "joints_enabled_false": 0,
+      "joints_enabled_true": 2,
       "joints_enabled_unknown": 0,
       "kinds": {
         "basket": 7,
@@ -243,17 +258,21 @@
           "min": 0.0
         }
       },
+      "mass_api_count_total": 0,
       "mass_present": 0,
+      "needs_enable_objects": 0,
       "objects": 23,
       "reasons": {
-        "locked_limits": 1,
+        "none": 1,
         "unresolved_references": 22
       },
       "resolved": 1,
-      "rigid_bodies_present": 0,
+      "rigid_bodies_present": 1,
+      "rigid_body_count_total": 3,
       "unresolved": 22,
       "verdicts": {
-        "not_openable": 23
+        "candidate_openable": 1,
+        "not_openable": 22
       }
     }
   },

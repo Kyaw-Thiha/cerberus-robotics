@@ -16,11 +16,13 @@ Writing logs: every heuristic applied (handle name tokens, moving-link inference
 
 from __future__ import annotations
 
-import copy
 import json
 import math
+import os
 import re
+import sys
 from collections.abc import Iterable
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -46,6 +48,25 @@ SCENE_MODEL_RE = re.compile(r"/([^/]+)/model_([0-9a-fA-F]+)_")
 
 def utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@contextmanager
+def _silence_native_stderr():
+    """Suppress USD's C++ unresolved-reference warning wall while composing scenes with missing assets."""
+    try:
+        sys.stderr.flush()
+        saved = os.dup(2)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+    except OSError:
+        yield
+        return
+    try:
+        os.dup2(devnull, 2)
+        yield
+    finally:
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(devnull)
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
@@ -394,13 +415,20 @@ def _inspect_stage_prim(
     source_asset: str | None,
     cfg: dict[str, Any],
     gripper: dict[str, Any],
+    root_prim=None,
+    model_only: bool = False,
 ) -> tuple[ObjectAudit, list[dict[str, Any]]]:
     from pxr import Usd, UsdGeom, UsdPhysics
 
     mpu = float(UsdGeom.GetStageMetersPerUnit(stage))
-    root = stage.GetDefaultPrim()
-    all_prims = list(stage.Traverse())
-    prims = list(Usd.PrimRange(root)) if root and root.IsValid() else all_prims
+    if root_prim is not None and root_prim.IsValid():
+        root = root_prim
+        all_prims = list(Usd.PrimRange(root))
+        prims = all_prims
+    else:
+        root = stage.GetDefaultPrim()
+        all_prims = list(stage.Traverse())
+        prims = list(Usd.PrimRange(root)) if root and root.IsValid() else all_prims
     cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.guide])
     thresholds = dict(cfg.get("thresholds") or {})
     tokens = list((cfg.get("handle") or {}).get("tokens") or ["handle", "knob", "pull"])
@@ -507,12 +535,18 @@ def _inspect_stage_prim(
         missing_physics.append("collision")
     if rigid_bodies == 0:
         missing_physics.append("rigid_body")
-    verdict, reason, all_reasons = verdict_for(joints, colliders=colliders, thresholds=thresholds)
+    verdict, reason, all_reasons, needs_enable = verdict_for(
+        joints, colliders=colliders, thresholds=thresholds, model_only=model_only
+    )
     notes: list[str] = []
     if handle is None:
         notes.append("no handle prim matched name heuristics: " + "/".join(tokens))
     if not joints:
         notes.append("no UsdPhysics joint prim in object")
+    if needs_enable:
+        notes.append("joints are disabled in the asset (physics:jointEnabled=false); GPU stage must enable them")
+    if model_only and colliders == 0:
+        notes.append("model-only USD has no collision schemas; composed interaction stage may supply them")
     obj = ObjectAudit(
         object_id=object_id,
         object_kind=object_kind,
@@ -530,6 +564,7 @@ def _inspect_stage_prim(
         verdict=verdict,
         reason=reason,
         all_reasons=all_reasons,
+        needs_enable=needs_enable,
         stage=STAGE_CPU,
         gpu_status="not_checked_on_gpu",
         cpu_verdict=verdict,
@@ -593,6 +628,7 @@ def inspect_model_file(
         source_asset=_model_source_asset(p),
         cfg=cfg,
         gripper=gripper,
+        model_only=True,
     )
 
 
@@ -613,7 +649,15 @@ def inspect_scene_interaction(
     cfg: dict[str, Any] | None = None,
     object_set: str | None = None,
 ) -> AuditDocument:
-    """Audit the articulated objects listed by a GRScenes interaction scene via their model USDs."""
+    """Audit scene-listed articulated objects AS COMPOSED from the interaction scene USD.
+
+    ``Usd.Stage.Open`` resolves references/payloads where the local model files exist; the object subtree in the
+    composed stage is what is inspected (colliders, rigid bodies, jointEnabled, limits, drives, mass). A listed
+    path with no composed descendants is reported as ``unresolved_references``. This is the variant that carries
+    rigid bodies/colliders/enabled joints; the standalone model-only files are audited separately.
+    """
+    from pxr import Usd
+
     cfg = cfg or load_config()
     gripper = gripper_opening(cfg)
     interaction = Path(interaction_usd)
@@ -627,45 +671,50 @@ def inspect_scene_interaction(
     index = _model_index(metadata)
     objects: list[ObjectAudit] = []
     logs: list[dict[str, Any]] = []
-    cache: dict[str, tuple[ObjectAudit, list[dict[str, Any]]]] = {}
-    for obj_path in interactive.get("articulated") or []:
-        match = SCENE_MODEL_RE.search(str(obj_path))
-        kind = match.group(1) if match else "unknown"
-        rel = index.get((kind, match.group(2))) if match else None
-        model_file = (scene_dir / rel) if rel else None
-        if model_file is not None and model_file.is_file():
-            key = str(model_file)
-            if key not in cache:
-                cache[key] = inspect_model_file(
-                    model_file, cfg=cfg, object_id=str(obj_path), object_kind=kind,
-                    object_path=str(obj_path), gripper=gripper,
+    with _silence_native_stderr():
+        stage = Usd.Stage.Open(str(interaction))
+        if stage is None:
+            raise RuntimeError(f"cannot open interaction USD: {interaction}")
+        for obj_path in interactive.get("articulated") or []:
+            obj_path = str(obj_path)
+            match = SCENE_MODEL_RE.search(obj_path)
+            kind = match.group(1) if match else "unknown"
+            rel = index.get((kind, match.group(2))) if match else None
+            prim = stage.GetPrimAtPath(obj_path)
+            has_composed_children = bool(prim and prim.IsValid() and list(prim.GetChildren()))
+            if has_composed_children:
+                obj, obj_logs = _inspect_stage_prim(
+                    stage,
+                    usd_path_str=str(interaction),
+                    object_id=obj_path,
+                    object_kind=kind,
+                    object_path=obj_path,
+                    source_asset=rel,
+                    cfg=cfg,
+                    gripper=gripper,
+                    root_prim=prim,
+                    model_only=False,
                 )
-            template, template_logs = cache[key]
-            obj = copy.deepcopy(template)
-            obj.object_id = str(obj_path)
-            obj.object_path = str(obj_path)
-            obj.source_usd = str(interaction)
-            obj.source_asset = rel
-            objects.append(obj)
-            for entry in template_logs:
-                logs.append({**entry, "object": str(obj_path)})
-        else:
-            objects.append(ObjectAudit(
-                object_id=str(obj_path),
-                object_kind=kind,
-                object_path=str(obj_path),
-                source_usd=str(interaction),
-                source_asset=rel,
-                verdict=VERDICT_NOT_OPENABLE,
-                reason="unresolved_references",
-                all_reasons=["unresolved_references"],
-                stage=STAGE_CPU,
-                gpu_status="not_checked_on_gpu",
-                cpu_verdict=VERDICT_NOT_OPENABLE,
-                cpu_reason="unresolved_references",
-                missing_physics=[],
-                notes=["model asset reference not present locally; audit target stays unresolved (CPU)"],
-            ))
+                objects.append(obj)
+                logs.extend(obj_logs)
+            else:
+                objects.append(ObjectAudit(
+                    object_id=obj_path,
+                    object_kind=kind,
+                    object_path=obj_path,
+                    source_usd=str(interaction),
+                    source_asset=rel,
+                    verdict=VERDICT_NOT_OPENABLE,
+                    reason="unresolved_references",
+                    all_reasons=["unresolved_references"],
+                    stage=STAGE_CPU,
+                    gpu_status="not_checked_on_gpu",
+                    cpu_verdict=VERDICT_NOT_OPENABLE,
+                    cpu_reason="unresolved_references",
+                    missing_physics=[],
+                    notes=["model reference not resolved in composed interaction stage; audit target unresolved"],
+                ))
+        del stage
     label = object_set or _scene_set_label(scene_dir, interaction)
     return AuditDocument(
         source_usd=str(interaction),

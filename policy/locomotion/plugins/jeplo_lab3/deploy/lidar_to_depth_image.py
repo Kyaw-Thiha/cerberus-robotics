@@ -25,6 +25,8 @@ import math
 
 import numpy as np
 
+from .quat import quat_rotate_inverse_xyzw
+
 V, H = 25, 60
 VERTICAL_FOV_DEG = (-4.5, 45.5)
 HORIZONTAL_FOV_DEG = (-60.0, 60.0)
@@ -46,16 +48,6 @@ def _angle_grid(vertical_fov_deg, horizontal_fov_deg, vertical_num_rays, horizon
     theta_res = (theta_high - theta_low) / int(vertical_num_rays)
     phi_res = (phi_high - phi_low) / int(horizontal_num_rays)
     return theta_low, theta_res, phi_low, phi_res
-
-
-def _rotate_inverse_xyzw(q_xyzw, v) -> np.ndarray:
-    """Local copy of Lab 3.0 ``quat_apply_inverse`` (XYZW); replaced by deploy.quat in item 3."""
-    q = np.asarray(q_xyzw, dtype=np.float64)
-    xyz = q[..., :3]
-    w = q[..., 3:4]
-    vec = np.asarray(v, dtype=np.float64)
-    t = 2.0 * np.cross(xyz, vec)
-    return vec - w * t + np.cross(xyz, t)
 
 
 def project_to_spherical_grid(
@@ -144,7 +136,7 @@ def points_in_sensor_frame_xyzw(hit_pos_w, sensor_pos_w, sensor_quat_xyzw) -> np
     hits = np.asarray(hit_pos_w, dtype=np.float64)
     origin = np.asarray(sensor_pos_w, dtype=np.float64).reshape(3)
     q = np.asarray(sensor_quat_xyzw, dtype=np.float64).reshape(4)
-    return _rotate_inverse_xyzw(q, hits - origin)
+    return quat_rotate_inverse_xyzw(q, hits - origin)
 
 
 def ranges_from_raycaster_hits(hit_pos_w, sensor_pos_w, sensor_quat_xyzw) -> np.ndarray:

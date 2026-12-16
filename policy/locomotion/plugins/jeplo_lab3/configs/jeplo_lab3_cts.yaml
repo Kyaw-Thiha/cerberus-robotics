@@ -1,0 +1,103 @@
+# JEPLO concurrent teacher-student CTS training configuration for Lab 3.0 / rsl-rl-lib 5.5.1.
+# STATUS: CPU_PREP_NOT_RUN (nothing here has been trained/evaluated in a simulator).
+#
+# Provenance:
+# - adapted-v1 command, docs/locomotion_v2_recipe.md section 2.1 / scripts/host/jeplo_arm_payload_train.py
+#   (4096 envs, 17000 total iterations, student_env_ratio 0.25, warmup_iters (0,0), lr 3e-4,
+#    payload range 1.0-2.5 kg, mount (0,0,0.07), base mass 7.277 kg, seed 42, save_interval 250);
+# - JEPLO PPO/CTS cfg, third_party/jeplo/training/go2_parkour/go2_parkour/tasks/go2_loco_ppo_cfg.py
+#   (24 steps/env, epochs 10, mini-batches 4, clip 0.2, gamma 0.99, lam 0.95, entropy 0.01,
+#    schedule adaptive, desired_kl 0.01, max_grad_norm 1.0, actor/critic hidden [512,256,128], elu,
+#    init_noise_std 1.0, empirical_normalization false);
+# - JEPLO estimator defaults, third_party/jeplo/training/rsl_rl/rsl_rl/modules/jepa_estimator_sensor_ss.py
+#   and runners/on_policy_runner_teacher_cts.py (update interval 5, lr 5e-4, 2 mini-batches x 5 epochs,
+#   grad clip 10, 512 SIGReg slices, sigreg coef 0.1, 17 quadrature knots, depth channels 2).
+
+meta:
+  schema: 1
+  name: jeplo_lab3_cts
+  status: CPU_PREP_NOT_RUN
+
+tasks:
+  # Must equal the ids registered by policy/locomotion/plugins/jeplo_lab3/env/register.py
+  # (env track); override at runtime with --task if they differ.
+  arm_aware: "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2"
+  reproduction: "Isaac-Go2-Arx5-JeploLab3-v1"
+
+training:
+  num_envs: 4096
+  num_steps_per_env: 24
+  max_total_iterations: 17000
+  seed: 42
+  save_interval: 250
+  experiment_name: jeplo_lab3
+  run_name: ""
+  logger: tensorboard
+  empirical_normalization: false
+  check_for_nan: true
+  export_onnx_on_save: false
+  onnx_opset: 20
+
+algorithm:
+  num_learning_epochs: 10
+  num_mini_batches: 4
+  clip_param: 0.2
+  gamma: 0.99
+  lam: 0.95
+  value_loss_coef: 1.0
+  entropy_coef: 0.01
+  learning_rate: 3.0e-4
+  student_encoder_learning_rate: 2.0e-4
+  student_encoder_loss_coef: 1.0
+  max_grad_norm: 1.0
+  use_clipped_value_loss: true
+  schedule: adaptive
+  desired_kl: 0.01
+  student_env_ratio: 0.25
+  warmup_iters: [0, 0]
+  normalize_advantage_per_mini_batch: false
+  optimizer: adam
+  grad_reduce_bucket_mb: 25.0
+
+policy:
+  actor_hidden_dims: [512, 256, 128]
+  critic_hidden_dims: [512, 256, 128]
+  activation: elu
+  init_noise_std: 1.0
+  noise_std_type: scalar
+  noise_std_key: std
+  jepa_feature_dim: 512
+
+estimator:
+  update_interval: 5
+  num_depth_channels: 2
+  learning_rate: 5.0e-4
+  num_mini_batches: 2
+  num_learning_epochs: 5
+  max_grad_norm: 10.0
+  sigreg_num_slices: 512
+  sigreg_coef: 0.1
+  sigreg_knots: 17
+  activation: elu
+
+observation:
+  arm_aware: true
+  history_length: 10
+  height_scan_dim: 300
+
+env:
+  arm_payload:
+    enabled: true
+    range_kg: [1.0, 2.5]
+    extend_authors_range: true
+    base_mass_kg: 7.277
+    mount_xyz_m: [0.0, 0.0, 0.07]
+    com_jitter_m: 0.03
+
+run:
+  measure_throughput_minutes: 5
+  throughput_json: outputs/jeplo_lab3/throughput.json
+  max_minutes: null
+  output_root: policy/locomotion/checkpoints/jeplo_lab3
+  resume_checkpoint: null
+  reproduction_mode: false

@@ -80,3 +80,12 @@ def test_item3_wiring_static():
     assert "step6_reachable_pose_set.npz" in text
     assert "contact_check" in text and "RUN" in text
     assert "make_phase0_baseline.py" in text
+
+
+def test_steps_3b_3c_wired_static():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert "smoke_arm_aware.py" in text
+    assert "ArmAware-v2-JointTargets" in text and "--num-envs 256" in text
+    assert "check_env_sanity.py" in text
+    assert "step3b_env_overhead.json" in text
+    assert "--env-overhead-json" in text

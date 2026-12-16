@@ -51,6 +51,8 @@ if [[ $DRY -eq 1 ]]; then
 [dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + container python3 scripts/host/launch_probe.py --window ${STARTUP_WINDOW} --max-launches 10 -> step1_r2_launch.json
 [dry-run] step 2: use/fetch packaged s12/b/jeplo/adapted_onnx; container isaaclab.sh -p deploy/v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
 [dry-run] step 3: container isaaclab.sh -p train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --throughput-json ... ; then isaaclab.sh -p repro_compare.py -> step3_repro_compare.json
+[dry-run] step 3b: container isaaclab.sh -p env/smoke_arm_aware.py (via kit_retry) flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets 16 envs x 200 steps + ArmAware-v2 256 envs -> step3b_*.json
+[dry-run] step 3c: host check_env_sanity.py over the 3b reports (joint-stiffness/contact-slot/delta_mass sanity prints) -> step3c_env_sanity.json + step3b_env_overhead.json
 [dry-run] step 4: container isaaclab.sh -p export_untrained_v2.py --output-dir outputs/s18_status/box_a/untrained_v2_onnx (no kit_retry); frozen_policy_in_skill_env.py with marker [frozen-skill] stage=register_and_cfg -> step4_frozen_policy.json
 [dry-run] step 5: articulation audit CPU stage + GPU stage (scene ${SCENE_ID}; docs/articulation_audit_runbook.md) -> articulation_gpu_results
 [dry-run] step 6: container isaaclab.sh -p gpu_contact_check.py -> outputs/arm_aware_v2/reachable_pose_set (+ upload required npz)
@@ -80,7 +82,7 @@ from pathlib import Path
 out, step, name, status, rc, duration, logfile, *artifacts = sys.argv[1:]
 payload = {
     "schema": "cerberus.box_a.step_result/1",
-    "step": int(step), "name": name, "status": status, "ok": status == "ok",
+    "step": int(step) if str(step).isdigit() else str(step), "name": name, "status": status, "ok": status == "ok",
     "rc": int(rc), "duration_s": float(duration), "log": logfile,
     "label": "MEASURED wrapper result from the GPU box; inspect the referenced log/artifact",
     "artifacts": [{"path": a, "exists": os.path.exists(a), "bytes": os.path.getsize(a) if os.path.exists(a) else 0} for a in artifacts],
@@ -184,6 +186,62 @@ step3() {
   return $rc
 }
 
+# --- step 3b: arm-aware env smoke (smoke_arm_aware.py) ----------------------------------------
+step3b() {
+  local logf="$OUT_DIR/step3b_env_smoke.log" rc=0
+  : > "$logf"
+  local smoke="policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py"
+  if [[ ! -f "$REPO_ROOT/$smoke" ]]; then
+    echo "[box_a] $smoke missing (env-track merge not present); step 3b cannot run" >>"$logf"
+    write_result 3b step3b_env_smoke failed 1 0 "$logf" "$logf"
+    return 1
+  fi
+  local flat_json="$OUT_DIR/step3b_flat_v1.json"
+  local arm_json="$OUT_DIR/step3b_arm_aware_v2.json"
+  local jt_json="$OUT_DIR/step3b_joint_targets.json"
+  local arm256_json="$OUT_DIR/step3b_arm_aware_v2_256.json"
+  local one_rc=0
+  container_run "$logf" 900 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-v1 --num-envs 16 --steps 200 --out outputs/s18_status/box_a/step3b_flat_v1.json" || one_rc=$?
+  [[ $one_rc -eq 0 ]] || rc=1
+  one_rc=0
+  container_run "$logf" 900 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 16 --steps 200 --out outputs/s18_status/box_a/step3b_arm_aware_v2.json" || one_rc=$?
+  [[ $one_rc -eq 0 ]] || rc=1
+  one_rc=0
+  container_run "$logf" 900 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets --num-envs 16 --steps 200 --out outputs/s18_status/box_a/step3b_joint_targets.json" || one_rc=$?
+  [[ $one_rc -eq 0 ]] || rc=1
+  one_rc=0
+  container_run "$logf" 1200 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 256 --steps 200 --out outputs/s18_status/box_a/step3b_arm_aware_v2_256.json" || one_rc=$?
+  [[ $one_rc -eq 0 ]] || rc=1
+  for f in "$flat_json" "$arm_json" "$jt_json" "$arm256_json"; do
+    if [[ -s "$f" ]]; then
+      python3 - "$f" <<'PY3B' || rc=1
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if d.get("ok") is True else 1)
+PY3B
+    else
+      rc=1
+    fi
+  done
+  write_result 3b step3b_env_smoke "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
+    "$flat_json" "$arm_json" "$jt_json" "$arm256_json" "$logf"
+  return $rc
+}
+
+# --- step 3c: env sanity prints + flat-vs-arm-aware overhead -----------------------------------
+step3c() {
+  local logf="$OUT_DIR/step3c_env_sanity.log" rc=0
+  : > "$logf"
+  python3 "$REPO_ROOT/scripts/box_a/check_env_sanity.py"     --flat "$OUT_DIR/step3b_flat_v1.json"     --arm-aware "$OUT_DIR/step3b_arm_aware_v2.json"     --joint-targets "$OUT_DIR/step3b_joint_targets.json"     --arm-aware-256 "$OUT_DIR/step3b_arm_aware_v2_256.json"     --out "$OUT_DIR/step3c_env_sanity.json"     --overhead-out "$OUT_DIR/step3b_env_overhead.json" >>"$logf" 2>&1 || rc=$?
+  [[ -s "$OUT_DIR/step3c_env_sanity.json" ]] || rc=1
+  write_result 3c step3c_env_sanity "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
+    "$OUT_DIR/step3c_env_sanity.json" "$OUT_DIR/step3b_env_overhead.json" "$logf"
+  return $rc
+}
+
 # --- step 4: untrained v2 export + frozen policy skill-env smoke ------------------------------
 step4() {
   local logf="$OUT_DIR/step4_frozen.log" exp_log="$OUT_DIR/step4_export.log" exp_rc=0 c_rc=0
@@ -283,6 +341,7 @@ step7() {
     --throughput-json "$OUT_DIR/step3_repro_throughput.json" \
     --warm-start-json "$OUT_DIR/step7_warm_start_check.json" \
     --repro-compare-json "$OUT_DIR/step3_repro_compare.json" \
+    --env-overhead-json "$OUT_DIR/step3b_env_overhead.json" \
     --out-json "$OUT_DIR/step7_box_b_projection.json" \
     --out-md "$OUT_DIR/step7_box_b_projection.md" >>"$logf" 2>&1 || proj_rc=$?
   if [[ -f "$OUT_DIR/step7_box_b_projection.json" && -f "$OUT_DIR/step7_box_b_projection.md" ]]; then
@@ -316,7 +375,7 @@ PY
 python3 "$REPO_ROOT/scripts/box_a/make_phase0_baseline.py" --out "$OUT_DIR/phase0_baseline.json" >>"$OUT_DIR/phase0_baseline.log" 2>&1 \
   && upload_as "$OUT_DIR/phase0_baseline.json" "s18/leg/box_a/phase0_baseline.json" || true
 
-declare -a STEPS=(1 2 3 4 5 6 7)
+declare -a STEPS=(1 2 3 3b 3c 4 5 6 7)
 FAILS=0
 for s in "${STEPS[@]}"; do
   ELAPSED_MIN=$(( ( $(date +%s) - BOX_START_EPOCH ) / 60 ))
@@ -330,6 +389,8 @@ for s in "${STEPS[@]}"; do
     1) step1; rc=$? ;;
     2) step2; rc=$? ;;
     3) step3; rc=$? ;;
+    3b) step3b; rc=$? ;;
+    3c) step3c; rc=$? ;;
     4) step4; rc=$? ;;
     5) step5; rc=$? ;;
     6) step6; rc=$? ;;

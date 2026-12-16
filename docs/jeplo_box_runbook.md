@@ -322,6 +322,62 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3_repro
   top-up (section 4.1) — STOP and report rather than provisioning a 16 h box. If this 30-minute check fails a
   second time, use the R1 fallback only (section 4).
 
+### Step 3b — build the arm-aware JEPLO envs + step-time smoke (time box 20 min)
+
+Runs the env track's `policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py` (CLI `--task --num-envs
+--steps --out --headless`; imported after `AppLauncher`, UNTESTED IN SIMULATOR) for flat v1 (step-time baseline),
+`Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`, `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets` at 16 envs x 200
+random-action steps, then `...-ArmAware-v2` at 256 envs. It logs construct OK, obs shapes (1051 / `(2,25,60)`;
+flat 845), first reset OK, finite checks and per-step wall time (warm-up excluded), and writes a JSON
+(`cerberus.jeplo_lab3_env_smoke/1`) even on failure. The orchestrator runs all four under
+`kit_retry.sh -- isaaclab.sh -p`.
+
+```bash
+cd "$HOME/cerberus-robotics"
+SMOKE="policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py"
+for spec in \
+  "Isaac-Go2-Arx5-JeploLab3-v1|16|step3b_flat_v1.json" \
+  "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2|16|step3b_arm_aware_v2.json" \
+  "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets|16|step3b_joint_targets.json" \
+  "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2|256|step3b_arm_aware_v2_256.json"; do
+  IFS='|' read -r TASK NENV OUTNAME <<< "$spec"
+  CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
+    "cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $SMOKE --headless --task $TASK --num-envs $NENV --steps 200 --out outputs/s18_status/box_a/$OUTNAME"
+done
+```
+
+- **Pass/fail:** pass = all four commands exit 0, every JSON has `"ok": true`, `checks.policy_obs_shape` with
+  width 1051 (arm-aware/joint_targets) or 845 (flat), depth shape `[N,2,25,60]`, `checks.obs_finite_all_steps`
+  and `checks.obs_shape_all_steps` true, and `step_time_s.mean` finite. Failure = read `failures`/`error` in the
+  JSON + log, record NOT RUN/failed and stop before Box B (the env track fixes env defects; do not patch the
+  env from this track). The flat vs arm-aware overhead feeds step 7's projection.
+
+### Step 3c — env sanity prints (joint stiffness / contact slots / delta mass) + overhead
+
+Checks the sanity values required by `docs/jeplo_lab3_port/env_port_map.md` and `env/README_box.md` against the
+3b reports and writes `step3c_env_sanity.json` plus `step3b_env_overhead.json` (consumed by
+`box_b_projection.py --env-overhead-json`). Pure host python (stdlib only):
+
+```bash
+cd "$HOME/cerberus-robotics"
+python3 scripts/box_a/check_env_sanity.py \
+  --flat outputs/s18_status/box_a/step3b_flat_v1.json \
+  --arm-aware outputs/s18_status/box_a/step3b_arm_aware_v2.json \
+  --joint-targets outputs/s18_status/box_a/step3b_joint_targets.json \
+  --arm-aware-256 outputs/s18_status/box_a/step3b_arm_aware_v2_256.json \
+  --out outputs/s18_status/box_a/step3c_env_sanity.json \
+  --overhead-out outputs/s18_status/box_a/step3b_env_overhead.json
+python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3c_env_sanity.json s18/leg/box_a/step3c_env_sanity.json
+python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3b_env_overhead.json s18/leg/box_a/step3b_env_overhead.json
+```
+
+- **Pass/fail:** pass = `step3c_env_sanity.json.pass == true`: for arm-aware/joint-targets
+  `joint_stiffness_max_after_reset == 0.0` (gains written ONLY to explicit actuator tensors; never through sim
+  writers), `contact_slots == 19` and `arm_contact_slots == 2` (plus valid counts), `delta_mass_nonzero == true`
+  on non-Play tasks, `priv_width == 69` / policy obs 1051, `arm_occlusion_mask == true`; flat v1: priv 50 /
+  obs 845 / occlusion mask false / stiffness 0 / delta mass nonzero. Any mismatch is printed per role and fails
+  step 3c (record values, diagnose before Box B; do not continue claiming env sanity passed).
+
 ### Step 4 — untrained v2 export loaded as frozen leg policy in the hierarchical skill env (time box 20 min)
 
 Generate the untrained v2 ONNX pair with the other track's script
@@ -428,7 +484,8 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step7_box_b
 ```
 
 - **Expected:** JSON has `decision.route` `warm_start` or `scratch`, `decision.cap_hours` 10.0 or 16.0,
-  `decision.setup_hours` 0.75, `decision.eval_reserve_minutes` 60.0, `box_b.train_max_minutes`,
+  `decision.setup_hours` 0.75, `decision.eval_reserve_minutes` 60.0, `throughput.arm_aware_overhead_ratio`
+  (from step 3b/3c; 1.0 with `env_overhead_available: false` if 3b failed), `box_b.train_max_minutes`,
   `steps_that_fit`, `updates_that_fit`, and the MD mirrors it. A missing/false warm-start check is an **ERROR**
   in step 7 (not a silent `scratch`): STOP and inspect. If `decision.route == scratch`,
   `decision.stop_and_report` is true: STOP and request a coordinator top-up row before creating Box B.

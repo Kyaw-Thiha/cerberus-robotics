@@ -26,7 +26,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from common.cerberus_compat.quat import projected_gravity_from_quat
+from common.cerberus_compat.quat import projected_gravity_from_quat, to_isaac
 from planning.local_planner.core.pure_pursuit import PurePursuitConfig
 from planning.tour import (
     TourConfig,
@@ -37,6 +37,7 @@ from planning.tour import (
 
 OFFSET_POS = (0.275, 0.0, 0.148)
 OFFSET_QUAT_WXYZ = (0.0, 1.0, 0.0, 0.0)
+OFFSET_QUAT_ISAAC = to_isaac(OFFSET_QUAT_WXYZ)  # Lab-native order for RayCasterCfg.OffsetCfg.rot (XYZW on 3.0)
 
 
 def base_prim_path(embodiment: str = "go2_arx5") -> str:
@@ -58,7 +59,7 @@ def jeplo_lidar_sensors(embodiment: str = "go2_arx5", mesh_prim_path: str = "/Wo
 
     return {"jeplo_lidar": RayCasterCfg(
         prim_path=base_prim_path(embodiment),
-        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
+        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_ISAAC),
         ray_alignment="base", pattern_cfg=RaySphericalSlicePatternCfg(), max_distance=2.0,
         mesh_prim_paths=[mesh_prim_path], update_period=0.1, debug_vis=False)}
 
@@ -279,7 +280,7 @@ def run(args) -> int:
 
     lidar_cfg = RayCasterCfg(
         prim_path="/World/envs/env_0/Robot/base",
-        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
+        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_ISAAC),
         ray_alignment="base",
         pattern_cfg=RaySphericalSlicePatternCfg(),
         max_distance=2.0, mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)

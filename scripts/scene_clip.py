@@ -123,9 +123,11 @@ def arm_demo_targets(t: float, *, stowed: dict[str, float], span: float = 4.0) -
 
 def capture_state(robot) -> dict:
     """The robot state a later launch needs to continue exactly: root pose/velocity and every joint position/velocity."""
+    from common.cerberus_compat.quat import from_isaac
+
     return {
         "root_pos_w": [float(v) for v in robot.data.root_pos_w[0].detach().cpu().tolist()],
-        "root_quat_wxyz": [float(v) for v in robot.data.root_quat_w[0].detach().cpu().tolist()],
+        "root_quat_wxyz": [float(v) for v in from_isaac(robot.data.root_quat_w[0].detach().cpu().tolist())],
         "root_lin_vel_w": [float(v) for v in robot.data.root_lin_vel_w[0].detach().cpu().tolist()],
         "root_ang_vel_w": [float(v) for v in robot.data.root_ang_vel_w[0].detach().cpu().tolist()],
         "joint_pos": [float(v) for v in robot.data.joint_pos[0].detach().cpu().tolist()],
@@ -147,10 +149,12 @@ def apply_state(robot, state: dict, device) -> None:
     """Write a captured state into the articulation (pose, velocity, joints) so the segment continues where it stopped."""
     import torch
 
+    from common.cerberus_compat.quat import to_isaac
+
     def t(values):
         return torch.tensor([values], device=device, dtype=torch.float32)
 
-    root_pose = t(state["root_pos_w"] + state["root_quat_wxyz"])
+    root_pose = t(state["root_pos_w"] + list(to_isaac(state["root_quat_wxyz"])))
     robot.write_root_pose_to_sim(root_pose)
     if "root_lin_vel_w" in state and "root_ang_vel_w" in state:
         robot.write_root_velocity_to_sim(t(state["root_lin_vel_w"] + state["root_ang_vel_w"]))
@@ -181,7 +185,7 @@ def author_robot_usd(stage, robot, root_path: str) -> int:
     from pxr import Gf, UsdGeom
 
     pos = robot.data.body_link_pos_w[0].detach().cpu().numpy()
-    quat = robot.data.body_link_quat_w[0].detach().cpu().numpy()  # (w, x, y, z)
+    quat = robot.data.body_link_quat_w[0].detach().cpu().numpy()  # Lab 3.0 XYZW (unpacked below)
     written = 0
     missing: list[str] = []
     for index, name in enumerate(robot.body_names):
@@ -254,6 +258,7 @@ def record(args) -> int:
     import numpy as np
     import torch
 
+    from common.cerberus_compat.quat import from_isaac
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,
         ARX5_STOWED_JOINT_POS,
@@ -331,8 +336,8 @@ def record(args) -> int:
                   else "/World/envs/env_0/Robot/base")
 
     base_pos = robot.data.root_pos_w[0].detach().cpu().numpy()
-    quat = robot.data.root_quat_w[0].detach().cpu().numpy()
-    yaw = float(np.arctan2(2 * (quat[0] * quat[3] + quat[1] * quat[2]), 1 - 2 * (quat[2] ** 2 + quat[3] ** 2)))
+    quat = robot.data.root_quat_w[0].detach().cpu().numpy()  # Lab 3.0 XYZW
+    yaw = float(cr.yaw_of(from_isaac([float(v) for v in quat])))
 
     if args.camera == "ego":
         ego_offset = tuple(float(v) for v in args.ego_offset.split(","))

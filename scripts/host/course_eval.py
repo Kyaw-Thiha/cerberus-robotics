@@ -57,7 +57,7 @@ def run(args: argparse.Namespace) -> int:
 
     from plugins.jeplo.pattern import RaySphericalSlicePatternCfg
     from policy.locomotion.eval import scene_env as se
-    from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_WXYZ, JeploIsaacBackend
+    from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_ISAAC, JeploIsaacBackend
 
     course_json = Path(args.course_json) if args.course_json else None
     if course_json is None:
@@ -69,7 +69,7 @@ def run(args: argparse.Namespace) -> int:
 
     lidar_cfg = RayCasterCfg(
         prim_path="/World/envs/env_0/Robot/base",
-        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
+        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_ISAAC),
         ray_alignment="base",
         pattern_cfg=RaySphericalSlicePatternCfg(),
         max_distance=2.0, mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)

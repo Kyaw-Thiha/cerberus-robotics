@@ -142,6 +142,7 @@ def render(args, out_dir: Path, width: int, height: int) -> int:
     import numpy as np
     import torch
 
+    from common.cerberus_compat.quat import from_isaac
     from common.cerberus_eval import camera_rig as cr
     from policy.locomotion.eval import scene_env as se
 
@@ -185,9 +186,8 @@ def render(args, out_dir: Path, width: int, height: int) -> int:
 
     robot = env.unwrapped.scene["robot"]
     base_pose = robot.data.root_pos_w[0].detach().cpu().numpy()
-    quat = robot.data.root_quat_w[0].detach().cpu().numpy()  # (w, x, y, z) in Isaac Lab
-    yaw = float(np.arctan2(2 * (quat[0] * quat[3] + quat[1] * quat[2]),
-                           1 - 2 * (quat[2] ** 2 + quat[3] ** 2)))
+    quat = robot.data.root_quat_w[0].detach().cpu().numpy()  # Lab 3.0 XYZW
+    yaw = float(cr.yaw_of(from_isaac([float(v) for v in quat])))
     print(f"[stills] robot at {base_pose.tolist()} yaw {yaw:.3f}", flush=True)
 
     # camera prims: the base-link prim path is the spec constant under the robot prim

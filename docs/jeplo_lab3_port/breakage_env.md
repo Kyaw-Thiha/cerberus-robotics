@@ -218,8 +218,11 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
   (`assets/unitree_actuator.py:78-91`) must accept/pass it.
 - Implicit actuator `stiffness`/`damping` properties forward to articulation-owned buffers and ignore assignment
   (`actuator_pd.py:131-180`); the supported writer is `write_joint_stiffness_to_sim_index` /
-  `write_joint_damping_to_sim_index` (`base_articulation.py:1109,1157`). For explicit models the stiffness/damping
-  tensors are plain attributes set in `IdealPDActuator.__init__` (`:284-314`).
+  `write_joint_damping_to_sim_index` (`base_articulation.py:1109,1157`). For explicit models (`UnitreeActuator`)
+  the stiffness/damping tensors are owned by the actuator (`_construction_stiffness/damping`, set in
+  `IdealPDActuator.__init__`, `:284-314`; `_bind_actuator_parameters` only binds implicit groups,
+  `actuator_collection.py:375`); the port mutates `actuator.stiffness/damping[env_ids, :]` in place and never
+  calls the sim writers (round-3 B2).
 - `ArticulationActions` fields unchanged (`utils/types.py:17-40`).
 - Port decision: `GO2_ARX5_CFG` robot asset is unchanged; the leg group `"base_legs"` is replaced by JEPLO's
   `UnitreeActuatorCfg_Go2HV` (12 leg joints by regex `.*_hip_joint`, `.*_thigh_joint`, `.*_calf_joint`, stiffness
@@ -249,8 +252,11 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
 - DONE rows: 1-6, 8-32 (32 rows); row 7 loader done (data not committed is documented inside row 7); row 35
   optional Play UI window is not ported (cfg `ui_window_class_type=None`).
 - **MEASURED on CPU torch (venv_cpu, torch 2.11 CPU, round 2):**
-  - `policy/locomotion/plugins/jeplo_lab3/env/tests` -> 51 passed, 1 skipped (only real third_party
-    `mid360.npy` data skip). Default laptop env (no torch) -> 41 passed, 7 skipped (torch/real-math skips).
+  - `policy/locomotion/plugins/jeplo_lab3/env/tests` (command `python -m pytest
+    policy/locomotion/plugins/jeplo_lab3/env/tests -q`, tests uniquely named `test_jenv_*.py`):
+    default laptop env (no torch) -> **48 passed, 8 skipped** (torch/real-math skips); CPU-torch venv ->
+    **59 passed, 1 skipped** (only missing real `mid360.npy`). Layout+rl tests: default env 28 passed,
+    2 skipped; venv_cpu 35 passed (after S2 1051 update).
   - Real Lab 3.0 `isaaclab.utils.math` loaded by path (package __init__ needs missing `lazy_loader`; file imports
     only torch/numpy/stdlib) and compared to env code: xyzw Mid360 offset literal `(1,0,0,0)` = 180° about x,
     `torch_ops.quat_to_matrix` == `matrix_from_quat`, `quat_rotate_inverse` == `quat_apply_inverse`,
@@ -264,6 +270,15 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
     `as_tensor(...).torch` unwrap in `go2_loco_events.py`.
   - Command curriculum + all 15 reward formulas verified numpy vs torch; arm occlusion wrapper numpy/torch
     tested (torch_mask upstream line-151 broadcast bug worked around locally + reported).
+- **Round-3 review fixes (B1-B3, S2,S3,S5,S6,S9, nits 1/3/6) — MEASURED on CPU tests / source evidence:**
+  B1 applied_torque sliced to 12 leg joints; B2 gains only on `base_legs` actuator tensors (sim
+  `joint_stiffness` stays 0); B3 nominal base mass from startup mass-event `default_mass` + nonzero
+  assertion non-Play; S2 JEPLO-order 19 contact slots with Head_upper/Head_lower zero-padded and 2-D
+  arm contact forces in privileged arm block (`arm-aware 69 / total 1051`; layout_spec + env/layout in
+  sync); S3 `env.arm_payload.enabled: false` default for fused env; S5 all non-leg joints (arm+gripper)
+  reset to default pos/zero vel in `_reset_idx`; S6 feet pinned by name preserve_order; S9 single
+  layout source; nit1 no `root_state_w`/`default_root_state`/`_ALL_INDICES`; nit3 random_dc_motor dead
+  `_joint_vel` removed; nit6 npz pre-flight in `ArmAwareEnvCfg`.
 - **UNTESTED IN SIMULATOR:** every class instantiated against real `isaaclab`/Sim 6.2 (Mid360 ray caster,
   terrain importer/generator, env/action terms, events Manager, contact/height sensors, PhysX backend,
   Go2HV actuator dynamics, Play render loop). No simulator run, no training/eval run.

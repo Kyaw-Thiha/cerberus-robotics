@@ -1,11 +1,14 @@
 # GPU box checklist — JEPLO Lab 3.0 env (`plugins/jeplo_lab3/env`)
 
-Everything in this package is **UNTESTED IN SIMULATOR**. **MEASURED on CPU (round 2):** default laptop env
-`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> 41 passed, 7 skipped (no torch); CPU-torch
-venv `$VP -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> 51 passed, 1 skipped (only missing
-real `mid360.npy`). CPU torch tests include the REAL Lab 3.0 `isaaclab.utils.math` loaded by file path against
-env quaternion / spherical-depth / height-scan / yaw code, numpy-vs-torch rewards + command curriculum, and
-stub-env event tests; none of the simulator wiring below has ever been executed. This file is the ordered
+Everything in this package is **UNTESTED IN SIMULATOR**. **MEASURED on CPU (round 3):** tests are uniquely
+named `test_jenv_*.py` so this command really collects under the default interpreter:
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> **48 passed, 8 skipped** (no torch);
+CPU-torch venv `$VP -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> **59 passed, 1 skipped**
+(only missing real `mid360.npy`). CPU torch tests include the REAL Lab 3.0 `isaaclab.utils.math` loaded by
+file path against env quaternion / spherical-depth / height-scan / yaw code, numpy-vs-torch rewards + command
+curriculum, and stub-env event tests; none of the simulator wiring below has ever been executed. Round-3
+review blockers fixed (B1 leg torque slice, B2 actuator-only gains, B3 event nominal mass; S2 JEPLO-order
+contact slots + arm contact block; S3 payload off; S5 all non-leg joint reset; S6 feet by name; nit fixes). This file is the ordered
 first-launch diagnostic list: do not skip ahead, and stop at the first failure.
 
 Task ids (registered by `env/register.py`, 6 unique ids):
@@ -16,7 +19,7 @@ Task ids (registered by `env/register.py`, 6 unique ids):
 
 Env cfg flags (MEASURED source/AST + CPU tests): `arm_occlusion_mask` False for v1 / True for arm-aware
 (logged in `params/env.yaml`; env prints `[jenv] arm_occlusion_mask=<bool>`), `arm_interface` `"ik"`
-(default) or `"joint_targets"` (layout identical 845/1049 in both modes).
+(default) or `"joint_targets"` (layout identical 845/1051 in both modes).
 
 ## 0. Before launching the app (host-side)
 
@@ -49,8 +52,8 @@ Env cfg flags (MEASURED source/AST + CPU tests): `arm_occlusion_mask` False for 
 2. Instantiate `Go2LocoEnvCfg` / `ArmAwareEnvCfg` (or the Play variants) **without** `AppLauncher` first only
    if the config module is imported after the app; constructing configs needs `isaaclab` but not the stage.
    Check in Python:
-   - `cfg.observation_space == 845` (v1) or `1049` (arm-aware);
-   - `cfg.obs_proprio_dim == 45` or `62`; `cfg.obs_priv_dim == 50` or `67`;
+   - `cfg.observation_space == 845` (v1) or `1051` (arm-aware);
+   - `cfg.obs_proprio_dim == 45` or `62`; `cfg.obs_priv_dim == 50` or `69` (69 = 50 + 17 arm + 2 arm contact);
    - arm-aware: `cfg.arm_config` is the loaded YAML dict and the two `arm_pose_goal_*` events exist;
    - `cfg.arm_occlusion_mask is True` for arm-aware, `False` for v1; `cfg.arm_interface == "ik"` by default
      (or `"joint_targets"` only on the `...-JointTargets` cfg class).
@@ -82,18 +85,22 @@ Order of likely failures here:
 ## 3. Reset + one observation (call `env.reset()` then `env._get_observations()`)
 
 1. After reset, check tensors are finite and shapes:
-   - `obs["policy"].shape == (N, 845)` (v1) or `(N, 1049)` (arm-aware);
+   - `obs["policy"].shape == (N, 845)` (v1) or `(N, 1051)` (arm-aware);
    - `obs["depth"].shape == (N, 2, 25, 60)`.
    If the shape assertion in `Go2LocoEnv._get_observations` fails, check `layout.py` vs cfg vs the hard-coded
    JEPLO base block dimensions — they must match `ARM_AWARE_V2_LAYOUT` / `FLAT_V1_LAYOUT`.
 2. Non-policy joints (`self._non_leg_joint_ids_t`) must have written default targets at init/reset: arm held
    stowed, gripper open. If gripper closes or arm droops on reset, inspect `_write_hold_targets` (Lab 3.0
    `set_joint_position_target_index` with `joint_ids`) and that `_reset_idx` called it after `super()._reset_idx`.
-3. 19-D contact-force privileged block: confirm contact sensor body count and that
-   `select_indices_or_zero_pad` found the Go2 bodies + `base_link` + `eef_link` (log the valid count); missing
-   bodies zero-fill. The block must stay 19 wide (JEPLO 50-D priv contract).
-4. Gain curriculum: for Play `gain_curriculum_progress=1.0` sets leg targets around 30/1; verify leg
-   stiffness/damping changed (or explicit actuator tensors updated) and **arm/gripper gains untouched**.
+3. 19-D contact-force privileged block: JEPLO order is base, Head_upper, Head_lower, 4 hips, 4 thighs,
+   4 calves, 4 feet. Fused GO2_ARX5 has no head links, so slots 1-2 (Head_upper/Head_lower) must be 0;
+   confirm the other 17 bodies resolve by name (`select_indices_or_zero_pad`; log valid count). Arm-body
+   contact forces (`base_link`, `eef_link`) are appended to the arm-aware privileged arm block as
+   `arm_contact_forces` (2 dims), giving privileged 69 and policy obs 1051. v1 stays 50 / 845.
+4. Gain curriculum (B2): for Play `gain_curriculum_progress=1.0` sets leg targets around 30/1; verify
+   `robot.actuators["base_legs"].stiffness/damping` changed and **arm/gripper gains untouched**. Box check:
+   after first reset log `robot.data.joint_stiffness[:, leg_ids].max()` — it MUST be 0 (gains never written
+   through sim writers; explicit actuator tensors only).
 
 ## 4. Step the env (zero actions, then small action noise; ~10–50 steps)
 
@@ -133,8 +140,9 @@ Order of likely failures here:
 3. Frame layout:
    - arm-most columns `[45:51]` = `q - default` (6, canonical joint1..6), `[51:57]` = `qd` (6), `[57:62]` =
      DCPC `[goal-cur (3), norm, manip]`.
-   - Critic proprio (`[-62:]`) and privileged block (`[920:987]`) carry the same 17-D additions; policy total
-     1049. Print slices from `env/layout.py` and compare against `obs["policy"]` columns.
+   - Critic proprio (`[989:1051]`) and privileged block (`[920:989]`: base 50 `[920:970]`, 17-D arm
+     block `[970:987]`, 2-D arm contact `[987:989]`); policy total 1051.
+     Print slices from `env/layout.py` and compare against `obs["policy"]` columns.
 4. Arm motion: after ~50 steps the arm moves toward the sampled goal (`relative_pose_action` clipped by
    `arm_max_command_step_m` / `arm_max_command_rot_rad`, scaled by `arm_ik_scale`); DCPC goal delta shrinks;
    no NaN. If arm jitters at limits, check IK scale/dls and `body_offset=None` (per spec).
@@ -163,7 +171,9 @@ Order of likely failures here:
 | cfg error `SimulationCfg(physx=...)` / `unexpected keyword` | Lab 3.0 `physics=PhysxCfg`; `use_newton_actuators=False` | `env/tasks/go2_loco_env_cfg.py` + `pin_physx` |
 | scene entity missing / CPU-only clone plan | entity not declared in `Go2LocoSceneCfg` | `env/tasks/go2_loco_env_cfg.py` (`Go2LocoSceneCfg`) |
 | `KeyError: 'eef_link'` / `find_joints` mismatch | fused USD not the expected GO2_ARX5_CFG | `env/tasks/go2_loco_env.py` named-id assertions |
-| obs shape assertion `Expected obs: 845/1049` | `layout.py`/cfg/handler dims inconsistent | `env/layout.py`, `go2_loco_arm_aware.py` hooks |
+| obs shape assertion `Expected obs: 845/1051` | `layout.py`/cfg/handler dims inconsistent | `env/layout.py`, `go2_loco_arm_aware.py` hooks |
+| delta_mass zero at startup / event default_mass missing | mass randomization event not applied or renamed | `go2_loco_events.nominal_base_mass_from_event`, `go2_loco_env.py` startup assertion |
+| sim `joint_stiffness` nonzero after reset | sim writers called / wrong gain path | `_write_leg_gains` must only touch `robot.actuators["base_legs"].stiffness/damping` |
 | `obs` all NaN / robot falls immediately | Newton backend selected, or wrong quat order on Mid360 offset | `common/cerberus_compat/physics.py`, `env/tasks/go2_loco_env_cfg.py` `rot=(1,0,0,0)` |
 | depth all 1.0 | ray mesh path / `.torch` data access / scan table missing | `env/sensor/spherical_depth_generator.py`, `mid360_raycaster.py`, `JEPLO_SCAN_MODE_DIR` |
 | arm-aware FileNotFoundError npz | reachable pose set not generated on box | `arm_aware_v2/configs/arm_aware_v2.yaml` `reachable_pose_set.npz_path` |

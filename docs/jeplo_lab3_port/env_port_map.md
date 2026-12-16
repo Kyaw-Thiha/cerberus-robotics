@@ -2,7 +2,7 @@
 
 Maps every `third_party/jeplo/training/go2_parkour/go2_parkour/...` source file to its port in
 `policy/locomotion/plugins/jeplo_lab3/env/...`, the breakage rows applied, and what is tested on CPU.
-All simulator-facing code is **UNTESTED IN SIMULATOR**; CPU tests: `+++env/tests/test_plugin_env_cpu.py`.
+All simulator-facing code is **UNTESTED IN SIMULATOR**; CPU tests: `env/tests/test_jenv_*.py` (see status counts in `jeplo_env.md`).
 GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
 
 ## Modules
@@ -28,33 +28,43 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
 | `tasks/go2_loco_rewards.py` | `env/tasks/go2_loco_rewards.py` | same formulas, numpy/torch dispatch; `action_smoothness_l2` uses `where` instead of bool multiply; all 15 JEPLO terms unchanged | `test_reward_formulas_numpy`, `test_reward_numpy_matches_torch_when_available` |
 | `tasks/go2_loco_events.py` | `env/tasks/go2_loco_events.py` | lazy isaaclab/torch imports; `*_index` root writers; `as_tensor` ProxyArray reads; xyzw consistent (row 22) | compile check |
 | `tasks/go2_loco_env_cfg.py` | `env/tasks/go2_loco_env_cfg.py` | scene entities declared in `Go2LocoSceneCfg` (row 8); robot `GO2_ARX5_CFG` with JEPLO Go2HV legs + `Geometry/base` prim anchors (row 19); `SimulationCfg(physics=PhysxCfg(...))` + `pin_physx` (row 10); `isaaclab.envs.mdp` (row 21); Mid360 xyzw offset `(1,0,0,0)` (row 4); leg-only reset joint event; robot material `RigidBodyMaterialCfg` | static checks; compile |
-| `tasks/go2_loco_env.py` | `env/tasks/go2_loco_env.py` | DirectRLEnv 3.0 port: scene entities from `Go2LocoSceneCfg` (row 8); all state via `as_tensor(...).torch` (rows 5,24); leg/arm joints by NAME (`POLICY_JOINT_NAMES`, `ARM_JOINT_NAMES`) and 12-D leg action applied with `joint_ids` (rows 19,25); explicit 19-D contact-force vector by body name (zero-pad missing, see decision below); `write_joint_stiffness/damping_to_sim_index` gain curriculum restricted to leg joints (row 17); hooks for arm-aware subclass; removed camera-tracking debug draw; no Play UI window | compile + static; all runtime paths UNTESTED IN SIMULATOR |
+| `tasks/go2_loco_env.py` | `env/tasks/go2_loco_env.py` | DirectRLEnv 3.0 port: scene entities from `Go2LocoSceneCfg` (row 8); all state via `as_tensor(...).torch` (rows 5,24); leg/arm joints by NAME (`POLICY_JOINT_NAMES`, `ARM_JOINT_NAMES`) and 12-D leg action applied with `joint_ids` (rows 19,25); explicit 19-D JEPLO-order contact-force vector by body name (Head_* zero-padded; see decision below) plus 2-D arm contact forces in privileged arm block; gain curriculum written only to `robot.actuators["base_legs"].stiffness/damping` explicit tensors (row 17); hooks for arm-aware subclass; removed camera-tracking debug draw; no Play UI window | compile + static; all runtime paths UNTESTED IN SIMULATOR |
 | `tasks/go2_loco_env_window.py` | not ported (task list omits it; JEPLO cfg `ui_window_class_type=None`) | — | — |
 | `tasks/go2_loco_ppo_cfg.py` | owned by jrl (`rl/` task) — not ported here | — | — |
 
 ## Decisions (logged)
 
-1. **19-D contact-force block**: JEPLO's privileged 50-D block contains `contact_forces * 0.01` (19 dims)
-   from its 2.3.2 Go2 asset (JEPLO comment `go2_loco_env.py:577`). Our fused robot has 27 rigid bodies.
-   To keep the exact 845-D (flat) observation width we pick a fixed 19-body list by name
-   (`joint_names.JEPLO_CONTACT_BODY_NAMES` = 17 Go2 bodies + arm `base_link` + `eef_link`) and zero-pad
-   any missing body (`select_indices_or_zero_pad`). INFERRED choice; outermost 2 dims are arm bodies
-   (privileged/critic-only information, not used by the deployed policy).
+1. **19-D contact-force block (S2, round 3)**: JEPLO's privileged 50-D block contains `contact_forces * 0.01`
+   (19 dims). JEPLO's Go2 URDF has 19 sensor bodies in the order base, Head_upper, Head_lower, 4 hips,
+   4 thighs, 4 calves, 4 feet. The fused GO2_ARX5 USD omits the two head links, so those slots are
+   zero-padded by name (`joint_names.JEPLO_CONTACT_BODY_NAMES`); all 17 fused Go2 bodies map in JEPLO
+   order. Arm-body contact forces (`base_link`, `eef_link`) go into the privileged arm block
+   (`arm_contact_forces`, 2 dims; `ARM_CONTACT_BODY_NAMES`), making arm-aware privileged 69 and total
+   observation **1051** (v1 unchanged 845). Outermost 2 dims are privileged/critic-only.
 2. **Leg actuator**: robot asset is `GO2_ARX5_CFG`; only `actuators["base_legs"]` is replaced with
    JEPLO's `UnitreeActuatorCfg_Go2HV` (12 leg joints by exact names, stiffness 25, damping 0.5,
    friction 0.01, delay 0..4). `leg_actuator="embodiment"` keeps stock group.
 3. **Scan data**: `sensor/scan_mode/*.npy` not committed (mid360 6.4 MB, GPL checkout data); resolution
    order documented in `livox_scan_math.py`.
 4. **Privileged `_physics_parameters`**: material props mean per env via `wp.to_torch(root_view.get_material_properties())`;
-   zeros if backend lacks material view. `_delta_masses` uses `data.default_mass` (Lab 3.0 lazy property;
-   if it captures the post-startup mass the delta is 0 — privileged-only, logged).
-5. **Gain curriculum**: written through Lab 3.0 articulation writers (`write_joint_stiffness_to_sim_index`,
-   `write_joint_damping_to_sim_index`) on the 12 leg joints; fallback writes explicit actuator tensors.
-   Arm/gripper gains are never randomized by the env (arm-aware uses fixed embodiment PD gains).
+   zeros if backend lacks material view. `_delta_masses` (B3, round 3) takes the nominal base mass from
+   the startup event `randomize_rigid_body_mass_base` (`func.default_mass`, cloned before
+   randomization) via `go2_loco_events.nominal_base_mass_from_event`; non-Play asserts max|delta| > 0
+   at startup (Play/no-event -> zero delta). `data.default_mass` is NOT used (lazy clone read after
+   startup would always equal randomized mass).
+5. **Gain curriculum (B2, round 3)**: written ONLY to explicit actuator tensors
+   `robot.actuators["base_legs"].stiffness/damping[env_ids, :]` on the 12 leg joints (JEPLO mechanism).
+   The articulation sim writers are never called (they do not reach explicit actuator computation and
+   would enable a PhysX PD drive on leg DOFs); box check: `robot.data.joint_stiffness[:, leg_ids].max()`
+   after first reset must be 0. Arm/gripper gains are never randomized by the env.
 6. **Reset joint randomization**: event restricted to the 12 leg joints by name so the arm stays at its
    stowed/goal pose (old JEPLO event scaled all joints).
 7. **Observations**: flat layout identical to JEPLO (45-D frame × 10 history, 300 height, 50 priv,
-   45 critic = 845); arm-aware layout extends per-frame to 62-D (item 3 `layout.py`).
+   45 critic = 845); arm-aware layout extends per-frame to 62-D (17-D arm block), privileged to 69
+   (17-D arm block + 2-D arm contact forces), critic proprio 62, total 1051 (`env/layout.py` adapter over
+   `policy/locomotion/jeplo_layout/layout_spec.py`, single source). S5: all non-leg joints (arm 1..6 +
+   gripper 1..2) reset to default pos / zero vel in `_reset_idx`; S6 feet pinned by name preserve_order.
+   Nit 1: no deprecated `root_state_w` / `default_root_state` / `_ALL_INDICES` usage.
 8. **Torch-free formulas**: numpy path used in CPU tests; torch path used by env (same function bodies).
 
 ## Round-2 additions (CPU torch MEASURED; simulator UNTESTED IN SIMULATOR)

@@ -500,7 +500,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         rng = np.random.default_rng(args.seed + attempt)
         obj_xy = surface.sample(rng, reach_m=0.12)
         target_xy = (obj_xy[0] + place_dx, obj_xy[1] + place_dy)
-        obj.write_root_pose_to_sim(torch.tensor([[obj_xy[0], obj_xy[1], surface.top_z + 0.03, 1.0, 0.0, 0.0, 0.0]],
+        obj.write_root_pose_to_sim(torch.tensor([[obj_xy[0], obj_xy[1], surface.top_z + 0.03, 0.0, 0.0, 0.0, 1.0]],  # Lab 3.0 XYZW identity
                                                device=device))
         obj.write_root_velocity_to_sim(torch.zeros((1, 6), device=device))
         for _ in range(10):
@@ -545,7 +545,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                     magic = True
                 if magic and 4 <= phase_index <= 7:
                     tcp = arm_model.fk(phases[phase_index][1]) + origin
-                    obj.write_root_pose_to_sim(torch.tensor([[tcp[0], tcp[1], tcp[2] - 0.02, 1.0, 0.0, 0.0, 0.0]],
+                    obj.write_root_pose_to_sim(torch.tensor([[tcp[0], tcp[1], tcp[2] - 0.02, 0.0, 0.0, 0.0, 1.0]],  # Lab 3.0 XYZW identity
                                                            device=device))
                     obj.write_root_velocity_to_sim(torch.zeros((1, 6), device=device))
                 if phase_index >= 4:

@@ -235,7 +235,9 @@ Verified against the pinned Isaac Lab 3.0.0 reference (`data/ref/IsaacLab-v3.0.0
      before consumers interpret it.
    - `scripts/scene_clip.py:126-128` stores raw `root_quat_w` under key `root_quat_wxyz`; `apply_state`
      (`:153`) writes the same raw values back into Lab's XYZW API, so its own round trip is order-agnostic but
-     the field name and any external reader are wrong. Confirmed semantic bug.
+     the field name and any external reader are wrong. Confirmed semantic bug. Fixed later: v2 state files carry
+     `"state_version": 2` and store WXYZ; unversioned pre-fix files (raw XYZW under that key) are converted with
+     a warning in `apply_state`, and unknown versions are refused.
    - `scripts/scene_arm_grasp.py:247-249` and `scripts/scene_pick_place.py:566-569` pass raw `root_quat_w` as
      `base_quat_wxyz` to `PoseLog.append`, which converts `base_quat_wxyz -> base_quat_xyzw` (`camera_rig.py:807-816`);
      the logged `base_quat_xyzw` is therefore re-ordered a second time and wrong. Confirmed bug.
@@ -304,7 +306,22 @@ All modules live under `policy/locomotion/plugins/jeplo_lab3/deploy/` (GPL-3.0-d
   `outputs/scratch/s12/b/jeplo/adapted_onnx`, the adapted-ONNX smoke passes (1 passed), giving MEASURED end-to-end
   CPU inference through the real adapted pair (still not in simulator).
 
-## Box A check script: `scripts/jeplo_v1_inference_check.py` (item 5)
+### Depth-stack timing (training vs deployment) — added item 15
+
+- **Training** keeps a depth buffer of `num_depth_stack + depth_delay = 2 + 1 = 3` frames
+  (`third_party/jeplo/.../go2_loco_env.py:222-224`, `go2_loco_env_cfg.py:249-251`), shifts a new depth image in every
+  `depth_update_freq = 5` policy steps (`go2_loco_env.py:596-598`), and feeds `depth_buffer[:, :2]` = the two
+  **oldest** frames (`go2_loco_env.py:666`). That is a one-estimator-frame (~100 ms at 10 Hz) delay with the newest
+  image excluded.
+- **Authors' deployment** (`third_party/jeplo/deployment/go2_deploy/deploy/src/deploy.cpp:1944-1958` **local
+  checkout**) and `LegPolicyRunner` default (`depth_delay_frames=0`) feed `[previous estimator-time depth, current
+  depth]` with **no delay**. `LegPolicyRunner(depth_delay_frames=1)` reproduces training's oldest-two-of-three
+  timing (tested in `deploy/tests/test_jepa_encoder_infer.py`).
+- **INFERRED-risk for Box A step 2 diagnosis:** this timing difference is not a crash, but could affect walk
+  quality; the check script exposes `--depth-delay-frames 1` and records `depth_delay_frames` in JSON `args` so the
+  default deployment timing (0) can be A/B-tested against training parity (1) within the 30-minute diagnostic box.
+
+## Box A check script: `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py` (item 5)
 
 Status: **UNTESTED IN SIMULATOR** on the laptop. Its pure helpers are CPU-tested; the Isaac Sim/Lab path is not
 run here. The script's top-level imports are stdlib + numpy + `deploy/*`; every simulator import (`torch`,
@@ -312,11 +329,13 @@ run here. The script's top-level imports are stdlib + numpy + `deploy/*`; every 
 
 What it does:
 
-- Builds the fused Go2+ARX5 **locomotion** Play task via `policy.locomotion.eval.scene_env`:
-  `build_flat_env(task=scene_env.task_for_embodiment("go2_arx5"), ...)` by default, or `build_loco_env(scene,
-  [(x, y, yaw, floor_z)], ...)` with `--env scene --scene <id> --start x,y[,yaw]`. It reuses the existing eval
-  harness (same task id `Isaac-Velocity-Rough-Unitree-Go2-Arx5-Cerberus-Play-v0`, deterministic command hook
-  `VelocityCommandHook`, same telemetry helpers as the tour/speed-sweep).
+- Builds the fused Go2+ARX5 **locomotion** Play task via `policy.locomotion.eval.scene_env`: by default
+  `build_flat_env(task=go2_arx5.flat_play_task_id, ...)` with the genuinely flat Play task
+  `Isaac-Velocity-Flat-Unitree-Go2-Arx5-Cerberus-Play-v0` (terrain_type `plane`, LiDAR mesh `/World/ground`), or
+  `build_loco_env(scene, [(x, y, yaw, floor_z)], ...)` with `--env scene --scene <id> --start x,y[,yaw]`. It reuses
+  the existing eval harness (rough Play task only for `--env scene`, deterministic command hook
+  `VelocityCommandHook`, same telemetry helpers). The script records the terrain type/row/column, detected
+  quaternion convention (`common.cerberus_compat.quat.isaac_quat_convention`) and Lab/Sim versions, and marks `run_label` MEASURED only after >=1 simulator step.
   - Decision/log: the task card names `policy/manipulation/go2_arx5_stack/env_cfg.py`, but that cfg is the
     fixed-base tabletop manipulation task (`Go2Arx5StackEnvCfg`: `fix_base=True`, no leg action term, no velocity
     command;     `policy/manipulation/go2_arx5_stack/env_cfg.py:319-426`), so it cannot stand/walk or fall. The
@@ -348,14 +367,14 @@ Diagnosis diff arguments (card list):
 | diff item | argument(s) | default |
 |---|---|---|
 | quaternion order | `--quat-order {xyzw,wxyz}` | `xyzw` (Lab 3.0) |
-| LiDAR pattern | `--lidar-pattern {authors,fov_endpoints,bin_centres}`, `--lidar-offset-quat {x180,legacy}`, `--lidar-projection {ray_order,spherical}` | `authors`, `x180`, `ray_order` |
+| LiDAR pattern | `--lidar-pattern {authors,fov_endpoints,bin_centres}`, `--lidar-offset-quat {x180,legacy}`, `--lidar-projection {ray_order,spherical}` (`spherical` is unreliable with `authors`: half-bin ties; use `ray_order` or `bin_centres`) | `authors`, `x180`, `ray_order` |
 | normalisation | `--normalisation {jeplo,none}` (obs scales + depth /2.0 vs raw) | `jeplo` |
 | joint order | `--joint-order {contract,runtime_slice}` | `contract` (by name) |
 | action scale/offset | `--action-scale <float>`, `--action-offset {default,zero}` | `0.25`, `default` |
 | decimation / dt | `--dt <s>` (controller/logging dt) + env `sim_dt`, `decimation`, `env_control_dt` logged and compared (`dt_matches_env`) | `0.02` |
 
-CPU tests added: `scripts/tests/test_jeplo_v1_inference_check.py` (parser defaults/switches, all three ray
+CPU tests added: `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.py` (parser defaults/switches, all three ray
 patterns' angles, XYZW/WXYZ conversion, quat rotate/mul/sensor pose, ray-order range grid, velocity summary,
 JSON-safe observation dump, AST check that no simulator libraries are imported at module top level). Full run:
-`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/deploy/tests scripts/tests/test_jeplo_v1_inference_check.py -q`
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/deploy/tests policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.py -q`
 -> **30 passed, 2 skipped** (both skips are the optional `onnx`/adapted-model tests; see item 4).

@@ -105,10 +105,12 @@ def _stub_tensor(values, device=None, dtype=None):
 def test_capture_state_round_trips_through_a_file(monkeypatch, tmp_path: Path):
     monkeypatch.setenv("CERBERUS_QUAT_CONVENTION", "wxyz")  # _Robot's fake root_quat_w is WXYZ identity
     state = scene_clip.capture_state(_Robot())
+    assert state["state_version"] == scene_clip.STATE_VERSION
     path = tmp_path / "seg0.state.json"
     path.write_text(json.dumps(state))
 
     loaded = scene_clip.load_state(path)
+    assert loaded["state_version"] == scene_clip.STATE_VERSION
     assert loaded["root_pos_w"] == pytest.approx([1.0, 2.0, 0.35])
     assert loaded["root_quat_wxyz"] == pytest.approx([1.0, 0.0, 0.0, 0.0])
     assert len(loaded["joint_pos"]) == 20

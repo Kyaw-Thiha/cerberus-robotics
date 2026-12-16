@@ -88,3 +88,17 @@ def test_projected_gravity_from_quat_matches_the_ga_measurement():
     assert np.isclose(np.linalg.norm(got), 1.0, atol=1e-6)
     with pytest.raises(ValueError, match="4 components"):
         quat.projected_gravity_from_quat([0.0, 0.0, 1.0])
+
+
+def test_missing_metadata_warns_when_simulator_module_loaded(monkeypatch):
+    import sys
+
+    import pytest
+
+    from common.cerberus_compat import quat as q
+
+    monkeypatch.delenv(q.ENV_OVERRIDE, raising=False)
+    monkeypatch.setattr(q.metadata, "version", lambda _name: (_ for _ in ()).throw(q.metadata.PackageNotFoundError(_name)))
+    monkeypatch.setitem(sys.modules, "isaaclab", object())
+    with pytest.warns(RuntimeWarning, match="CERBERUS_QUAT_CONVENTION=xyzw"):
+        assert q.isaac_quat_convention() == "wxyz"

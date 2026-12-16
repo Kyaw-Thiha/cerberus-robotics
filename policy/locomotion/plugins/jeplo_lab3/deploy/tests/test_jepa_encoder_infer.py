@@ -314,3 +314,33 @@ def test_adapted_onnx_pair_smoke_when_env_set():
     assert runner.actor_calls == 10
     assert out["actions"].shape == (12,) and np.isfinite(out["actions"]).all()
     assert out["feature"].shape == (1, 512)
+
+
+def test_depth_delay_frames_matches_training_oldest_two_of_three():
+    def obs(depth_value):
+        return _obs((0.6, 0.0, 0.0), depth=np.full((je.DEPTH_H, je.DEPTH_W), depth_value, dtype=np.float32))
+
+    # delay 0: deployment feeds [previous estimator frame, current]
+    s0 = _RecordingSessions()
+    r0 = je.LegPolicyRunner(s0.encoder, s0.actor, depth_delay_frames=0)
+    for step in range(11):
+        value = {0: 0.1, 5: 0.2, 10: 0.3}.get(step, 0.99)
+        r0.act(obs(value))
+    assert len(s0.encoder_feeds) == 3
+    np.testing.assert_allclose(s0.encoder_feeds[0]["depth_stack"][0, :, 0, 0], [0.1, 0.1], atol=1e-6)
+    np.testing.assert_allclose(s0.encoder_feeds[1]["depth_stack"][0, :, 0, 0], [0.1, 0.2], atol=1e-6)
+    np.testing.assert_allclose(s0.encoder_feeds[2]["depth_stack"][0, :, 0, 0], [0.2, 0.3], atol=1e-6)
+
+    # delay 1: training's buffer [D_{k-2}, D_{k-1}] (oldest two of three; current excluded)
+    s1 = _RecordingSessions()
+    r1 = je.LegPolicyRunner(s1.encoder, s1.actor, depth_delay_frames=1)
+    for step in range(11):
+        value = {0: 0.1, 5: 0.2, 10: 0.3}.get(step, 0.99)
+        r1.act(obs(value))
+    assert len(s1.encoder_feeds) == 3
+    np.testing.assert_allclose(s1.encoder_feeds[2]["depth_stack"][0, :, 0, 0], [0.1, 0.2], atol=1e-6)
+    # first call pads with the same delayed frame, second still [D0,D0]
+    np.testing.assert_allclose(s1.encoder_feeds[0]["depth_stack"][0, :, 0, 0], [0.1, 0.1], atol=1e-6)
+    np.testing.assert_allclose(s1.encoder_feeds[1]["depth_stack"][0, :, 0, 0], [0.1, 0.1], atol=1e-6)
+    with pytest.raises(ValueError, match="depth_delay_frames"):
+        je.LegPolicyRunner(s0.encoder, s0.actor, depth_delay_frames=-1)

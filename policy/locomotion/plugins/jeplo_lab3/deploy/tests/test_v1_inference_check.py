@@ -1,18 +1,23 @@
-"""CPU tests for scripts/jeplo_v1_inference_check.py (pure helpers/parser; simulator path UNTESTED IN SIMULATOR)."""
+"""CPU tests for the plugin deploy v1 inference check (pure helpers/parser; simulator path UNTESTED IN SIMULATOR)."""
 
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import math
+import sys
 from pathlib import Path
 
-import jeplo_v1_inference_check as jvic
 import numpy as np
 import pytest
-from deploy import jepa_encoder_infer as je
 
-SCRIPT = Path(jvic.__file__).resolve()
+SCRIPT = Path(__file__).resolve().parents[1] / "v1_inference_check.py"
+_spec = importlib.util.spec_from_file_location("_jeplo_v1_check_under_test", SCRIPT)
+jvic = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = jvic
+_spec.loader.exec_module(jvic)
+je = jvic.je
 
 
 def test_parser_defaults_and_diagnosis_switches(monkeypatch):
@@ -179,3 +184,58 @@ def test_simulator_imports_are_lazy_at_module_level():
                 assert not alias.name.startswith(banned), alias.name
         elif isinstance(node, ast.ImportFrom) and node.module:
             assert not node.module.startswith(banned), node.module
+
+
+def test_flat_task_terrain_and_conditional_measured_label(monkeypatch):
+    class _T:
+        def __init__(self, row, col):
+            self._row, self._col = row, col
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def reshape(self, *_):
+            return self
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, _):
+            return self
+
+        def item(self):
+            return self._row
+
+    # terrain config type + runtime row/col (fake tensors)
+    cfg = type("Cfg", (), {"scene": type("Scene", (), {"terrain": type("Terrain", (), {"terrain_type": "plane"})()})()})()
+    raw = type("Raw", (), {"scene": type("S", (), {"terrain": type("RT", (), {"terrain_levels": _T(0, 0), "terrain_types": _T(0, 0)})()})()})()
+    info = jvic.collect_terrain_info(cfg, raw)
+    assert info["terrain_type"] == "plane" and info["is_flat_plane"] is True
+    assert info["terrain_level_row"] == 0 and info["terrain_type_column"] == 0
+
+    # rough/generator type is not flat plane; row/col are still reported
+    cfg_rough = type("Cfg", (), {"scene": type("Scene", (), {"terrain": type("Terrain", (), {"terrain_type": "generator"})()})()})()
+    raw_rough = type("Raw", (), {"scene": type("S", (), {"terrain": type("RT", (), {"terrain_levels": _T(3, 3), "terrain_types": _T(2, 2)})()})()})()
+    rough = jvic.collect_terrain_info(cfg_rough, raw_rough)
+    assert rough["terrain_type"] == "generator" and rough["is_flat_plane"] is False
+    assert rough["terrain_level_row"] == 3 and rough["terrain_type_column"] == 2
+
+    assert jvic.run_label_for(0).startswith("NOT RUN")
+    assert jvic.run_label_for(1).startswith("MEASURED")
+    assert "half-bin" in jvic.build_parser().format_help()
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "flat_play_task_id" in source and '"/World/ground"' in source
+    assert 'run_label_for(completed)' in source
+
+    monkeypatch.setenv("CERBERUS_QUAT_CONVENTION", "xyzw")
+    versions = jvic.runtime_versions_info()
+    assert versions["quaternion_convention_detected"] == "xyzw"
+    assert set(versions["framework_versions"]) == {"isaaclab", "isaacsim"}
+
+
+def test_depth_delay_argument_default_and_override():
+    assert jvic.build_parser().parse_args(["--out", "o.json"]).depth_delay_frames == 0
+    assert jvic.build_parser().parse_args(["--out", "o.json", "--depth-delay-frames", "1"]).depth_delay_frames == 1

@@ -33,8 +33,12 @@ DEFAULT_JOINT_POS = {
     "FL_calf_joint": -1.5, "FR_calf_joint": -1.5, "RL_calf_joint": -1.5, "RR_calf_joint": -1.5,
 }
 PROPRIO_DIM = 45
+ARM_JOINT_NAMES = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
+ARM_EXTRA_DIM = 17  # 6 arm joint pos + 6 arm joint vel + 5 DCPC
+FRAME_DIM_V2 = PROPRIO_DIM + ARM_EXTRA_DIM  # 62
 HISTORY = 10
-HISTORY_DIM = PROPRIO_DIM * HISTORY  # 450
+HISTORY_DIM = PROPRIO_DIM * HISTORY  # 450 (v1 / reproduction)
+HISTORY_DIM_V2 = FRAME_DIM_V2 * HISTORY  # 620 (arm-aware v2)
 DEPTH_H, DEPTH_W = 25, 60
 DEPTH_STACK = 2
 FEATURE_DIM = 512
@@ -71,6 +75,25 @@ def obs_scales(profile: str = "jeplo") -> dict[str, float]:
     if profile == "none":
         return {key: 1.0 for key in OBS_SCALES}
     raise ValueError(f"unknown observation scale profile {profile!r}; expected 'jeplo' or 'none'")
+
+
+def arm_extra_labels(
+    *,
+    arm_joint_names: Sequence[str] = ARM_JOINT_NAMES,
+    arm_pos_scale: float = 1.0,
+    arm_vel_scale: float = 1.0,
+    dcpc_scale: float = 1.0,
+) -> list[str]:
+    """17 labels for the arm-aware v2 extension appended to each 45-D frame."""
+    names = list(arm_joint_names)
+    if len(names) != 6:
+        raise ValueError(f"arm_joint_names must have 6 names, got {len(names)}")
+    labels = [f"{name}-default*{arm_pos_scale}" for name in names]
+    labels += [f"{name}.vel*{arm_vel_scale}" for name in names]
+    labels += [
+        f"dcpc.delta[{i}]*{dcpc_scale}" for i in range(3)
+    ] + [f"dcpc.norm*{dcpc_scale}", f"dcpc.manipulability*{dcpc_scale}"]
+    return labels
 
 
 def proprio_frame_labels(scales: Mapping[str, float] | None = None) -> list[str]:
@@ -155,6 +178,55 @@ def build_proprio_frame(
     return np.clip(frame, -float(clip), float(clip)).astype(np.float32)
 
 
+def build_arm_extra(
+    observation: Mapping[str, Any],
+    *,
+    arm_joint_names: Sequence[str] = ARM_JOINT_NAMES,
+    arm_default_joint_pos: Mapping[str, float] | None = None,
+    arm_pos_scale: float = 1.0,
+    arm_vel_scale: float = 1.0,
+    dcpc_scale: float = 1.0,
+    clip: float = OBS_CLIP,
+) -> np.ndarray:
+    """Build the 17-D arm-aware v2 block appended to each 45-D proprio frame.
+
+    Layout matches ``policy/locomotion/plugins/jeplo_lab3/env/layout.py``: arm joint pos relative
+    to default (6, by joint name), arm joint vel (6), DCPC 5-D message. Missing arm fields default to
+    zeros so a caller can exercise the v2 contract before the arm observation is wired.
+    """
+    names = list(arm_joint_names)
+    if len(names) != 6:
+        raise ValueError(f"arm_joint_names must have 6 names, got {len(names)}")
+    if "arm_joint_pos_rel" in observation:
+        pos_rel = _vector(observation["arm_joint_pos_rel"], 6, "arm_joint_pos_rel")
+    elif "arm_joint_pos" in observation:
+        raw = _joint_vec(observation["arm_joint_pos"], names, "arm_joint_pos")
+        defaults = {} if arm_default_joint_pos is None else arm_default_joint_pos
+        pos_rel = raw - np.array([float(defaults.get(name, 0.0)) for name in names], dtype=np.float64)
+    else:
+        pos_rel = np.zeros(6, dtype=np.float64)
+    if "arm_joint_vel" in observation:
+        vel = _joint_vec(observation["arm_joint_vel"], names, "arm_joint_vel")
+    else:
+        vel = np.zeros(6, dtype=np.float64)
+    if "dcpc" in observation:
+        dcpc = _vector(observation["dcpc"], 5, "dcpc")
+    else:
+        dcpc = np.zeros(5, dtype=np.float64)
+    block = np.concatenate(
+        [
+            pos_rel * float(arm_pos_scale),
+            vel * float(arm_vel_scale),
+            dcpc * float(dcpc_scale),
+        ]
+    )
+    if block.size != ARM_EXTRA_DIM:
+        raise JepaObservationError(f"arm block must be {ARM_EXTRA_DIM}-D, got {block.size}")
+    if not np.isfinite(block).all():
+        raise FloatingPointError("arm-aware proprio block has a non-finite value")
+    return np.clip(block, -float(clip), float(clip)).astype(np.float32)
+
+
 def joint_targets_to_array(joint_targets: Mapping[str, float], joint_order: Sequence[str] = JOINT_ORDER):
     """Values in ``joint_order`` order from a name-keyed target mapping."""
     missing = [name for name in joint_order if name not in joint_targets]
@@ -224,11 +296,18 @@ class LegPolicyRunner:
         estimator_every: int = ESTIMATOR_EVERY,
         history: int = HISTORY,
         depth_stack_size: int = DEPTH_STACK,
+        depth_delay_frames: int = 0,
         scales: Mapping[str, float] | None = None,
         obs_clip: float = OBS_CLIP,
         feature_dim: int = FEATURE_DIM,
         hidden_dim: int = HIDDEN_DIM,
         clip_actions: float = OBS_CLIP,
+        arm_aware: bool = False,
+        arm_joint_names: Sequence[str] = ARM_JOINT_NAMES,
+        arm_default_joint_pos: Mapping[str, float] | None = None,
+        arm_pos_scale: float = 1.0,
+        arm_vel_scale: float = 1.0,
+        dcpc_scale: float = 1.0,
     ) -> None:
         self.joint_order = tuple(joint_order)
         if len(self.joint_order) != 12:
@@ -249,15 +328,34 @@ class LegPolicyRunner:
         self.estimator_every = int(estimator_every)
         self.history_size = int(history)
         self.depth_stack_size = int(depth_stack_size)
+        if int(depth_delay_frames) < 0:
+            raise ValueError(f"depth_delay_frames must be >= 0, got {depth_delay_frames!r}")
+        # Default 0 matches the authors' deployment (deploy.cpp: previous estimator frame + current).
+        # Training feeds the oldest num_depth_stack of a num_depth_stack+depth_delay buffer (delay 1).
+        self.depth_delay_frames = int(depth_delay_frames)
         self.scales = OBS_SCALES if scales is None else dict(scales)
         self.obs_clip = float(obs_clip)
         self.clip_actions = float(clip_actions)
         self.feature_dim = int(feature_dim)
         self.hidden_dim = int(hidden_dim)
+        self.arm_aware = bool(arm_aware)
+        self.arm_joint_names = tuple(arm_joint_names)
+        if len(self.arm_joint_names) != 6:
+            raise ValueError(f"arm_joint_names must have 6 names, got {len(self.arm_joint_names)}")
+        self.arm_default_joint_pos = (
+            {} if arm_default_joint_pos is None else {k: float(v) for k, v in arm_default_joint_pos.items()}
+        )
+        self.arm_pos_scale = float(arm_pos_scale)
+        self.arm_vel_scale = float(arm_vel_scale)
+        self.dcpc_scale = float(dcpc_scale)
+        self.frame_dim = FRAME_DIM_V2 if self.arm_aware else PROPRIO_DIM
+        self.history_dim = self.frame_dim * self.history_size
         self.estimator_calls = 0
         self.actor_calls = 0
         self._history: deque[np.ndarray] = deque(maxlen=self.history_size)
-        self._depth_stack: deque[np.ndarray] = deque(maxlen=self.depth_stack_size)
+        self._depth_stack: deque[np.ndarray] = deque(
+            maxlen=self.depth_stack_size + self.depth_delay_frames
+        )
         self._feature = np.zeros((1, self.feature_dim), dtype=np.float32)
         self._hidden = np.zeros((1, self.hidden_dim), dtype=np.float32)
         self._last_action = np.zeros(12, dtype=np.float32)
@@ -285,20 +383,24 @@ class LegPolicyRunner:
         return self._proprio_hist().reshape(1, -1)
 
     def _proprio_hist(self) -> np.ndarray:
+        expected = self.history_size * self.frame_dim
         if not self._history:
-            return np.zeros(self.history_size * PROPRIO_DIM, dtype=np.float32)
+            return np.zeros(expected, dtype=np.float32)
         frames = list(self._history)  # newest first
         flat = np.concatenate(frames).astype(np.float32)
-        expected = self.history_size * PROPRIO_DIM
         if flat.size < expected:
             flat = np.concatenate([flat, np.zeros(expected - flat.size, dtype=np.float32)])
         return flat[:expected]
 
     def _run_encoder(self, hist: np.ndarray, depth: np.ndarray) -> None:
         self._depth_stack.append(depth.copy())
-        while len(self._depth_stack) < self.depth_stack_size:
+        need = self.depth_stack_size + self.depth_delay_frames
+        while len(self._depth_stack) < need:
             self._depth_stack.appendleft(depth.copy())
-        depth_stack = np.stack(list(self._depth_stack), axis=0)[None].astype(np.float32)
+        # Training feeds buffer[:, :num_depth_stack] = the OLDEST frames of a stack+delay buffer;
+        # deployment (default delay=0) feeds previous/current with no delay.
+        frames = list(self._depth_stack)[: self.depth_stack_size]
+        depth_stack = np.stack(frames, axis=0)[None].astype(np.float32)
         feature, hidden = _session_run(
             self.encoder,
             ESTIMATOR_OUTPUT_NAMES,
@@ -335,6 +437,21 @@ class LegPolicyRunner:
             clip=self.obs_clip,
             last_action=self._last_action,
         )
+        if self.arm_aware:
+            frame = np.concatenate(
+                [
+                    frame,
+                    build_arm_extra(
+                        observation,
+                        arm_joint_names=self.arm_joint_names,
+                        arm_default_joint_pos=self.arm_default_joint_pos,
+                        arm_pos_scale=self.arm_pos_scale,
+                        arm_vel_scale=self.arm_vel_scale,
+                        dcpc_scale=self.dcpc_scale,
+                        clip=self.obs_clip,
+                    ),
+                ]
+            ).astype(np.float32)
         self._history.appendleft(frame)
         hist = self._proprio_hist()
 
@@ -377,18 +494,23 @@ class LegPolicyRunner:
         }
 
 
-def validate_onnx_contract(encoder_session, actor_session) -> dict[str, Any]:
-    """Check the adapted-v1 input/output names and shapes on live ONNX Runtime sessions."""
+def validate_onnx_contract(encoder_session, actor_session, *, arm_aware: bool = False) -> dict[str, Any]:
+    """Check the JEPLO input/output names and shapes on live ONNX Runtime sessions.
+
+    ``arm_aware=False`` validates the v1 pair (450-D history); ``arm_aware=True`` validates the v2 pair
+    (620-D history, one 62-D frame per history entry).
+    """
     enc_in = {item.name: list(item.shape) for item in encoder_session.get_inputs()}
     enc_out = {item.name: list(item.shape) for item in encoder_session.get_outputs()}
     pol_in = {item.name: list(item.shape) for item in actor_session.get_inputs()}
     pol_out = {item.name: list(item.shape) for item in actor_session.get_outputs()}
+    history_dim = HISTORY_DIM_V2 if arm_aware else HISTORY_DIM
     expected_enc_in = {
-        "prop_hist": [1, HISTORY_DIM],
+        "prop_hist": [1, history_dim],
         "depth_stack": [1, DEPTH_STACK, DEPTH_H, DEPTH_W],
         "hidden_in": [1, HIDDEN_DIM],
     }
-    expected_pol_in = {"proprio_hist": [1, HISTORY_DIM], "high_feat": [1, FEATURE_DIM]}
+    expected_pol_in = {"proprio_hist": [1, history_dim], "high_feat": [1, FEATURE_DIM]}
     if enc_in != expected_enc_in:
         raise ValueError(f"unexpected sensor_estimator inputs: {enc_in}")
     if pol_in != expected_pol_in:
@@ -416,6 +538,7 @@ def open_onnx_sessions(
     *,
     encoder_path: str | Path | None = None,
     actor_path: str | Path | None = None,
+    arm_aware: bool = False,
 ) -> tuple[Any, Any]:
     """Open (sensor_estimator, policy) ONNX Runtime CPU sessions; onnxruntime imported lazily.
 
@@ -442,7 +565,7 @@ def open_onnx_sessions(
             raise FileNotFoundError(f"JEPLO ONNX file missing: {required}")
     encoder = ort.InferenceSession(str(encoder_path), providers=["CPUExecutionProvider"])
     actor = ort.InferenceSession(str(actor_path), providers=["CPUExecutionProvider"])
-    validate_onnx_contract(encoder, actor)
+    validate_onnx_contract(encoder, actor, arm_aware=arm_aware)
     return encoder, actor
 
 
@@ -450,6 +573,8 @@ __all__ = [
     "ACTION_SCALE",
     "ACTOR_INPUT_NAMES",
     "ACTOR_OUTPUT_NAMES",
+    "ARM_EXTRA_DIM",
+    "ARM_JOINT_NAMES",
     "DEFAULT_JOINT_POS",
     "DEPTH_H",
     "DEPTH_STACK",
@@ -458,9 +583,11 @@ __all__ = [
     "ESTIMATOR_INPUT_NAMES",
     "ESTIMATOR_OUTPUT_NAMES",
     "FEATURE_DIM",
+    "FRAME_DIM_V2",
     "HIDDEN_DIM",
     "HISTORY",
     "HISTORY_DIM",
+    "HISTORY_DIM_V2",
     "JOINT_ORDER",
     "OBS_CLIP",
     "OBS_SCALES",
@@ -468,6 +595,8 @@ __all__ = [
     "JepaObservationError",
     "LegPolicyRunner",
     "NumpySession",
+    "arm_extra_labels",
+    "build_arm_extra",
     "build_proprio_frame",
     "joint_targets_to_array",
     "obs_scales",

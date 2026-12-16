@@ -232,7 +232,7 @@ def run(args) -> int:
                 # kinematic attach, labelled everywhere: the cube follows the gripper
                 q_now = q_pre
                 tcp = arm_model.fk(q_now) + np.array([base[0], base[1], 0.0])
-                cube.write_root_pose_to_sim(torch.tensor([[tcp[0], tcp[1], tcp[2], 1.0, 0.0, 0.0, 0.0]],
+                cube.write_root_pose_to_sim(torch.tensor([[tcp[0], tcp[1], tcp[2], 0.0, 0.0, 0.0, 1.0]],  # Lab 3.0 XYZW identity
                                                          device=device))
                 cube.write_root_velocity_to_sim(torch.zeros((1, 6), device=device))
                 moved_with_gripper += 1

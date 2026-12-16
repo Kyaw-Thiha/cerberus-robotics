@@ -366,3 +366,65 @@ def test_final_step_exports_onnx_by_default_via_stub_runner(tmp_path):
     assert stub_off.learn_calls == [2]
     assert stub_off.export_calls == []
     assert result_off["exported_onnx_dir"] is None
+
+
+def test_payload_failures_reraise_unless_disabled_or_reproduction():
+    cfg = cfg_mod.load_config()
+    assert cfg["env"]["arm_payload"]["enabled"] is True
+    env_cfg = object()
+    calls = []
+
+    def ok_apply(cfg_obj, **kwargs):
+        calls.append((cfg_obj, kwargs))
+        return {"applied": True, "stub": True}
+
+    report = train.apply_arm_payload(env_cfg, cfg, apply_fn=ok_apply)
+    assert report == {"applied": True, "stub": True}
+    assert calls == [
+        (
+            env_cfg,
+            {
+                "mass_range_kg": [1.0, 2.5],
+                "base_mass_kg": 7.277,
+                "mount_xyz_m": (0.0, 0.0, 0.07),
+                "jitter_m": 0.03,
+                "extend_authors_range": True,
+            },
+        )
+    ]
+
+    def failing_apply(cfg_obj, **kwargs):
+        raise ValueError("missing event randomize_rigid_body_mass_base")
+
+    with pytest.raises(ValueError, match="missing event"):
+        train.apply_arm_payload(env_cfg, cfg, apply_fn=failing_apply)
+    # generic Exception subclasses are not swallowed either
+    with pytest.raises(RuntimeError, match="payload boom"):
+        train.apply_arm_payload(
+            env_cfg, cfg, apply_fn=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("payload boom"))
+        )
+
+    # disabled -> skipped, apply_fn not called
+    cfg_disabled = cfg_mod.apply_cli_overrides(cfg)
+    cfg_disabled["env"]["arm_payload"]["enabled"] = False
+    called = []
+
+    def must_not_call(*args, **kwargs):
+        called.append(True)
+        raise AssertionError("apply_fn must not be called")
+
+    skipped = train.apply_arm_payload(env_cfg, cfg_disabled, apply_fn=must_not_call)
+    assert skipped["applied"] is False and "disabled" in skipped["reason"]
+    assert called == []
+    # reproduction_mode argument -> skipped even if the config still has enabled true
+    skipped_repro = train.apply_arm_payload(
+        env_cfg, cfg, reproduction_mode=True, apply_fn=must_not_call
+    )
+    assert skipped_repro["applied"] is False and "reproduction" in skipped_repro["reason"]
+    assert called == []
+    # cfg run reproduction_mode true -> skipped too
+    cfg_repro = cfg_mod.load_config()
+    cfg_repro["run"]["reproduction_mode"] = True
+    skipped_cfg_repro = train.apply_arm_payload(env_cfg, cfg_repro, apply_fn=must_not_call)
+    assert skipped_cfg_repro["applied"] is False and "reproduction" in skipped_cfg_repro["reason"]
+    assert called == []

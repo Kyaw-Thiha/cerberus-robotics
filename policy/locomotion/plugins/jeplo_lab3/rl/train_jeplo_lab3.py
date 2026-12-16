@@ -145,6 +145,38 @@ def compute_remaining_iterations(max_total_iterations: int, current_learning_ite
     return max(int(max_total_iterations) - int(current_learning_iteration), 0)
 
 
+def apply_arm_payload(
+    env_cfg, cfg: dict, *, reproduction_mode: bool = False, apply_fn=None
+) -> dict:
+    """Apply the configured arm-payload events to ``env_cfg`` without swallowing failures.
+
+    Skipped (and reported) only when ``env.arm_payload.enabled`` is false or in reproduction
+    mode (which disables the payload anyway). Any failure while applying an enabled payload is
+    re-raised: an arm-aware run must never silently train with a missing/wrong payload.
+    """
+    payload_cfg = cfg["env"]["arm_payload"]
+    is_reproduction = bool(reproduction_mode or cfg.get("run", {}).get("reproduction_mode", False))
+    if is_reproduction or not bool(payload_cfg.get("enabled")):
+        reason = "reproduction_mode" if is_reproduction else "arm_payload.enabled is false (payload disabled)"
+        report = {"applied": False, "reason": reason}
+        print(f"[arm-payload] skipped: {reason}")
+        return report
+    if apply_fn is None:
+        from policy.locomotion.core.arm_payload import (
+            apply_jeplo_payload_events as apply_fn,
+        )
+    report = apply_fn(
+        env_cfg,
+        mass_range_kg=payload_cfg["range_kg"],
+        base_mass_kg=float(payload_cfg["base_mass_kg"]),
+        mount_xyz_m=tuple(float(v) for v in payload_cfg["mount_xyz_m"]),
+        jitter_m=float(payload_cfg.get("com_jitter_m", 0.0)),
+        extend_authors_range=bool(payload_cfg.get("extend_authors_range", True)),
+    )
+    print(f"[arm-payload] {report}")
+    return report
+
+
 def run_training_and_final_export(
     runner, remaining_iterations: int, log_dir: str, cfg: dict
 ) -> dict:
@@ -409,24 +441,9 @@ def _run_after_launch(args: argparse.Namespace, cfg: dict) -> dict:
     if hasattr(env_cfg, "is_play_env"):
         env_cfg.is_play_env = False
 
-    payload_report = None
-    payload_cfg = cfg["env"]["arm_payload"]
-    if payload_cfg.get("enabled"):
-        try:
-            from policy.locomotion.core.arm_payload import apply_jeplo_payload_events
-
-            payload_report = apply_jeplo_payload_events(
-                env_cfg,
-                mass_range_kg=payload_cfg["range_kg"],
-                base_mass_kg=float(payload_cfg["base_mass_kg"]),
-                mount_xyz_m=tuple(float(v) for v in payload_cfg["mount_xyz_m"]),
-                jitter_m=float(payload_cfg.get("com_jitter_m", 0.0)),
-                extend_authors_range=bool(payload_cfg.get("extend_authors_range", True)),
-            )
-            print(f"[arm-payload] {payload_report}")
-        except Exception as exc:  # noqa: BLE001 - env cfg may not carry the authors' event names
-            payload_report = {"applied": False, "error": str(exc)}
-            print(f"[WARNING] arm payload events not applied: {exc}")
+    payload_report = apply_arm_payload(
+        env_cfg, cfg, reproduction_mode=bool(getattr(args, "reproduction_mode", False))
+    )
 
     env = gym.make(task_id, cfg=env_cfg, render_mode=None)
     env = RslRlVecEnvWrapper(env, clip_actions=None)

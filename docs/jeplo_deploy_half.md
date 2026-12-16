@@ -216,3 +216,38 @@ Sites where a leg-policy observation (or its inputs) is built from a quaternion:
    round-half-even sends alternating columns to a neighbour). The existing adapter avoids this with
    `project_rays` (ray-order reshape, `plugins/jeplo/sensor.py:92-103`); arbitrary hits / real scans need the
    spherical projection. The Box A check exposes both (`--lidar-projection spherical|ray_order`).
+
+## Deployment module API (items 2-4)
+
+All modules live under `policy/locomotion/plugins/jeplo_lab3/deploy/` (GPL-3.0-derived optional plugin; see
+`README.md`).
+
+- `deploy/quat.py` — Lab 3.0 XYZW helpers: `quat_rotate_inverse_xyzw(q, v)` (equals Lab 3.0
+  `quat_apply_inverse`), `projected_gravity_xyzw(q)`, `xyzw_to_wxyz(q)`, `wxyz_to_xyzw(q)`. CPU-tested against
+  hand-computed rotations (identity, 90 deg x/y/z, yaw 30 deg, composed `(0.5,0.5,0.5,0.5)`, plus a mixed-order
+  case showing a WXYZ input fed to the XYZW function gives a different result).
+- `deploy/lidar_to_depth_image.py` — pure-numpy port of the generator: `project_to_spherical_grid`,
+  `process_scan`, `SphericalDepthAccumulator` (10-frame ring, min every 5 steps = 10 Hz). Lab 3.0 helpers:
+  `points_in_sensor_frame_xyzw`, `ranges_from_raycaster_hits` (range from sensor; rotation-invariant but expects
+  XYZW argument), `points_from_ranges_and_directions`, `project_hits_to_depth_image`,
+  `SphericalDepthAccumulator.update_hits`. Lab side labelled **UNTESTED IN SIMULATOR**.
+- `deploy/jepa_encoder_infer.py` — `open_onnx_sessions(models_dir|encoder_path+actor_path)` (lazy
+  `import onnxruntime`, CPUExecutionProvider, validates the exact v1 input/output shapes), `NumpySession` (numpy
+  reference path with the same `.run(output_names, feeds)` interface), and `LegPolicyRunner`:
+  - holds the 10-frame 45-D proprio history (newest first, zero-padded at the oldest end, matching
+    `deploy.cpp:1956-1960` and `plugins/jeplo/backend.py`), builds `proprio_hist[1,450]`;
+  - runs the encoder on every `estimator_every` control step (`N = 5`, from `deploy.cpp:690`
+    `wm_update_interval = 5`, i.e. 10 Hz at 50 Hz; training `_estimator_update_interval = 5`,
+    `on_policy_runner_teacher_cts.py:153`) with `prop_hist[1,450]`, `depth_stack[1,2,25,60]` (previous/current
+    published depth image, `deploy.cpp:1962-1978`), and carried `hidden_in[1,512]`;
+  - runs the actor every step with `proprio_hist[1,450]` + cached `high_feat[1,512]`;
+  - returns `actions[12]` and `joint_targets` keyed by joint name = `default_joint_pos + 0.25 * action`
+    (`go2_loco_env.py:469-474`; `deploy.cpp:2016-2021`), with helpers `joint_targets_to_array` and
+    `runtime_leg_indices(runtime_joint_names)` for the fused articulation order where arm `joint1` interleaves
+    the legs. Observation inputs are accepted as name-keyed mappings or 12-arrays in `joint_order`.
+  - The task-card formula is implemented (no deploy-node 0.8/0.2 smoothing or hip *0.5; logged in RISKS).
+- CPU tests: `$PY -m pytest policy/locomotion/plugins/jeplo_lab3/deploy/tests -q` -> **22 passed, 2 skipped**
+  (skips: synthetic ONNX build because `onnx` package is not installed on this laptop; adapted-ONNX smoke unless
+  `JEPLO_ADAPTED_ONNX_DIR` is set). With `JEPLO_ADAPTED_ONNX_DIR` pointing at the main checkout's
+  `outputs/scratch/s12/b/jeplo/adapted_onnx`, the adapted-ONNX smoke passes (1 passed), giving MEASURED end-to-end
+  CPU inference through the real adapted pair (still not in simulator).

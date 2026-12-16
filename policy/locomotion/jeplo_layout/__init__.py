@@ -15,6 +15,12 @@ from .layout_spec import (
     arm_aware_layout,
     jeplo_v1_layout,
 )
+from .weight_expansion import (
+    arm_aware_expansion_specs,
+    expand_first_layer,
+    first_layer_column_map,
+    remap_state_dict_arrays,
+)
 
 __all__ = [
     "ARM_EXTRA_TERMS",
@@ -22,6 +28,10 @@ __all__ = [
     "PRIV_TERMS",
     "ColumnLayout",
     "ObservationLayout",
+    "arm_aware_expansion_specs",
     "arm_aware_layout",
+    "expand_first_layer",
+    "first_layer_column_map",
     "jeplo_v1_layout",
+    "remap_state_dict_arrays",
 ]

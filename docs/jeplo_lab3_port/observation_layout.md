@@ -1,0 +1,235 @@
+# Observation layout, arm additions and first-layer expansion (JEPLO Lab 3.0 port)
+
+Status: **CPU-only analysis + pure-numpy code/tests**. No simulator or torch execution on the laptop.
+Citations are to `third_party/jeplo/training/go2_parkour/...` (local checkout), `third_party/jeplo/training/rsl_rl/...`
+(local checkout), and our worktree files. Every number is traced to the source line that produces it.
+
+Single-source layout code: `policy/locomotion/jeplo_layout/layout_spec.py` (pure stdlib). Weight expansion:
+`policy/locomotion/jeplo_layout/weight_expansion.py` (pure numpy). Neither is GPL-derived. The env port's
+`plugins/jeplo_lab3/env/layout.py` should use the same offsets/dims; a **REQUEST** is in the status file for the
+coordinator to point the env at `layout_spec.py` (until `env/layout.py` exists, `layout_spec.py` is the single source).
+
+## (a) What the privileged teacher and the JEPA student see in JEPLO (v1)
+
+### Per-policy-step proprioception: 45 dims
+
+`go2_loco_env.py:611-623` builds, in this exact order (raw values -> observation scale):
+
+| slice | term | scale | dim |
+|---|---|---|---|
+| `[0:3]` | `root_com_ang_vel_b` | `*0.25` | 3 |
+| `[3:6]` | `projected_gravity_b` | `*1.0` | 3 |
+| `[6:8]` | `_cmd_lin_vel` (vx, vy) | `*2.0` | 2 |
+| `[8:9]` | `_cmd_ang_vel` (wz) | `*0.25` | 1 |
+| `[9:21]` | `joint_pos - default_joint_pos` (12 leg joints) | `*1.0` | 12 |
+| `[21:33]` | `joint_vel` | `*0.05` | 12 |
+| `[33:45]` | `_actions` (previous actions) | `*0.1` | 12 |
+
+Uniform noise is added to the scaled vector each step (`go2_loco_env.py:624-635`): `±0.05` angular velocity and
+projected gravity, `0` commands, `±0.01` joint pos/vel, `0` actions. This noisy frame is what history stores.
+Cfg dims: `obs_proprio_dim = 45` (`go2_loco_env_cfg.py:252`).
+
+### History: 10 frames, newest first, flattened frame-major
+
+`go2_loco_env.py:637-640`: `obs_buffer = cat([noisy_now[:, None, :], obs_buffer[:, :-1, :]], dim=1)` and update the
+same expression; `go2_loco_env_cfg.py:248` `num_obs_hist = 10`; `:253` `obs_proprio_hist_dim = 45 * 10 = 450`;
+`go2_loco_env.py:645` flattens `obs_buffer.reshape(num_envs, -1)` -> **frame 0 (newest) 45 dims, then frame 1, ...,
+frame 9** (frame-major). Range `obs_proprio_hist_range = (0, 450)` (`go2_loco_env_cfg.py:258`).
+
+### Flat training observation returned as `{"policy": obs_buf, "depth": depth_buf}`
+
+`go2_loco_env.py:642-663` concatenates:
+
+| slice | content | source | dim |
+|---|---|---|---|
+| `[0:450]` | proprio history (10 x 45, newest-first) | `go2_loco_env.py:644-645`; cfg `:258` | 450 |
+| `[450:750]` | height scan (computed `scan_hits_w[...,2] - root_z`, nan->2, clip (±2), `*0.5`) | `go2_loco_env.py:580-582,647`; cfg `:254` | 300 |
+| `[750:800]` | privileged block | `go2_loco_env.py:648-658`; cfg `:255` | 50 |
+| `[800:845]` | noise-free current proprio (`proprio_buf`, unscaled by noise) for the critic | `go2_loco_env.py:660`; cfg `:256` | 45 |
+
+Privileged 50 dims order (`go2_loco_env.py:648-658`): base CoM linear velocity body frame (3), foot clearance (4),
+feet contact (4), terrain-flat one-hot (2), contact forces `*0.01` (19), applied torque `*0.01` (12), actuator
+stiffness `*0.01` (1), damping `*0.25` (1), physics parameters (3), delta masses `*0.2` (1). Total observation space
+`845` (`go2_loco_env_cfg.py:258-262`).
+
+Depth is returned separately (`go2_loco_env.py:665-671`): a `2 x 25 x 60` stack (`num_depth_stack = 2`,
+`num_depth_channels = 2`, cfg `:249`, raw LiDAR image `25 x 60`); updated every `depth_update_freq = 5` policy steps
+(cfg `:251`, `go2_loco_env.py:594-598`).
+
+### Teacher network inputs (`ActorCriticTeacher`)
+
+`actor_critic_teacher.py:51-61` reads ranges/dims from the env cfg; `:64-66` sets three encoder output dims to 64.
+
+- **Actor input = 237** (`actor_critic_teacher.py:68-82`): current proprio `45` + `proprio_hist_encoder(450)->64` +
+  `height_map_encoder(300)->64` + `priv_encoder(50)->64` (`:122-136`). Encoders are `in->256->128->64` with ELU and
+  Tanh output (`:84-109`). Actor MLP `237 -> 512 -> 256 -> 128 -> 12`, ELU (`actor_critic.py:41-50`,
+  `go2_loco_ppo_cfg.py:32-39` actor_hidden_dims `[512,256,128]`).
+- **Critic input = 845** (`actor_critic_teacher.py:73-76,154-166`): concatenation in order
+  `proprio_history[0:450]`, `privileged[750:800]`, `critic_proprio[800:845]`, `height_scan[450:750]`; MLP
+  `845 -> 512 -> 256 -> 128 -> 1`.
+- **Teacher latent = 192** discovered by the student: `[proprio_hist_encoder(64), height_map_encoder(64),
+  priv_encoder(64)]` (`actor_critic_teacher_cts.py:111-115,137-149`).
+
+### Student network inputs (`ActorCriticTeacherCTS` / `StudentJepaEncoder`)
+
+- **JEPA sensor latent = 512** from the estimator's GRU hidden (`jepa_estimator_sensor_ss.py:165,256-260`:
+  `latent_pred_hidden_dim = 512`, `get_feature_dim()`).
+- **Student encoder** (`actor_critic_teacher_cts.py:20-92`): inputs are
+  `proprio_hist` 450 dims (first `student_proprio_dim = 45` of each of 10 frames, `:101,128-135`) and
+  `high_feat` 512 dims. Branches: high-feature MLP `512->512->256->128` SiLU; proprio MLP `450->512->256->128`
+  SiLU; fusion `256->512->256` SiLU; three heads `256->64` Tanh -> **192-D student latent** (`:21-25,41-57`).
+- **Student actor input = 237**, the same width/layout as the teacher actor input: current proprio 45
+  (`obs_proprio_range`) + student latent 192 (`actor_critic_teacher_cts.py:151-161`); the actor MLP is shared
+  between teacher and student rollouts. `act_student` detaches the student latent for the actor distribution
+  (`:166-168`); `evaluate_student` delegates to the shared critic on the full observation (`:176-177`).
+
+### JEPA sensor estimator inputs/outputs and rate
+
+`jepa_estimator_sensor_ss.py:159-296`:
+
+- `prop_hist` = 450-dim proprio history (`prop_hist_dim = student_proprio_hist_dim`, runner `:151-163`);
+- `depth_stack` = 2 channels x raw `25 x 60` depth (`raw_depth_shape (25,60)`, padded to `32 x 64` for the ViT,
+  `:167-168,262-273`; SmallViT `:91-157`, patch `(4,8)`, embed 128, 6 blocks, 4 heads, out 64);
+- `hidden` = 512-dim GRU hidden (`:165,223-226`);
+- latents: `prop_hist_latent = 32` (`prop_hist_encoder 450->512->256->32`), `depth_latent = 64` (ViT head),
+  `action_hist_latent = 32` (`action_hist_encoder`, input `12 actions x 5 steps = 60`, runner `:159`);
+- predictor: `pred_gru(input 96, hidden 512)` -> `latent_predictor` (512+32 ->512->256->64) and
+  `prop_latent_predictor` (->32) (`:223-243`);
+- forward returns `(pred_hidden.detach(), pred_hidden.detach())` (`:275-296`) = the 512-D feature;
+- training loss adds `latent_pred_loss + prop_latent_pred_loss + 0.1 * depth_sigreg + 0.1 * prop_sigreg`
+  (`:345-382`), SIGReg from `lejepa.univariate.EppsPulley()` + `lejepa.multivariate.SlicingUnivariateTest(..., num_slices=512)`
+  (`:245-247`); optimizer Adam lr `5e-4` (`:250-251`), grad clip 10 (`:178,386`).
+
+Rate/schedule (`on_policy_runner_teacher_cts.py`): estimator runs when
+`env.unwrapped.common_step_counter % 5 == 0` (`:282`, `_estimator_update_interval = 5` `:153`; this is 10 Hz at
+50 Hz policy), records the pre-forward hidden (`:289-293`, storage comments `rollout_storage_jepa_ss.py:28,55`),
+stores `action_hist` per estimator interval and trains with 2 mini-batches x 5 epochs per rollout (`:176-177,489-502`).
+Estimator batch storage length `num_steps_per_env // 5 + 1` (`:165-174`).
+
+## (b) Arm-aware v2 target layout: append arm info PER FRAME (62-D frames)
+
+The arm layer appends, **inside each of the 10 proprio frames** (not once after the flattened history), the 17 dims:
+
+- arm joint positions (6, indexed by name `joint1..joint6`, `ARX5_ARM_JOINTS`),
+- arm joint velocities (6, same name order),
+- DCPC 5-D message (`[ee_goal - ee_pos (3), ||ee_goal - ee_pos|| (1), Yoshikawa manipulability (1)]`,
+  reuse `policy/locomotion/tasks/arm_aware_v2/dcpc.py`).
+
+So each frame is **62 dims** `[JEPLO 45-D proprio, arm pos 6, arm vel 6, DCPC 5]`, and the flattened history is
+`10 x 62 = 620` dims, **frame-major newest-first**:
+`frame0[0:45,45:51,51:57,57:62]`, `frame1[62:107,...]`, ..., `frame9`. The old 45 base columns of frame `f` are at
+new index `f*62 + j`; the 17 arm columns of frame `f` are at `f*62 + 45 .. f*62 + 61`.
+
+The arm additions are also appended to the other observation blocks ("the privileged/critic obs get the same
+additions") — this is our v2 layout definition in `layout_spec.py`:
+
+| block | v1 dim | v2 dim | v2 range (flat obs vector) |
+|---|---|---|---|
+| proprio history (10 x 45 -> 10 x 62) | 450 | 620 | `[0:620]` |
+| height scan | 300 | 300 (unchanged) | `[620:920]` |
+| privileged (`50` base + `17` arm) | 50 | 67 | `[920:987]` |
+| critic noise-free current proprio (`45` base + `17` arm) | 45 | 62 | `[987:1049]` |
+| **total policy observation** | **845** | **1049** | `observation_space = 1049` |
+
+Derived network input widths in v2:
+
+- Actor input **254** = current frame 62 + 192 latent (`layout.teacher_actor_input_dim` = `layout.student_actor_input_dim`).
+- Critic input **1049** = history 620 + priv 67 + critic proprio 62 + height 300 in the critic order
+  (`actor_critic_teacher.py:154-166`).
+- `proprio_hist_encoder` 450 -> 620; `priv_encoder` 50 -> 67; `height_map_encoder` 300 -> 300 (unchanged);
+  `student_encoder.proprio_encoder` 450 -> 620 (student sees arm obs too; `student_proprio_dim = frame_dim = 62`);
+  estimator `prop_hist_encoder` 450 -> 620.
+- Per-frame arm slices: `[45:51]` arm joint pos, `[51:57]` arm joint vel, `[57:62]` DCPC.
+
+`ObservationLayout` class (`policy/locomotion/jeplo_layout/layout_spec.py`) is the single source for these
+offsets/dims; `jeplo_v1_layout()` (arm_aware=False, total 845) and `arm_aware_layout()` (arm_aware=True, total 1049)
+return validated layouts; `from_env_cfg`/`from_dict` build from env cfg/config and check any JEPLO `obs_*`
+attributes match.
+
+## (c) `expand_first_layer(old_weight, old_layout, new_layout)` and warm-start mapping
+
+`policy/locomotion/jeplo_layout/weight_expansion.py`:
+
+- Every input column has a unique semantic tag in `ColumnLayout` (`layout_spec.py`). The v1 and v2 layouts share
+  tags for old inputs (tagged with frame index for history/current/priv/critic blocks); arm columns get new tags
+  (`frame_arm`, `current_arm`, `priv_arm`, `critic_proprio_arm`).
+- `expand_first_layer(old_weight, old_layout, new_layout)`:
+  - requires `old_weight.ndim == 2` and `old_weight.shape[1] == old_layout.dim`;
+  - builds `new_weight = zeros((out_features, new_layout.dim), dtype=old_weight.dtype)`;
+  - for each old column tag, finds its index in `new_layout` (must exist; missing raises) and copies the old column
+    to that new index; every new-layout column whose tag has no old counterpart stays **exactly zero**.
+  - Works for flattened history because each old frame's 45 base columns move from `f*45+j` to `f*62+j` and the 17
+    arm columns per frame (`45..61` within each frame) stay zero.
+- Same function handles actor, critic, encoders and estimator:
+  `arm_aware_expansion_specs(old_layout, new_layout)` returns the weight keys and column-layout pair for:
+  `actor.0.weight` (actor input layout 237->254), `critic.0.weight` (critic layout 845->1049),
+  `proprio_hist_encoder.0.weight` (450->620), `priv_encoder.0.weight` (50->67),
+  `student_encoder.proprio_encoder.0.weight` (450->620), `prop_hist_encoder.0.weight` (estimator 450->620).
+  `remap_state_dict_arrays(state_dict, specs)` applies it to a plain numpy state dict and leaves all other keys
+  (biases, unchanged layers, buffers) as copies. The height encoder and student high-feature encoder inputs do not
+  change, so they are not in the expansion list and load unchanged.
+- Shape plans in `rl/checkpoint_io.py` (`expected_jeplo_policy_shapes`, `expected_jeplo_estimator_shapes`) encode
+  the same v1/v2 widths and validate checkpoint state dicts before/after expansion (tested against synthetic JEPLO
+  key names; key names were also checked against the real v1 checkpoint pickle strings).
+
+## (d) CPU tests: bit-identical outputs on old-layout inputs
+
+Tests in `policy/locomotion/jeplo_layout/tests/test_layout_and_expansion.py`:
+
+- `test_numpy_mlp_forward_bit_identical_on_old_layout_inputs` builds a two-layer numpy MLP (float32) for four
+  cases — actor (237->254), critic (845->1049), proprio history encoder (450->620), priv encoder (50->67) — with
+  explicit left-to-right column accumulation (`_numpy_linear_ordered`) so IEEE-754 addition of exact-zero new terms
+  cannot change partial sums. The new input is the old input embedded at its new tag positions with all new arm
+  columns zero; the first-layer weight is expanded with `expand_first_layer`; the second layer is unchanged.
+  `np.array_equal` asserts **bit-identical** outputs, and a separate perturbation self-check confirms the comparison
+  detects a real change.
+- `test_new_arm_columns_are_inert_at_init_but_wired_after_update`: arm values fed into the new input produce the
+  same output with zero new weight columns (inert at init), and modifying a new-column weight changes the output
+  (columns are correctly wired).
+- Other tests cover v1/v2 dims/ranges, frame tag movement (`f*45+j -> f*62+j`), critic/priv/history/height mappings,
+  validation errors (non-2D, wrong column count, missing old tag, duplicate tags), `arm_aware_expansion_specs`/
+  `remap_state_dict_arrays`, and that the pure modules never import torch.
+
+Exact result after last edit: `$PY -m pytest policy/locomotion/jeplo_layout/tests -q` -> **11 passed** (run together
+with the `rl/tests` suite: `$PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests -q`
+-> **20 passed, 1 skipped** — 9 passed in `rl/tests` plus 11 here; the skip is the torch-dependent smoke test on the
+CPU-only laptop).
+
+## (e) Does the architecture permit the warm start? What is NOT preservable?
+
+**INFERRED (not run on a GPU/with torch): yes, the architecture permits the warm start.** It is an inference from
+the module definitions, not a measured training result: every affected input is a plain `nn.Linear` first layer
+(`actor.0`, `critic.0`, encoders' `0`, student proprio `0`, estimator `prop_hist_encoder.0`), and the rest of the
+network is unchanged. With new input columns zero-weighted, the new network computes the identical function of the
+old inputs at initialization (tests (d) verify bit-identical forward in numpy). The trick is framed in COMMON as an
+INFERRED trick; we also label it INFERRED in the status file.
+
+Preserved by warm start (weights copied/expanded):
+- all unchanged tensors (biases, later layers, height/high-feat encoders, fusion/heads, depth ViT, action-history
+  encoder, GRU, predictors, SIGReg buffers) load identically;
+- old weights of all expanded first layers are exact copies in the moved columns; new arm columns start at zero.
+  Gradients w.r.t. those new weights are `grad_out * arm_input` and are nonzero once training starts (the arm
+  block becomes learnable; no freezing needed).
+
+**NOT preservable / handled explicitly:**
+1. **Optimizer state (Adam moments) for expanded first-layer weights**: shapes change (`actor.0.weight` 512x237 ->
+   512x254, `critic.0` 512x845 -> 512x1049, encoder first layers, estimator `prop_hist_encoder.0`), so the old
+   parameter index/shape cannot be loaded into the new optimizer. Decision (cheaper/more reversible): across a
+   layout change warm start loads **weights only** and creates fresh Adam optimizers (PPO, student encoder,
+   estimator) at the configured learning rates; same-layout resume (`--resume-checkpoint` shapes exact match) still
+   restores optimizers/iteration/curriculum exactly as JEPLO's `load`.
+2. **Observation normalization statistics**: the recipe has `empirical_normalization = false` (JEPLO runner forces
+   it false, `on_policy_runner_teacher_cts.py:129-138`; real v1 checkpoint `ckpt_model_16199.pt` has no
+   `obs_norm_state_dict` key — inspected from the pickle key list). So there is nothing to preserve for v1->v2. If a
+   future config enables empirical normalization, old statistics cover only old observation dims and are not
+   mapping-compatible with the widened layout; decision: do not attempt to map them — reset/drop normalizer state on
+   expansion (checkpoint_io flags `obs_normalizer.*` keys as unexpected under strict shape validation, and the runner
+   warns).
+3. **Iteration/curriculum counters**: not part of the weights; inherited from the v1 checkpoint on warm start
+   (iteration counter and `curriculum_state`/`common_step_counter` restored so iteration-based reward schedules do
+   not restart). Logged as a decision in the train entry.
+4. **Behavioural caveat**: zero columns make the new inputs inert only at initialization; after training the policy
+   can depend on arm inputs. The warm start therefore preserves the initial policy function on old-layout inputs
+   (arm columns zero-weight) — it does not claim that the trained v1 policy's sensor estimator latent matches v2
+   once the arm columns learn, nor that v1's deployed ONNX pair is replaced (the ONNX export is regenerated after
+   training).

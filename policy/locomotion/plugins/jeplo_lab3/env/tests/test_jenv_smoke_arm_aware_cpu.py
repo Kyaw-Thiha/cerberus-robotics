@@ -33,7 +33,7 @@ def test_smoke_script_lazy_imports_and_labels():
             top_imports += [a.name.split(".")[0] for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module:
             top_imports.append(node.module.split(".")[0])
-    assert set(top_imports) <= {"argparse", "json", "statistics", "sys", "time", "traceback", "pathlib", "typing", "__future__"}
+    assert set(top_imports) <= {"argparse", "json", "os", "statistics", "sys", "time", "traceback", "pathlib", "typing", "__future__"}
     assert not (set(top_imports) & {"torch", "numpy", "isaaclab", "gymnasium", "policy"})
     for needle in (
         "AppLauncher",
@@ -158,3 +158,83 @@ def test_obs_helpers_and_json_writer(tmp_path):
     out = tmp_path / "nested/out.json"
     mod._write_json(out, {"ok": True, "x": 1})
     assert json.loads(out.read_text()) == {"ok": True, "x": 1}
+
+
+def test_main_writes_ok_json_before_close_even_if_close_raises_system_exit(tmp_path, monkeypatch):
+    mod = _load_smoke()
+    out = tmp_path / "step3b_x.json"
+    events = []
+
+    class StubApp:
+        def close(self):
+            events.append("close")
+            assert out.is_file(), "JSON must be written before simulation_app.close()"
+            assert json.loads(out.read_text())["ok"] is True
+            raise SystemExit(0)
+
+    class StubLauncher:
+        def __init__(self, args):
+            self.app = StubApp()
+
+        @staticmethod
+        def add_app_launcher_args(parser):
+            parser.add_argument("--headless", action="store_true")
+
+    import types
+
+    fake_app_mod = types.ModuleType("isaaclab.app")
+    fake_app_mod.AppLauncher = StubLauncher
+    fake_isaaclab = types.ModuleType("isaaclab")
+    fake_isaaclab.app = fake_app_mod
+    monkeypatch.setitem(sys.modules, "isaaclab", fake_isaaclab)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", fake_app_mod)
+
+    def fake_run(args):
+        events.append("run")
+        return mod.assemble_report(
+            task=args.task, num_envs=args.num_envs, steps=args.steps, warmup_steps=0,
+            obs_shapes={}, finite={"reset": True, "all_steps": True}, step_times_s=[0.1],
+            sanity={}, checks={"x": True}, failures=[],
+        )
+
+    monkeypatch.setattr(mod, "_run_after_launch", fake_run)
+    rc = mod.main(["--out", str(out)], exit_fn=lambda code: events.append(("exit", code)))
+    assert rc == 0
+    assert events == ["run", "close"]
+
+
+def test_main_writes_failed_json_and_preserves_nonzero_rc_before_close(tmp_path, monkeypatch):
+    mod = _load_smoke()
+    out = tmp_path / "step3b_fail.json"
+    events = []
+
+    class StubApp:
+        def close(self):
+            events.append("close")
+
+    class StubLauncher:
+        def __init__(self, args):
+            self.app = StubApp()
+
+        @staticmethod
+        def add_app_launcher_args(parser):
+            parser.add_argument("--headless", action="store_true")
+
+    import types
+
+    fake_app_mod = types.ModuleType("isaaclab.app")
+    fake_app_mod.AppLauncher = StubLauncher
+    fake_isaaclab = types.ModuleType("isaaclab")
+    fake_isaaclab.app = fake_app_mod
+    monkeypatch.setitem(sys.modules, "isaaclab", fake_isaaclab)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", fake_app_mod)
+
+    def failing_run(args):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mod, "_run_after_launch", failing_run)
+    rc = mod.main(["--out", str(out)], exit_fn=lambda code: events.append(("exit", code)))
+    assert rc == 1
+    assert events == [("exit", 1)]
+    report = json.loads(out.read_text())
+    assert report["ok"] is False and "boom" in report["error"]

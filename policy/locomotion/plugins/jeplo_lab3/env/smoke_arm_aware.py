@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import statistics
 import sys
 import time
@@ -129,8 +130,13 @@ def assemble_report(
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write the JSON report and flush+fsync it so a later app.close() cannot drop it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    data = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
 
 
 def _reset_obs(result: Any) -> Any:
@@ -369,7 +375,7 @@ def _run_after_launch(args: argparse.Namespace) -> dict[str, Any]:
             print(f"[smoke_arm_aware] env.close failed: {exc}")
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, exit_fn: Any = None) -> int:
     parser = build_parser()
     from isaaclab.app import AppLauncher
 
@@ -389,7 +395,7 @@ def main(argv: list[str] | None = None) -> int:
         report = _run_after_launch(args)
         if not report.get("ok", False):
             rc = 1
-    except Exception:  # noqa: BLE001 - always write the JSON report with the traceback
+    except BaseException:  # noqa: BLE001 - always write the JSON report with the traceback
         err = traceback.format_exc()
         print(err, file=sys.stderr)
         report = assemble_report(
@@ -406,15 +412,21 @@ def main(argv: list[str] | None = None) -> int:
             error=err,
         )
         rc = 1
-    finally:
-        try:
-            sys.stdout.flush()
-            simulation_app.close()
-        except Exception as exc:  # noqa: BLE001
-            print(f"[smoke_arm_aware] app close failed: {exc}")
+    # Write + flush + fsync the result BEFORE close(): SimulationApp.close() exits 0 and eats
+    # anything after it (docs/dev_machine.md:138), so output-writing must happen first.
     if report is not None:
         _write_json(out_path, report)
         print(f"[smoke_arm_aware] wrote {out_path} ok={report['ok']}")
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if rc != 0:
+        # Repo crash/exit pattern: preserve the non-zero rc even if close() would exit 0.
+        (exit_fn or os._exit)(rc)
+        return rc
+    try:
+        simulation_app.close()
+    except BaseException as exc:  # noqa: BLE001 - clean run already wrote its JSON; close is last
+        print(f"[smoke_arm_aware] app close raised: {type(exc).__name__}")
     return rc
 
 

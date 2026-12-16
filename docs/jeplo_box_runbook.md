@@ -355,7 +355,8 @@ Preflight: step 6 must have produced `outputs/arm_aware_v2/reachable_pose_set/re
 `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`, `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets` at 16 envs x 200
 random-action steps, then `...-ArmAware-v2` at 256 envs. It logs construct OK, obs shapes (1051 / `(2,25,60)`;
 flat 845), first reset OK, finite checks and per-step wall time (warm-up excluded), and writes a JSON
-(`cerberus.jeplo_lab3_env_smoke/1`) even on failure. The orchestrator runs all four under
+(`cerberus.jeplo_lab3_env_smoke/1`) even on failure, written + flushed/fsynced **before** `simulation_app.close()`
+(a clean run reports the JSON with `"ok": true`). The orchestrator runs all four under
 `kit_retry.sh -- isaaclab.sh -p`.
 
 ```bash

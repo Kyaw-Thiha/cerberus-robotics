@@ -296,7 +296,8 @@ def test_register_all_registers_both_ids():
     mimic = gym.registry[register.TASK_ID_MIMIC]
     assert mimic["entry_point"] == register.MIMIC_ENV_ENTRY_POINT
     assert mimic["kwargs"] == {
-        "env_cfg_entry_point": register.MIMIC_ENV_CFG_ENTRY_POINT
+        "env_cfg_entry_point": register.MIMIC_ENV_CFG_ENTRY_POINT,
+        "robomimic_bc_cfg_entry_point": register.ROBOMIMIC_BC_CFG_ENTRY_POINT,
     }
     assert plain["disable_env_checker"] and mimic["disable_env_checker"]
 
@@ -340,3 +341,10 @@ def test_mimic_env_cfg_sets_mimic_class_type():
     assert "class_type" in assigned
     text = (PKG_DIR / "mimic_env_cfg.py").read_text()
     assert "policy.manipulation.go2_arx5_stack.mimic_env:Go2Arx5StackMimicEnv" in text
+
+
+def test_mimic_register_exposes_stock_robomimic_bc_config_when_ref_present():
+    ref = _REPO_ROOT.parent / "cerberus-robotics/data/ref/IsaacLab-v3.0.0/source/isaaclab_tasks/isaaclab_tasks/contrib/stack/config/franka/agents/robomimic/bc_rnn_low_dim.json"
+    if ref.is_file():
+        assert register.ROBOMIMIC_BC_CFG_ENTRY_POINT.endswith(":robomimic/bc_rnn_low_dim.json")
+        assert ref.is_file()

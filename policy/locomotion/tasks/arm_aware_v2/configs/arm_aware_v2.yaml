@@ -121,7 +121,15 @@ rewards:
   base_height_l2: -30.0
   base_height_target_m: 0.4
   # arm-aware additions
-  manipulability_penalty_weight: 1.0
+  # INFERRED TUNING (round-4 SHOULD-FIX 3): keep HIT's published kappa/lambda (0.3/0.15 -> max raw
+  # penalty 0.045) and scale only the term weight so the max per-step penalty is ~5% of the max
+  # per-step JEPLO tracking reward.  JEPLO tracking weights are 2.0 (track_lin_vel_xy_exp) + 1.0
+  # (track_ang_vel_z_exp) and rewards are multiplied by step_dt in the env, so with target fraction
+  # 0.05: weight = 0.05 * (2.0 + 1.0) / (0.3 * 0.15) = 0.05 * 3.0 / 0.045 = 3.3333333333333335
+  # (step_dt cancels between tracking reward and penalty).  With step_dt = 0.02 the max per-step
+  # penalty is 3.3333 * 0.045 * 0.02 = 0.003 vs max tracking 3.0 * 0.02 = 0.06 (exactly 5%).
+  manipulability_penalty_weight: 3.3333333333333335
+  manipulability_penalty_target_fraction: 0.05
   base_tilt_penalty_weight: 0.0
 
 reachable_pose_set:
@@ -146,6 +154,19 @@ reachable_pose_set:
   resample_interval_s: [3.0, 6.0]
   contact_reject_threshold_n: 1.0
   contact_check: null             # GPU run supplies a hook; null -> manifest contact_check: NOT RUN
+  # CPU kinematic self-collision filter (round-4 SHOULD-FIX 6, INFERRED geometry): self-collision is
+  # disabled on the fused GO2_ARX5 USD, so the GPU contact hook cannot reject arm/trunk overlaps.
+  # Arm capsules come from policy/locomotion/analysis/arm_lidar_blocking/config.yaml (same geometry as
+  # the occlusion mask); the trunk box is the base collision box from the embodiment description
+  # (data/assets/go2_arx5/urdf/go2_arx5.urdf base link: 0.3762 x 0.0935 x 0.114 m, centred on base);
+  # base_link/mount is excluded because the arm mount sits on the trunk by construction.
+  self_collision_filter:
+    enabled: true
+    capsule_config_path: policy/locomotion/analysis/arm_lidar_blocking/config.yaml
+    trunk_box_size_m: [0.3762, 0.0935, 0.114]
+    trunk_box_center_m: [0.0, 0.0, 0.0]
+    clearance_m: 0.0               # reject if capsule-box distance <= radius_m + clearance_m
+    excluded_links: [base_link]
   npz_path: outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz
 
 eval:
@@ -261,7 +282,8 @@ sources:
   rewards.joint_pos_limits: ours
   rewards.base_height_l2: ours
   rewards.base_height_target_m: ours
-  rewards.manipulability_penalty_weight: "QuadArm-VLA App. D"
+  rewards.manipulability_penalty_weight: ours
+  rewards.manipulability_penalty_target_fraction: ours
   rewards.base_tilt_penalty_weight: ours
   reachable_pose_set.sampler: "QuadArm-VLA App. D"
   reachable_pose_set.seed: ours
@@ -282,6 +304,12 @@ sources:
   reachable_pose_set.resample_interval_s: "QuadArm-VLA App. D"
   reachable_pose_set.contact_reject_threshold_n: "QuadArm-VLA App. D"
   reachable_pose_set.contact_check: ours
+  reachable_pose_set.self_collision_filter.enabled: ours
+  reachable_pose_set.self_collision_filter.capsule_config_path: ours
+  reachable_pose_set.self_collision_filter.trunk_box_size_m: ours
+  reachable_pose_set.self_collision_filter.trunk_box_center_m: ours
+  reachable_pose_set.self_collision_filter.clearance_m: ours
+  reachable_pose_set.self_collision_filter.excluded_links: ours
   reachable_pose_set.npz_path: ours
   eval.arm_motion_stability_yaml: ours
   eval.capability_config: ours

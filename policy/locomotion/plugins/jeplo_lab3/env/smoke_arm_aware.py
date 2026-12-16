@@ -272,6 +272,9 @@ def _run_after_launch(args: argparse.Namespace) -> dict[str, Any]:
         sanity["arm_contact_slots"] = int(arm_contact_slots)
         sanity["contact_slots_valid"] = int(raw._contact_force_valid.numel())
         sanity["arm_contact_slots_valid"] = int(raw._arm_contact_force_valid.numel())
+        sensor_body_names = list(getattr(raw._contact_sensor, "body_names", []) or [])
+        sanity["contact_sensor_body_names"] = sensor_body_names
+        print(f"[smoke_arm_aware] contact_sensor.body_names={sensor_body_names}")
         checks["contact_slots_19"] = bool(contact_slots == JEPLO_CONTACT_SLOT_COUNT)
         checks["arm_contact_slots_2"] = bool(arm_contact_slots == ARM_CONTACT_SLOT_COUNT)
         if contact_slots != JEPLO_CONTACT_SLOT_COUNT:

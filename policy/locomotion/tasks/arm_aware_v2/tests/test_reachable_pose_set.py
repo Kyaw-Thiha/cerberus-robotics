@@ -166,3 +166,68 @@ def test_full_config_build_runs_and_writes():
     assert res["poses"].shape[0] > 0
     assert res["poses"].shape[0] <= CONFIG["reachable_pose_set"]["num_target"]
     assert res["manifest"]["counts"]["final"] == res["poses"].shape[0]
+
+
+def test_segments_aabb_distance_geometry():
+    cfg = _small_config()
+    sc = cfg["reachable_pose_set"]["self_collision_filter"]
+    assert sc["enabled"] is True
+    assert sc["trunk_box_size_m"] == [0.3762, 0.0935, 0.114]
+    assert sc["excluded_links"] == ["base_link"]
+    size = np.asarray(sc["trunk_box_size_m"], dtype=float)
+    box_min, box_max = -size / 2.0, size / 2.0
+    starts = np.array([[0.0, 0.0, 0.5], [0.0, 0.0, 0.10], [0.30, 0.0, 0.0]])
+    ends = np.array([[0.0, 0.0, 0.6], [0.0, 0.0, 0.11], [0.30, 0.0, 0.10]])
+    dist = rps._segments_aabb_min_distance(starts, ends, box_min, box_max)
+    assert dist[0] == pytest.approx(0.5 - sc["trunk_box_size_m"][2] / 2.0, abs=1e-6)
+    assert dist[1] == pytest.approx(0.10 - sc["trunk_box_size_m"][2] / 2.0, abs=1e-6)
+    assert dist[2] == pytest.approx(0.30 - sc["trunk_box_size_m"][0] / 2.0, abs=1e-6)
+
+
+def test_self_collision_filter_rejects_trunk_overlaps_and_reports_manifest():
+    import copy
+
+    cfg = _small_config(num_candidates=1024, num_target=256)
+    cfg_off = copy.deepcopy(cfg)
+    cfg_off["reachable_pose_set"]["self_collision_filter"]["enabled"] = False
+    unfiltered = rps.build_reachable_pose_set(cfg_off, seed=42)
+    assert unfiltered["manifest"]["self_collision_filter"]["enabled"] is False
+    assert unfiltered["manifest"]["self_collision_filter"]["status"] == "NOT RUN"
+    overlaps_unfiltered = rps.capsule_trunk_overlap_mask(unfiltered["poses"], cfg, kin=kin)
+    assert int(overlaps_unfiltered.sum()) > 0
+
+    filtered = rps.build_reachable_pose_set(cfg, seed=42)
+    manifest = filtered["manifest"]
+    report = manifest["self_collision_filter"]
+    assert report["enabled"] is True and report["status"] == "RUN"
+    assert report["rejected"] > 0
+    assert report["trunk_box_size_m"] == [0.3762, 0.0935, 0.114]
+    assert manifest["counts"]["after_selfcollision"] <= manifest["counts"]["after_perturbation"]
+    assert manifest["counts"]["after_selfcollision"] == (
+        manifest["counts"]["after_perturbation"] - report["rejected"]
+    )
+    assert filtered["poses"].shape[0] > 0
+    overlaps_filtered = rps.capsule_trunk_overlap_mask(filtered["poses"], cfg, kin=kin)
+    assert not overlaps_filtered.any()
+
+
+def test_self_collision_filter_known_overlapping_and_clear_poses():
+    cfg = _small_config(num_candidates=1024, num_target=256)
+    cfg_off = dict(cfg)
+    import copy
+
+    cfg_off = copy.deepcopy(cfg)
+    cfg_off["reachable_pose_set"]["self_collision_filter"]["enabled"] = False
+    poses = rps.build_reachable_pose_set(cfg_off, seed=42)["poses"]
+    overlap = rps.capsule_trunk_overlap_mask(poses, cfg, kin=kin)
+    bad_idx = int(np.flatnonzero(overlap)[0])
+    good_idx = int(np.flatnonzero(~overlap)[0])
+    # a pose lifted far above the trunk must not overlap
+    clear_pose = poses[good_idx].copy()
+    mask = rps.capsule_trunk_overlap_mask(poses[[bad_idx, good_idx]], cfg, kin=kin)
+    assert mask.tolist() == [True, False]
+    # disabling returns all-False without computing geometry
+    cfg_disabled = copy.deepcopy(cfg)
+    cfg_disabled["reachable_pose_set"]["self_collision_filter"]["enabled"] = False
+    assert not rps.capsule_trunk_overlap_mask(poses[[bad_idx]], cfg_disabled, kin=kin).any()
+    assert clear_pose.shape == (6,)

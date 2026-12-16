@@ -268,6 +268,13 @@ def test_real_arm_aware_methods_on_lab_shaped_proxy_arrays(arm_aware_module, int
     assert tuple(block.shape) == (3, 17)
     assert torch.isfinite(block).all()
 
+    # arm-contact privileged columns are scaled by 0.01 like the 19-slot JEPLO contact block
+    priv_extra = env._privileged_extra()
+    assert tuple(priv_extra.shape) == (3, 19)
+    raw_contact = env._arm_contact_forces()
+    assert torch.allclose(priv_extra[:, -2:], raw_contact * 0.01, atol=1e-7)
+    assert float(priv_extra[:, -2:].abs().max()) < 0.05
+
     rates = env._extra_reward_rates()
     assert set(rates) == {"manipulability_penalty", "base_tilt_penalty"}
     for value in rates.values():

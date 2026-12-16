@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 import yaml
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "configs" / "arm_aware_v2.yaml"
@@ -52,6 +53,17 @@ def test_hit_constants_and_schedule_arithmetic():
     assert d["hit"]["rho_soft"] == 0.20
     assert d["hit"]["kappa"] == 0.3
     assert d["hit"]["lambda"] == 0.15
+    # INFERRED TUNING (round-4 SHOULD-FIX 3): HIT kappa/lambda unchanged; weight scaled so max
+    # per-step penalty = ~5% of max per-step JEPLO tracking reward (tracking weights 2.0 + 1.0).
+    frac = d["rewards"]["manipulability_penalty_target_fraction"]
+    assert frac == 0.05
+    jeple_tracking_weight_sum = 2.0 + 1.0
+    expected_weight = frac * jeple_tracking_weight_sum / (d["hit"]["kappa"] * d["hit"]["lambda"])
+    assert d["rewards"]["manipulability_penalty_weight"] == pytest.approx(expected_weight, rel=1e-12)
+    step_dt = 0.02  # JEPLO sim dt 1/200 x decimation 4
+    max_penalty_per_step = d["rewards"]["manipulability_penalty_weight"] * d["hit"]["kappa"] * d["hit"]["lambda"] * step_dt
+    max_tracking_per_step = jeple_tracking_weight_sum * step_dt
+    assert max_penalty_per_step == pytest.approx(0.05 * max_tracking_per_step, rel=1e-12)
     assert d["base_tilt_tolerance"]["enabled"] is False
     assert d["schedule_arithmetic"]["env_steps_total"] == 3000 * 24 * 4096 == 294_912_000
 

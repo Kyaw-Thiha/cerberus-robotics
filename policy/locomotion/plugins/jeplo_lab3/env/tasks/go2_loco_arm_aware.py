@@ -241,7 +241,10 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         import torch
 
         arm_block = self._arm_block_obs()
-        contact = self._arm_contact_forces().to(device=arm_block.device, dtype=arm_block.dtype)
+        # Same 0.01 scale as the 19-slot JEPLO contact-force block in the base privileged vector
+        # (round-4 SHOULD-FIX 2; the two new columns were zero-initialised in the warm start so the
+        # warm-start weights are unchanged).
+        contact = (self._arm_contact_forces() * 0.01).to(device=arm_block.device, dtype=arm_block.dtype)
         return torch.cat([arm_block, contact], dim=-1)
 
     # ---- arm action hooks -----------------------------------------------

@@ -34,13 +34,18 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
 
 ## Decisions (logged)
 
-1. **19-D contact-force block (S2, round 3)**: JEPLO's privileged 50-D block contains `contact_forces * 0.01`
-   (19 dims). JEPLO's Go2 URDF has 19 sensor bodies in the order base, Head_upper, Head_lower, 4 hips,
-   4 thighs, 4 calves, 4 feet. The fused GO2_ARX5 USD omits the two head links, so those slots are
-   zero-padded by name (`joint_names.JEPLO_CONTACT_BODY_NAMES`); all 17 fused Go2 bodies map in JEPLO
-   order. Arm-body contact forces (`base_link`, `eef_link`) go into the privileged arm block
-   (`arm_contact_forces`, 2 dims; `ARM_CONTACT_BODY_NAMES`), making arm-aware privileged 69 and total
-   observation **1051** (v1 unchanged 845). Outermost 2 dims are privileged/critic-only.
+1. **19-D contact-force block (S2, round 3; order ASSUMED — round-4 SHOULD-FIX 7)**: JEPLO's privileged
+   50-D block contains `contact_forces * 0.01` (19 dims). The 19-slot order (base, Head_upper, Head_lower,
+   4 hips, 4 thighs, 4 calves, 4 feet) is **INFERRED/ASSUMED**: verified only against the JEPLO Go2 URDF
+   body list and type-major joint prior; JEPLO's code records only `# (num_envs, 19)` and resolves feet by
+   name. The fused GO2_ARX5 USD omits the two head links, so those slots are zero-padded by name
+   (`joint_names.JEPLO_CONTACT_BODY_NAMES`); all 17 fused Go2 bodies map in that assumed order. Box A step
+   3c prints `contact_sensor.body_names` (also recorded by `env/smoke_arm_aware.py`); if the order differs,
+   reorder before warm start (`weight_expansion` tags) or zero the 19 columns on warm start. Arm-body
+   contact forces (`base_link`, `eef_link`) go into the privileged arm block (`arm_contact_forces`, 2 dims;
+   `ARM_CONTACT_BODY_NAMES`, **scaled by 0.01** like the 19-slot block in round 4), making arm-aware
+   privileged 69 and total observation **1051** (v1 unchanged 845). Outermost 2 dims are
+   privileged/critic-only.
 2. **Leg actuator**: robot asset is `GO2_ARX5_CFG`; only `actuators["base_legs"]` is replaced with
    JEPLO's `UnitreeActuatorCfg_Go2HV` (12 leg joints by exact names, stiffness 25, damping 0.5,
    friction 0.01, delay 0..4). `leg_actuator="embodiment"` keeps stock group.
@@ -87,3 +92,34 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
   command curriculum and event functions. Counts in status file (`jeplo_env.md`).
 
 - S3 (round 3): `policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml` default `env.arm_payload.enabled: false` for the fused `GO2_ARX5_CFG` env (the arm is physically modelled; the legs-only JEPLO payload event would double-count ~1.6 kg on `base`). Authors' base-mass randomisation (-2..+5 kg) remains active. rl-owned file edited minimally per coordinator decision; note in REQUESTS.
+
+
+## Round-4 review fixes (CPU MEASURED; simulator UNTESTED IN SIMULATOR)
+
+- **BLOCKER 1**: removed `env_ids=None` defaults from `go2_loco_events.randomize_motor_zero_offset` and
+  `arm_aware_v2/env_terms.resample_arm_goal` (Lab 3.0 `EventManager` min_argc=2 rule); new
+  `env/tests/test_jenv_term_signatures.py` runs Lab's literal resolver over every registered custom term in
+  the plugin/arm_aware_v2 cfgs + positive control.
+- **BLOCKER 2**: `go2_loco_arm_aware.py` single-unwraps through `go2_loco_env._to_torch` (8 `as_tensor(x).torch`
+  sites removed); `env/tests/test_jenv_arm_unwrap_cpu.py` static AST guard + CPU-torch real-method test
+  (policy `(N,1051)`, depth `(N,2,25,60)`).
+- **SHOULD-FIX 6 (self-collision)**: `reachable_pose_set.py` `capsule_trunk_overlap_mask` filters arm
+  capsules (analysis `config.yaml`, `base_link` excluded) against the trunk box `0.3762 x 0.0935 x 0.114 m`
+  using `reachable_pose_set.self_collision_filter` (`enabled`, `capsule_config_path`,
+  `trunk_box_size_m`, `trunk_box_center_m`, `clearance_m`, `excluded_links`); manifest records
+  `self_collision_filter` + `counts.after_selfcollision`. CPU: 102 rejected of 1399 perturbed; 0 overlaps in
+  filtered output. Note: since the filter runs before density, the final count can stay `num_target`; the
+  npz on the box must be generated from this updated sampler (no local regeneration).
+- **SHOULD-FIX 3 (manipulability weight)**: HIT kappa/lambda unchanged; YAML
+  `rewards.manipulability_penalty_weight: 3.3333333333333335` + `manipulability_penalty_target_fraction: 0.05`
+  (INFERRED TUNING: 5% of max JEPLO tracking reward per step; formula in YAML comment + config test).
+- **SHOULD-FIX 2 (arm-contact scale)**: `go2_loco_arm_aware._privileged_extra` multiplies
+  `_arm_contact_forces()` by 0.01; layout widths unchanged; CPU-torch test checks it.
+- **SHOULD-FIX 7 / 5**: contact-slot order labelled ASSUMED (see Decision 1); train/deploy arm-occlusion
+  parity rule documented (training blanks occluded pixels to no-hit `1.0`; deploy track must add the
+  matching optional mask before the policy; REQUEST logged).
+- **New env smoke runner**: `env/smoke_arm_aware.py` (thin, lazy, UNTESTED IN SIMULATOR) with CLI `--task`,
+  `--num-envs`, `--steps`, `--out`: headless AppLauncher, task creation, reset, random steps, shape/finite
+  checks, warm-up-excluded per-step wall time, README_box sanity prints (stiffness max 0, delta_mass
+  nonzero non-Play, 19 + 2 contact slots, priv width 69/50, contact sensor body names) and JSON report.
+  Used by Box A step 3b for flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets.

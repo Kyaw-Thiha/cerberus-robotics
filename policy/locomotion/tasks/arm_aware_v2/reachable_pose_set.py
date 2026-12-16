@@ -35,7 +35,137 @@ import numpy as np
 import yaml
 
 CONFIG_PATH = Path(__file__).with_name("configs") / "arm_aware_v2.yaml"
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+DEFAULT_CAPSULE_CONFIG_PATH = "policy/locomotion/analysis/arm_lidar_blocking/config.yaml"
 _PRIMES = (2, 3, 5, 7, 11, 13)
+
+_BLOCKING_MODULE = None
+
+
+def _load_blocking_module():
+    """Load the non-GPL arm capsule geometry module (blocking.py) by file path (cached)."""
+    global _BLOCKING_MODULE
+    if _BLOCKING_MODULE is None:
+        path = _REPO_ROOT / "policy/locomotion/analysis/arm_lidar_blocking/blocking.py"
+        spec = importlib.util.spec_from_file_location("_arm_lidar_blocking_for_pose_set", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _BLOCKING_MODULE = module
+    return _BLOCKING_MODULE
+
+
+def _resolve_repo_path(value: str | Path) -> Path:
+    p = Path(value)
+    return p if p.is_absolute() else (_REPO_ROOT / p)
+
+
+def _load_capsule_config(path: str | Path | None = None) -> dict[str, Any]:
+    p = _resolve_repo_path(path or DEFAULT_CAPSULE_CONFIG_PATH)
+    if not p.is_file():
+        raise FileNotFoundError(f"arm capsule config not found: {p}")
+    with open(p, encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    if not isinstance(data, dict) or not data.get("capsules"):
+        raise ValueError(f"capsule config {p} must contain a non-empty 'capsules' list")
+    return data
+
+
+def _segments_aabb_min_distance(starts: np.ndarray, ends: np.ndarray, box_min: np.ndarray, box_max: np.ndarray) -> np.ndarray:
+    """Minimum Euclidean distance from each segment ``starts[i]->ends[i]`` to an axis-aligned box.
+
+    Vectorized golden/ternary search over the segment parameter ``t in [0, 1]``; the squared distance
+    from a point to a convex box is convex in ``t``, so ternary search finds the global minimum.
+    ``starts``/``ends`` have shape ``(..., 3)``; returns ``...`` distances.
+    """
+    p0 = np.asarray(starts, dtype=float)
+    p1 = np.asarray(ends, dtype=float)
+    if p0.shape != p1.shape or p0.shape[-1] != 3:
+        raise ValueError(f"starts/ends must share shape (..., 3), got {p0.shape} and {p1.shape}")
+    d = p1 - p0
+    lo = np.zeros(p0.shape[:-1], dtype=float)
+    hi = np.ones(p0.shape[:-1], dtype=float)
+
+    def _dist2(t):
+        pt = p0 + t[..., None] * d
+        clamped = np.clip(pt, box_min, box_max)
+        diff = pt - clamped
+        return np.einsum("...i,...i->...", diff, diff)
+
+    for _ in range(48):
+        third = (hi - lo) / 3.0
+        m1 = lo + third
+        m2 = hi - third
+        left = _dist2(m1) <= _dist2(m2)
+        hi = np.where(left, m2, hi)
+        lo = np.where(left, lo, m1)
+    t_mid = (lo + hi) / 2.0
+    return np.sqrt(np.maximum(_dist2(t_mid), 0.0))
+
+
+def capsule_trunk_overlap_mask(
+    poses: np.ndarray,
+    config: Mapping[str, Any],
+    *,
+    kin: Any | None = None,
+) -> np.ndarray:
+    """Boolean mask of poses whose arm capsules overlap the Go2 trunk box (True = reject).
+
+    INFERRED CPU kinematic filter: self-collision is disabled on the fused GO2_ARX5 USD, so the GPU
+    contact hook cannot reject arm/trunk overlaps.  Uses the arm capsules from
+    ``policy/locomotion/analysis/arm_lidar_blocking/config.yaml`` (same geometry as the occlusion
+    mask) and the trunk collision box from the embodiment description (URDF base link
+    ``0.3762 x 0.0935 x 0.114`` m, centre at the base origin; ``base_link``/mount excluded because
+    the arm mount sits on the trunk by construction).  A pose overlaps when any selected capsule's
+    segment-to-box minimum distance is ``<= radius_m + clearance_m`` (thresholds from the YAML
+    ``reachable_pose_set.self_collision_filter`` block).
+    """
+    pose_arr = np.asarray(poses, dtype=float)
+    if pose_arr.ndim != 2:
+        raise ValueError(f"poses must have shape (N, 6), got {pose_arr.shape}")
+    n_poses = pose_arr.shape[0]
+    filter_cfg = dict(config["reachable_pose_set"].get("self_collision_filter") or {})
+    if not bool(filter_cfg.get("enabled", False)):
+        return np.zeros(n_poses, dtype=bool)
+    kin = kin or _load_arm_kinematics()
+    if pose_arr.shape[1] != kin.N_DOF:
+        raise ValueError(f"poses must have shape (N, {kin.N_DOF}), got {pose_arr.shape}")
+    if n_poses == 0:
+        return np.zeros(0, dtype=bool)
+
+    size = np.asarray(filter_cfg["trunk_box_size_m"], dtype=float)
+    center = np.asarray(filter_cfg.get("trunk_box_center_m", (0.0, 0.0, 0.0)), dtype=float)
+    if size.shape != (3,) or np.any(size <= 0.0):
+        raise ValueError(f"trunk_box_size_m must be 3 positive values, got {filter_cfg['trunk_box_size_m']}")
+    if center.shape != (3,):
+        raise ValueError(f"trunk_box_center_m must be 3 values, got {filter_cfg.get('trunk_box_center_m')}")
+    clearance = float(filter_cfg.get("clearance_m", 0.0))
+    if not np.isfinite(clearance) or clearance < 0.0:
+        raise ValueError(f"self_collision_filter.clearance_m must be >= 0, got {clearance}")
+    excluded = {str(link) for link in filter_cfg.get("excluded_links", ("base_link",))}
+    box_min = center - size / 2.0
+    box_max = center + size / 2.0
+
+    capsule_cfg = _load_capsule_config(filter_cfg.get("capsule_config_path", DEFAULT_CAPSULE_CONFIG_PATH))
+    capsules = list(capsule_cfg["capsules"])
+    gripper_cfg = capsule_cfg.get("gripper", {})
+    gripper_q = {
+        "joint7": float(gripper_cfg["joint7_m"]),
+        "joint8": float(gripper_cfg["joint8_m"]),
+    }
+    selected = [i for i, cap in enumerate(capsules) if str(cap["link"]) not in excluded]
+    if not selected:
+        raise ValueError("self_collision_filter excluded every arm capsule")
+    blocking = _load_blocking_module()
+    overlap = np.zeros(n_poses, dtype=bool)
+    for i, q in enumerate(pose_arr):
+        starts, ends, radii = blocking.pose_capsule_segments(q, capsules, kin, gripper_q)
+        s = starts[selected]
+        e = ends[selected]
+        r = radii[selected]
+        dists = _segments_aabb_min_distance(s, e, box_min, box_max)
+        overlap[i] = bool(np.any(dists <= r + clearance))
+    return overlap
 
 
 def _load_arm_kinematics():
@@ -242,6 +372,30 @@ def build_reachable_pose_set(
         q, pos = q[mask], pos[mask]
     counts["after_perturbation"] = int(q.shape[0])
 
+    # CPU kinematic self-collision filter (arm capsules vs trunk box; self-collision is off on the
+    # fused robot so the GPU contact hook alone cannot reject arm/trunk overlaps).
+    sc_cfg = dict(rps.get("self_collision_filter") or {})
+    if bool(sc_cfg.get("enabled", False)):
+        overlap = capsule_trunk_overlap_mask(q, config, kin=kin)
+        keep_clear = ~overlap
+        rejected_self_collision = int(overlap.sum())
+        q, pos = q[keep_clear], pos[keep_clear]
+        counts["after_selfcollision"] = int(q.shape[0])
+        self_collision_report = {
+            "enabled": True,
+            "status": "RUN",
+            "rejected": rejected_self_collision,
+            "capsule_config_path": str(sc_cfg.get("capsule_config_path", DEFAULT_CAPSULE_CONFIG_PATH)),
+            "trunk_box_size_m": [float(v) for v in sc_cfg["trunk_box_size_m"]],
+            "trunk_box_center_m": [float(v) for v in sc_cfg.get("trunk_box_center_m", (0.0, 0.0, 0.0))],
+            "clearance_m": float(sc_cfg.get("clearance_m", 0.0)),
+            "excluded_links": [str(v) for v in sc_cfg.get("excluded_links", ("base_link",))],
+            "note": "INFERRED CPU capsule/AABB kinematic filter; self-collision is disabled on the fused USD",
+        }
+    else:
+        counts["after_selfcollision"] = int(q.shape[0])
+        self_collision_report = {"enabled": False, "status": "NOT RUN", "rejected": 0}
+
     cell = rps["density_cell_size_m"]
     max_per_cell = int(rps["max_per_cell"])
     keep_density = density_keep_mask(pos, cell, max_per_cell, max_keep=n_target)
@@ -269,6 +423,7 @@ def build_reachable_pose_set(
         "contact_check": contact_status,
         "contact_reject_threshold_n": float(rps.get("contact_reject_threshold_n", 1.0)),
         "contact_check_note": "None -> skipped (recorded NOT RUN); GPU run supplies the contact hook",
+        "self_collision_filter": self_collision_report,
         "counts": counts,
         "config_path": str(CONFIG_PATH.name),
     }

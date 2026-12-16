@@ -283,3 +283,56 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
 - **UNTESTED IN SIMULATOR:** every class instantiated against real `isaaclab`/Sim 6.2 (Mid360 ray caster,
   terrain importer/generator, env/action terms, events Manager, contact/height sensors, PhysX backend,
   Go2HV actuator dynamics, Play render loop). No simulator run, no training/eval run.
+
+
+## 9. Round-4 review fixes (review_env_round2 blockers + SHOULD-FIX decisions)
+
+Labels: MEASURED = CPU test/source reading on this laptop; simulator paths stay UNTESTED IN SIMULATOR.
+
+- **BLOCKER 1 (fixed, MEASURED)**: Lab 3.0 `EventManager._resolve_common_term_cfg(min_argc=2)` requires the
+  first two term parameters (`env`, `env_ids`) to have no defaults. Removed the `env_ids=None` defaults from
+  `env/tasks/go2_loco_events.py:randomize_motor_zero_offset` and
+  `policy/locomotion/tasks/arm_aware_v2/env_terms.py:resample_arm_goal`.
+- **BLOCKER 1 sweep test (new)**: `env/tests/test_jenv_term_signatures.py` extracts Lab 3.0's literal
+  `_populate_term_defaults` + `_resolve_common_term_cfg` from the reference tree by AST, AST-sweeps every
+  `EventTerm`/`ObsTerm`/`RewTerm` registration in `go2_loco_env_cfg.py`, `go2_loco_arm_aware.py` and
+  `arm_aware_v2/env_cfg.py` (custom funcs resolved to their source signatures/params), applies the manager
+  `min_argc` (events 2, obs/reward 1), and has a positive control that rejects the pre-fix signature.
+- **BLOCKER 2 (fixed, MEASURED CPU torch)**: `go2_loco_arm_aware.py` called `as_tensor(x).torch` at 8 sites
+  (double unwrap: `as_tensor` already returns the tensor -> `AttributeError`). Now uses the single-unwrap
+  helper `_to_torch` from `go2_loco_env.py` at all 8 sites. `env/tests/test_jenv_arm_unwrap_cpu.py` has a
+  static AST guard (no `.torch` on `as_tensor`/`_to_torch` results) and a CPU-torch test that runs the real
+  arm-aware methods on Lab-3 ProxyArray look-alikes (policy `(3,1051)`, depth `(3,2,25,60)`, both arm
+  interfaces). Old source scan: 8 offending sites; now 0.
+- **SHOULD-FIX 6 / (a) self-collision filter (CPU MEASURED)**: self-collision is disabled on the fused
+  GO2_ARX5 USD so the GPU contact hook cannot reject arm/trunk overlaps. `reachable_pose_set.py` now has a
+  CPU kinematic filter (`capsule_trunk_overlap_mask`) using the arm capsules from
+  `policy/locomotion/analysis/arm_lidar_blocking/config.yaml` (`base_link` mount excluded) against the trunk
+  collision box `0.3762 x 0.0935 x 0.114 m` from the embodiment URDF (yaml
+  `reachable_pose_set.self_collision_filter`, threshold `clearance_m`); overlapping poses are rejected after
+  perturbation before density, manifest records `self_collision_filter` and `counts.after_selfcollision`.
+  No pose set regenerated on this laptop. CPU config run: 102 rejected of 1399 perturbed; pre-filter final
+  1024 had 73 overlapping poses (review reported 77/1024 with their capsule set); filtered final set 0
+  overlaps.
+- **SHOULD-FIX 3 / (b) manipulability weight (INFERRED TUNING)**: HIT kappa/lambda unchanged (0.3/0.15,
+  raw max 0.045); YAML `rewards.manipulability_penalty_weight` set to `3.3333333333333335` with
+  `manipulability_penalty_target_fraction: 0.05`: max per-step penalty = 5% of max per-step JEPLO tracking
+  reward `0.05 * (2.0 + 1.0) / (0.3 * 0.15) = 3.3333` (step_dt cancels). Formula in YAML comment and tested
+  in `test_arm_aware_v2_config.py`.
+- **SHOULD-FIX 2 / (c) arm-contact scale**: privileged `arm_contact_forces` (2 dims) now multiplied by 0.01
+  in `go2_loco_arm_aware._privileged_extra`, matching the 19-slot JEPLO contact block; widths/layout
+  unchanged (warm-start new columns were zero-initialised). CPU torch test asserts the 0.01 scale.
+- **SHOULD-FIX 7 / (d) contact slot order**: the "JEPLO order" of the 19 contact slots is now labelled
+  ASSUMED/INFERRED everywhere (verified only against the JEPLO go2 URDF body list; JEPLO records only
+  `(num_envs, 19)`). Box A step 3c prints `contact_sensor.body_names`; `env/smoke_arm_aware.py` also records
+  it in JSON (`sanity.contact_sensor_body_names`); if it differs, reorder before warm start or zero the 19
+  columns on warm start.
+- **SHOULD-FIX 5 / (e) occlusion parity rule**: training (arm-aware, `arm_occlusion_mask: true`) blanks
+  arm-occluded depth pixels to JEPLO no-hit `1.0`; deployment must add the matching optional arm mask
+  (same by-name arm joints / 25x60 grid / Mid360 offset / capsule config / `1.0` overwrite) before feeding
+  the policy. Deploy side is a REQUEST (deploy track; not edited here). Flat v1 has the flag false.
+- **New smoke runner**: `env/smoke_arm_aware.py` (thin, lazy imports, UNTESTED IN SIMULATOR) CLI
+  `--task/--num-envs/--steps/--out`: AppLauncher headless, creates task, reset + random steps, shape/finite
+  checks, warm-up-excluded per-step wall time, sanity prints (stiffness max 0, delta_mass nonzero non-Play,
+  19 + 2 contact slots, priv width 69/50, sensor body names), JSON report. CPU tests
+  `env/tests/test_jenv_smoke_arm_aware_cpu.py`.

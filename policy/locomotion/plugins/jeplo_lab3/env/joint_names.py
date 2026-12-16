@@ -30,10 +30,16 @@ ARM_JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joi
 ARM_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(ARM_JOINT_NAMES)}
 FEET_NAMES: tuple[str, ...] = ("FL_foot", "FR_foot", "RL_foot", "RR_foot")
 
-# 19 contact-force channels for the JEPLO 50-D privileged block in JEPLO order: base, Head_upper,
-# Head_lower (the two head links are absent on the fused GO2_ARX5 USD, zero-padded by
-# select_indices_or_zero_pad), 4 hips, 4 thighs, 4 calves, 4 feet.  Arm-body contact forces
-# (ARM_CONTACT_BODY_NAMES) go into the privileged arm block (see layout_spec ARM_PRIV_EXTRA_TERMS).
+# 19 contact-force channels for the JEPLO 50-D privileged block in the ASSUMED JEPLO order: base,
+# Head_upper, Head_lower (the two head links are absent on the fused GO2_ARX5 USD, zero-padded by
+# select_indices_or_zero_pad), 4 hips, 4 thighs, 4 calves, 4 feet.  INFERRED/ASSUMED: this order is
+# verified only against the URDF body list (base, Head_upper, Head_lower, FL/FR/RL/RR_hip, ...) and
+# the type-major joint order; JEPLO's own code records only `# (num_envs, 19)` and resolves feet by
+# name.  Box A step 3c prints `contact_sensor.body_names` (and env/smoke_arm_aware.py records them in
+# its JSON) to check it; if the real sensor order differs, reorder before the warm start
+# (`weight_expansion` tags) or zero the 19 columns on warm start.  Arm-body contact forces
+# (ARM_CONTACT_BODY_NAMES) go into the privileged arm block (see layout_spec ARM_PRIV_EXTRA_TERMS)
+# and are scaled by 0.01 like the 19-slot block.
 JEPLO_CONTACT_BODY_NAMES: tuple[str, ...] = (
     "base",
     "Head_upper",

@@ -60,6 +60,22 @@ Env cfg flags (MEASURED source/AST + CPU tests): `arm_occlusion_mask` False for 
 
 ## 2. First env creation (use 1–4 envs and the Play cfg: `Go2LocoEnvCfg_PLAY` / `ArmAwareEnvCfg_PLAY`)
 
+Round-4 smoke runner (after AppLauncher / inside the container):
+
+```bash
+python policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py \
+  --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 4 --steps 50 \
+  --out outputs/s18_status/box_a/step3b_smoke_arm_aware.json --headless
+```
+
+`env/smoke_arm_aware.py` (UNTESTED IN SIMULATOR; CPU-tested helpers/CLI) launches AppLauncher headless,
+creates the registered task with `--num-envs`, resets, checks obs shapes/finite values, runs 1 excluded
+warm-up step + `--steps` timed random-action steps (CUDA-synchronized, per-step wall time and
+env-steps/s), prints the sanity values below (joint-stiffness max 0, delta_mass abs-max nonzero for
+non-Play, 19 contact slots + 2 arm contact slots, priv width 69 for arm-aware / 50 for flat v1,
+`contact_sensor.body_names`), writes JSON (`cerberus.jeplo_lab3_env_smoke/1`) and exits nonzero on any
+failed check.  Use it for flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets.
+
 Order of likely failures here:
 1. **Scene/clone lifecycle**: `self.scene` must contain `articulations["robot"]`, `terrain`,
    `sensors["contact_sensor"|"height_scanner"|"height_scanner_small"|"mid360"]`. If a KeyError appears, the
@@ -92,11 +108,17 @@ Order of likely failures here:
 2. Non-policy joints (`self._non_leg_joint_ids_t`) must have written default targets at init/reset: arm held
    stowed, gripper open. If gripper closes or arm droops on reset, inspect `_write_hold_targets` (Lab 3.0
    `set_joint_position_target_index` with `joint_ids`) and that `_reset_idx` called it after `super()._reset_idx`.
-3. 19-D contact-force privileged block: JEPLO order is base, Head_upper, Head_lower, 4 hips, 4 thighs,
-   4 calves, 4 feet. Fused GO2_ARX5 has no head links, so slots 1-2 (Head_upper/Head_lower) must be 0;
-   confirm the other 17 bodies resolve by name (`select_indices_or_zero_pad`; log valid count). Arm-body
-   contact forces (`base_link`, `eef_link`) are appended to the arm-aware privileged arm block as
-   `arm_contact_forces` (2 dims), giving privileged 69 and policy obs 1051. v1 stays 50 / 845.
+3. 19-D contact-force privileged block: the **ASSUMED/INFERRED** JEPLO order is base, Head_upper,
+   Head_lower, 4 hips, 4 thighs, 4 calves, 4 feet. That order is verified **only** against the JEPLO Go2
+   URDF body list (BFS/type-major prior) — JEPLO's code records only `# (num_envs, 19)` and resolves
+   feet by name. Box A step 3c prints `contact_sensor.body_names` and `env/smoke_arm_aware.py` records
+   the same list in its JSON `sanity.contact_sensor_body_names`; compare it against
+   `joint_names.JEPLO_CONTACT_BODY_NAMES`. If it differs, reorder before the warm start
+   (`weight_expansion` tags) or zero the 19 columns on warm start. Fused GO2_ARX5 has no head links, so
+   slots 1-2 (Head_upper/Head_lower) must be 0; confirm the other 17 bodies resolve by name
+   (`select_indices_or_zero_pad`; log valid count). Arm-body contact forces (`base_link`, `eef_link`) are
+   appended to the arm-aware privileged arm block as `arm_contact_forces` (2 dims, **scaled by 0.01
+   like the 19-slot block**), giving privileged 69 and policy obs 1051. v1 stays 50 / 845.
 4. Gain curriculum (B2): for Play `gain_curriculum_progress=1.0` sets leg targets around 30/1; verify
    `robot.actuators["base_legs"].stiffness/damping` changed and **arm/gripper gains untouched**. Box check:
    after first reset log `robot.data.joint_stiffness[:, leg_ids].max()` — it MUST be 0 (gains never written
@@ -119,6 +141,14 @@ Order of likely failures here:
    become `1.0` (JEPLO no-hit). `torch_mask.arm_occlusion_pixel_mask` is called directly (its line-151
    batched broadcast bug is fixed and covered by a num_envs=4 regression test under venv_cpu). If the mask
    is all-False for a big arm pose, check `sensor_pose_in_base` xyzw->wxyz conversion and capsule config.
+   **Train/deploy parity rule (round-4 SHOULD-FIX 5):** arm-aware training (`arm_occlusion_mask: true`)
+   blanks arm-occluded depth pixels to the no-hit value `1.0` (= 2.0 m max range), because a Lab
+   RayCaster only hits terrain and never sees the arm; a deployed physical Mid-360 does see the arm at
+   ~0.1–0.5 m. The deploy track must add the matching optional arm mask to its depth conversion/camera
+   input (same by-name arm joints, same 25x60 pixel grid, same Mid360 offset, same capsule config, same
+   `1.0` overwrite) before feeding the policy, and record whether it was active. Flat v1 has the flag
+   false. The env side does NOT change; the deploy-side mask is a REQUEST to the deploy track (logged in
+   `jeplo_env.md`). Never run an arm-aware policy on unmasked arm returns.
 4. Height scan 300-D (`height_scanner` 20×15 grid at 0.1 m) and reward-only small scanner (`0.4×0.3`) must read
    `.data.ray_hits_w.torch`; `height_scan_features` (`tasks/height_scan_math.py`) applies the JEPLO
    nan_to_num/clip*0.5 formula (numpy/torch unit-tested, CPU torch MEASURED).
@@ -146,11 +176,22 @@ Order of likely failures here:
    `arm_max_command_step_m` / `arm_max_command_rot_rad`, scaled by `arm_ik_scale`); DCPC goal delta shrinks;
    no NaN. If arm jitters at limits, check IK scale/dls and `body_offset=None` (per spec).
 5. Reward: `_extra_reward_rates` adds `manipulability_penalty` (graded HIT via
-   `torch_ops.graded_manipulability_penalty`, weight `-1.0` from YAML) and `base_tilt_penalty`
+   `torch_ops.graded_manipulability_penalty`; HIT kappa 0.3 / lambda 0.15 unchanged; YAML weight is
+   **3.3333333333333335, INFERRED TUNING** so the max per-step penalty is 5% of the max per-step JEPLO
+   tracking reward: `0.05 * (2.0 + 1.0) / (0.3 * 0.15) = 3.3333`, step_dt cancels) and `base_tilt_penalty`
    (`enabled: false`, weight 0.0 by default). Check episode reward keys include both and tilt term is zero
    when disabled. Commands remain JEPLO v1 base-velocity ranges (no roll/pitch command).
 6. Reset behaviour: `_arm_reset` clears action state and writes arm joints back to default stowed; next steps
    resume the configured interface (IK or joint targets). Arm/gripper gains never enter the leg gain curriculum.
+7. Pose-set self-collision filter (round-4 SHOULD-FIX 6): self-collision is disabled on the fused GO2_ARX5
+   USD, so the GPU contact hook cannot reject arm/trunk overlaps (`gpu_contact_check` reads ~0 N). The CPU
+   `reachable_pose_set.capsule_trunk_overlap_mask` filter now rejects poses whose arm capsules (from
+   `policy/locomotion/analysis/arm_lidar_blocking/config.yaml`, `base_link` mount excluded) come within
+   radius + `clearance_m` of the trunk box `0.3762 x 0.0935 x 0.114 m` (yaml
+   `reachable_pose_set.self_collision_filter`); the manifest records `self_collision_filter` and
+   `counts.after_selfcollision`.  Regenerate nothing locally: on the box the generated npz must come from
+   the updated sampler; verify `manifest.self_collision_filter.status == "RUN"` and `rejected > 0` (CPU
+   MEASURED on the repo config: 102 rejected of 1399 perturbed, 73/1024 overlaps in the pre-filter set).
 
 ## 6. Training wrapper hand-off
 

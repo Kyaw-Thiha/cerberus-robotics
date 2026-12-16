@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
 import yaml
 
 _ENV = Path(__file__).resolve().parent.parent
@@ -133,7 +134,7 @@ def test_arm_aware_hooks_dimensions():
     # all three hooks are overridden
     for hook in ("def _proprio_extra", "def _proprio_noise_extra", "def _privileged_extra"):
         assert hook in src
-    assert "contact = self._arm_contact_forces()" in src
+    assert "contact = (self._arm_contact_forces() * 0.01)" in src
     assert "assert self.observation_space == layout.observation_space" in src
 
 
@@ -141,6 +142,13 @@ def test_arm_aware_reward_weight_signs_and_disabled_tilt_default():
     cfg = yaml.safe_load(_YAML.read_text(encoding="utf-8"))
     assert cfg["base_tilt_tolerance"]["enabled"] is False
     assert cfg["rewards"]["manipulability_penalty_weight"] >= 0
+    assert cfg["rewards"]["manipulability_penalty_target_fraction"] == pytest.approx(0.05)
+    expected_weight = (
+        cfg["rewards"]["manipulability_penalty_target_fraction"]
+        * (2.0 + 1.0)
+        / (cfg["hit"]["kappa"] * cfg["hit"]["lambda"])
+    )
+    assert cfg["rewards"]["manipulability_penalty_weight"] == pytest.approx(expected_weight, rel=1e-12)
     src = (_ENV / "tasks/go2_loco_arm_aware.py").read_text(encoding="utf-8")
     assert '"manipulability_penalty": -float(rew["manipulability_penalty_weight"])' in src
     assert 'tilt_cfg.get("enabled", False)' in src

@@ -1,0 +1,149 @@
+# GPU box checklist — JEPLO Lab 3.0 env (`plugins/jeplo_lab3/env`)
+
+Everything in this package is **UNTESTED IN SIMULATOR** (CPU session 18: only pure numpy/static tests ran:
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> 34 passed, 2 skipped). This file is the
+ordered first-launch diagnostic list: do not skip ahead, and stop at the first failure.
+
+Task ids (registered by `env/register.py`):
+- flat arm-stowed reproduction: `Isaac-Go2-Arx5-JeploLab3-v1` (Play: `...-Play-v1`)
+- arm-aware extension: `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2` (Play: `...-ArmAware-Play-v2`)
+
+## 0. Before launching the app (host-side)
+
+1. Python/Lab: `python --version` is 3.12 and `isaaclab`/`isaaclab_physx`/`isaaclab_tasks` are the pinned 3.0.0
+   tree (Sim 6.2). Do **not** `pip install third_party/jeplo/training/go2_parkour` (its `pyproject.toml:8` says
+   `requires-python <3.12`); the plugin is imported from the repo source only.
+2. Seed data:
+   - JEPLO scan table: `env/sensor/livox_scan_math.resolve_scan_mode_file("mid360")` must find `mid360.npy`.
+     Resolution order: `JEPLO_SCAN_MODE_DIR` → plugin `env/sensor/scan_mode/` → repo
+     `third_party/jeplo/training/go2_parkour/go2_parkour/sensor/scan_mode/`. The 6.4 MB table is not committed
+     to git (GPL checkout data); point `JEPLO_SCAN_MODE_DIR` at it if `third_party/jeplo` is not on the box.
+     Expected: FOV-filtered `mid360` rays > 0 and `n_samples = round(3000 * fov_fraction)` (the print in
+     `Mid360RayCaster._initialize_rays_impl`, "Mid360 rays per frame: N").
+   - Arm-aware only: reachable pose-set `npz` at `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz`
+     (path from `policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml`; generate on the box with
+     `reachable_pose_set.py` if absent). `resample_arm_goal` raises FileNotFoundError before step 0 otherwise.
+     Must contain `poses` `(N, 6)` and `ee_positions` `(N, 3)`; N > 0.
+3. Static import check (no Sim needed; only compiles):
+   `python -m compileall -q policy/locomotion/plugins/jeplo_lab3/env` — must exit 0.
+
+## 1. App + task registration (Kit started / after `isaacsim.SimulationApp`)
+
+1. Import the task registry / env modules; check the four `gym.spec(id)` entries exist and resolve their
+   `env_cfg_entry_point` strings. Failure here is usually import-time:
+   - `Factory class Mid360RayCaster must be defined within the 'isaaclab' package` must NOT appear; our
+     `Mid360RayCaster` subclasses `isaaclab_physx.sensors.ray_caster.RayCaster`, not `isaaclab.sensors.RayCaster`
+     (breakage §2).
+   - `module 'isaaclab.envs' has no attribute ...` / event import errors: events use `isaaclab.envs.mdp`.
+2. Instantiate `Go2LocoEnvCfg` / `ArmAwareEnvCfg` (or the Play variants) **without** `AppLauncher` first only
+   if the config module is imported after the app; constructing configs needs `isaaclab` but not the stage.
+   Check in Python:
+   - `cfg.observation_space == 845` (v1) or `1049` (arm-aware);
+   - `cfg.obs_proprio_dim == 45` or `62`; `cfg.obs_priv_dim == 50` or `67`;
+   - arm-aware: `cfg.arm_config` is the loaded YAML dict and the two `arm_pose_goal_*` events exist.
+
+## 2. First env creation (use 1–4 envs and the Play cfg: `Go2LocoEnvCfg_PLAY` / `ArmAwareEnvCfg_PLAY`)
+
+Order of likely failures here:
+1. **Scene/clone lifecycle**: `self.scene` must contain `articulations["robot"]`, `terrain`,
+   `sensors["contact_sensor"|"height_scanner"|"height_scanner_small"|"mid360"]`. If a KeyError appears, the
+   scene cfg entity declaration or `InteractiveSceneCfg` clone plan rejected an entry (check sky light/terrain
+   prim paths, `{ENV_REGEX_NS}/Robot` assets).
+2. **Robot asset**: 27 rigid bodies, 20 joints, root body `base`, base prim anchored at
+   `{ENV_REGEX_NS}/Robot/Geometry/base` for the four raycasters/height scanners. If `find_joints` by name fails
+   or the leg order assertion fires, the fused USD changed — do not silently index positionally.
+   - v1 flat robot must be `GO2_ARX5_CFG` with `base_legs` = JEPLO `UnitreeActuatorCfg_Go2HV`.
+   - Arm pose at spawn: stowed (joint1..6 = 0); gripper open (joint7/8 = 0.044).
+3. **PhysX pin**: `SimulationCfg.physics` must be concrete `PhysxCfg` and `use_newton_actuators=False`
+   (`common.cerberus_compat.physics.pin_physx`); every Cerberus measurement is PhysX. If the robot sinks/
+   explodes at spawn, check backend first (`[physics]`/type(cfg.sim.physics)).
+4. **Mid360 initialization**: prints `Mid360 rays per frame: N`; if it errors during `sim.reset()`, check
+   `ray_starts`/`ray_directions` are `ProxyArray` around `wp.from_torch(...)` and that
+   `_update_buffers_impl` writes `.torch` views for the mask; check `cfg.scene.mid360.offset.rot` is xyzw
+   `(1.0, 0.0, 0.0, 0.0)` (180° about x), **not** `(0,1,0,0)` (that is 180° about y in 3.0).
+5. **Terrain**: `ParkourTerrainImporter` constructed from `PARKOUR_TERRAINS_CFG` with 10 rows × 30 cols and the
+   four+ sub-terrain proportions made uniform in `Go2LocoEnvCfg.__post_init__`; env goal arrays must have shape
+   `(num_envs, num_goals, 3)` and `terrain.env_origins` updated by column assignment in `_setup_scene`.
+   `terrain_generator` caches disabled; generation uses `scipy`/`trimesh` from the box env.
+
+## 3. Reset + one observation (call `env.reset()` then `env._get_observations()`)
+
+1. After reset, check tensors are finite and shapes:
+   - `obs["policy"].shape == (N, 845)` (v1) or `(N, 1049)` (arm-aware);
+   - `obs["depth"].shape == (N, 2, 25, 60)`.
+   If the shape assertion in `Go2LocoEnv._get_observations` fails, check `layout.py` vs cfg vs the hard-coded
+   JEPLO base block dimensions — they must match `ARM_AWARE_V2_LAYOUT` / `FLAT_V1_LAYOUT`.
+2. Non-policy joints (`self._non_leg_joint_ids_t`) must have written default targets at init/reset: arm held
+   stowed, gripper open. If gripper closes or arm droops on reset, inspect `_write_hold_targets` (Lab 3.0
+   `set_joint_position_target_index` with `joint_ids`) and that `_reset_idx` called it after `super()._reset_idx`.
+3. 19-D contact-force privileged block: confirm contact sensor body count and that
+   `select_indices_or_zero_pad` found the Go2 bodies + `base_link` + `eef_link` (log the valid count); missing
+   bodies zero-fill. The block must stay 19 wide (JEPLO 50-D priv contract).
+4. Gain curriculum: for Play `gain_curriculum_progress=1.0` sets leg targets around 30/1; verify leg
+   stiffness/damping changed (or explicit actuator tensors updated) and **arm/gripper gains untouched**.
+
+## 4. Step the env (zero actions, then small action noise; ~10–50 steps)
+
+1. `env.step(torch.zeros(N, 12))` (or random bounded) must return 5-tuple; rewards finite; `reset_terminated`/
+   `reset_time_outs` bool `(N,)`. Zero/NaN fallback: check the 12 leg targets are written with
+   `joint_ids=self._leg_joint_ids_t` and not all 20 joints; check `_actions`-based `joint_pos_target` defaults
+   use named leg default positions.
+2. Robot stands still in Play on flat ground; base height ≈ 0.4 m at spawn; no foot explosion. If the robot
+   immediately falls, check PhysX pin, leg actuator (Go2HV torque-speed curve vs stock), then qpos default.
+3. Mid360/depth: in a scene with geometry the depth image must not be all 1.0 — if it is, check `ray_hits_w`
+   units/xyzw offset and that `mesh_prim_paths=["/World/ground"]` matches generated terrain mesh; verify
+   `SphericalDepthGenerator` reads `scanner.data.ray_hits_w` through `.torch` (ProxyArray) and updates on
+   `common_step_counter % 5 == 0`; 10-frame stack filled via 2-frame `depth_buffer`.
+4. Height scan 300-D (`height_scanner` 20×15 grid at 0.1 m) and reward-only small scanner (`0.4×0.3`) must read
+   `.data.ray_hits_w.torch`; if NaNs leak, `height_data.nan_to_num_` and `.clip` handle them.
+5. Render/UI: Play cfg is headless-safe; no `viewport_camera_controller`, no `go2_loco_env_window` imports.
+   If someone toggles the old debug-viz path, `omni.isaac.debug_draw` is legacy; leave `is_play_env` debug off.
+
+## 5. Arm-aware-specific checks (only after §4 passes for v1)
+
+1. `DifferentialInverseKinematicsAction` term constructed in `Go2LocoArmAwareEnv.__init__`: logs resolved
+   `joint_ids` = six arm joints (`joint1..joint6`) and body `eef_link`; `body_offset=None`.
+   If `joint_ids` length ≠ 6 or the term gets all 20 joints, stop — IK will drive legs.
+2. Reset fills `env.arm_goal_q` `(N,6)`, `arm_goal_pos_b` `(N,3)`, `arm_goal_rot_b` `(N,3,3)` from the npz via
+   `arm_aware_v2.env_terms.resample_arm_goal` (FK). Confirm goals vary across envs and `arm_goal_pos_b` is in
+   the Go2 `base` frame; interval event resamples each env every 3–6 s (`[:3,6]` sampled per env).
+3. Frame layout:
+   - arm-most columns `[45:51]` = `q - default` (6, canonical joint1..6), `[51:57]` = `qd` (6), `[57:62]` =
+     DCPC `[goal-cur (3), norm, manip]`.
+   - Critic proprio (`[-62:]`) and privileged block (`[920:987]`) carry the same 17-D additions; policy total
+     1049. Print slices from `env/layout.py` and compare against `obs["policy"]` columns.
+4. Arm motion: after ~50 steps the arm moves toward the sampled goal (`relative_pose_action` clipped by
+   `arm_max_command_step_m` / `arm_max_command_rot_rad`, scaled by `arm_ik_scale`); DCPC goal delta shrinks;
+   no NaN. If arm jitters at limits, check IK scale/dls and `body_offset=None` (per spec).
+5. Reward: `_extra_reward_rates` adds `manipulability_penalty` (graded HIT via
+   `torch_ops.graded_manipulability_penalty`, weight `-1.0` from YAML) and `base_tilt_penalty`
+   (`enabled: false`, weight 0.0 by default). Check episode reward keys include both and tilt term is zero
+   when disabled. Commands remain JEPLO v1 base-velocity ranges (no roll/pitch command).
+6. Reset behaviour: `_arm_reset` clears action state and writes arm joints back to default stowed; next steps
+   resume IK. Arm/gripper gains never enter the leg gain curriculum.
+
+## 6. Training wrapper hand-off
+
+1. The rl track (`plugins/jeplo_lab3/rl`) wraps the env and consumes `{"policy","depth"}`; confirm the wrapper
+   takes `"depth"` separately and slices the layout via `env/layout.py` (arm-aware 62-D frame × 10 history,
+   privileged extras appended, critic = 62-D proprio).
+2. Throughput smoke: 64 envs / 3 updates (per arm_aware_v2 launcher) with `--throughput-json`; check no per-step
+   GPU→CPU syncs from `.torch` reads except intended eval/logging; validate `num_envs` matches cfg before
+   scaling to 4096.
+
+## Likely failure table (in order of probability)
+
+| Symptom | Likely cause | First file to inspect |
+|---|---|---|
+| `Factory class Mid360RayCaster must be defined within 'isaaclab' package` | still inheriting `isaaclab.sensors.RayCaster` | `env/sensor/mid360_raycaster.py` (must subclass `isaaclab_physx...RayCaster`) |
+| `ModuleNotFoundError: go2_parkour` / `isaaclab_tasks.manager_based...` | old JEPLO import | must be plugin-relative imports + `isaaclab.envs.mdp` |
+| cfg error `SimulationCfg(physx=...)` / `unexpected keyword` | Lab 3.0 `physics=PhysxCfg`; `use_newton_actuators=False` | `env/tasks/go2_loco_env_cfg.py` + `pin_physx` |
+| scene entity missing / CPU-only clone plan | entity not declared in `Go2LocoSceneCfg` | `env/tasks/go2_loco_env_cfg.py` (`Go2LocoSceneCfg`) |
+| `KeyError: 'eef_link'` / `find_joints` mismatch | fused USD not the expected GO2_ARX5_CFG | `env/tasks/go2_loco_env.py` named-id assertions |
+| obs shape assertion `Expected obs: 845/1049` | `layout.py`/cfg/handler dims inconsistent | `env/layout.py`, `go2_loco_arm_aware.py` hooks |
+| `obs` all NaN / robot falls immediately | Newton backend selected, or wrong quat order on Mid360 offset | `common/cerberus_compat/physics.py`, `env/tasks/go2_loco_env_cfg.py` `rot=(1,0,0,0)` |
+| depth all 1.0 | ray mesh path / `.torch` data access / scan table missing | `env/sensor/spherical_depth_generator.py`, `mid360_raycaster.py`, `JEPLO_SCAN_MODE_DIR` |
+| arm-aware FileNotFoundError npz | reachable pose set not generated on box | `arm_aware_v2/configs/arm_aware_v2.yaml` `reachable_pose_set.npz_path` |
+| arm does not move / IK error | action term resolved wrong joints or goal buffers not filled | `env/tasks/go2_loco_arm_aware.py`, `arm_aware_v2/env_terms.resample_arm_goal` |
+| gripper closes at spawn | non-leg default targets not written | `Go2LocoEnv._write_hold_targets` (`go2_loco_env.py`) |
+| `AttributeError: _ui_in_place_rotation` in Play | missing playback state | `Go2LocoEnv.__init__` initializes UI placeholders |

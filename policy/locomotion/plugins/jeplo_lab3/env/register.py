@@ -1,6 +1,8 @@
 # Copyright (c) 2026 Cerberus (glue; plugin GPL-3.0, see README.md).
 """Gym registration for the JEPLO Lab 3.0 env tasks (CPU-import-safe; no gymnasium/isaaclab imports).
 
+Registration is CPU-tested with a fake gym; simulator launch is UNTESTED IN SIMULATOR.
+
 Task ids align with ``policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml`` (rl track):
 - flat arm-stowed reproduction: ``Isaac-Go2-Arx5-JeploLab3-v1`` (+ ``...-Play-v1``);
 - arm-aware extension: ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`` (+ ``...-ArmAware-Play-v2``).

@@ -8,6 +8,7 @@
 #
 # This file is subject to the terms and conditions outlined in the 'LICENSE' file,
 # which is included as part of this source code package.
+# UNTESTED IN SIMULATOR (Lab 3.0 port).
 
 from .parkour_sub_terrains_cfg import *
 from .parkour_terrain_generator_cfg import ParkourTerrainGeneratorCfg

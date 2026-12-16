@@ -1,0 +1,325 @@
+"""Pure-CPU tests for the JEPLO CTS YAML config, train-entry helpers and warm-start planning."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+RL_DIR = Path(__file__).resolve().parents[1]
+
+
+def _load(filename: str, name: str):
+    path = RL_DIR / filename
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+cfg_mod = _load("config.py", "_jeplo_rl_config_under_test")
+cio = _load("checkpoint_io.py", "_jeplo_rl_checkpoint_io_under_test")
+train = _load("train_jeplo_lab3.py", "_jeplo_rl_train_under_test")
+
+
+def _v1_policy_shapes():
+    return cio.expected_jeplo_policy_shapes(
+        actor_input_dim=237,
+        critic_input_dim=845,
+        proprio_hist_dim=450,
+        height_scan_dim=300,
+        priv_dim=50,
+        jepa_feature_dim=512,
+        num_actions=12,
+    )
+
+
+def _v2_policy_shapes():
+    return cio.expected_jeplo_policy_shapes(
+        actor_input_dim=254,
+        critic_input_dim=1049,
+        proprio_hist_dim=620,
+        height_scan_dim=300,
+        priv_dim=67,
+        jepa_feature_dim=512,
+        num_actions=12,
+    )
+
+
+def _est_shapes(hist_dim):
+    return cio.expected_jeplo_estimator_shapes(
+        prop_hist_dim=hist_dim, num_depth_channels=2, action_hist_dim=60
+    )
+
+
+def test_yaml_matches_adapted_v1_by_original_command_and_jepo_values():
+    cfg = cfg_mod.load_config()
+    t = cfg["training"]
+    assert t["num_envs"] == 4096
+    assert t["num_steps_per_env"] == 24
+    assert t["max_total_iterations"] == 17000
+    assert t["seed"] == 42
+    assert t["save_interval"] == 250
+    assert t["empirical_normalization"] is False
+    assert t["logger"] == "tensorboard"
+    assert t["export_onnx_on_save"] is False
+    a = cfg["algorithm"]
+    assert a["student_env_ratio"] == 0.25
+    assert a["warmup_iters"] == [0, 0]
+    assert a["learning_rate"] == pytest.approx(3.0e-4)
+    assert a["student_encoder_learning_rate"] == pytest.approx(2.0e-4)
+    assert a["student_encoder_loss_coef"] == 1.0
+    assert a["num_learning_epochs"] == 10
+    assert a["num_mini_batches"] == 4
+    assert a["clip_param"] == 0.2
+    assert a["gamma"] == 0.99
+    assert a["lam"] == 0.95
+    assert a["entropy_coef"] == 0.01
+    assert a["value_loss_coef"] == 1.0
+    assert a["schedule"] == "adaptive"
+    assert a["desired_kl"] == 0.01
+    assert a["max_grad_norm"] == 1.0
+    p = cfg["policy"]
+    assert p["actor_hidden_dims"] == [512, 256, 128]
+    assert p["critic_hidden_dims"] == [512, 256, 128]
+    assert p["activation"] == "elu"
+    assert p["init_noise_std"] == 1.0
+    assert p["jepa_feature_dim"] == 512
+    e = cfg["estimator"]
+    assert e["update_interval"] == 5
+    assert e["num_depth_channels"] == 2
+    assert e["learning_rate"] == pytest.approx(5.0e-4)
+    assert e["num_mini_batches"] == 2
+    assert e["num_learning_epochs"] == 5
+    assert e["max_grad_norm"] == 10.0
+    assert e["sigreg_num_slices"] == 512
+    assert e["sigreg_coef"] == 0.1
+    assert e["sigreg_knots"] == 17
+    payload = cfg["env"]["arm_payload"]
+    assert payload["range_kg"] == [1.0, 2.5]
+    assert payload["mount_xyz_m"] == [0.0, 0.0, 0.07]
+    assert payload["base_mass_kg"] == pytest.approx(7.277)
+    assert payload["extend_authors_range"] is True
+    assert cfg["observation"] == {"arm_aware": True, "history_length": 10, "height_scan_dim": 300}
+    assert cfg["run"]["measure_throughput_minutes"] == 5
+    assert cfg["run"]["max_minutes"] is None
+
+
+def test_config_layout_and_runner_mapping():
+    cfg = cfg_mod.load_config()
+    layout = cfg_mod.observation_layout_from_config(cfg)
+    assert layout.total_obs_dim == 1049
+    assert layout.frame_dim == 62
+    runner_cfg = cfg_mod.runner_config(cfg)
+    assert runner_cfg["num_steps_per_env"] == 24
+    assert runner_cfg["save_interval"] == 250
+    assert runner_cfg["empirical_normalization"] is False
+    assert runner_cfg["logger"] == "tensorboard"
+    assert runner_cfg["algorithm"]["learning_rate"] == pytest.approx(3.0e-4)
+    assert runner_cfg["policy"]["actor_hidden_dims"] == [512, 256, 128]
+    assert runner_cfg["estimator"]["update_interval"] == 5
+    # deep copy: mutating returned cfg does not mutate original
+    runner_cfg["algorithm"]["learning_rate"] = 1.0
+    assert cfg["algorithm"]["learning_rate"] == pytest.approx(3.0e-4)
+
+
+def test_config_validation_rejects_bad_values():
+    base = cfg_mod.load_config()
+    bad = cfg_mod.apply_cli_overrides(base)
+    bad["algorithm"]["warmup_iters"] = [10, 5]
+    with pytest.raises(ValueError, match="warmup_iters"):
+        cfg_mod.validate_config(bad)
+    bad = cfg_mod.apply_cli_overrides(base)
+    bad["training"]["logger"] = "print"
+    with pytest.raises(ValueError, match="logger"):
+        cfg_mod.validate_config(bad)
+    bad = cfg_mod.apply_cli_overrides(base)
+    bad["algorithm"]["learning_rate"] = 0.0
+    with pytest.raises(ValueError, match="learning_rate"):
+        cfg_mod.validate_config(bad)
+    bad = cfg_mod.apply_cli_overrides(base)
+    bad["env"]["arm_payload"]["range_kg"] = [2.0, 1.0]
+    with pytest.raises(ValueError, match="range_kg"):
+        cfg_mod.validate_config(bad)
+    bad = cfg_mod.apply_cli_overrides(base)
+    bad["policy"]["jepa_feature_dim"] = 256
+    with pytest.raises(ValueError, match="jepa_feature_dim"):
+        cfg_mod.validate_config(bad)
+
+
+def test_cli_overrides_and_reproduction_mode():
+    cfg = cfg_mod.load_config()
+    over = cfg_mod.apply_cli_overrides(
+        cfg,
+        num_envs=16,
+        max_iterations=3,
+        seed=7,
+        run_name="smoke",
+        max_minutes=12.5,
+        throughput_json="outputs/x/t.json",
+        resume_checkpoint="some/model.pt",
+    )
+    assert over["training"]["num_envs"] == 16
+    assert over["training"]["max_total_iterations"] == 3
+    assert over["training"]["seed"] == 7
+    assert over["training"]["run_name"] == "smoke"
+    assert over["run"]["max_minutes"] == 12.5
+    assert over["run"]["throughput_json"] == "outputs/x/t.json"
+    assert over["run"]["resume_checkpoint"] == "some/model.pt"
+    assert over["observation"]["arm_aware"] is True
+    assert cfg["training"]["num_envs"] == 4096  # original untouched
+
+    repro = cfg_mod.apply_cli_overrides(cfg, reproduction_mode=True)
+    assert repro["run"]["reproduction_mode"] is True
+    assert repro["observation"]["arm_aware"] is False
+    assert repro["env"]["arm_payload"]["enabled"] is False
+    assert cfg_mod.observation_layout_from_config(repro).total_obs_dim == 845
+    args = argparse.Namespace(task=None, reproduction_mode=True)
+    assert train.resolve_task_id(repro, args) == repro["tasks"]["reproduction"]
+    assert train.resolve_task_id(over, argparse.Namespace(task=None, reproduction_mode=False)) == over["tasks"]["arm_aware"]
+    assert train.resolve_task_id(over, argparse.Namespace(task="Custom-Task", reproduction_mode=False)) == "Custom-Task"
+
+
+def test_parser_flags_and_remaining_iterations():
+    parser = train.build_parser()
+    args = parser.parse_args(
+        [
+            "--task",
+            "T",
+            "--resume-checkpoint",
+            "ckpt.pt",
+            "--max-minutes",
+            "30",
+            "--throughput-json",
+            "out.json",
+            "--reproduction-mode",
+            "--num-envs",
+            "8",
+            "--max-iterations",
+            "5",
+        ]
+    )
+    assert args.task == "T"
+    assert args.resume_checkpoint == "ckpt.pt"
+    assert args.max_minutes == 30.0
+    assert args.throughput_json == Path("out.json")
+    assert args.reproduction_mode is True
+    assert args.num_envs == 8
+    assert args.max_iterations == 5
+    assert train.compute_remaining_iterations(17000, 16199) == 801
+    assert train.compute_remaining_iterations(17000, 17000) == 0
+    assert train.compute_remaining_iterations(17000, 18000) == 0
+    with pytest.raises(ValueError):
+        train.compute_remaining_iterations(-1, 0)
+
+
+def test_apply_args_to_config_and_log_dir_name(tmp_path):
+    cfg = cfg_mod.load_config()
+    args = argparse.Namespace(
+        task=None,
+        num_envs=16,
+        max_iterations=3,
+        seed=None,
+        run_name="smoke",
+        logger="tensorboard",
+        max_minutes=None,
+        throughput_json=None,
+        reproduction_mode=True,
+        resume_checkpoint=None,
+    )
+    out = train.apply_args_to_config(cfg, args)
+    assert out["training"]["num_envs"] == 16
+    assert out["observation"]["arm_aware"] is False
+    out["run"]["output_root"] = str(tmp_path)
+    log_dir = Path(train.make_log_dir(out))
+    assert log_dir.parent == tmp_path / "jeplo_lab3"
+    assert log_dir.name.endswith("_smoke")
+    assert log_dir.is_dir()
+
+
+def test_plan_layout_warm_start_expand_and_same_layout():
+    old_policy = _v1_policy_shapes()
+    new_policy = _v2_policy_shapes()
+    old_est = _est_shapes(450)
+    new_est = _est_shapes(620)
+
+    # v1 checkpoint -> arm-aware v2: expand the 5 policy first layers + estimator prop_hist_encoder.0
+    plan = cio.plan_layout_warm_start(
+        dict(old_policy),
+        dict(old_est),
+        old_policy_shapes=old_policy,
+        new_policy_shapes=new_policy,
+        old_estimator_shapes=old_est,
+        new_estimator_shapes=new_est,
+    )
+    assert plan["mode"] == "expand"
+    assert plan["policy_mode"] == "expand"
+    assert plan["estimator_mode"] == "expand"
+    assert set(plan["expanded_keys"]) == {
+        "actor.0.weight",
+        "critic.0.weight",
+        "proprio_hist_encoder.0.weight",
+        "priv_encoder.0.weight",
+        "student_encoder.proprio_encoder.0.weight",
+    }
+    assert plan["expanded_estimator_keys"] == ["prop_hist_encoder.0.weight"]
+    assert "actor.0.bias" in plan["unchanged_keys"]
+    assert "prop_hist_encoder.0.weight" not in plan["unchanged_estimator_keys"]
+
+    # already-v2 shapes -> same-layout full resume
+    plan_same = cio.plan_layout_warm_start(
+        dict(new_policy),
+        dict(new_est),
+        old_policy_shapes=old_policy,
+        new_policy_shapes=new_policy,
+        old_estimator_shapes=old_est,
+        new_estimator_shapes=new_est,
+    )
+    assert plan_same["mode"] == "same_layout"
+    assert plan_same["expanded_keys"] == []
+    assert plan_same["expanded_estimator_keys"] == []
+
+    # reproduction mode v1 layout: old == new -> same_layout
+    plan_v1 = cio.plan_layout_warm_start(
+        dict(old_policy),
+        dict(old_est),
+        old_policy_shapes=old_policy,
+        new_policy_shapes=old_policy,
+        old_estimator_shapes=old_est,
+        new_estimator_shapes=old_est,
+    )
+    assert plan_v1["mode"] == "same_layout"
+
+
+def test_plan_layout_warm_start_rejects_bad_shapes():
+    old_policy = _v1_policy_shapes()
+    new_policy = _v2_policy_shapes()
+    old_est = _est_shapes(450)
+    new_est = _est_shapes(620)
+    bad = dict(old_policy)
+    bad["actor.6.weight"] = (99, 128)  # not an expandable first layer and wrong even for old
+    with pytest.raises(cio.CheckpointShapeError):
+        cio.plan_layout_warm_start(
+            bad,
+            None,
+            old_policy_shapes=old_policy,
+            new_policy_shapes=new_policy,
+            old_estimator_shapes=old_est,
+            new_estimator_shapes=new_est,
+        )
+    # missing estimator state is allowed (estimator remains random)
+    plan = cio.plan_layout_warm_start(
+        dict(old_policy),
+        None,
+        old_policy_shapes=old_policy,
+        new_policy_shapes=new_policy,
+        old_estimator_shapes=old_est,
+        new_estimator_shapes=new_est,
+    )
+    assert plan["estimator_mode"] == "absent"
+    assert plan["mode"] == "expand"
+    assert plan["expanded_estimator_keys"] == []

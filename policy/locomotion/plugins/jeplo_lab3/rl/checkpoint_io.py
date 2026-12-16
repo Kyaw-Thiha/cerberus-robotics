@@ -493,6 +493,88 @@ def assert_state_dict_matches(
     return report
 
 
+
+def _expanded_first_layer_keys(
+    state_dict: Mapping[str, object],
+    old_shapes: Mapping[str, tuple[int, ...]],
+    new_shapes: Mapping[str, tuple[int, ...]],
+    *,
+    name: str,
+) -> tuple[str, list[str]]:
+    old_report = validate_state_dict(state_dict, old_shapes)
+    new_report = validate_state_dict(state_dict, new_shapes)
+    if new_report["ok"]:
+        return "same_layout", []
+    if not old_report["ok"]:
+        raise CheckpointShapeError(
+            f"{name} state dict matches neither the old nor the new layout shapes: "
+            f"vs old missing={old_report['missing'][:5]} unexpected={old_report['unexpected'][:5]} "
+            f"mismatches={list(old_report['shape_mismatches'].items())[:5]}; "
+            f"vs new missing={new_report['missing'][:5]} unexpected={new_report['unexpected'][:5]} "
+            f"mismatches={list(new_report['shape_mismatches'].items())[:5]}"
+        )
+    if new_report["missing"] or new_report["unexpected"]:
+        raise CheckpointShapeError(
+            f"{name} state dict keys do not match the new layout key set "
+            f"(missing={new_report['missing'][:5]}, unexpected={new_report['unexpected'][:5]})"
+        )
+    expanded = sorted(new_report["shape_mismatches"])
+    for key in expanded:
+        old_shape = tuple(old_shapes[key])
+        new_shape = tuple(new_shapes[key])
+        if len(old_shape) != 2 or len(new_shape) != 2 or old_shape[0] != new_shape[0]:
+            raise CheckpointShapeError(
+                f"cannot warm-start {name} key {key!r}: only 2-D first-layer weights with the same output "
+                f"width can be expanded, got old={old_shape}, new={new_shape}"
+            )
+    return "expand", expanded
+
+
+def plan_layout_warm_start(
+    policy_state_dict: Mapping[str, object],
+    estimator_state_dict: Mapping[str, object] | None,
+    *,
+    old_policy_shapes: Mapping[str, tuple[int, ...]],
+    new_policy_shapes: Mapping[str, tuple[int, ...]],
+    old_estimator_shapes: Mapping[str, tuple[int, ...]] | None = None,
+    new_estimator_shapes: Mapping[str, tuple[int, ...]] | None = None,
+) -> dict[str, object]:
+    """Torch-free plan for loading a JEPLO checkpoint into a possibly widened layout.
+
+    Validates the state dict shapes against the old (v1) and new (arm-aware) shape plans and
+    classifies every changed key as an expandable 2-D first-layer weight (same output width,
+    changed input width). No arrays are touched here; train entry applies
+    ``jeplo_layout.weight_expansion.expand_first_layer`` using the returned key lists.
+    """
+    policy_mode, expanded = _expanded_first_layer_keys(
+        policy_state_dict, old_policy_shapes, new_policy_shapes, name="policy"
+    )
+    expanded_estimator: list[str] = []
+    estimator_mode = "absent"
+    if estimator_state_dict is not None:
+        if old_estimator_shapes is None or new_estimator_shapes is None:
+            raise CheckpointShapeError("estimator shapes are required to plan estimator warm start")
+        estimator_mode, expanded_estimator = _expanded_first_layer_keys(
+            estimator_state_dict, old_estimator_shapes, new_estimator_shapes, name="estimator"
+        )
+    if policy_mode == "same_layout" and estimator_mode in ("same_layout", "absent"):
+        mode = "same_layout"
+    else:
+        mode = "expand"
+    return {
+        "mode": mode,
+        "policy_mode": policy_mode,
+        "estimator_mode": estimator_mode,
+        "expanded_keys": expanded,
+        "expanded_estimator_keys": expanded_estimator,
+        "unchanged_keys": sorted(set(policy_state_dict) - set(expanded)),
+        "unchanged_estimator_keys": (
+            sorted(set(estimator_state_dict) - set(expanded_estimator))
+            if estimator_state_dict is not None
+            else []
+        ),
+    }
+
 __all__ = [
     "DISTRIBUTION_KEYS",
     "FORMAT_UNKNOWN",
@@ -513,6 +595,7 @@ __all__ = [
     "extract_policy_state_dict",
     "jeplo_policy_to_rsl_rl_split",
     "merge_jeplo_policy_state_dict",
+    "plan_layout_warm_start",
     "rsl_rl_split_to_jeplo",
     "shape_of",
     "shapes_of",

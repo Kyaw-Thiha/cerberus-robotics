@@ -121,6 +121,12 @@ repo mount `/workspace/cerberus` and data mount `/workspace/cerberus-data`. Ever
 (the wrapper retries the ~1/3 Kit startup SIGSEGV; `CERBERUS_STARTUP_WINDOW_S=1500` must be exported). Always
 create the result directory and upload the step result after the step even if it fails.
 
+The seven steps below can also be run in order by the thin orchestrator `scripts/box_a/run_box_a.sh`
+(`bash scripts/box_a/run_box_a.sh --dry-run` prints the plan without executing; the real run writes each step
+result under `outputs/s18_status/box_a/` and uploads small files after every step through
+`scripts/box_a/r2_transfer.py`). The individual commands are kept here so the unattended agent can rerun a failed
+step and inspect its exact log/JSON.
+
 ### Step 1 — launch wrapper + R2 upload smoke (time box 25 min)
 
 ```bash

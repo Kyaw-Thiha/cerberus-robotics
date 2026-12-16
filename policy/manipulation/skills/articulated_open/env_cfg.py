@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
 from dataclasses import MISSING
 from pathlib import Path
@@ -56,6 +57,24 @@ ARM_AWARE_V2_CONFIG = (
 )
 TARGET_JOINT_BY_TASK = {"drawer": "drawer_top_joint", "door": "door_left_joint"}
 DEFAULT_ACCEPT_VERDICTS = ("openable_by_drive", "openable_by_contact")
+CABINET_USD_ENV = "CERBERUS_CABINET_USD"
+_USD_FILE_SUFFIXES = (".usd", ".usda", ".usdc", ".usdz")
+
+
+def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:
+    """Cabinet USD path: local override from CERBERUS_CABINET_USD, else the Lab stock Nucleus URL.
+
+    The stock CABINET_CFG USD lives on NVIDIA's Nucleus asset root; docs/host_contract.md requires outbound
+    HTTPS to that root on the box. For an offline/mirrored box set CERBERUS_CABINET_USD to the local
+    sektion_cabinet_instanceable.usd (same pattern as CERBERUS_GO2_ARX5_USD for the fused robot).
+    """
+    environment = os.environ if env is None else env
+    override = str(environment.get(CABINET_USD_ENV, "") or "").strip()
+    return override or str(default_usd)
+
+
+def _looks_like_usd_file(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower().endswith(_USD_FILE_SUFFIXES)
 
 
 # --- pure helpers (CPU-tested; no isaaclab/torch imports) -------------------------------------------------
@@ -201,12 +220,36 @@ def load_audited_objects(
 
 
 def audited_object_usd(entry: Mapping[str, Any]) -> str:
-    """USD path of an audited object entry (source_usd, object_path or object_id fallback)."""
-    for key in ("source_usd", "object_path", "object_id"):
+    """Standalone USD file path of an audited object entry.
+
+    Only a value that looks like a USD file is accepted. An audit document entry from a composed
+    interaction scene has ``source_usd`` = the whole interaction scene and ``object_path`` = a prim
+    path inside it; spawning that scene as one cabinet is not a standalone object, and a compiler
+    product ``allowed`` entry has only an ``object_path`` (no file). Both raise with an actionable
+    message instead of handing a prim path to ``UsdFileCfg(usd_path=...)``.
+    """
+    source = entry.get("source_usd")
+    if _looks_like_usd_file(source):
+        object_path = entry.get("object_path")
+        if (
+            isinstance(object_path, str)
+            and object_path.strip().startswith("/")
+            and not _looks_like_usd_file(object_path)
+        ):
+            raise ValueError(
+                "audited object entry is composed inside an interaction scene "
+                f"(source_usd={source!r}, object_path={object_path!r}); a standalone USD for the "
+                "object is required to spawn it as the cabinet (package the audited prim first)"
+            )
+        return str(source).strip()
+    for key in ("object_path", "object_id"):
         value = entry.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    raise ValueError(f"audited object entry has no source_usd/object_path/object_id: {entry!r}")
+        if _looks_like_usd_file(value):
+            return str(value).strip()
+    raise ValueError(
+        "audited object entry has no usable USD file path (source_usd/object_path/object_id): "
+        f"{entry!r}; compiler-product 'allowed' entries need a standalone USD path"
+    )
 
 
 def audited_joint_name(entry: Mapping[str, Any]) -> str | None:
@@ -472,6 +515,11 @@ if _HAS_ISAACLAB:
                 init_state=GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS),
             )
             cabinet_cfg = CABINET_CFG.replace(prim_path="{ENV_REGEX_NS}/Cabinet")
+            cabinet_cfg = cabinet_cfg.replace(
+                spawn=cabinet_cfg.spawn.replace(
+                    usd_path=cabinet_usd_path(cabinet_cfg.spawn.usd_path)
+                )
+            )
             if audited_usd is not None:
                 cabinet_cfg = cabinet_cfg.replace(
                     spawn=cabinet_cfg.spawn.replace(usd_path=audited_usd)

@@ -22,6 +22,7 @@ from typing import Any
 
 from .assign_missing_physics import plan_overlay, write_overlay_plan
 from .gpu_stage import merge_gpu_results
+from .opening_direction import opening_direction_counts
 from .schema import AuditDocument, validate_document
 from .table import render_markdown, write_summary
 from .usd_inspect import inspect_usd, load_config
@@ -103,6 +104,14 @@ def main(argv: list[str] | None = None) -> int:
         render_markdown(docs, args.render_md)
     if args.summary_out:
         write_summary(docs, args.summary_out)
+    if args.render_md or args.summary_out:
+        counts = opening_direction_counts(docs)
+        print(
+            "openable joints opening toward lower limit: "
+            f"{counts['openable_joints_opening_to_lower']} "
+            f"(upper {counts['upper']}, unknown {counts['unknown']}, "
+            f"openable {counts['openable_joints']})"
+        )
     return 0
 
 

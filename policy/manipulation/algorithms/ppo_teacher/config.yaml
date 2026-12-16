@@ -1,17 +1,17 @@
 # PPO teacher adapter (RSL-RL PPO; wraps the skill's Isaac Lab train.py). Config only.
 # FLAG SET UNVERIFIED: never run on CPU (no isaaclab/torch in $PY).
-# Note: Isaac Lab 3.0's scripts/reinforcement_learning/train.py has no --dataset flag; it is passed here
+# Note: Isaac Lab 3.0's scripts/reinforcement_learning/train.py has no --dataset flag and its launcher
+# no longer registers --headless (use HEADLESS=1 in the environment); both are left out of these flags.
 # because the shared adapter contract requires the dataset path in argv and the skill train wrapper is
 # expected to consume it. Verify/adjust on the first GPU run.
 status: UNVERIFIED
 description: "RSL-RL PPO teacher wrapper around the skill's Isaac Lab train.py (config only)."
 python: python
 entrypoint: third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/reinforcement_learning/train.py
-task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+task: Cerberus-Go2Arx5-ArticulatedOpen-v0
 dataset_flag: --dataset
 output_flag: --experiment_name
 flags:
-  headless: null
   num_envs: 4096
   seed: 42
   max_iterations: 3000

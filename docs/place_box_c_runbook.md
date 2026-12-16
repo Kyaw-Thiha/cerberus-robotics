@@ -54,26 +54,30 @@ Write the spec JSON to `$DATA/place_c_yaw0/spec.json` and run:
 
 ```bash
 cd /workspace/cerberus
+mkdir -p "$DATA/place_c_yaw0"
+cat > "$DATA/place_c_yaw0/spec.json" <<EOF
+{
+  "procedure": "pick_pipeline",
+  "asset": "padboxes",
+  "pad_box_thickness_mm": 5.0,
+  "drive_stiffness": 1000.0,
+  "drive_damping": 100.0,
+  "drive_effort": 50.0,
+  "hold": "as_run",
+  "grasp_yaw_deg": 0.0,
+  "seed": 1,
+  "stills": false,
+  "enable_cameras": true,
+  "camera_mode": "fixed",
+  "camera_resolution": 224,
+  "camera_proof_dir": "$DATA/place_c_yaw0/proof"
+}
+EOF
 PYTHONPATH=. /isaac-sim/python.sh docs/arena_spike/q4/q4_run.py \
   --variant place_c_yaw0 \
   --attempts 10 \
   --out-dir "$DATA/place_c_yaw0" \
-  --spec-json '{
-    "procedure": "pick_pipeline",
-    "asset": "padboxes",
-    "pad_box_thickness_mm": 5.0,
-    "drive_stiffness": 1000.0,
-    "drive_damping": 100.0,
-    "drive_effort": 50.0,
-    "hold": "as_run",
-    "grasp_yaw_deg": 0.0,
-    "seed": 1,
-    "stills": false,
-    "enable_cameras": true,
-    "camera_mode": "fixed",
-    "camera_resolution": 224,
-    "camera_proof_dir": "$DATA/place_c_yaw0/proof"
-  }'
+  --spec-json "$(cat "$DATA/place_c_yaw0/spec.json")"
 ```
 
 The direct-recorder equivalent (only if q4_run is unavailable; q4_run is preferred because it applies the
@@ -87,7 +91,9 @@ PYTHONPATH=. /isaac-sim/python.sh scripts/arena_mimic_go2_arx5.py record \
   --trace "$DATA/place_c_yaw0/trace.jsonl" --trace-attempts 10 \
   --report "$DATA/place_c_yaw0/report.json" \
   --hold_mode as_run --grasp_yaw_deg 0.0 --pick_center_dz 0.0 \
-  --lift_speed_m_s 0.1 --lift_speed_scale 1.0 --settle_delay_s 0.0 --seed 1
+  --lift_speed_m_s 0.1 --lift_speed_scale 1.0 --settle_delay_s 0.0 --seed 1 \
+  --enable_cameras --camera_mode fixed --camera_resolution 224 \
+  --camera-proof-dir "$DATA/place_c_yaw0/proof"
 ```
 
 Flags that must stay at their defaults for this test: `--grasp_forward_offset_m 0`,

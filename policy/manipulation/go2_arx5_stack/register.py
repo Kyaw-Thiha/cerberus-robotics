@@ -22,6 +22,11 @@ TASK_ID_MIMIC = "Cerberus-Go2Arx5-Stack-Cube-IK-Rel-Mimic-v0"
 ENV_CFG_ENTRY_POINT = f"{PACKAGE}.env_cfg:Go2Arx5StackEnvCfg"
 MIMIC_ENV_ENTRY_POINT = f"{PACKAGE}.mimic_env:Go2Arx5StackMimicEnv"
 MIMIC_ENV_CFG_ENTRY_POINT = f"{PACKAGE}.mimic_env_cfg:Go2Arx5StackMimicEnvCfg"
+# New BC adapter's task registration also needs a robomimic config entry point (use the stock Franka
+# stack low-dim BC config; robomimic derives shape_meta from the dataset at train time).
+ROBOMIMIC_BC_CFG_ENTRY_POINT = (
+    "isaaclab_tasks.contrib.stack.config.franka.agents:robomimic/bc_rnn_low_dim.json"
+)
 
 # (id, entry_point, env_cfg_entry_point)
 TASKS: tuple[tuple[str, str, str], ...] = (
@@ -51,9 +56,12 @@ def register_all(gym_module=None) -> None:
     for task_id, entry_point, cfg_entry_point in TASKS:
         if registry is not None and task_id in registry:
             continue
+        kwargs = {"env_cfg_entry_point": cfg_entry_point}
+        if task_id == TASK_ID_MIMIC:
+            kwargs["robomimic_bc_cfg_entry_point"] = ROBOMIMIC_BC_CFG_ENTRY_POINT
         gym_module.register(
             id=task_id,
             entry_point=entry_point,
-            kwargs={"env_cfg_entry_point": cfg_entry_point},
+            kwargs=kwargs,
             disable_env_checker=True,
         )

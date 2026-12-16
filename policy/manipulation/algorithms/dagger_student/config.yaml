@@ -7,11 +7,10 @@ status: UNVERIFIED
 description: "RSL-RL Distillation/StudentTeacher config builder + train.py argv (config only)."
 python: python
 entrypoint: third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/reinforcement_learning/train.py
-task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+task: Cerberus-Go2Arx5-ArticulatedOpen-v0
 dataset_flag: --dataset
 output_flag: --experiment_name
 flags:
-  headless: null
   num_envs: 4096
   seed: 42
   max_iterations: 3000
@@ -24,7 +23,7 @@ distillation:
     teacher:
       - policy
   student:
-    class_name: RslRlMLPModelCfg
+    class_name: MLPModel
     hidden_dims:
       - 512
       - 256
@@ -32,10 +31,10 @@ distillation:
     activation: elu
     obs_normalization: true
     distribution_cfg:
-      class_name: GaussianDistributionCfg
+      class_name: GaussianDistribution
       init_std: 0.1
   teacher:
-    class_name: RslRlMLPModelCfg
+    class_name: MLPModel
     hidden_dims:
       - 512
       - 256
@@ -43,7 +42,7 @@ distillation:
     activation: elu
     obs_normalization: false
     distribution_cfg:
-      class_name: GaussianDistributionCfg
+      class_name: GaussianDistribution
       init_std: 0.0
   algorithm:
     class_name: Distillation

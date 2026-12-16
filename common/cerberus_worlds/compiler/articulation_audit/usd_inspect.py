@@ -383,6 +383,93 @@ def _joint_world_axis_anchor(stage, joint: JointAudit) -> tuple[list[float] | No
     return [float(axis[0]), float(axis[1]), float(axis[2])], [float(anchor[0]), float(anchor[1]), float(anchor[2])]
 
 
+def _dot3(a: list[float], b: list[float]) -> float:
+    return float(a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+
+
+def _cross3(a: list[float], b: list[float]) -> list[float]:
+    return [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+
+
+def _infer_opening_direction(
+    stage,
+    joint: JointAudit,
+    handle: HandleGeometry | None,
+    cache,
+    mpu: float,
+) -> tuple[str | None, str | None]:
+    """INFERRED opening sign (lower/upper) from the handle pull direction relative to the joint.
+
+    The sign convention follows UsdPhysics: prismatic coordinate increases body1 translation along the
+    joint axis; revolute coordinate increases right-hand rotation about the joint axis. The handle is
+    on the moving link, so:
+      * prismatic: the handle protrudes from the moving body along the outward translation direction;
+        its projection on the world joint axis picks upper (+axis) or lower (-axis);
+      * revolute: the panel normal is the thinnest moving-link axis perpendicular to the hinge (or the
+        stored pull_direction_world when present), oriented out through the handle; torque =
+        (handle - hinge_anchor) x F, its sign along the hinge axis picks upper (+) or lower (-).
+    Returns (None, "unknown: ...") when geometry/limits are insufficient; never invents a direction.
+    """
+    if joint.joint_type not in ("revolute", "prismatic"):
+        return None, "not_applicable_non_movable_joint"
+    if joint.lower is None or joint.upper is None or joint.range is None or joint.range <= 1e-9:
+        return None, "unknown:missing_or_zero_limits"
+    if handle is None or handle.bbox_min_m is None or handle.bbox_max_m is None:
+        return None, "unknown:no_handle_bbox"
+    handle_center = [(handle.bbox_min_m[i] + handle.bbox_max_m[i]) * 0.5 for i in range(3)]
+    axis_world, anchor_world = _joint_world_axis_anchor(stage, joint)
+    if axis_world is None or anchor_world is None:
+        return None, "unknown:no_joint_axis"
+    anchor_m = [anchor_world[i] * mpu for i in range(3)]
+    moving_prim = stage.GetPrimAtPath(joint.moving_link) if joint.moving_link else None
+    moving_bbox = _bbox_m(moving_prim, cache, mpu) if moving_prim is not None and moving_prim.IsValid() else None
+    if moving_bbox is None:
+        return None, "unknown:no_moving_link_bbox"
+    moving_lo, moving_hi, moving_size = moving_bbox
+    moving_center = [(moving_lo[i] + moving_hi[i]) * 0.5 for i in range(3)]
+    outward = [handle_center[i] - moving_center[i] for i in range(3)]
+
+    if joint.joint_type == "prismatic":
+        proj = _dot3(outward, axis_world)
+        if abs(proj) <= 1e-6:
+            return None, "unknown:handle_not_protruding_along_joint_axis"
+        return ("upper" if proj > 0.0 else "lower"), "INFERRED:handle_protrusion_vs_moving_link_along_joint_axis"
+
+    # revolute: choose panel normal perpendicular to hinge axis
+    normal: list[float] | None = None
+    source = "INFERRED:handle_pull_about_joint_axis"
+    pull = joint.pull_direction_world or (handle.pull_direction_world if handle else None)
+    if pull is not None:
+        norm = math.sqrt(_dot3(pull, pull))
+        if norm > 1e-9:
+            cand = [pull[i] / norm for i in range(3)]
+            if abs(_dot3(cand, axis_world)) < 0.9:
+                normal = cand
+                source = "INFERRED:stored_pull_direction_about_joint_axis"
+    if normal is None:
+        # world-aligned thinnest moving-link axis that is not parallel to the hinge axis
+        choices = [i for i in range(3) if abs(axis_world[i]) < 0.9]
+        if not choices:
+            return None, "unknown:no_panel_normal_perpendicular_to_axis"
+        thin = min(choices, key=lambda i: moving_size[i])
+        normal = [0.0, 0.0, 0.0]
+        normal[thin] = 1.0
+    signed = _dot3(outward, normal)
+    if abs(signed) <= 1e-6:
+        return None, "unknown:handle_not_protruding_along_panel_normal"
+    pull_world = [normal[i] * (1.0 if signed > 0.0 else -1.0) for i in range(3)]
+    r = [handle_center[i] - anchor_m[i] for i in range(3)]
+    torque = _cross3(r, pull_world)
+    sign = _dot3(torque, axis_world)
+    if abs(sign) <= 1e-9:
+        return None, "unknown:zero_torque_about_joint_axis"
+    return ("upper" if sign > 0.0 else "lower"), source
+
+
 def _projection_interval(lo: list[float], hi: list[float], direction: list[float]) -> tuple[float, float]:
     """Interval of a world-aligned bbox projected onto a unit direction."""
     centre = [(lo[i] + hi[i]) * 0.5 for i in range(3)]
@@ -770,6 +857,10 @@ def _inspect_stage_prim(
                 joint.handle = handle_proxy
             proxy_meta["object"] = object_id
             logs.append(proxy_meta)
+    for joint in joints:
+        direction, direction_source = _infer_opening_direction(stage, joint, joint.handle, cache, mpu)
+        joint.opening_direction = direction
+        joint.opening_direction_source = direction_source
     links = _collect_links(prims, joints, cache, mpu)
     mass_present = mass_api_count > 0
     damping_present = damping_prim_found or any(link.has_damping for link in links)

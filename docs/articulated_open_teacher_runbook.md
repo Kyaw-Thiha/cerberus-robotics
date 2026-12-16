@@ -54,9 +54,9 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.s
   'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab'
 ```
 
-All commands below run inside that container. `$ISAACLAB/isaaclab.sh -p` is the repo's existing
+All commands below run inside that container. `$ISAACLAB_PATH/isaaclab.sh -p` is the repo's existing
 Isaac Lab launcher pattern (see `docs/locomotion_v2_box_runbook.md` and `scripts/host/launch_probe.py`).
-If the container's Lab path differs, set `ISAACLAB` to the installed checkout and record it.
+If the container's Lab path differs, set `ISAACLAB_PATH` to the installed checkout and record it.
 
 ---
 
@@ -76,20 +76,22 @@ the task before the callback runs):
 
 ```bash
 export PYTHONPATH=/workspace/cerberus
-ISAACLAB=/workspace/isaaclab/isaaclab.sh
+export HEADLESS=1  # Lab 3.0 launcher dropped --headless; it reads the HEADLESS env var (no --viz kit => headless)
+ISAACLAB_PATH=/workspace/isaaclab
 TRAIN=third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/reinforcement_learning/train.py
 
-$ISAACLAB -p "$TRAIN" \
+$ISAACLAB_PATH/isaaclab.sh -p "$TRAIN" \
   --rl_library rsl_rl \
   --task Cerberus-Go2Arx5-ArticulatedOpen-v0 \
   --external_callback policy.manipulation.skills.articulated_open.register.register_all \
   --agent rsl_rl_cfg_entry_point \
-  --num_envs 64 --max_iterations 3 --seed 42 --headless \
+  --num_envs 64 --max_iterations 3 --seed 42 \
   --experiment_name s18_articulated_open_teacher_smoke --run_name smoke
 ```
 
 Verify the **artifact**, not just exit status (Kit can exit 0 after a loader crash):
-a non-empty `model_*.pt` under `logs/rsl_rl/<experiment_name>_smoke/` and a log line showing the
+a non-empty `model_*.pt` under `logs/rsl_rl/s18_articulated_open_teacher_smoke/<timestamp>_smoke/`
+(find it with `find logs/rsl_rl/s18_articulated_open_teacher_smoke -name 'model_*.pt'`) and a log line showing the
 environment step/iteration without `Traceback`/`assert`/`shape mismatch`.
 
 Smoke invariants to print/confirm from the env summary:
@@ -140,12 +142,12 @@ Start from the existing `ppo_teacher` flag shape (`policy/manipulation/algorithm
 starting values; override as needed and record actual values). A full Box E command:
 
 ```bash
-$ISAACLAB -p "$TRAIN" \
+$ISAACLAB_PATH/isaaclab.sh -p "$TRAIN" \
   --rl_library rsl_rl \
   --task Cerberus-Go2Arx5-ArticulatedOpen-v0 \
   --external_callback policy.manipulation.skills.articulated_open.register.register_all \
   --agent rsl_rl_cfg_entry_point \
-  --num_envs 4096 --max_iterations 3000 --seed 42 --headless \
+  --num_envs 4096 --max_iterations 3000 --seed 42 \
   --experiment_name s18_articulated_open_teacher --run_name drawer_boxE
 ```
 
@@ -197,6 +199,7 @@ Use the existing DAgger/student adapter and its RSL-RL `Distillation`/`StudentTe
 builder; **do not rewrite** the builder:
 
 ```bash
+PY=${PY:-/isaac-sim/python.sh}
 $PY - <<'PY'
 from policy.manipulation.algorithms.dagger_student.adapter import (
     DaggerStudentAlgorithm, build_distillation_cfg,
@@ -214,7 +217,7 @@ and `policy` (`StudentTeacher`), matching the installed Lab's
 `policy/manipulation/algorithms/dagger_student/config.yaml` is **UNVERIFIED**: Isaac Lab 3.0's
 unified `train.py` has no `--dataset` flag and `Distillation` requires `--checkpoint <teacher.pt>`
 (see `policy/manipulation/algorithms/dagger_student/config.yaml` comments and Lab
-`source/isaaclab_rl/isaaclab_rl/entrypoints/backends/train_rsl_rl.py:198-213`). On the box, keep
+`source/isaaclab_rl/isaaclab_rl/entrypoints/backends/train_rsl_rl.py:107`). On the box, keep
 the builder's config values and record any CLI flag mismatch rather than editing the builder;
 the student command from the adapter can be printed with `build_train_command(dataset_path,
 out_dir, {"task": "Cerberus-Go2Arx5-ArticulatedOpen-v0", "manifest": manifest})` once a dataset
@@ -266,7 +269,7 @@ Camera observations on successful episodes remain **UNPROVEN / NOT RUN** until t
    `Cerberus-Go2Arx5-ArticulatedOpen-v0` (drawer first, then door only if the drawer cell is
    supportable; record what ran).
 3. Launch with RSL-RL `Distillation` (`--checkpoint <teacher.pt>` is required by Lab
-   `train_rsl_rl.py:198-199`; `--rl_library rsl_rl` + external registration callback as in §E.1).
+   `train_rsl_rl.py:107`; `--rl_library rsl_rl` + external registration callback as in §E.1).
    Until the box-side configclass entrypoint for the adapter dict is wired, record the exact
    wrapper/entrypoint used; do not silently swap in the PPO `rsl_rl_cfg_entry_point` and call it
    distillation.

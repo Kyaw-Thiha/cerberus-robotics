@@ -46,7 +46,10 @@ cost_model:
     act: 0.01
     diffusion_policy: 0.01
 
+# Relative to each cell's train_out directory. LeRobot lerobot-train writes the saved policy
+# under checkpoints/<step>/pretrained_model and updates the checkpoints/last symlink.
+# robomimic writes into a timestamped experiment dir; glob resolves the final-epoch checkpoint.
 checkpoints:
-  bc: model.pth
-  act: pretrained_model
-  diffusion_policy: pretrained_model
+  bc: "**/model_epoch_200.pth"
+  act: checkpoints/last/pretrained_model
+  diffusion_policy: checkpoints/last/pretrained_model

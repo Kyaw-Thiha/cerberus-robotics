@@ -296,7 +296,8 @@ def test_register_all_registers_both_ids():
     mimic = gym.registry[register.TASK_ID_MIMIC]
     assert mimic["entry_point"] == register.MIMIC_ENV_ENTRY_POINT
     assert mimic["kwargs"] == {
-        "env_cfg_entry_point": register.MIMIC_ENV_CFG_ENTRY_POINT
+        "env_cfg_entry_point": register.MIMIC_ENV_CFG_ENTRY_POINT,
+        "robomimic_bc_cfg_entry_point": register.ROBOMIMIC_BC_CFG_ENTRY_POINT,
     }
     assert plain["disable_env_checker"] and mimic["disable_env_checker"]
 
@@ -331,3 +332,29 @@ def test_task_ids_are_unique_and_namespaced():
     assert len(set(ids)) == len(ids) == 2
     assert all(i.startswith("Cerberus-Go2Arx5-") and i.endswith("-v0") for i in ids)
     assert ids[1] == ids[0].replace("-v0", "-Mimic-v0")
+
+
+def test_mimic_env_cfg_sets_mimic_class_type():
+    tree = _tree("mimic_env_cfg.py")
+    cls = _class(tree, "Go2Arx5StackMimicEnvCfg")
+    assigned = {t.id for n in cls.body if isinstance(n, ast.AnnAssign) for t in [n.target]}
+    assert "class_type" in assigned
+    text = (PKG_DIR / "mimic_env_cfg.py").read_text()
+    assert "policy.manipulation.go2_arx5_stack.mimic_env:Go2Arx5StackMimicEnv" in text
+
+
+def test_mimic_register_exposes_stock_robomimic_bc_config_when_ref_present():
+    ref = _REPO_ROOT.parent / "cerberus-robotics/data/ref/IsaacLab-v3.0.0/source/isaaclab_tasks/isaaclab_tasks/contrib/stack/config/franka/agents/robomimic/bc_rnn_low_dim.json"
+    if ref.is_file():
+        assert register.ROBOMIMIC_BC_CFG_ENTRY_POINT.endswith(":robomimic/bc_rnn_low_dim.json")
+        assert ref.is_file()
+
+
+def test_scoped_cfg_quaternion_identity_writes_are_xyzw():
+    source = (PKG_DIR / "env_cfg.py").read_text()
+    assert "1.0, 0.0, 0.0, 0.0" not in source
+    assert "rot=(0.0, 0.0, 0.0, 1.0)" in source
+    articulated = (_REPO_ROOT / "policy/manipulation/skills/articulated_open/env_cfg.py").read_text()
+    assert "1.0, 0.0, 0.0, 0.0" not in articulated
+    # stock CABINET_CFG (3.0) carries the cabinet's own XYZW rotation; env_cfg only overrides robot pos.
+    assert "GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS)" in articulated

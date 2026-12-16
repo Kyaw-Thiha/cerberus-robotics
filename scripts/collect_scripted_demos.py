@@ -429,14 +429,34 @@ def score_attempt_trace(
     }
 
 
+def _report_attempts(report: Mapping[str, Any] | None) -> list[Any] | None:
+    """Return the attempt list from a recorder report.
+
+    Lab 3.0's ``scripts/arena_mimic_go2_arx5.py record`` (and therefore a q4_run shard)
+    stores attempts under ``report['progress']['attempts']``; older synthetic reports used a
+    top-level ``attempts`` key. Accept the real nested schema first and keep the flat fallback.
+    """
+    if not isinstance(report, Mapping):
+        return None
+    attempts = report.get("attempts")
+    if isinstance(attempts, list):
+        return attempts
+    progress = report.get("progress")
+    if isinstance(progress, Mapping):
+        nested = progress.get("attempts")
+        if isinstance(nested, list):
+            return nested
+    return None
+
+
 def evaluate_shard_report(
     report: Mapping[str, Any],
     trace_rows: list[dict[str, Any]],
     cfg: Mapping[str, Any],
 ) -> dict[str, Any]:
     """Score every successful recorder attempt in a shard report; return success order + accepted positions."""
-    attempts = report.get("attempts") if isinstance(report, Mapping) else None
-    if not isinstance(attempts, list):
+    attempts = _report_attempts(report)
+    if attempts is None:
         return {"success_attempts": [], "scores": [], "accepted_positions": [], "rejected": []}
     success_attempts = [a for a in attempts if isinstance(a, Mapping) and a.get("status") == "success"]
     scores: list[dict[str, Any]] = []
@@ -890,6 +910,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--created-with", default="UNSPECIFIED_COMMIT", help="manifest created_with string")
     parser.add_argument("--dry-run", action="store_true", help="print the next launch plan; imports no Isaac/h5py")
     parser.add_argument("--json", action="store_true", help="print JSON summary")
+    parser.add_argument(
+        "--score-shard",
+        default=None,
+        metavar="DIR",
+        help="score a finished q4 shard (report.json + trace.jsonl) with the strict predicate; prints JSON, never launches",
+    )
     return parser
 
 
@@ -907,6 +933,16 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     out_root = resolve_path(args.output_dir if args.output_dir is not None else cfg["output_dir"])
     python = args.python if args.python is not None else str(cfg["recorder"].get("python", "python"))
+    if args.score_shard is not None:
+        shard = resolve_path(args.score_shard)
+        report = read_report(shard / "report.json")
+        trace = read_trace_rows(shard / "trace.jsonl")
+        evaluated = evaluate_shard_report(report, trace, cfg)
+        evaluated["strict_success"] = len(evaluated["accepted_positions"])
+        evaluated["attempts_reported"] = len(_report_attempts(report) or [])
+        evaluated["shard"] = str(shard)
+        print(json.dumps(evaluated, indent=2, sort_keys=True))
+        return 0
     if args.dry_run:
         existing = (
             count_dataset_episodes(out_root / str(cfg["hdf5_name"]))

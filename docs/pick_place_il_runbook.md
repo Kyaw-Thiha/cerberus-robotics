@@ -56,7 +56,14 @@ If Box C (same observed grasp-yaw-0 acceptance gate, section 4 of `docs/place_bo
 is the honest pre-registered behaviour. Check the Box C evidence before spending on Box D:
 
 ```bash
-jq '{strict_success: .strict_success, attempts: (.attempts|length)}' "$DATA/place_c_yaw0/report.json"
+# Recorder report schema: attempts are under .progress.attempts (not top-level), and the
+# strict T2 predicate is scored from report.json + trace.jsonl by the collector's scorer:
+/isaac-sim/python.sh scripts/collect_scripted_demos.py \
+  --config configs/pick_place_demos.yaml \
+  --score-shard "$DATA/place_c_yaw0" > "$DATA/place_c_yaw0/strict_score.json"
+jq '{strict_success, attempts_reported, success_attempts}' "$DATA/place_c_yaw0/strict_score.json"
+jq '{attempts: (.progress.attempts|length), statuses: .metrics.attempt_status_counts, passed, failure_reasons}' \
+  "$DATA/place_c_yaw0/report.json"
 ```
 
 If the count is < 5/10, stop Box D and report place NOT SOLVED (runbook section 7); do not weaken the predicate.
@@ -116,7 +123,8 @@ state survives). Do not edit shards by hand. Raw shards stay under `shards/` for
 ## 4. Convert HDF5 -> LeRobot v3.0
 
 Use the repo's v3.0 writer (pyarrow is on the image); Arena 0.4.0's converter writes v2.1 which LeRobot 0.7.1
-refuses:
+refuses (version assumption: LeRobot 0.7.1 / v3.0 layout, from `docs/arena_mimic_check.md`; `lerobot-train` flags
+in `policy/manipulation/algorithms/*/config.yaml` remain UNVERIFIED until the box run):
 
 ```bash
 PYTHONPATH=.:docs/arena_spike/q4/post /isaac-sim/python.sh \
@@ -126,6 +134,7 @@ PYTHONPATH=.:docs/arena_spike/q4/post /isaac-sim/python.sh \
   --repo-id pick_place_scripted \
   --fps 20 \
   --backend auto \
+  --clone "" \
   --report "$DATA/lerobot/conversion_report.json"
 ```
 

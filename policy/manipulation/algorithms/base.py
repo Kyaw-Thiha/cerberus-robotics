@@ -189,6 +189,33 @@ def build_lerobot_train_command(
 # --- registry (no silent default) ------------------------------------------------------------------
 
 
+
+def load_lerobot_policy(checkpoint: str | Path) -> Callable[[Any], Any]:
+    """Load a LeRobot policy from a ``pretrained_model`` checkpoint directory (lazy imports).
+
+    LeRobot ``0.4.1-3`` (the local clone) has no ``make_policy_from_pretrained``; it provides
+    ``PreTrainedConfig.from_pretrained`` + ``get_policy_class(cfg.type).from_pretrained``. Newer
+    releases may expose ``make_policy_from_pretrained``; prefer it when present and fall back to
+    the config/class API otherwise.
+    """
+    try:
+        from lerobot.policies.factory import make_policy_from_pretrained
+    except (ImportError, AttributeError):
+        from lerobot.configs.policies import PreTrainedConfig
+        from lerobot.policies.factory import get_policy_class
+
+        cfg = PreTrainedConfig.from_pretrained(checkpoint)
+        policy = get_policy_class(cfg.type).from_pretrained(checkpoint, config=cfg)
+    else:
+        policy = make_policy_from_pretrained(checkpoint)
+    policy.eval()
+
+    def act(observation: Any) -> Any:
+        return policy.select_action(observation)
+
+    return act
+
+
 def register_algorithm(name: str, factory: str | Callable[[], ImitationAlgorithm]) -> None:
     if not isinstance(name, str) or not name.strip():
         raise ValueError("algorithm name must be a non-empty string")

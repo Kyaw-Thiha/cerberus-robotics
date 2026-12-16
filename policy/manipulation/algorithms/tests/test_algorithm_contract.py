@@ -182,3 +182,101 @@ def test_dagger_distillation_cfg_builder_matches_rsl_rl_schema():
     assert cfg["obs_groups"] == {"student": ["policy"], "teacher": ["policy"]}
     for key in ("num_learning_epochs", "learning_rate", "gradient_length"):
         assert key in cfg["algorithm"]
+    # isaaclab_rl 3.0 RslRlMLPModelCfg defaults + rsl_rl 5.5.1 resolve_class: model and
+    # distribution class_name strings are rsl_rl class names, not configclass names.
+    assert cfg["student"]["class_name"] == "MLPModel"
+    assert cfg["teacher"]["class_name"] == "MLPModel"
+    assert cfg["student"]["distribution_cfg"]["class_name"] == "GaussianDistribution"
+    assert cfg["teacher"]["distribution_cfg"]["class_name"] == "GaussianDistribution"
+    ref = ROOT.parent / "cerberus-robotics" / "data" / "ref" / "rsl_rl_5.5.1" / "rsl_rl"
+    if ref.is_dir():
+        assert "class MLPModel" in (ref / "models" / "mlp_model.py").read_text()
+        assert "class GaussianDistribution" in (ref / "modules" / "distribution.py").read_text()
+
+
+def test_teacher_and_student_configs_target_registered_rsl_rl_task():
+    import yaml
+
+    from policy.manipulation.algorithms.ppo_teacher import PpoTeacherAlgorithm
+    from policy.manipulation.skills.articulated_open import register
+
+    tasks = {
+        task_id: {"env_cfg_entry_point": cfg_entry, "rsl_rl_cfg_entry_point": agent_entry}
+        for task_id, _entry, cfg_entry, agent_entry in register.TASKS
+    }
+    cfg = PpoTeacherAlgorithm()._default_cfg
+    assert cfg["task"] in tasks
+    assert "rsl_rl_cfg_entry_point" in tasks[cfg["task"]]
+    dagger_cfg = yaml.safe_load(
+        (ROOT / "policy/manipulation/algorithms/dagger_student/config.yaml").read_text()
+    )
+    assert dagger_cfg["task"] == register.TASK_ID_DRAWER
+    assert "rsl_rl_cfg_entry_point" in tasks[dagger_cfg["task"]]
+
+
+def test_teacher_and_student_train_commands_omit_headless_flag(tmp_path):
+    manifest = {
+        "data_source": "scripted",
+        "skill": "pick_place",
+        "task": "go2_arx5_stack",
+        "n_episodes": 1,
+        "camera_keys": [],
+        "image_shape": [],
+        "fps": 20,
+        "action_dim": 7,
+        "obs_dim": 8,
+        "success_only": True,
+        "predicate_version": "pick_place_strict_v1",
+        "created_with": "test",
+    }
+    for name in ("ppo_teacher", "dagger_student"):
+        cmd = get_algorithm(name).build_train_command(
+            tmp_path / "ds", tmp_path / "out", {"manifest": manifest}
+        )
+        assert "--headless" not in cmd, name  # Lab 3.0 train.py launcher has no --headless flag
+
+
+def test_lerobot_policy_loader_supports_clone_without_make_policy_from_pretrained(monkeypatch):
+    import types
+
+    from policy.manipulation.algorithms.base import load_lerobot_policy
+
+    calls = {}
+
+    class FakeConfig:
+        type = "act"
+
+        @classmethod
+        def from_pretrained(cls, path):
+            calls["cfg_path"] = path
+            return cls()
+
+    class FakePolicy:
+        @classmethod
+        def from_pretrained(cls, path, config=None):
+            calls["policy_path"] = path
+            assert config is not None
+            return cls()
+
+        def eval(self):
+            calls["eval"] = True
+            return self
+
+        def select_action(self, observation):
+            return ("action", observation)
+
+    def module(name, **attrs):
+        m = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        monkeypatch.setitem(sys.modules, name, m)
+        return m
+
+    module("lerobot")
+    module("lerobot.configs")
+    module("lerobot.configs.policies", PreTrainedConfig=FakeConfig)
+    module("lerobot.policies")
+    module("lerobot.policies.factory", get_policy_class=lambda name: FakePolicy)
+    act = load_lerobot_policy("/ckpt/pretrained_model")
+    assert act({"observation.state": [0.0]}) == ("action", {"observation.state": [0.0]})
+    assert calls == {"cfg_path": "/ckpt/pretrained_model", "policy_path": "/ckpt/pretrained_model", "eval": True}

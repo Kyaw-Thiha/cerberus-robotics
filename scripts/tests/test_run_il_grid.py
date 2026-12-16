@@ -52,6 +52,9 @@ def test_shipped_grid_config_defaults():
     assert c["demos"] == [25, 50, 100, 200]
     assert c["eval"]["episodes"] >= c["eval"]["min_episodes"] >= 20
     assert c["eval"]["parallel_envs"] >= 8
+    assert c["checkpoints"]["act"] == "checkpoints/last/pretrained_model"
+    assert c["checkpoints"]["diffusion_policy"] == "checkpoints/last/pretrained_model"
+    assert c["checkpoints"]["bc"] == "**/model_epoch_200.pth"
     assert rig.parse_drop_order(c["drop_order"]) == [
         {"kind": "demo_count", "value": 200},
         {"kind": "algorithm", "value": "bc"},
@@ -287,11 +290,12 @@ def test_grid_runner_builds_algorithm_command_and_writes_harness_json(tmp_path):
         # simulate trainer creating the configured checkpoint
         algo = "bc" if "robomimic" in " ".join(argv) else "act"
         ckpt_dir = work / "train" / algo / "n25"
-        ckpt_dir.mkdir(parents=True, exist_ok=True)
         if algo == "bc":
-            (ckpt_dir / "model.pth").write_text("ckpt")
+            run_models = ckpt_dir / "Cerberus-Go2Arx5-Stack-Cube-IK-Rel-Mimic-v0" / "bc" / "models"
+            run_models.mkdir(parents=True, exist_ok=True)
+            (run_models / "model_epoch_200.pth").write_text("ckpt")
         else:
-            (ckpt_dir / "pretrained_model").mkdir(exist_ok=True)
+            (ckpt_dir / "checkpoints" / "last" / "pretrained_model").mkdir(parents=True, exist_ok=True)
 
     def fake_eval(cell):
         eval_calls.append(cell)
@@ -358,7 +362,7 @@ def test_grid_runner_trains_only_once_when_checkpoint_exists(tmp_path):
         (dest / "meta").mkdir(exist_ok=True)
         (dest / "meta" / "info.json").write_text(json.dumps({"total_episodes": n}))
 
-    ckpt = tmp_path / "work" / "train" / "bc" / "n25" / "model.pth"
+    ckpt = tmp_path / "work" / "train" / "bc" / "n25" / "cerberus_task" / "bc" / "models" / "model_epoch_200.pth"
     ckpt.parent.mkdir(parents=True)
     ckpt.write_text("pretrained")
 
@@ -374,6 +378,64 @@ def test_grid_runner_trains_only_once_when_checkpoint_exists(tmp_path):
     result = runner(cell)
     assert result["successes"] == 1
     assert commands == []  # existing checkpoint -> no retrain
+
+
+def test_resolve_checkpoint_path_supports_glob_and_latest(tmp_path):
+    assert rig.resolve_checkpoint_path(tmp_path, "checkpoints/last/pretrained_model") == (
+        tmp_path / "checkpoints" / "last" / "pretrained_model"
+    )
+    old = tmp_path / "run_a" / "models" / "model_epoch_200.pth"
+    new = tmp_path / "run_b" / "models" / "model_epoch_200.pth"
+    old.parent.mkdir(parents=True)
+    new.parent.mkdir(parents=True)
+    old.write_text("old")
+    new.write_text("new")
+    import os
+
+    os.utime(old, ns=(1, 1))
+    os.utime(new, ns=(2, 2))
+    assert rig.resolve_checkpoint_path(tmp_path, "**/model_epoch_200.pth") == new
+
+
+def test_grid_runner_errors_when_trainer_writes_no_checkpoint(tmp_path):
+    c = cfg()
+    c["manifest_path"] = str(tmp_path / "manifest.yaml")
+    write_manifest(Path(c["manifest_path"]), 25)
+    runner = rig.make_grid_runner(
+        c,
+        work_dir=tmp_path / "work",
+        converted_dataset_dir=tmp_path / "converted",
+        run_command=lambda argv: None,
+        eval_runner=lambda cell: {"successes": 1, "n_eval_episodes": cell["n_eval_episodes"]},
+        subset_writer=lambda src, n, dest: (
+            dest.mkdir(parents=True, exist_ok=True),
+            (dest / "meta").mkdir(exist_ok=True),
+            (dest / "meta" / "info.json").write_text(json.dumps({"total_episodes": n})),
+        ),
+    )
+    with pytest.raises(FileNotFoundError, match="checkpoint"):
+        runner({"algorithm": "act", "n_demos": 25, "n_eval_episodes": 30})
+
+
+def test_bc_command_does_not_enable_action_normalization():
+    from policy.manipulation.algorithms.base import get_algorithm
+
+    manifest = {
+        "data_source": "scripted",
+        "skill": "pick_place",
+        "task": "go2_arx5_stack",
+        "n_episodes": 1,
+        "camera_keys": [],
+        "image_shape": [],
+        "fps": 20,
+        "action_dim": 7,
+        "obs_dim": 8,
+        "success_only": True,
+        "predicate_version": "pick_place_strict_v1",
+        "created_with": "test",
+    }
+    cmd = get_algorithm("bc").build_train_command(Path("/tmp/ds"), Path("/tmp/out"), {"manifest": manifest})
+    assert "--normalize_training_actions" not in cmd
 
 
 # --- sim_runner ------------------------------------------------------------------------------------------------
@@ -512,3 +574,32 @@ def test_run_il_grid_cli_dry_run(tmp_path):
     assert plan["budget_hours"] == 10.0
     assert plan["planned_cells"] >= 1
     assert all(c["n_eval_episodes"] >= 20 for c in plan["cells"])
+
+
+def test_grid_runner_does_not_precreate_trainer_output_dir(tmp_path):
+    c = cfg()
+    c["manifest_path"] = str(tmp_path / "manifest.yaml")
+    write_manifest(Path(c["manifest_path"]), 25)
+    seen_exists = []
+
+    def fake_cmd(argv):
+        train_out = tmp_path / "work" / "train" / "act" / "n25"
+        seen_exists.append(train_out.exists())
+        # lerobot-train creates its output dir itself
+        target = train_out / "checkpoints" / "last" / "pretrained_model"
+        target.mkdir(parents=True, exist_ok=True)
+
+    runner = rig.make_grid_runner(
+        c,
+        work_dir=tmp_path / "work",
+        converted_dataset_dir=tmp_path / "converted",
+        run_command=fake_cmd,
+        eval_runner=lambda cell: {"successes": 1, "n_eval_episodes": cell["n_eval_episodes"]},
+        subset_writer=lambda src, n, dest: (
+            dest.mkdir(parents=True, exist_ok=True),
+            (dest / "meta").mkdir(exist_ok=True),
+            (dest / "meta" / "info.json").write_text(json.dumps({"total_episodes": n})),
+        ),
+    )
+    runner({"algorithm": "act", "n_demos": 25, "n_eval_episodes": 30})
+    assert seen_exists == [False]

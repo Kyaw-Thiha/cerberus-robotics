@@ -106,6 +106,11 @@ class JointAudit:
     handle_proxy_status: str | None = None       # protruding_graspable | protruding_too_large | no_protruding_part
     moving_link_extent_along_pull_m: float | None = None
     pull_direction_world: list[float] | None = None
+    # INFERRED handle-pull opening direction: "lower" | "upper" | None (unknown). It tells the
+    # pre-registered articulated_open predicate whether opening moves toward the joint's lower limit
+    # (a v1.1 predicate measuring from the initial pose toward the farther limit would be needed).
+    opening_direction: str | None = None
+    opening_direction_source: str | None = None
 
 
 @dataclass
@@ -290,6 +295,8 @@ JOINT_SCHEMA: dict[str, Any] = {
         },
         "moving_link_extent_along_pull_m": _NULLABLE_NUMBER,
         "pull_direction_world": _VEC3,
+        "opening_direction": {"type": ["string", "null"], "enum": ["lower", "upper", None]},
+        "opening_direction_source": _NULLABLE_STRING,
     },
 }
 
@@ -422,4 +429,7 @@ def validate_document(data: dict[str, Any]) -> list[str]:
                 None, "degrees", "stage_units"
             ):
                 errors.append(f"objects[{i}].joints[{j}].raw_units invalid")
+            direction = joint.get("opening_direction")
+            if direction not in (None, "lower", "upper"):
+                errors.append(f"objects[{i}].joints[{j}].opening_direction {direction!r} not in lower/upper/null")
     return errors

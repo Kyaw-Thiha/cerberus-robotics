@@ -10,4 +10,5 @@ task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-Mimic-v0
 algo: bc
 flags:
   epochs: 200
-  normalize_training_actions: null
+  # Do not add normalize_training_actions: null -- null means a presence flag (--normalize_training_actions),
+  # which would turn normalization ON, and the robomimic flag is store_true (no =false form).

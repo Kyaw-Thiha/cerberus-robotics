@@ -135,19 +135,31 @@ def test_audit_enabled_requires_path_and_filters_verdicts(tmp_path):
 def test_audited_object_helpers_and_task_aliases():
     entry = {
         "source_usd": "/assets/x.usd",
-        "object_path": "/World/x",
+        "object_path": None,
         "joints": [
             {"prim_path": "/World/x/joints/base", "joint_type": "fixed"},
             {"prim_path": "/World/x/joints/drawer_top_joint", "joint_type": "prismatic"},
         ],
     }
     assert env_cfg.audited_object_usd(entry) == "/assets/x.usd"
-    assert env_cfg.audited_object_usd({"object_path": "/World/x"}) == "/World/x"
-    assert env_cfg.audited_object_usd({"object_id": "/World/x"}) == "/World/x"
-    with pytest.raises(ValueError, match="no source_usd"):
+    # A compiler-product 'allowed' entry has only a prim path: never pass it to UsdFileCfg.
+    with pytest.raises(ValueError, match="no usable USD file path"):
+        env_cfg.audited_object_usd({"object_path": "/World/x"})
+    with pytest.raises(ValueError, match="no usable USD file path"):
+        env_cfg.audited_object_usd({"object_id": "/World/x"})
+    # A scene-composed audit object points at the interaction scene + a prim path.
+    with pytest.raises(ValueError, match="composed inside an interaction scene"):
+        env_cfg.audited_object_usd({"source_usd": "/scenes/home/start_result_interaction.usd", "object_path": "/Root/door_0"})
+    with pytest.raises(ValueError, match="no usable USD file path"):
         env_cfg.audited_object_usd({})
     assert env_cfg.audited_joint_name(entry) == "drawer_top_joint"
     assert env_cfg.audited_joint_name({"joints": []}) is None
+
+
+def test_cabinet_usd_path_uses_local_override_else_nucleus_default():
+    default = "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0/Props/Sektion_Cabinet/sektion_cabinet_instanceable.usd"
+    assert env_cfg.cabinet_usd_path(default, env={}) == default
+    assert env_cfg.cabinet_usd_path(default, env={"CERBERUS_CABINET_USD": "/data/sektion.usd"}) == "/data/sektion.usd"
 
     assert env_cfg.canonical_task("drawer") == "drawer"
     assert env_cfg.canonical_task("cabinet_door") == "door"

@@ -48,9 +48,13 @@ def test_task_ids_exact_and_unique():
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
-                if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                    if node.value.startswith("Isaac-") and node.value.count("-") >= 3:
-                        existing.add(node.value)
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and node.value.startswith("Isaac-")
+                    and node.value.count("-") >= 3
+                ):
+                    existing.add(node.value)
         assert set(reg.TASK_IDS).isdisjoint(existing), sorted(set(reg.TASK_IDS) & existing)
     finally:
         sys.modules.clear()

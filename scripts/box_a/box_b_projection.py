@@ -35,8 +35,8 @@ _spec.loader.exec_module(_tp)
 
 WARM_START_CAP_HOURS = 10.0
 SCRATCH_CAP_HOURS = 16.0
-EVAL_RESERVE_MINUTES = 20.0
-SETUP_HOURS = 0.3
+EVAL_RESERVE_MINUTES = 60.0
+SETUP_HOURS = 0.75
 NUM_ENVS = 4096
 NUM_STEPS_PER_ENV = 24
 TOTAL_STEPS_DEFAULT = 3000 * NUM_STEPS_PER_ENV * NUM_ENVS  # 294,912,000 (v2 config)
@@ -112,6 +112,8 @@ def build_projection(
             "cap_hours": cap_hours,
             "eval_reserve_minutes": EVAL_RESERVE_MINUTES,
             "setup_hours": SETUP_HOURS,
+            "requires_coordinator_approval": not decision,
+            "stop_and_report": not decision,
         },
         "throughput": {
             "env_steps_per_second": sps,
@@ -166,6 +168,14 @@ def render_markdown(projection: dict[str, Any]) -> str:
         (
             "The agent fills the measured throughput JSON path and the two check reports before running Box B; "
             "this file is the small JSON+MD record under `outputs/s18_status/`."
+        ),
+        "",
+        (
+            "**Scratch route gate:** `decision.route == scratch` requires a coordinator top-up row before any "
+            "Box B box is created: STOP, write the request, do not auto-provision the 16 h box. Warm start "
+            "(10 h) proceeds only when the wave budget row still covers it."
+            if d.get("stop_and_report")
+            else "**Warm-start route:** proceeds only after `budget_guard.py` confirms the wave budget covers Box B."
         ),
         "",
     ]

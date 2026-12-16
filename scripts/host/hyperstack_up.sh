@@ -41,6 +41,16 @@ if [[ -z "$CIDR" ]]; then
     CIDR="$(hs_api validate-cidr "${IP}/32" 2>/dev/null | hs_json_field cidr)"
     [[ -n "$CIDR" ]] || { hs_say "could not determine the current public IP; pass --cidr explicitly" >&2; exit 3; }
 fi
+# SSH ingress is always one operator IPv4 /32. An explicit 0.0.0.0/0 (or any wider CIDR) is refused;
+# never widen the rule to the world. HYPERSTACK_SSH_KEY selects the dedicated private key (see hyperstack_lib.sh).
+if [[ "$CIDR" == "0.0.0.0/0" || "$CIDR" == "::/0" ]]; then
+    hs_say "refusing CIDR $CIDR: SSH ingress must be the operator's /32 only, never 0.0.0.0/0" >&2
+    exit 3
+fi
+if [[ ! "$CIDR" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}/32$ ]]; then
+    hs_say "refusing CIDR '$CIDR': SSH ingress must be one IPv4 /32 (got a wider/invalid rule)" >&2
+    exit 3
+fi
 
 PRICE_JSON="$(hs_api price --flavor "$FLAVOR")" || { hs_say "cannot price $FLAVOR" >&2; exit 3; }
 PRICE="$(printf '%s' "$PRICE_JSON" | hs_json_field total_per_hour)"

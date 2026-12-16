@@ -29,7 +29,7 @@ def test_decision_rule_warm_start_cap_and_scratch_cap():
     )
     assert warm["decision"]["route"] == "warm_start"
     assert warm["decision"]["cap_hours"] == 10.0
-    assert warm["box_b"]["train_max_minutes"] == round((10.0 - 0.3 - 20.0 / 60.0) * 60)
+    assert warm["box_b"]["train_max_minutes"] == round((10.0 - bp.SETUP_HOURS - bp.EVAL_RESERVE_MINUTES / 60.0) * 60)
     assert warm["box_b"]["steps_that_fit"] > 0
 
     # Either condition false -> scratch 16 h.
@@ -42,6 +42,8 @@ def test_decision_rule_warm_start_cap_and_scratch_cap():
         )
         assert proj["decision"]["route"] == "scratch"
         assert proj["decision"]["cap_hours"] == 16.0
+        assert proj["decision"]["stop_and_report"] is True
+        assert "STOP" in bp.render_markdown(proj)
 
 
 def test_report_interpreters_and_markdown():

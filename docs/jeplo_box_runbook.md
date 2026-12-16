@@ -13,81 +13,180 @@ and `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.p
 
 - Route: **R2** = one stack (Isaac Sim 6.2 / Lab 3.0 / Python 3.12 / rsl-rl-lib 5.5.1), XYZW quaternions.
   Fallback **R1** is only for a repeated failure of the Box A reproduction check (section 4, end).
-- Box A cap: **3.0 h** from box start (steps 1–7 below). Track elapsed time; write step JSONs even on failure.
+- Box A cap: **3.0 h** from box start (steps 1–7 below + 3b/3c below). Track elapsed time; write step JSONs even on failure.
 - Box B cap: **10 h if warm start** (v1 checkpoint loads through `rl/checkpoint_io` + `expand_first_layer` and
   the Box A reproduction run is sane), else **16 h scratch**. The rule is fixed in the projection JSON/MD.
 - Budget stop: at **80% of the active cap**, stop new experiments and report the current state. A box-side
-  poweroff timer is armed at **cap + 10 min** (section 3.5).
+  poweroff timer is armed at **cap + 10 min** (section 3). A box-side timer does NOT guarantee deletion/billing
+  stop (INFERRED); the Hyperstack `--hours` kill timer is the deleter and the laptop must stay up for it.
 - Cloud flow: same provider as the last GPU sessions; flavour **`n3-L40x1-bigroot`**; **H100 refused**; SSH
-  ingress from the operator's current `/32` only; dedicated keypair **`s18q-key`**. Hyperstack wrapper defaults
-  are 3 h/5 h total; for Box B set `HYPERSTACK_MAX_HOURS` and `HYPERSTACK_TOTAL_HOURS` to at least cap + 1 h
-  for that invocation and keep one live VM.
+  ingress from the operator's current IPv4 `/32` only; dedicated keypair **`s18q-key`**.
+- Ledger: **ONE `budget` row per wave is appended by the coordinator** (wave 1: **16.4 USD, 15 h = Box A 3 +
+  Box B 10 + Box C 2**). The agent **READS** that row and **never appends per-box or budget rows**. Before EVERY
+  create derive the wrapper caps from the ledger (refuses if the requested box would overshoot the wave's USD or
+  hour ceiling):
+
+  ```bash
+  cd "$HOME/cerberus-robotics"      # laptop checkout (same script in the worktree)
+  eval "$(python3 scripts/box_a/budget_guard.py plan \
+      --ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours <BOX_HOURS> --track s18)"
+  # exports the three guard env vars read by scripts/host/hyperstack_lib.sh:
+  #   HYPERSTACK_MAX_HOURS=<BOX_HOURS>        per-VM cap
+  #   HYPERSTACK_TOTAL_HOURS=<wave ceiling>   absolute ledger hours ceiling (baseline + wave hours)
+  #   HYPERSTACK_TOTAL_SPEND=<wave ceiling>   absolute ledger USD ceiling (baseline + wave USD)
+  ```
+
+  If `budget_guard.py` exits non-zero it has REFUSED: **STOP and write the request in the status file**; do not
+  create a box and do not append any ledger row. `box_b_projection.py` marks `route == scratch` with
+  `requires_coordinator_approval: true` / `stop_and_report: true`: **STOP** and request an explicit top-up row
+  from the coordinator (do not auto-provision the 16 h box on the wave-1 row, which only covers 15 h total).
+- Dedicated SSH key: `export HYPERSTACK_SSH_KEY="$HOME/.ssh/s18q-key"` for the whole session (before
+  `hyperstack_up.sh` **and** every `hyperstack_ssh.sh`); the shared lib reads that env var. Do not rely on the
+  default `~/.ssh/cerberus_hyperstack`.
+- SSH ingress: **never pass `--cidr`**. `hyperstack_up.sh` creates TCP 22 from the current public IPv4 `/32`
+  only and refuses `0.0.0.0/0` or any wider/invalid CIDR (exit 3). Confirm the wrapper's `creating <name>
+  (... SSH from <YOUR-IP>/32)` line matches your own IPv4 from two services (`curl -4 -s https://ifconfig.me`
+  and `curl -4 -s https://api.ipify.org`); the last stdout line is the VM's floating IP, not your address.
 - R2 uploads are **small** step files only; large checkpoints stay local until the final upload. Never print
   R2 values; the helper builds a temporary `0600` rclone config outside any repo from `R2_*` env vars only.
+  Boxes get **only** the scoped R2 token (`s18/*` prefix, written to a mode-600 `~/.r2env` over ssh stdin) and
+  never `.env` or any non-R2 key. The GRScenes scene pull additionally needs the scoped token to be able to read
+  `worlds/grscenes/home/**` (or the operator preloads the scene); the scene is CC BY-NC-SA and never committed.
 
 ## 1. Provisioning checklist (operator laptop → fresh GPU VM)
 
 ```bash
-# On the operator laptop, from the repo root (private key never leaves the laptop):
-ssh-keygen -t ed25519 -f ~/.ssh/s18q-key -N '' -C s18q-key   # skip if it already exists
+# On the operator laptop, from the repo root (the private key never leaves the laptop):
+[[ -f ~/.ssh/s18q-key ]] || ssh-keygen -t ed25519 -f ~/.ssh/s18q-key -N '' -C s18q-key
+export HYPERSTACK_SSH_KEY="$HOME/.ssh/s18q-key"       # keep exported for the whole session
+
+# Share the exact integration commit + gitignored runtime assets to R2 (no git clone on the box, no .env):
+# package -> r2remote:cerberus-robotics/s18/code/<full-commit>/code.tar.gz, verified with rclone check.
+scripts/box_a/package_code.sh --commit integration
+
+# Ledger-derived caps for Box A (3 h allocation); refused => STOP, do not create.
+eval "$(python3 scripts/box_a/budget_guard.py plan \
+    --ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours 3 --track s18)"
+
 # Same provider/flavour flow as docs/dev_machine.md §3; n3-L40x1-bigroot only; H100 refused.
+# Never pass --cidr: the wrapper's CIDR check refuses 0.0.0.0/0 and any non-/32 rule.
 scripts/host/hyperstack_up.sh --name cerberus-s18-box-a --flavor n3-L40x1-bigroot \
-  --hours 4 --key-name s18q-key --ssh-key ~/.ssh/s18q-key
-# The wrapper creates the SSH ingress rule for the current public IP /32 only. Confirm the returned IP.
+  --hours 3 --key-name s18q-key --ssh-key "$HYPERSTACK_SSH_KEY"
+# Confirm: "key pair s18q-key", "creating cerberus-s18-box-a (... SSH from <your ip>/32)".
 scripts/host/hyperstack_status.sh cerberus-s18-box-a
-scripts/host/hyperstack_ssh.sh cerberus-s18-box-a    # then run the VM-side steps below
+# The floating IP is the wrapper's last stdout line (or read it from hyperstack_status.sh --json).
 ```
 
-On the VM (fresh Ubuntu image; copy/export `R2_*` into the shell from the operator's secret store only; never
-write values into the repo, logs, or command history):
+Copy the two small code-less bootstrap helpers over the dedicated key and write ONLY the four R2 variables to
+a mode-600 `~/.r2env` via ssh stdin (never argv, never `.env`, never a non-R2 key):
 
 ```bash
-# 1. Driver: purge 570 packages, install 580 driver + GL (and extra-580 if the image omits it), reboot.
+VM_IP=<floating IP printed by hyperstack_up.sh>
+scp -i "$HYPERSTACK_SSH_KEY" -o IdentitiesOnly=yes scripts/box_a/r2_transfer.py scripts/box_a/bootstrap_box.sh \
+  "ubuntu@$VM_IP:cerberus-tools/"
+umask 077
+ssh -i "$HYPERSTACK_SSH_KEY" -o IdentitiesOnly=yes "ubuntu@$VM_IP" 'umask 077; cat > ~/.r2env' \
+  < <(grep -E '^R2_(ACCOUNT_ID|ACCESS_KEY_ID|SECRET_ACCESS_KEY|BUCKET)=' .env)
+```
+
+On the VM (fresh Ubuntu image; the commands below are host-side):
+
+```bash
+# 1. Driver: session-17 MEASURED recipe on the provider's R570 image (docs/gpu_validation_s17.md provisioning
+#    note, outputs/s17_status/v.md:315-324; scripts/host/install_driver.sh is the generic runfile fallback for a
+#    non-R570 image, do not substitute it here). Remove nvidia-persistenced with dpkg (apt purge hangs on this
+#    image), force-purge every remaining 570 nvidia package except libnvidia-container, install 580 + extra,
+#    ldconfig, reboot.
+sudo nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true
+sudo dpkg -r --force-depends nvidia-persistenced || true
+PURGE="$(dpkg-query -W -f='${Package}\n' 2>/dev/null | grep -E '^(nvidia|libnvidia).*570' | grep -v '^libnvidia-container' || true)"
+if [[ -n "$PURGE" ]]; then sudo dpkg -P --force-depends $PURGE || true; fi
 sudo apt-get update -qq
-sudo apt-get purge -y '^nvidia-570.*' '^libnvidia-.*-570.*' || true
-sudo apt-get autoremove -y || true
-sudo apt-get install -y nvidia-driver-580 libnvidia-gl-580 libnvidia-extra-580
+sudo apt-get install -y --fix-broken nvidia-driver-580 libnvidia-extra-580
+sudo ldconfig
 sudo reboot
-# after reboot:
+```
+
+After the reboot (wait ~30 s for ssh; re-check the floating IP):
+
+```bash
+# Expected: NVIDIA L40, 580.196.11 (not 570.x); H100 must not be used.
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
-# expected: NVIDIA L40, ~48600 MiB, 580.x (not 570.x). H100 must not be used.
+ldconfig -p | grep -c libcuda                 # expect > 0 (box 3 had 0)
+test -f /usr/share/vulkan/icd.d/nvidia_icd.json && echo vulkan-icd-ok
+# Explicit image pull (35 GB): start it right after the driver gate/reboot (budget it inside 3.0 h):
+nohup docker pull kevinkyawthiha/cerberus-remote-v6:v6-ga > ~/docker_pull.log 2>&1 &
+while ! docker image inspect kevinkyawthiha/cerberus-remote-v6:v6-ga >/dev/null 2>&1; do sleep 30; done
+# Container GPU gate (the image's default entrypoint is a service; override it):
+docker run --rm --gpus all --entrypoint /isaac-sim/python.sh \
+  kevinkyawthiha/cerberus-remote-v6:v6-ga -c \
+  'import torch; print("GATE", torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else "none")'
+# Expected: GATE True NVIDIA L40. Do not launch Kit before this prints True.
 
 # 2. Tools: rclone >= 1.59 (must know provider Cloudflare) and ffmpeg.
-sudo apt-get install -y ffmpeg curl
+sudo apt-get install -y ffmpeg curl unzip
 if ! rclone version 2>/dev/null | grep -Eq '^rclone v1\.(5[9]|[6-9][0-9])'; then
   curl -fsSL https://rclone.org/install.sh | sudo bash
 fi
 rclone version | head -1
 ffmpeg -version | head -1
 
-# 3. Persistent startup window and repo/data checkout.
+# 3. Persistent startup window + code/bootstrap from R2 (R2_* from ~/.r2env only; no git clone, no .env).
 echo 'CERBERUS_STARTUP_WINDOW_S=1500' | sudo tee -a /etc/environment >/dev/null
 export CERBERUS_STARTUP_WINDOW_S=1500
-# Clone/checkout the Cerberus branch on the VM (repo root below is $HOME/cerberus-robotics), create data dirs.
-mkdir -p "$HOME/cerberus-data/cache" "$HOME/cerberus-data/scenes" "$HOME/cerberus-robotics/outputs/s18_status/box_a"
-# Verify the branch/commit under test matches the coordinator's merged integration branch.
+cd ~/cerberus-tools
+set -a; . ~/.r2env; set +a
+python3 r2_transfer.py smoke --track leg
+python3 bootstrap_box.sh --commit <FULL_INTEGRATION_SHA> --box a
+unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY || true
+set +a
+cd "$HOME/cerberus-robotics"
+# Python deps that survive the --rm container: scipy into the mounted data dir; lejepa is pure python and is
+# imported from the repo source via PYTHONPATH (no editable install needed). Never pip-install go2_parkour.
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_HOST_REPO="$HOME/cerberus-robotics" \
+  CERBERUS_HOST_DATA="$HOME/cerberus-data" bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && /isaac-sim/python.sh -m pip install -q --target /workspace/cerberus-data/pydeps scipy'
+# Expected: third_party/jeplo/training/lejepa + mid360.npy + data/assets/go2_arx5 present; pydeps/scipy present.
+test -f data/assets/go2_arx5/go2_arx5.usd
+test -f third_party/jeplo/training/go2_parkour/go2_parkour/sensor/scan_mode/mid360.npy
+test -d "$HOME/cerberus-data/pydeps/scipy"
 
-# 4. Vulkan ERROR_INITIALIZATION_FAILED: reboot and clear the Kit/shader caches, then retry.
+# 4. Scene assets on the box (CC BY-NC-SA, never committed; scoped R2 token needs worlds/grscenes/home read):
+set -a; . ~/.r2env; set +a
+CERBERUS_ON_POD=1 python3 scripts/fetch_grscenes_from_r2.py \
+  --scene-id MV7J6NIKTKJZ2AABAAAAADQ8_usd --dest "$HOME/cerberus-data/scenes/grscenes/home"
+unset R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY || true
+set +a
+# If the closure reports unresolved assets, the operator fills them from the same bucket with the dedicated
+# RCLONE_CONFIG_CR2_* env (built from the scoped token, never printed):
+#   python3 scripts/host/fetch_scene_assets_r2.py --scene grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd \
+#     --category home --remote "CR2:<bucket>/worlds/grscenes" --dest "$HOME/cerberus-data/scenes/grscenes/home"
+
+# 5. Scene asset check (needs pxr => container's Isaac interpreter, never the host python3):
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_HOST_REPO="$HOME/cerberus-robotics" \
+  CERBERUS_HOST_DATA="$HOME/cerberus-data" bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps && /workspace/isaaclab/isaaclab.sh -p scripts/check_scene_assets.py --scene grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd --scenes-root /workspace/cerberus-data/scenes --out outputs/s18_status/box_a/scene_assets.json'
+# expected exit 0, JSON {"passed": true, "problems": []}. If models/Materials are empty, re-fetch the scene
+# before spending GPU minutes (docs/scene_catalogue.md / docs/scene_compiler.md).
+
+# 6. Vulkan ERROR_INITIALIZATION_FAILED fallback: reboot and clear the Kit/shader caches, then retry.
 #    sudo reboot
 #    rm -rf "$HOME/cerberus-data/cache/shader"* "$HOME/cerberus-data/cache/kit"* "$HOME/.cache/nvidia" "$HOME/.nv"
-```
 
-Scene assets check (after the scene is present on the VM/data dir; `check_scene_assets.py` needs pxr/USD):
+# 7. Box-side poweroff timer (proven form from scripts/host/deadman_*): transient systemd-run --on-active,
+#    armed AFTER the driver reboot (transient timers do not survive a reboot). It is a backup, not the deleter.
+#    Compute remaining minutes to cap+10 min = (3.0 h + 10 min) from VM create time.
+CAP_MIN=190; ELAPSED_MIN=$(( ( $(date +%s) - <VM_CREATE_EPOCH> ) / 60 )); REMAIN_S=$(( (CAP_MIN - ELAPSED_MIN) * 60 ))
+[[ $REMAIN_S -gt 60 ]] || { echo "near cap: skip new work"; exit 1; }
+sudo systemd-run --unit=s18-poweroff --on-active="${REMAIN_S}s" /usr/bin/systemctl poweroff
+systemctl list-timers 's18-poweroff*' --no-pager      # must list NEXT time
+# For a 10-16 h unattended Box B, also start the laptop heartbeat / VM dead-man if using it
+# (scripts/host/hyperstack_heartbeat.sh, deadman_setup.sh, deadman_vm.sh); the laptop kill timer only fires
+# while the laptop is up.
 
-```bash
-cd "$HOME/cerberus-robotics"
-python3 scripts/check_scene_assets.py --scene grscenes:<SCENE_ID> \
-  --scenes-root "$HOME/cerberus-data/scenes" --out outputs/s18_status/box_a/scene_assets.json
-# expected exit 0, JSON {"passed": true, "problems": []}. If models/Materials are empty, re-fetch the scene
-# with the existing R2 tooling before spending GPU minutes (docs/scene_catalogue.md / docs/scene_compiler.md).
-```
-
-Also verify the container stack once before Box A (existing pattern; no training):
-
-```bash
-cd "$HOME/cerberus-robotics"
+# 8. Also verify the container stack once before Box A (existing pattern; no training):
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && python3 scripts/env_report.py --output outputs/s18_status/box_a/stack_probe.json'
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && /workspace/isaaclab/isaaclab.sh -p scripts/env_report.py --output outputs/s18_status/box_a/stack_probe.json'
 # expected: JSON written, pinned Sim 6.2 / Lab 3.0 / rsl-rl 5.5.1 / torch with CUDA; read the file, do not print secrets.
 ```
 
@@ -95,11 +194,12 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.s
 
 The helper `scripts/box_a/r2_transfer.py` reads `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`,
 `R2_BUCKET` from the environment **only**, creates a mode-600 rclone config in a temp dir outside the repo, and
-never prints those values. Put the four variables in the interactive VM shell / secret environment (not `.env`
-in git). Uploads go under `s18/leg/` for this track.
+never prints those values. Put the four variables in the interactive VM shell / `~/.r2env` (mode 600, written
+over ssh stdin; never `.env` in git). Uploads go under `s18/leg/` for this track.
 
 ```bash
 cd "$HOME/cerberus-robotics"
+set -a; . ~/.r2env; set +a
 python3 scripts/box_a/r2_transfer.py smoke --track leg
 # expected JSON: {"ok": true, "operation": "upload", "check": true, "track": "leg", "prefix": "s18/leg/box_a/smoke/"}
 # This uploads one small JSON, verifies it with `rclone check`, removes the temporary config, and prints no values.
@@ -109,8 +209,13 @@ Use helper after every Box A/B step; small JSON/MD only (never source `.env` int
 
 ```bash
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/stepN.json s18/leg/box_a/stepN.json
+# Documented existing-object keys on R2 (checked against s12b_publish.sh / s12b_r2.sh):
+#   s12/b/jeplo/adapted_onnx/{policy,sensor_estimator}.onnx  (flat: no checkpoints/ subfolder)
+#   s12/b/jeplo/ckpt_model_16199.pt and ckpt_model_15750.pt (also flat, NOT under checkpoints/)
+# A prefix-scoped token (s18/*) cannot read s12/*: the code package puts both under
+# s18/code/<commit>/ and bootstrap_box.sh unpacks them to $HOME/cerberus-data/s12b/jeplo/.
 python3 scripts/box_a/r2_transfer.py fetch s12/b/jeplo/adapted_onnx "$HOME/cerberus-data/s12b/jeplo/adapted_onnx"
-python3 scripts/box_a/r2_transfer.py fetch s12/b/jeplo/checkpoints "$HOME/cerberus-data/s12b/jeplo/checkpoints"
+python3 scripts/box_a/r2_transfer.py fetch s12/b/jeplo/ckpt_model_16199.pt "$HOME/cerberus-data/s12b/jeplo/ckpt_model_16199.pt" --file
 ```
 
 ## 3. Box A — JEPLO Lab 3.0 smoke (cap 3.0 h)
@@ -306,16 +411,41 @@ withdrawn blind-PPO fallback) for this route.
 
 ### 4.1 Budget / lifecycle rules
 
+- Budget row: READ the coordinator's ONE wave `budget` row (never append per-box or budget rows). Before every
+  create run `budget_guard.py plan --box-hours <BOX_HOURS> --track s18` and `eval` its output; a refusal is a
+  STOP. Box B warm start (10 h) needs the remaining wave hours/USD; the `scratch` projection marks
+  `requires_coordinator_approval: true` and `stop_and_report: true` — STOP and request an explicit top-up row,
+  never create the 16 h box on the wave-1 row.
 - Stop experiments at **80% of the active cap** (8 h for 10 h warm-start; 12.8 h for 16 h scratch); report
   current metrics/artifacts to R2 and stop starting new work.
-- Schedule poweroff at **cap + 10 min** from box start (e.g. `sudo shutdown -h $((cap_minutes + 10))` in a
-  background timer/systemd-run or `nohup sleep ... && sudo poweroff`; verify once armed). The Hyperstack kill
-  timer is a second line of defense; do not rely on it instead of the poweroff timer.
-- Write a ledger row for the box (name, id, flavour, price/h, start/end, cap, route) under
-  `outputs/s18_status/box_a/box_b_ledger.md`; append R2 step results after every step.
-- At the end: upload final artifacts, then delete the box and firewall/SSH rules using the existing wrappers
-  (`scripts/host/hyperstack_down.sh <name>`), verify the box is gone (`hyperstack_kill.sh --check`), and list
-  the deleted box id/name and firewall rule in the final report and status file.
+- Schedule poweroff at **cap + 10 min** from box start with the proven transient form (re-armed AFTER any
+  reboot, e.g. the driver reboot; transient timers do not survive reboots):
+  `sudo systemd-run --unit=s18-poweroff --on-active=$(( (CAP_MINUTES + 10 - ELAPSED_MIN) * 60 ))s /usr/bin/systemctl poweroff`
+  then verify with `systemctl list-timers 's18-poweroff*' --no-pager`. Never use `shutdown -h 610` (invalid
+  format). The box-side poweroff is a backup, not a deleter; the Hyperstack `--hours <BOX_HOURS>` kill timer
+  armed by `hyperstack_up.sh` is the deleter (it calls `hyperstack_kill.sh`, canceling timers on the laptop).
+- Keep the laptop awake/unattended: the laptop kill timer only fires while the laptop is up; for a 10–16 h
+  Box B use the existing heartbeat/dead-man (`scripts/host/hyperstack_heartbeat.sh`, `deadman_setup.sh`,
+  `deadman_vm.sh`) or a sleep inhibitor as documented there.
+- Record small per-step/box status under `outputs/s18_status/box_a/` and upload to `s18/leg/box_b/`; no
+  per-box ledger row.
+- **Box A -> Box B lifecycle (one live VM at a time allowed by the wrapper):** after Box A step 7 (and the new
+  3b/3c steps) uploads are verified, delete Box A (`scripts/host/hyperstack_down.sh cerberus-s18-box-a`),
+  verify it is gone (`hyperstack_kill.sh --check cerberus-s18-box-a` -> "already gone", `hyperstack_status.sh
+  --json` -> `"vms": []`), THEN create Box B as a fresh box with the same flow (`budget_guard.py --box-hours 10`
+  for warm start, `hyperstack_up.sh --name cerberus-s18-box-b --flavor n3-L40x1-bigroot --hours 10 --key-name
+  s18q-key --ssh-key "$HYPERSTACK_SSH_KEY"`, same driver recipe/reboot/gate/poweroff). Box B gets its own
+  driver + reboot + `bootstrap_box.sh --box b` (fetches the same `s18/code/<commit>/` package + the required
+  `reachable_pose_set.npz` from `s18/leg/box_a/step6_reachable_pose_set.npz`; `--box b` fails loudly if the npz
+  is missing), plus the scene fetch + pydeps step from section 1. Do NOT reuse Box A's box for training (its
+  3 h kill timer would delete it 1 h into Box B).
+- At the end of each box: upload final artifacts; delete via `scripts/host/hyperstack_down.sh <name>`; verify
+  with `scripts/host/hyperstack_kill.sh --check <name>` (expect "already gone"), `scripts/host/hyperstack_status.sh
+  --json` (expect `"vms": []`), and list the firewall rules (the SSH rule is part of the VM payload and is
+  deleted with the VM; confirm zero):
+  `( set -a; . ./.env; set +a; python3 scripts/host/hyperstack_api.py get /core/firewalls )` — run inside a
+  subshell so no secret enters the shell; `hyperstack_api.py` redacts the output. Record the deleted VM
+  id/name and "firewall rules: 0" in the final status/report.
 
 ### 4.2 Train command (`rl/train_jeplo_lab3.py`, cap sized with 20 min eval reserve)
 

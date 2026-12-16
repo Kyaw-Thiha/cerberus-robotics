@@ -151,8 +151,12 @@ cd "$HOME/cerberus-robotics"
 # imported from the repo source via PYTHONPATH (no editable install needed). Never pip-install go2_parkour.
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_HOST_REPO="$HOME/cerberus-robotics" \
   CERBERUS_HOST_DATA="$HOME/cerberus-data" bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && /isaac-sim/python.sh -m pip install -q --target /workspace/cerberus-data/pydeps scipy'
+  'cd /workspace/cerberus && /isaac-sim/python.sh -m pip install -q --no-deps --target /workspace/cerberus-data/pydeps scipy'
 # Expected: third_party/jeplo/training/lejepa + mid360.npy + data/assets/go2_arx5 present; pydeps/scipy present.
+# Verify the container numpy is NOT shadowed by pydeps (must print the image numpy path, not pydeps/numpy):
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_HOST_REPO="$HOME/cerberus-robotics" \
+  CERBERUS_HOST_DATA="$HOME/cerberus-data" bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps /isaac-sim/python.sh -c "import numpy, scipy; print(numpy.__file__); print(scipy.__file__); assert \"pydeps/numpy\" not in numpy.__file__"'
 test -f data/assets/go2_arx5/go2_arx5.usd
 test -f third_party/jeplo/training/go2_parkour/go2_parkour/sensor/scan_mode/mid360.npy
 test -d "$HOME/cerberus-data/pydeps/scipy"

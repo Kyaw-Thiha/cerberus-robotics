@@ -109,3 +109,9 @@ def test_container_env_exports_container_mdl_system_path_not_host_env_sh():
     env_lines = [ln for ln in runbook.splitlines() if "export TERM=xterm" in ln]
     assert env_lines and all(wanted in ln for ln in env_lines)
     assert "do NOT source the host env.sh" in runbook
+
+
+def test_runbook_scipy_install_uses_no_deps_and_verifies_numpy_not_shadowed():
+    runbook = (REPO / "docs/jeplo_box_runbook.md").read_text(encoding="utf-8")
+    assert "pip install -q --no-deps --target /workspace/cerberus-data/pydeps scipy" in runbook
+    assert 'assert \\"pydeps/numpy\\" not in numpy.__file__' in runbook

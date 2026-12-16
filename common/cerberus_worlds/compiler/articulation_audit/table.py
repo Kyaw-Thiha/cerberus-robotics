@@ -263,6 +263,12 @@ def summarize_documents(documents: list[AuditDocument | dict[str, Any]]) -> dict
             "collider_count_total": 0, "rigid_body_count_total": 0, "mass_api_count_total": 0,
             "needs_enable_objects": 0,
             "handle_matches": 0, "handle_too_large": 0,
+            "handle_sources": Counter(),
+            "handle_proxy": {
+                "evaluated": 0, "graspable": 0, "too_large": 0, "fit_unknown": 0, "none": 0,
+                "candidate_joints": 0, "candidate_graspable": 0, "candidate_too_large": 0,
+                "candidate_fit_unknown": 0, "candidate_none": 0,
+            },
             "limits": {"revolute_deg": {"min": None, "max": None, "count": 0},
                        "prismatic_m": {"min": None, "max": None, "count": 0}},
         })
@@ -301,8 +307,31 @@ def summarize_documents(documents: list[AuditDocument | dict[str, Any]]) -> dict
                     bucket["friction_present"] += 1
                 if joint.handle is not None:
                     bucket["handle_matches"] += 1
+                    bucket["handle_sources"][joint.handle.source] += 1
                     if joint.handle.fits_gripper is False:
                         bucket["handle_too_large"] += 1
+                status = joint.handle_proxy_status
+                if status is not None:
+                    hp = bucket["handle_proxy"]
+                    hp["evaluated"] += 1
+                    if status == "protruding_graspable":
+                        hp["graspable"] += 1
+                    elif status == "protruding_too_large":
+                        hp["too_large"] += 1
+                    elif status == "protruding_fit_unknown":
+                        hp["fit_unknown"] += 1
+                    else:
+                        hp["none"] += 1
+                    if obj.verdict == "candidate_openable" and joint.joint_type in ("revolute", "prismatic"):
+                        hp["candidate_joints"] += 1
+                        if status == "protruding_graspable":
+                            hp["candidate_graspable"] += 1
+                        elif status == "protruding_too_large":
+                            hp["candidate_too_large"] += 1
+                        elif status == "protruding_fit_unknown":
+                            hp["candidate_fit_unknown"] += 1
+                        else:
+                            hp["candidate_none"] += 1
                 if joint.joint_type == "revolute" and joint.lower_raw is not None and joint.upper_raw is not None:
                     key = "revolute_deg"
                     lo, hi = joint.lower_raw, joint.upper_raw

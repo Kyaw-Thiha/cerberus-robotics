@@ -152,3 +152,31 @@ def test_torch_twin_matches_numpy():
     mask_pt = tm.arm_occlusion_pixel_mask(torch_joints, dirs, _CONFIG["capsules"], sensor)
     assert tuple(mask_pt.shape) == mask_np.shape
     np.testing.assert_array_equal(mask_pt.cpu().numpy(), mask_np)
+
+
+def test_torch_twin_batched_multi_env_regression():
+    """Regression for the batched (num_envs > 1) broadcast bug in torch_mask: line 151."""
+    torch = pytest.importorskip("torch")
+    tm = _load("_torch_mask_batched_regression", "torch_mask.py")
+    dirs = _rays_sensor()
+    rng = np.random.default_rng(42)
+    poses = rng.uniform(-0.5, 0.5, size=(4, 6))
+    poses[0] = 0.0
+    np_joints = {name: poses[:, i] for i, name in enumerate(_NAMES)}
+    torch_joints = {name: torch.as_tensor(values) for name, values in np_joints.items()}
+    sensor = _sensor_pose_from_config()
+    mask_np = dm.arm_occlusion_pixel_mask(np_joints, dirs, _CONFIG["capsules"], sensor)
+    mask_pt = tm.arm_occlusion_pixel_mask(torch_joints, dirs, _CONFIG["capsules"], sensor)
+    assert tuple(mask_pt.shape) == (4, 25, 60) == mask_np.shape
+    assert mask_pt.dtype == torch.bool
+    np.testing.assert_array_equal(mask_pt.cpu().numpy(), mask_np)
+    for i in range(4):
+        single = {name: float(poses[i, k]) for k, name in enumerate(_NAMES)}
+        single_pt = tm.arm_occlusion_pixel_mask(
+            {name: torch.tensor(value) for name, value in single.items()},
+            dirs,
+            _CONFIG["capsules"],
+            sensor,
+        )
+        assert tuple(single_pt.shape) == (25, 60)
+        np.testing.assert_array_equal(single_pt.cpu().numpy(), mask_np[i])

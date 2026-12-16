@@ -116,10 +116,9 @@ Order of likely failures here:
    `common_step_counter % 5 == 0`; 10-frame stack filled via 2-frame `depth_buffer`.
    Arm occlusion: when `cfg.arm_occlusion_mask` is true, each fetched depth frame calls
    `ArmOcclusionMasker.apply` (`env/sensor/arm_occlusion.py`) with arm joints mapped BY NAME; occluded pixels
-   become `1.0` (JEPLO no-hit). On the first GPU run confirm `torch_mask` does not raise; until the upstream
-   line-151 broadcast bug is fixed the wrapper logs `[jenv] arm occlusion torch_mask failed; using local
-   corrected torch twin` once and uses the local corrected torch segment-distance twin. If the mask is
-   all-False for a big arm pose, check `sensor_pose_in_base` xyzw->wxyz conversion and capsule config.
+   become `1.0` (JEPLO no-hit). `torch_mask.arm_occlusion_pixel_mask` is called directly (its line-151
+   batched broadcast bug is fixed and covered by a num_envs=4 regression test under venv_cpu). If the mask
+   is all-False for a big arm pose, check `sensor_pose_in_base` xyzw->wxyz conversion and capsule config.
 4. Height scan 300-D (`height_scanner` 20×15 grid at 0.1 m) and reward-only small scanner (`0.4×0.3`) must read
    `.data.ray_hits_w.torch`; `height_scan_features` (`tasks/height_scan_math.py`) applies the JEPLO
    nan_to_num/clip*0.5 formula (numpy/torch unit-tested, CPU torch MEASURED).
@@ -178,7 +177,7 @@ Order of likely failures here:
 | depth all 1.0 | ray mesh path / `.torch` data access / scan table missing | `env/sensor/spherical_depth_generator.py`, `mid360_raycaster.py`, `JEPLO_SCAN_MODE_DIR` |
 | arm-aware FileNotFoundError npz | reachable pose set not generated on box | `arm_aware_v2/configs/arm_aware_v2.yaml` `reachable_pose_set.npz_path` |
 | arm does not move / IK error | action term resolved wrong joints or goal buffers not filled | `env/tasks/go2_loco_arm_aware.py`, `arm_aware_v2/env_terms.resample_arm_goal` |
-| `RuntimeError` in torch_mask / warning about local corrected twin | upstream `torch_mask.py:151` broadcast bug | `env/sensor/arm_occlusion.py` fallback; request one-line fix `d1.unsqueeze(0)` |
+| `RuntimeError` in torch_mask | batched broadcast regression in `torch_mask.py` | fixed line 151 `d1.unsqueeze(0)`; see `arm_lidar_blocking/tests/test_dynamic_mask.py` batched regression test |
 | arm occlusion mask all false | arm joint names not mapped by name or sensor pose quat order | `Go2LocoEnv._apply_arm_occlusion_mask`, `arm_occlusion.py` xyzw->wxyz |
 | joint_targets task not found | id not in rl YAML / registry | `env/register.py` `...-ArmAware-v2-JointTargets`; REQUEST rl YAML |
 | gripper closes at spawn | non-leg default targets not written | `Go2LocoEnv._write_hold_targets` (`go2_loco_env.py`) |

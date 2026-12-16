@@ -99,8 +99,6 @@ class ArmOcclusionMasker:
         self._capsules_cfg = capsules_cfg
         self._config_path = None if config_path is None else str(config_path)
         self._config = None
-        self._torch_mask_fallback = False
-        self._torch_mask_fallback_reason = None
 
     @classmethod
     def from_pattern_cfg(cls, *, enabled: bool, pattern_cfg: Any, offset_pos, offset_rot_xyzw, max_range_m, capsules_cfg=None, config_path=None):
@@ -154,26 +152,14 @@ class ArmOcclusionMasker:
             return None
         _config, capsules = self._config_and_capsules()
         tm = _load_analysis_module("torch_mask", "torch_mask.py")
-        if not self._torch_mask_fallback:
-            try:
-                return tm.arm_occlusion_pixel_mask(
-                    arm_joint_pos_by_name,
-                    self.ray_dirs_sensor,
-                    capsules,
-                    self.sensor_pose_in_base,
-                    max_range_m=self.max_range_m,
-                    config_path=self._config_path,
-                )
-            except RuntimeError as exc:
-                # Known upstream shape bug in analysis/arm_lidar_blocking/torch_mask.py (see status
-                # REQUESTS); use the local corrected twin once, then remember the fallback.
-                self._torch_mask_fallback = True
-                self._torch_mask_fallback_reason = str(exc)
-                print(
-                    "[jenv] arm occlusion torch_mask failed; using local corrected torch twin: "
-                    f"{exc}"
-                )
-        return self._mask_torch_local(arm_joint_pos_by_name, capsules, tm)
+        return tm.arm_occlusion_pixel_mask(
+            arm_joint_pos_by_name,
+            self.ray_dirs_sensor,
+            capsules,
+            self.sensor_pose_in_base,
+            max_range_m=self.max_range_m,
+            config_path=self._config_path,
+        )
 
 
     def apply(self, depth_image, arm_joint_pos_by_name):
@@ -192,97 +178,5 @@ class ArmOcclusionMasker:
             )
         return torch.where(mask, torch.ones_like(depth_image), depth_image)
 
-
-def _segment_segment_distance_torch_corrected(origin, ray_ends, a, b, torch):
-    """Distances (E, R) from ray segments [origin, ray_ends[r]] to capsule segments [a[e], b[e]]."""
-    d1 = ray_ends - origin
-    d2 = b - a
-    r = origin.unsqueeze(0) - a
-    a_dot = (d1 * d1).sum(-1)
-    e_dot = (d2 * d2).sum(-1)
-    f = (d2 * r).sum(-1)
-    c = d1 @ r.T
-    b_dot = d1 @ d2.T
-    a_dot2 = a_dot.unsqueeze(-1)
-    e_dot2 = e_dot.unsqueeze(0)
-    f2 = f.unsqueeze(0)
-    denom = a_dot2 * e_dot2 - b_dot * b_dot
-    safe = torch.where(denom > 1e-12, denom, torch.ones_like(denom))
-    s = torch.where(denom > 1e-12, (b_dot * f2 - c * e_dot2) / safe, torch.zeros_like(denom))
-    s = s.clamp(0.0, 1.0)
-    t = (b_dot * s + f2) / torch.where(e_dot2 > 1e-18, e_dot2, torch.ones_like(e_dot2))
-    s = torch.where(
-        t < 0.0,
-        (-c / a_dot2.clamp_min(1e-18)).clamp(0.0, 1.0),
-        torch.where(t > 1.0, ((b_dot - c) / a_dot2.clamp_min(1e-18)).clamp(0.0, 1.0), s),
-    )
-    t = t.clamp(0.0, 1.0)
-    p1 = origin.unsqueeze(0).unsqueeze(0) + s.T.unsqueeze(-1) * d1.unsqueeze(0)
-    p2 = a.unsqueeze(1) + t.T.unsqueeze(-1) * d2.unsqueeze(1)
-    return torch.linalg.norm(p1 - p2, dim=-1)
-
-
-def _mask_torch_local(self, arm_joint_pos_by_name, capsules, tm):
-    """Local corrected torch occlusion mask reusing torch_mask's validated FK/geometry helpers."""
-    from collections.abc import Mapping
-
-    import torch
-
-    config, caps, max_range = tm._torch_config(self._config_path, capsules, self.max_range_m)
-    if not isinstance(arm_joint_pos_by_name, Mapping):
-        raise TypeError("arm_joint_pos_by_name must be a mapping keyed by arm joint name")
-    kin = tm._dm._load_kin()
-    missing = [n for n in kin.JOINT_NAMES if n not in arm_joint_pos_by_name]
-    unknown = [n for n in arm_joint_pos_by_name if n not in kin.JOINT_NAMES]
-    if missing or unknown:
-        raise ValueError(f"arm_joint_pos_by_name keys mismatch: missing={missing}, unknown={unknown}")
-    arrays = [
-        torch.as_tensor(arm_joint_pos_by_name[n], dtype=torch.float64) for n in kin.JOINT_NAMES
-    ]
-    batch_shape = tuple(arrays[0].shape)
-    for name, arr in zip(kin.JOINT_NAMES, arrays, strict=True):
-        if tuple(arr.shape) != batch_shape:
-            raise ValueError(f"joint {name} shape {tuple(arr.shape)} != {batch_shape}")
-    n_envs = int(np.prod(batch_shape)) if batch_shape else 1
-    q = torch.stack(arrays, dim=-1).reshape(n_envs, kin.N_DOF)
-    defaults = {
-        "joint7": float(config["gripper"]["joint7_m"]),
-        "joint8": float(config["gripper"]["joint8_m"]),
-    }
-    gripper_q = {
-        name: torch.full((n_envs,), default, dtype=torch.float64) for name, default in defaults.items()
-    }
-    origin, quat = tm._torch_origin_quat(self.sensor_pose_in_base, torch)
-    rot = tm._quat_matrix_torch(quat, torch)
-    dirs = torch.as_tensor(self.ray_dirs_sensor, dtype=torch.float64)
-    n_v = int(config["pattern"]["vertical_rays"])
-    n_h = int(config["pattern"]["horizontal_rays"])
-    if dirs.ndim == 3 and tuple(dirs.shape) == (n_v, n_h, 3):
-        dirs_flat = dirs.reshape(n_v * n_h, 3)
-    elif dirs.ndim == 2 and tuple(dirs.shape) == (n_v * n_h, 3):
-        dirs_flat = dirs
-    else:
-        raise ValueError(f"ray_dirs_sensor must have shape ({n_v}, {n_h}, 3) or ({n_v * n_h}, 3)")
-    dirs_base = dirs_flat @ rot.T
-    norms = torch.linalg.norm(dirs_base, dim=1)
-    if bool((norms < 1e-12).any()):
-        raise ValueError("ray_dirs_sensor contains a zero-length direction")
-    unit = dirs_base / norms.unsqueeze(-1)
-    ray_ends = origin.unsqueeze(0) + float(max_range) * unit
-    transforms = tm._link_transforms_torch(q, kin, gripper_q, torch)
-    hits = torch.zeros((n_envs, n_v * n_h), dtype=torch.bool)
-    for cap in caps:
-        t = transforms[cap["link"]]
-        rot_t, pos_t = t[:, :3, :3], t[:, :3, 3]
-        p0 = torch.tensor(cap["p0"], dtype=torch.float64)
-        p1 = torch.tensor(cap["p1"], dtype=torch.float64)
-        starts = torch.einsum("eij,j->ei", rot_t, p0) + pos_t
-        ends = torch.einsum("eij,j->ei", rot_t, p1) + pos_t
-        dist = _segment_segment_distance_torch_corrected(origin, ray_ends, starts, ends, torch)
-        hits |= dist <= float(cap["radius_m"])
-    return hits.reshape(batch_shape + (n_v, n_h))
-
-
-ArmOcclusionMasker._mask_torch_local = _mask_torch_local
 
 __all__ = ["JEPLO_NO_HIT_VALUE", "ArmOcclusionMasker", "xyzw_to_wxyz"]

@@ -75,7 +75,8 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
 - `env/sensor/arm_occlusion.py` (`ArmOcclusionMasker`, flag `cfg.arm_occlusion_mask`: false v1 / true arm-aware)
   masks dynamically arm-occluded depth pixels to JEPLO no-hit `1.0` using
   `policy/locomotion/analysis/arm_lidar_blocking/{dynamic_mask,torch_mask}.py`; arm joints mapped BY NAME.
-  Local corrected torch twin fallback exists for upstream `torch_mask.py:151` broadcast bug (REQUEST logged).
+  The upstream `torch_mask.py:151` batched broadcast bug is fixed in place (follow-up commit); env wrapper calls
+  `torch_mask.arm_occlusion_pixel_mask` directly (local fallback removed).
 - `env/tasks/go2_loco_arm_aware.py`: `arm_interface` `"ik"` (default) or `"joint_targets"` (sampled reachable
   joint goals via `JointPositionActionCfg`; DCPC goal = FK of commanded joints, INFERRED rule); cfg classes
   `ArmAwareJointTargetsEnvCfg(_PLAY)` and register ids `...-ArmAware-v2-JointTargets` / Play.

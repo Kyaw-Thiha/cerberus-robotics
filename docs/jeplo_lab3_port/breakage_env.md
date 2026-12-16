@@ -269,7 +269,8 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
     (`reset_root_state_uniform`, `randomize_motor_zero_offset`), which found/fixed the double-`.torch`
     `as_tensor(...).torch` unwrap in `go2_loco_events.py`.
   - Command curriculum + all 15 reward formulas verified numpy vs torch; arm occlusion wrapper numpy/torch
-    tested (torch_mask upstream line-151 broadcast bug worked around locally + reported).
+    tested (torch_mask line-151 batched broadcast bug found by venv_cpu parity test, fixed in place + regression
+  test; env wrapper calls torch_mask directly, local fallback removed).
 - **Round-3 review fixes (B1-B3, S2,S3,S5,S6,S9, nits 1/3/6) — MEASURED on CPU tests / source evidence:**
   B1 applied_torque sliced to 12 leg joints; B2 gains only on `base_legs` actuator tensors (sim
   `joint_stiffness` stays 0); B3 nominal base mass from startup mass-event `default_mass` + nonzero

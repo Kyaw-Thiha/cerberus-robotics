@@ -148,7 +148,7 @@ def _segment_segment_distance_torch(origin, ray_ends, a, b, torch):
     )
     t = t.clamp(0.0, 1.0)
     # c1 (R, E, 3) and c2 (R, E, 3)
-    c1 = origin.unsqueeze(0).unsqueeze(1) + s.T.unsqueeze(-1) * d1.unsqueeze(1)
+    c1 = origin.unsqueeze(0).unsqueeze(1) + s.T.unsqueeze(-1) * d1.unsqueeze(0)
     c2 = a.unsqueeze(1) + t.T.unsqueeze(-1) * d2.unsqueeze(1)
     return torch.linalg.norm(c1 - c2, dim=-1)  # (E, R)
 

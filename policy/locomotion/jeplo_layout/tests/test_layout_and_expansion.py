@@ -50,17 +50,17 @@ def test_arm_aware_layout_dimensions_and_ranges():
     assert layout.frame_dim == 62  # 45 + 6 + 6 + 5
     assert layout.proprio_hist_dim == 620
     assert layout.height_scan_dim == 300
-    assert layout.priv_dim == 67  # 50 + 17
+    assert layout.priv_dim == 69  # 50 + 17 + 2 arm contact
     assert layout.critic_proprio_dim == 62
-    assert layout.total_obs_dim == 1049
+    assert layout.total_obs_dim == 1051
     assert layout.obs_proprio_hist_range == (0, 620)
     assert layout.obs_height_scan_range == (620, 920)
-    assert layout.obs_priv_range == (920, 987)
-    assert layout.obs_critic_proprio_range == (987, 1049)
+    assert layout.obs_priv_range == (920, 989)
+    assert layout.obs_critic_proprio_range == (989, 1051)
     assert layout.obs_curr_proprio_range == (0, 62)
     assert layout.teacher_actor_input_dim == 254
     assert layout.student_actor_input_dim == 254
-    assert layout.critic_input_dim == 1049
+    assert layout.critic_input_dim == 1051
     layout.check_consistency()
 
 
@@ -77,12 +77,12 @@ def test_layout_from_env_cfg_and_dict():
         arm_aware = True
         obs_proprio_dim = 62
         obs_proprio_hist_dim = 620
-        obs_priv_dim = 67
+        obs_priv_dim = 69
         obs_critic_proprio_dim = 62
 
     assert ls.ObservationLayout.from_env_cfg(FakeV1Cfg()).arm_aware is False
     assert ls.ObservationLayout.from_env_cfg(FakeV2Cfg()).to_dict() == ls.arm_aware_layout().to_dict()
-    assert ls.ObservationLayout.from_dict({"arm_aware": True, "history_length": 10}).total_obs_dim == 1049
+    assert ls.ObservationLayout.from_dict({"arm_aware": True, "history_length": 10}).total_obs_dim == 1051
     class BadCfg(FakeV1Cfg):
         obs_priv_dim = 51
 
@@ -128,29 +128,29 @@ def test_expand_first_layer_critic_hist_priv_and_encoder():
     new = ls.arm_aware_layout()
     rng = np.random.default_rng(1)
 
-    # critic: old 845 -> new 1049; check semantic slot placements
+    # critic: old 845 -> new 1051; check semantic slot placements
     old_critic_cols = old.critic_input_columns()
     new_critic_cols = new.critic_input_columns()
     old_w = rng.normal(size=(4, 845)).astype(np.float64)
     new_w = we.expand_first_layer(old_w, old_critic_cols, new_critic_cols)
-    assert new_w.shape == (4, 1049)
+    assert new_w.shape == (4, 1051)
     mapping = we.first_layer_column_map(old_critic_cols, new_critic_cols)
     old_index = old_critic_cols.index()
     new_index = new_critic_cols.index()
     # height scan columns sit last in the critic input and keep their tags/relative order
     for i in range(300):
         tag = old_critic_cols.columns[545 + i]
-        assert mapping[545 + i] == new_index[tag] == 749 + i
-        np.testing.assert_array_equal(new_w[:, 749 + i], old_w[:, 545 + i])
+        assert mapping[545 + i] == new_index[tag] == 751 + i
+        np.testing.assert_array_equal(new_w[:, 751 + i], old_w[:, 545 + i])
     # first base history column, first privileged base column, first critic-proprio base column
     assert old_index[old_critic_cols.columns[0]] == 0
     assert new_index[old_critic_cols.columns[0]] == 0
     assert new_index[old_critic_cols.columns[450]] == 620
-    assert new_index[old_critic_cols.columns[500]] == 687
+    assert new_index[old_critic_cols.columns[500]] == 689
     # new arm columns are zero (62-45 per frame etc.)
     matched_new = set(mapping.values())
-    zero_cols = [i for i in range(1049) if i not in matched_new]
-    assert len(zero_cols) == 17 * 10 + 17 + 17  # hist 10 frames + priv + critic proprio
+    zero_cols = [i for i in range(1051) if i not in matched_new]
+    assert len(zero_cols) == 17 * 10 + 17 + 2 + 17  # hist + priv arm + priv arm contact + critic proprio
     assert np.all(new_w[:, zero_cols] == 0.0)
 
     # proprio history encoder 450 -> 620
@@ -166,12 +166,12 @@ def test_expand_first_layer_critic_hist_priv_and_encoder():
         )
         assert np.all(new_h_w[:, frame * 62 + 45 : frame * 62 + 62] == 0.0)
 
-    # priv encoder 50 -> 67
+    # priv encoder 50 -> 69
     old_p_w = rng.normal(size=(5, 50)).astype(np.float32)
     new_p_w = we.expand_first_layer(
         old_p_w, old.priv_encoder_input_columns(), new.priv_encoder_input_columns()
     )
-    assert new_p_w.shape == (5, 67)
+    assert new_p_w.shape == (5, 69)
     np.testing.assert_array_equal(new_p_w[:, :50], old_p_w)
     assert np.all(new_p_w[:, 50:] == 0.0)
 
@@ -226,7 +226,7 @@ def test_numpy_mlp_forward_bit_identical_on_old_layout_inputs():
     rng = np.random.default_rng(42)
     cases = [
         ("actor", old.actor_input_columns(), new.actor_input_columns(), 237, 254),
-        ("critic", old.critic_input_columns(), new.critic_input_columns(), 845, 1049),
+        ("critic", old.critic_input_columns(), new.critic_input_columns(), 845, 1051),
         (
             "proprio_encoder",
             old.proprio_encoder_input_columns(),
@@ -234,7 +234,7 @@ def test_numpy_mlp_forward_bit_identical_on_old_layout_inputs():
             450,
             620,
         ),
-        ("priv_encoder", old.priv_encoder_input_columns(), new.priv_encoder_input_columns(), 50, 67),
+        ("priv_encoder", old.priv_encoder_input_columns(), new.priv_encoder_input_columns(), 50, 69),
     ]
     for name, old_cols, new_cols, old_dim, new_dim in cases:
         batch = 7
@@ -325,9 +325,9 @@ def test_arm_aware_expansion_specs_and_remap_state_dict():
     remapped, expanded = we.remap_state_dict_arrays(state, specs)
     assert set(expanded) == set(specs)
     assert remapped["actor.0.weight"].shape == (4, 254)
-    assert remapped["critic.0.weight"].shape == (3, 1049)
+    assert remapped["critic.0.weight"].shape == (3, 1051)
     assert remapped["proprio_hist_encoder.0.weight"].shape == (5, 620)
-    assert remapped["priv_encoder.0.weight"].shape == (5, 67)
+    assert remapped["priv_encoder.0.weight"].shape == (5, 69)
     assert remapped["student_encoder.proprio_encoder.0.weight"].shape == (6, 620)
     assert remapped["prop_hist_encoder.0.weight"].shape == (7, 620)
     np.testing.assert_array_equal(remapped["actor.0.bias"], state["actor.0.bias"])

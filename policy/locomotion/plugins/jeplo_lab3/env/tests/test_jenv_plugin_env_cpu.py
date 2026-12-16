@@ -159,8 +159,35 @@ def test_joint_names_by_name_contract():
     assert len(jn.POLICY_JOINT_NAMES) == 12
     assert set(jn.POLICY_JOINT_NAMES) == set(GO2_LEG_JOINTS)
     assert tuple(jn.ARM_JOINT_NAMES) == tuple(ARX5_ARM_JOINTS)
+    assert tuple(jn.JEPLO_CONTACT_BODY_NAMES) == (
+        "base",
+        "Head_upper",
+        "Head_lower",
+        "FL_hip",
+        "FR_hip",
+        "RL_hip",
+        "RR_hip",
+        "FL_thigh",
+        "FR_thigh",
+        "RL_thigh",
+        "RR_thigh",
+        "FL_calf",
+        "FR_calf",
+        "RL_calf",
+        "RR_calf",
+        "FL_foot",
+        "FR_foot",
+        "RL_foot",
+        "RR_foot",
+    )
     assert len(jn.JEPLO_CONTACT_BODY_NAMES) == 19
     assert len(set(jn.JEPLO_CONTACT_BODY_NAMES)) == 19
+    assert tuple(jn.ARM_CONTACT_BODY_NAMES) == ("base_link", "eef_link")
+    # fused robot lacks Head_upper/Head_lower -> mapping zero-pads them, hips map by name
+    cs_names = [n for n in jn.JEPLO_CONTACT_BODY_NAMES if not n.startswith("Head_")]
+    mapping = jn.select_indices_or_zero_pad(cs_names, jn.JEPLO_CONTACT_BODY_NAMES)
+    assert mapping[1] == -1 and mapping[2] == -1 and mapping[0] == 0
+    assert mapping[3] == 1  # FL_hip follows the two zero-padded head slots
     # mapping helper: missing names become -1 and preserve width
     assert jn.select_indices_or_zero_pad(["a", "b"], ["b", "z", "a"]) == [1, -1, 0]
     assert jn.select_indices_or_zero_pad([], ["x", "y"]) == [-1, -1]

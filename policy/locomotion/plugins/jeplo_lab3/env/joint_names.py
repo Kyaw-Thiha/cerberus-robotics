@@ -29,12 +29,14 @@ POLICY_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(POLICY_JO
 ARM_JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 ARM_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(ARM_JOINT_NAMES)}
 
-# 19 contact-force channels for the JEPLO 50-D privileged block (JEPLO comment: contact_forces 19,
-# its 2.3.2 Go2 asset had 19 contact bodies). Our fused body has 27 rigid bodies: the 17 Go2 bodies
-# plus the arm link chain. We keep the width 19 by taking all 17 Go2 bodies + arm base_link + eef_link
-# (documented INFERRED choice; missing body names are zero-filled by select_indices_or_zero_pad).
+# 19 contact-force channels for the JEPLO 50-D privileged block in JEPLO order: base, Head_upper,
+# Head_lower (the two head links are absent on the fused GO2_ARX5 USD, zero-padded by
+# select_indices_or_zero_pad), 4 hips, 4 thighs, 4 calves, 4 feet.  Arm-body contact forces
+# (ARM_CONTACT_BODY_NAMES) go into the privileged arm block (see layout_spec ARM_PRIV_EXTRA_TERMS).
 JEPLO_CONTACT_BODY_NAMES: tuple[str, ...] = (
     "base",
+    "Head_upper",
+    "Head_lower",
     "FL_hip",
     "FR_hip",
     "RL_hip",
@@ -51,9 +53,9 @@ JEPLO_CONTACT_BODY_NAMES: tuple[str, ...] = (
     "FR_foot",
     "RL_foot",
     "RR_foot",
-    "base_link",
-    "eef_link",
 )
+# Arm-body contact forces (privileged arm block addition, separate from the JEPLO 19 slots).
+ARM_CONTACT_BODY_NAMES: tuple[str, ...] = ("base_link", "eef_link")
 
 
 def select_indices_or_zero_pad(available_names: Sequence[str], desired_names: Sequence[str]) -> list[int]:
@@ -67,6 +69,7 @@ def select_indices_or_zero_pad(available_names: Sequence[str], desired_names: Se
 
 
 __all__ = [
+    "ARM_CONTACT_BODY_NAMES",
     "ARM_JOINT_INDEX",
     "ARM_JOINT_NAMES",
     "JEPLO_CONTACT_BODY_NAMES",

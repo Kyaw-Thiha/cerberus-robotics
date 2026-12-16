@@ -8,7 +8,7 @@ rich per-term/per-column naming the env uses:
 - ``FLAT_V1_LAYOUT`` — JEPLO ``go2_parkour`` (45-D frame x 10, 300 height, 50 privileged,
   45 critic proprio = 845);
 - ``ARM_AWARE_V2_LAYOUT`` — arm-aware v2 (62-D frame = 45 + 6 arm pos + 6 arm vel + 5 DCPC,
-  history 10, privileged 67, critic proprio 62 = 1049).
+  history 10; privileged 50 + 17 + 2 arm-contact = 69; critic proprio 62 = 1051).
 
 Every offset/dim/range/term width comes from ``layout_spec.ObservationLayout``; term names are
 the spec's ``BASE_PROPRIO_TERMS`` / ``PRIV_TERMS`` / ``ARM_EXTRA_TERMS`` names.  No torch /
@@ -53,6 +53,8 @@ ARM_JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joi
 FOOT_NAMES: tuple[str, ...] = ("FL_foot", "FR_foot", "RL_foot", "RR_foot")
 CONTACT_BODY_NAMES: tuple[str, ...] = (
     "base",
+    "Head_upper",
+    "Head_lower",
     "FL_hip",
     "FR_hip",
     "RL_hip",
@@ -69,9 +71,8 @@ CONTACT_BODY_NAMES: tuple[str, ...] = (
     "FR_foot",
     "RL_foot",
     "RR_foot",
-    "base_link",
-    "eef_link",
 )
+ARM_CONTACT_BODY_NAMES: tuple[str, ...] = ("base_link", "eef_link")
 DCPC_COLUMN_NAMES: tuple[str, ...] = (
     "dcpc.ee_goal_minus_ee_pos_x",
     "dcpc.ee_goal_minus_ee_pos_y",
@@ -117,6 +118,7 @@ _PRIV_COLUMNS: dict[str, tuple[str, ...]] = {
     "arm_joint_pos": tuple(f"priv_arm_joint_pos.{n}" for n in ARM_JOINT_NAMES),
     "arm_joint_vel": tuple(f"priv_arm_joint_vel.{n}" for n in ARM_JOINT_NAMES),
     "dcpc": tuple(f"priv_{c}" for c in DCPC_COLUMN_NAMES),
+    "arm_contact_forces": tuple(f"arm_contact_force.{n}" for n in ARM_CONTACT_BODY_NAMES),
 }
 
 
@@ -309,7 +311,10 @@ class ObservationLayout:
             frame=frame,
             history_length=spec_layout.history_length,
             height_scan_dim=spec_layout.height_scan_dim,
-            privileged=_frame_from_spec(_spec.PRIV_TERMS + _spec.ARM_EXTRA_TERMS, _PRIV_COLUMNS),
+            privileged=_frame_from_spec(
+                _spec.PRIV_TERMS + _spec.ARM_EXTRA_TERMS + _spec.ARM_PRIV_EXTRA_TERMS,
+                _PRIV_COLUMNS,
+            ),
             critic_proprio=frame,
             spec=spec_layout,
         )
@@ -362,6 +367,7 @@ HISTORY_LENGTH = ARM_AWARE_V2_LAYOUT.history_length
 
 __all__ = [
     "ARM_AWARE_V2_LAYOUT",
+    "ARM_CONTACT_BODY_NAMES",
     "ARM_INTERFACES",
     "ARM_JOINT_NAMES",
     "ARM_POS_SLICE",

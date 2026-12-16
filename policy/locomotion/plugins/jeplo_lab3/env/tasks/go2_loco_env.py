@@ -34,6 +34,7 @@ from isaaclab.envs import DirectRLEnv
 from common.cerberus_compat.isaac_data import as_tensor
 
 from ..joint_names import (
+    ARM_CONTACT_BODY_NAMES,
     ARM_JOINT_NAMES,
     JEPLO_CONTACT_BODY_NAMES,
     POLICY_JOINT_NAMES,
@@ -161,7 +162,8 @@ class Go2LocoEnv(DirectRLEnv):
         self._hip_ids_jt, _ = self._robot.find_joints(".*hip.*")
         self._thigh_calf_ids_jt, _ = self._robot.find_joints(".*(thigh|calf).*")
 
-        # 19-D contact force channels for the privileged block (by body name, zero-pad missing).
+        # 19-D JEPLO contact force channels (by name, zero-pad missing head links) and the 2-D
+        # arm-body contact forces for the privileged arm block.
         cs_names = list(self._contact_sensor.body_names or [])
         self._contact_force_map = select_indices_or_zero_pad(cs_names, JEPLO_CONTACT_BODY_NAMES)
         self._contact_force_valid = torch.tensor(
@@ -169,6 +171,17 @@ class Go2LocoEnv(DirectRLEnv):
         )
         self._contact_force_src = torch.tensor(
             [src for src in self._contact_force_map if src >= 0], device=self.device, dtype=torch.long
+        )
+        self._arm_contact_force_map = select_indices_or_zero_pad(cs_names, ARM_CONTACT_BODY_NAMES)
+        self._arm_contact_force_valid = torch.tensor(
+            [i for i, src in enumerate(self._arm_contact_force_map) if src >= 0],
+            device=self.device,
+            dtype=torch.long,
+        )
+        self._arm_contact_force_src = torch.tensor(
+            [src for src in self._arm_contact_force_map if src >= 0],
+            device=self.device,
+            dtype=torch.long,
         )
 
         self._reward_weights = {
@@ -452,12 +465,21 @@ class Go2LocoEnv(DirectRLEnv):
 
     # ------------------------------------------------------------------ observations
     def _contact_forces_19(self) -> torch.Tensor:
-        """19-D contact force norms by name (zero-filled for absent bodies)."""
+        """19-D JEPLO-order contact force norms by name (Head_* zero-filled on fused USD)."""
         forces = _to_torch(self._contact_sensor.data.net_forces_w)
         norms = torch.norm(forces[:, :, :], dim=-1)
         out = torch.zeros(self.num_envs, len(JEPLO_CONTACT_BODY_NAMES), device=self.device, dtype=norms.dtype)
         if self._contact_force_valid.numel() > 0:
             out[:, self._contact_force_valid] = norms[:, self._contact_force_src]
+        return out
+
+    def _arm_contact_forces(self) -> torch.Tensor:
+        """2-D arm-body contact force norms (base_link, eef_link), zero-filled when absent."""
+        forces = _to_torch(self._contact_sensor.data.net_forces_w)
+        norms = torch.norm(forces[:, :, :], dim=-1)
+        out = torch.zeros(self.num_envs, len(ARM_CONTACT_BODY_NAMES), device=self.device, dtype=norms.dtype)
+        if self._arm_contact_force_valid.numel() > 0:
+            out[:, self._arm_contact_force_valid] = norms[:, self._arm_contact_force_src]
         return out
 
     def _proprio_frame(self) -> torch.Tensor:

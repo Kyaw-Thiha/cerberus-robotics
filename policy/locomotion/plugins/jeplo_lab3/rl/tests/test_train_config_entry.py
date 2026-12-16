@@ -112,7 +112,7 @@ def test_yaml_matches_adapted_v1_by_original_command_and_jepo_values():
 def test_config_layout_and_runner_mapping():
     cfg = cfg_mod.load_config()
     layout = cfg_mod.observation_layout_from_config(cfg)
-    assert layout.total_obs_dim == 1049
+    assert layout.total_obs_dim == 1051
     assert layout.frame_dim == 62
     runner_cfg = cfg_mod.runner_config(cfg)
     assert runner_cfg["num_steps_per_env"] == 24

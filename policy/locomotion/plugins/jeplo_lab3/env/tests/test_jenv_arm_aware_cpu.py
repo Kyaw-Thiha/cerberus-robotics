@@ -125,14 +125,16 @@ def test_arm_aware_hooks_dimensions():
     arm_layout = layout_mod.ARM_AWARE_V2_LAYOUT
     flat = layout_mod.FLAT_V1_LAYOUT
     assert arm_layout.frame_dim - flat.frame_dim == 17  # arm pos 6 + vel 6 + dcpc 5
-    assert arm_layout.privileged.dim - flat.privileged.dim == 17
+    assert arm_layout.privileged.dim - flat.privileged.dim == 19  # 17 arm obs + 2 arm contact
     assert arm_layout.critic_proprio.dim - flat.critic_proprio.dim == 17
-    assert arm_layout.observation_space == 1049
+    assert arm_layout.observation_space == 1051
     src = (_ENV / "tasks/go2_loco_arm_aware.py").read_text(encoding="utf-8")
     assert "_arm_extra_dim = ARM_AWARE_V2_LAYOUT.frame_dim - layout_for(False).frame_dim" in src
     # all three hooks are overridden
     for hook in ("def _proprio_extra", "def _proprio_noise_extra", "def _privileged_extra"):
         assert hook in src
+    assert "contact = self._arm_contact_forces()" in src
+    assert "assert self.observation_space == layout.observation_space" in src
 
 
 def test_arm_aware_reward_weight_signs_and_disabled_tilt_default():

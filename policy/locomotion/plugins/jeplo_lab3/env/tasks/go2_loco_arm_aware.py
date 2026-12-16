@@ -16,8 +16,8 @@ What it adds (on top of ``Go2LocoEnv``):
   policy action stays the 12-D leg joint targets; the observation layout is identical in both modes.
 - observation per frame = JEPLO 45-D proprio + arm joint pos (6, by name) + arm joint vel (6) +
   DCPC 5-D message = 62-D (history 10 -> 620); privileged block gets the same 17-D arm addition
-  (50 -> 67); critic proprio is the noise-free 62-D frame; total 1049, all slices from
-  ``env/layout.py`` (``ARM_AWARE_V2_LAYOUT``).
+  (50 -> 69: 17-D arm obs block + 2-D arm-body contact forces); critic proprio is the
+  noise-free 62-D frame; total 1051, all slices from ``env/layout.py`` (``ARM_AWARE_V2_LAYOUT``).
 - reward = JEPLO terms + HIT graded manipulability penalty (reusing arm_aware_v2 torch_ops mirror of
   ``rewards.py``) + disabled base-tilt-tolerance slot; weights/params from
   ``policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml``.
@@ -49,7 +49,7 @@ def _arm_aware_v2_config() -> dict[str, Any]:
 
 @configclass
 class ArmAwareEnvCfg(Go2LocoEnvCfg):
-    """Arm-aware v2 task config (62-D frame, 1049-D policy obs, arm IK goal events)."""
+    """Arm-aware v2 task config (62-D frame, 1051-D policy obs, arm goal events)."""
 
     arm_aware: bool = True
     arm_occlusion_mask: bool = True
@@ -63,7 +63,7 @@ class ArmAwareEnvCfg(Go2LocoEnvCfg):
         super().__post_init__()
         layout = layout_for(True)
         assert layout is ARM_AWARE_V2_LAYOUT
-        assert self.observation_space == layout.observation_space == 1049
+        assert self.observation_space == layout.observation_space
 
         # Arm goal resampling events: reset + per-env interval every 3-6 s (same helpers as v2).
         from policy.locomotion.tasks.arm_aware_v2 import env_terms
@@ -231,7 +231,12 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         return torch.zeros(self._arm_extra_dim, device=self.device)  # 17-D arm block: zero noise (logged decision)
 
     def _privileged_extra(self):
-        return self._arm_block_obs()
+        """Privileged arm block: 17-D arm proprio/DCPC + 2-D arm-body contact forces."""
+        import torch
+
+        arm_block = self._arm_block_obs()
+        contact = self._arm_contact_forces().to(device=arm_block.device, dtype=arm_block.dtype)
+        return torch.cat([arm_block, contact], dim=-1)
 
     # ---- arm action hooks -----------------------------------------------
     def _arm_pre_physics_step(self):

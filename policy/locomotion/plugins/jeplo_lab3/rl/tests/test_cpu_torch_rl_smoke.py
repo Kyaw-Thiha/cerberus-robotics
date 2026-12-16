@@ -280,7 +280,7 @@ def test_policy_and_estimator_construction_and_shapes():
         policy_v2.state_dict(), _expected_policy_shapes(layout_v2, cfg)
     )
     assert report_v2["ok"], report_v2
-    assert layout_v2.total_obs_dim == 195
+    assert layout_v2.total_obs_dim == 197
     assert layout.total_obs_dim == 144
 
 

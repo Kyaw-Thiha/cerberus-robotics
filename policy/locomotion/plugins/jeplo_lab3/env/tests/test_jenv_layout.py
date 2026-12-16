@@ -29,9 +29,9 @@ def test_arm_aware_layout_dimensions_and_slices():
     assert layout.history_length == 10
     assert layout.proprio_history_dim == 620
     assert layout.height_scan_dim == 300
-    assert layout.privileged.dim == 67
+    assert layout.privileged.dim == 69
     assert layout.critic_proprio.dim == 62
-    assert layout.observation_space == 1049
+    assert layout.observation_space == 1051
     for term in (
         *layout.frame.terms,
         *layout.privileged.terms,
@@ -42,8 +42,8 @@ def test_arm_aware_layout_dimensions_and_slices():
     # top-level blocks contiguous 0..1049
     assert layout.proprio_history_slice == slice(0, 620)
     assert layout.height_scan_slice == slice(620, 920)
-    assert layout.privileged_slice == slice(920, 987)
-    assert layout.critic_proprio_slice == slice(987, 1049)
+    assert layout.privileged_slice == slice(920, 989)
+    assert layout.critic_proprio_slice == slice(989, 1051)
     # frame terms contiguous and arm blocks at expected offsets
     assert [t.name for t in layout.frame.terms] == [
         "base_ang_vel",
@@ -104,11 +104,12 @@ def test_leg_and_body_names_match_joint_names_module():
 def test_privileged_and_critic_arm_additions():
     layout = layout_mod.ARM_AWARE_V2_LAYOUT
     priv = layout.privileged
-    assert priv.dim == 67
+    assert priv.dim == 69
     assert priv.term_slice("contact_forces") == slice(13, 32)  # 3+4+4+2 = 13 start, 19 wide
     assert priv.term_slice("arm_joint_pos") == slice(50, 56)
     assert priv.term_slice("arm_joint_vel") == slice(56, 62)
     assert priv.term_slice("dcpc") == slice(62, 67)
+    assert priv.term_slice("arm_contact_forces") == slice(67, 69)
     # critic proprio is exactly the 62-D frame layout
     assert layout.critic_proprio == layout.frame
     assert layout.critic_proprio.term_slice("arm_joint_pos") == slice(45, 51)
@@ -118,8 +119,8 @@ def test_legacy_ranges_dict():
     same = layout_mod.ARM_AWARE_V2_LAYOUT.legacy_ranges()
     assert same["obs_proprio_hist_range"] == (0, 620)
     assert same["obs_height_scan_range"] == (620, 920)
-    assert same["obs_priv_range"] == (920, 987)
-    assert same["obs_critic_proprio_range"] == (987, 1049)
+    assert same["obs_priv_range"] == (920, 989)
+    assert same["obs_critic_proprio_range"] == (989, 1051)
 
 
 def test_contiguity_validation_rejects_bad_layouts():
@@ -207,7 +208,7 @@ def test_env_layout_is_adapter_over_layout_spec():
         # frame term names/widths in order equal spec terms
         expected_frame = spec.BASE_PROPRIO_TERMS + (spec.ARM_EXTRA_TERMS if arm_aware else ())
         assert [(t.name, t.dim) for t in adapter.frame.terms] == [(n, d) for n, d in expected_frame]
-        expected_priv = spec.PRIV_TERMS + (spec.ARM_EXTRA_TERMS if arm_aware else ())
+        expected_priv = spec.PRIV_TERMS + ((spec.ARM_EXTRA_TERMS + spec.ARM_PRIV_EXTRA_TERMS) if arm_aware else ())
         assert [(t.name, t.dim) for t in adapter.privileged.terms] == [(n, d) for n, d in expected_priv]
         assert [(t.name, t.dim) for t in adapter.critic_proprio.terms] == [
             (n, d) for n, d in expected_frame
@@ -243,7 +244,7 @@ def test_layout_identical_in_both_arm_interfaces():
     assert a is b is layout_mod.ARM_AWARE_V2_LAYOUT
     assert a.legacy_ranges() == b.legacy_ranges()
     assert [t.name for t in a.frame.terms] == [t.name for t in b.frame.terms]
-    assert a.observation_space == b.observation_space == 1049
+    assert a.observation_space == b.observation_space == 1051
     flat_a = layout_mod.layout_for_task(False, "ik")
     flat_b = layout_mod.layout_for_task(False, "joint_targets")
     assert flat_a is flat_b is layout_mod.FLAT_V1_LAYOUT
@@ -284,10 +285,9 @@ def test_privileged_cat_widths_match_layout_terms():
             assert arm_widths == [6, 6, 5]
             expected += arm_widths
             # S2 arm-body contact forces appended in the arm block of the privileged vector
-            if any(t.name == "arm_contact_forces" for t in priv.terms):
-                ac = priv.term_slice("arm_contact_forces")
-                assert ac.stop - ac.start == 2
-                expected += [2]
+            ac = priv.term_slice("arm_contact_forces")
+            assert ac.stop - ac.start == 2
+            expected += [2]
         assert sum(expected) == priv.dim == layout.spec.priv_dim
         # env priv cat comments list the same widths (static)
         assert "contact_forces * 0.01,  # 19" in env_src

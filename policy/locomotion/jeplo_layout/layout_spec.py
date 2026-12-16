@@ -8,7 +8,13 @@ NOT derived from JEPLO (GPL-3.0). This module is the pure-numpy/stdlib definitio
   ``go2_loco_env_cfg.py:248-265``; and
 * the arm-aware v2 target layout (62-D per frame = 45 base + 6 arm joint pos + 6 arm joint vel
   + 5 DCPC, history 10; identical arm 17-D blocks appended to the privileged and critic
-  proprio blocks; total 1049).
+  proprio blocks; plus 2-D arm-body contact forces (base_link/eef_link) appended to the
+  privileged arm block; privileged 69; total 1051).
+
+  The 19 JEPLO contact-force slots are kept in JEPLO order (base, Head_upper, Head_lower,
+  4 hips, 4 thighs, 4 calves, 4 feet).  The fused GO2_ARX5 model has no head links, so the
+  Head_upper/Head_lower slots are zero-padded; arm-body contact forces live in the arm block
+  of the privileged vector (`arm_contact_forces`).
 
 The target env port (``policy/locomotion/plugins/jeplo_lab3/env/layout.py``, another track)
 should use this module as its single source until/unless it provides an identical
@@ -47,6 +53,11 @@ ARM_EXTRA_TERMS: tuple[tuple[str, int], ...] = (
 )
 ARM_EXTRA_DIM = 17
 assert sum(d for _, d in ARM_EXTRA_TERMS) == ARM_EXTRA_DIM
+
+# Arm-body contact forces, privileged-only (appended to the arm block of the privileged vector).
+ARM_PRIV_EXTRA_TERMS: tuple[tuple[str, int], ...] = (("arm_contact_forces", 2),)
+ARM_PRIV_EXTRA_DIM = 2
+assert sum(d for _, d in ARM_PRIV_EXTRA_TERMS) == ARM_PRIV_EXTRA_DIM
 
 # Privileged block (50 dims), go2_loco_env.py:648-658 order.
 PRIV_TERMS: tuple[tuple[str, int], ...] = (
@@ -126,6 +137,7 @@ class ObservationLayout:
     history_length: int = 10
     base_proprio_dim: int = BASE_PROPRIO_DIM
     arm_extra_dim: int = ARM_EXTRA_DIM
+    arm_priv_extra_dim: int = ARM_PRIV_EXTRA_DIM
     height_scan_dim: int = 300
     base_priv_dim: int = PRIV_DIM
     teacher_latent_dim: int = TEACHER_LATENT_DIM
@@ -144,6 +156,10 @@ class ObservationLayout:
             )
         if self.arm_extra_dim != ARM_EXTRA_DIM:
             raise ValueError(f"arm_extra_dim must be 17 (6+6+5), got {self.arm_extra_dim}")
+        if self.arm_priv_extra_dim != ARM_PRIV_EXTRA_DIM:
+            raise ValueError(
+                f"arm_priv_extra_dim must be 2 (arm_contact_forces), got {self.arm_priv_extra_dim}"
+            )
         if self.base_priv_dim != PRIV_DIM:
             raise ValueError(f"base_priv_dim must follow the JEPLO 50-D privileged contract, got {self.base_priv_dim}")
 
@@ -159,7 +175,9 @@ class ObservationLayout:
 
     @property
     def priv_dim(self) -> int:
-        return self.base_priv_dim + (self.arm_extra_dim if self.arm_aware else 0)
+        if not self.arm_aware:
+            return self.base_priv_dim
+        return self.base_priv_dim + self.arm_extra_dim + self.arm_priv_extra_dim
 
     @property
     def critic_proprio_dim(self) -> int:
@@ -257,6 +275,7 @@ class ObservationLayout:
         tags = _term_tags("priv", PRIV_TERMS)
         if self.arm_aware:
             tags += _term_tags("priv_arm", ARM_EXTRA_TERMS)
+            tags += _term_tags("priv_arm", ARM_PRIV_EXTRA_TERMS)
         return ColumnLayout("privileged", tuple(tags))
 
     def critic_proprio_columns(self) -> ColumnLayout:
@@ -310,6 +329,7 @@ class ObservationLayout:
             "history_length": self.history_length,
             "base_proprio_dim": self.base_proprio_dim,
             "arm_extra_dim": self.arm_extra_dim,
+            "arm_priv_extra_dim": self.arm_priv_extra_dim,
             "frame_dim": self.frame_dim,
             "proprio_hist_dim": self.proprio_hist_dim,
             "height_scan_dim": self.height_scan_dim,
@@ -359,6 +379,7 @@ class ObservationLayout:
             arm_aware=bool(data.get("arm_aware", False)),
             history_length=int(data.get("history_length", 10)),
             height_scan_dim=int(data.get("height_scan_dim", 300)),
+            arm_priv_extra_dim=int(data.get("arm_priv_extra_dim", ARM_PRIV_EXTRA_DIM)),
         )
 
     @classmethod
@@ -402,7 +423,7 @@ def jeplo_v1_layout(*, history_length: int = 10, height_scan_dim: int = 300) -> 
 
 
 def arm_aware_layout(*, history_length: int = 10, height_scan_dim: int = 300) -> ObservationLayout:
-    """Arm-aware v2 target layout: 62-D frame x 10, 1049 total (45+17 per frame)."""
+    """Arm-aware v2 target layout: 62-D frame x 10, 1051 total (45+17 per frame; priv 50+17+2)."""
     layout = ObservationLayout(arm_aware=True, history_length=history_length, height_scan_dim=height_scan_dim)
     layout.check_consistency()
     return layout
@@ -411,6 +432,8 @@ def arm_aware_layout(*, history_length: int = 10, height_scan_dim: int = 300) ->
 __all__ = [
     "ARM_EXTRA_DIM",
     "ARM_EXTRA_TERMS",
+    "ARM_PRIV_EXTRA_DIM",
+    "ARM_PRIV_EXTRA_TERMS",
     "BASE_PROPRIO_DIM",
     "BASE_PROPRIO_TERMS",
     "DEPTH_LATENT_DIM",

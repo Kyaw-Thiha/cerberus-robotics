@@ -275,28 +275,14 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         self._arm_action.apply_actions()
 
     def _arm_reset(self, env_ids):
-        import torch
-
         if env_ids.numel() == 0:
             return
         try:
             self._arm_action.reset(env_ids)
         except Exception:  # noqa: BLE001 - optional term state reset
             pass
-        # Put arm joints back at their default stowed pose on episode reset.
-        robot = self._robot
-        default_pos = as_tensor(robot.data.default_joint_pos).torch[:, self._arm_joint_ids_t]
-        default_pos = default_pos[env_ids].clone().to(torch.float32)
-        zeros = torch.zeros_like(default_pos)
-        try:
-            robot.write_joint_position_to_sim_index(
-                position=default_pos, joint_ids=self._arm_joint_ids_t, env_ids=env_ids
-            )
-            robot.write_joint_velocity_to_sim_index(
-                velocity=zeros, joint_ids=self._arm_joint_ids_t, env_ids=env_ids
-            )
-        except Exception:  # noqa: BLE001 - fall back to deprecated combined writer
-            robot.write_joint_state_to_sim(default_pos, zeros, joint_ids=self._arm_joint_ids_t, env_ids=env_ids)
+        # Joint state reset for ALL non-leg joints (arm 1..6 + gripper fingers) happens in the
+        # base Go2LocoEnv._reset_non_leg_joints (called from _reset_idx).
 
 
 @configclass

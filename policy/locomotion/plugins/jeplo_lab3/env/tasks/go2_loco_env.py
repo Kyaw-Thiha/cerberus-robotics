@@ -36,6 +36,7 @@ from common.cerberus_compat.isaac_data import as_tensor
 from ..joint_names import (
     ARM_CONTACT_BODY_NAMES,
     ARM_JOINT_NAMES,
+    FEET_NAMES,
     JEPLO_CONTACT_BODY_NAMES,
     POLICY_JOINT_NAMES,
     select_indices_or_zero_pad,
@@ -156,9 +157,22 @@ class Go2LocoEnv(DirectRLEnv):
 
         # contact sensor body orders differ from the robot's order in JEPLO; resolve by name.
         self._base_id_cs, _ = self._contact_sensor.find_sensors(["base"])
-        self._feet_ids_cs, self._feet_names_cs = self._contact_sensor.find_sensors(".*foot")
+        # Feet pinned by name in canonical FL, FR, RL, RR order on BOTH sensor and articulation.
+        self._feet_ids_cs, self._feet_names_cs = self._contact_sensor.find_sensors(
+            list(FEET_NAMES), preserve_order=True
+        )
+        if list(self._feet_names_cs) != list(FEET_NAMES):
+            raise RuntimeError(
+                f"contact sensor feet order mismatch: expected {list(FEET_NAMES)}, got {list(self._feet_names_cs)}"
+            )
         self._undesired_contact_body_ids_cs, _ = self._contact_sensor.find_sensors([".*thigh", ".*calf"])
-        self._feet_ids_bd, _ = self._robot.find_bodies(".*foot")
+        self._feet_ids_bd, self._feet_names_bd = self._robot.find_bodies(
+            list(FEET_NAMES), preserve_order=True
+        )
+        if list(self._feet_names_bd) != list(FEET_NAMES):
+            raise RuntimeError(
+                f"robot feet body order mismatch: expected {list(FEET_NAMES)}, got {list(self._feet_names_bd)}"
+            )
         self._hip_ids_jt, _ = self._robot.find_joints(".*hip.*")
         self._thigh_calf_ids_jt, _ = self._robot.find_joints(".*(thigh|calf).*")
 
@@ -337,6 +351,26 @@ class Go2LocoEnv(DirectRLEnv):
 
     def _extra_reward_rates(self) -> dict:
         return {}
+
+    def _reset_non_leg_joints(self, env_ids: torch.Tensor) -> None:
+        """Reset ALL non-leg joints (arm 1..6 + gripper fingers) to default pos / zero vel."""
+        if self._non_leg_joint_ids_t.numel() == 0 or env_ids.numel() == 0:
+            return
+        robot = self._robot
+        default_pos = _to_torch(robot.data.default_joint_pos)[:, self._non_leg_joint_ids_t]
+        default_pos = default_pos[env_ids].clone().to(torch.float32)
+        zeros = torch.zeros_like(default_pos)
+        try:
+            robot.write_joint_position_to_sim_index(
+                position=default_pos, joint_ids=self._non_leg_joint_ids_t, env_ids=env_ids
+            )
+            robot.write_joint_velocity_to_sim_index(
+                velocity=zeros, joint_ids=self._non_leg_joint_ids_t, env_ids=env_ids
+            )
+        except Exception:  # noqa: BLE001 - deprecated combined writer fallback
+            robot.write_joint_state_to_sim(
+                default_pos, zeros, joint_ids=self._non_leg_joint_ids_t, env_ids=env_ids
+            )
 
     def _write_hold_targets(self, env_ids) -> None:
         """Set position targets of non-policy joints (arm/gripper) to their default pose."""
@@ -824,6 +858,7 @@ class Go2LocoEnv(DirectRLEnv):
         self._max_move_distance[env_ids] = 0.0
 
         super()._reset_idx(env_ids)
+        self._reset_non_leg_joints(env_ids)
         self._write_hold_targets(env_ids)
 
         # Gain curriculum (starts after iteration 5000): applied to the LEG actuator tensors only

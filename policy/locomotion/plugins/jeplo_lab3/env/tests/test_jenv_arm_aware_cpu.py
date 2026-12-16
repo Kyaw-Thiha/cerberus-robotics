@@ -144,3 +144,29 @@ def test_arm_aware_reward_weight_signs_and_disabled_tilt_default():
     src = (_ENV / "tasks/go2_loco_arm_aware.py").read_text(encoding="utf-8")
     assert '"manipulability_penalty": -float(rew["manipulability_penalty_weight"])' in src
     assert 'tilt_cfg.get("enabled", False)' in src
+
+
+def test_s5_all_non_leg_joints_reset_in_reset_idx():
+    env_src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
+    arm_src = (_ENV / "tasks/go2_loco_arm_aware.py").read_text(encoding="utf-8")
+    assert "def _reset_non_leg_joints(self, env_ids" in env_src
+    assert "self._non_leg_joint_ids_t" in env_src
+    assert "write_joint_position_to_sim_index(" in env_src
+    assert "write_joint_velocity_to_sim_index(" in env_src
+    reset_block = env_src.split("def _reset_idx", 1)[1]
+    assert "super()._reset_idx(env_ids)\n        self._reset_non_leg_joints(env_ids)" in reset_block
+    # arm-aware reset only resets action state; base resets state for all non-leg joints (arm+gripper)
+    arm_reset_block = arm_src.split("def _arm_reset", 1)[1].split("def ", 1)[0]
+    assert "self._arm_action.reset(env_ids)" in arm_reset_block
+    assert "write_joint_position_to_sim_index" not in arm_reset_block
+    assert "_reset_non_leg_joints" in arm_reset_block
+
+
+def test_s6_feet_pinned_by_name_with_preserve_order():
+    env_src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
+    jn_src = (_ENV / "joint_names.py").read_text(encoding="utf-8")
+    assert 'FEET_NAMES: tuple[str, ...] = ("FL_foot", "FR_foot", "RL_foot", "RR_foot")' in jn_src
+    assert "find_sensors(\n            list(FEET_NAMES), preserve_order=True" in env_src
+    assert "find_bodies(\n            list(FEET_NAMES), preserve_order=True" in env_src
+    assert "contact sensor feet order mismatch" in env_src
+    assert "robot feet body order mismatch" in env_src

@@ -28,6 +28,7 @@ POLICY_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(POLICY_JO
 
 ARM_JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 ARM_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(ARM_JOINT_NAMES)}
+FEET_NAMES: tuple[str, ...] = ("FL_foot", "FR_foot", "RL_foot", "RR_foot")
 
 # 19 contact-force channels for the JEPLO 50-D privileged block in JEPLO order: base, Head_upper,
 # Head_lower (the two head links are absent on the fused GO2_ARX5 USD, zero-padded by
@@ -72,6 +73,7 @@ __all__ = [
     "ARM_CONTACT_BODY_NAMES",
     "ARM_JOINT_INDEX",
     "ARM_JOINT_NAMES",
+    "FEET_NAMES",
     "JEPLO_CONTACT_BODY_NAMES",
     "POLICY_JOINT_INDEX",
     "POLICY_JOINT_NAMES",

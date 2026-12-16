@@ -11,23 +11,11 @@ from policy.manipulation.algorithms.base import (
     ImitationAlgorithm,
     build_lerobot_train_command,
     described,
+    load_lerobot_policy,
     load_package_config,
     merge_config,
     require_manifest,
 )
-
-
-def _load_lerobot_policy(checkpoint: str) -> Callable[[Any], Any]:
-    from lerobot.policies.factory import (
-        make_policy_from_pretrained,  # lazy: lerobot/torch absent on CPU
-    )
-
-    policy = make_policy_from_pretrained(checkpoint)
-
-    def act(observation: Any) -> Any:
-        return policy.select_action(observation)
-
-    return act
 
 
 class ActAlgorithm(ImitationAlgorithm):
@@ -48,7 +36,7 @@ class ActAlgorithm(ImitationAlgorithm):
         return build_lerobot_train_command(cfg, dataset_path, out_dir)
 
     def build_eval_policy(self, checkpoint: str | Path) -> Callable[..., Any]:
-        return LazyEvalPolicy(checkpoint, _load_lerobot_policy)
+        return LazyEvalPolicy(checkpoint, load_lerobot_policy)
 
     def describe(self) -> dict[str, Any]:
         return described(self, self._default_cfg)

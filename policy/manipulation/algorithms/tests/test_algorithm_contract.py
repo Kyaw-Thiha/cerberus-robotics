@@ -234,3 +234,49 @@ def test_teacher_and_student_train_commands_omit_headless_flag(tmp_path):
             tmp_path / "ds", tmp_path / "out", {"manifest": manifest}
         )
         assert "--headless" not in cmd, name  # Lab 3.0 train.py launcher has no --headless flag
+
+
+def test_lerobot_policy_loader_supports_clone_without_make_policy_from_pretrained(monkeypatch):
+    import types
+
+    from policy.manipulation.algorithms.base import load_lerobot_policy
+
+    calls = {}
+
+    class FakeConfig:
+        type = "act"
+
+        @classmethod
+        def from_pretrained(cls, path):
+            calls["cfg_path"] = path
+            return cls()
+
+    class FakePolicy:
+        @classmethod
+        def from_pretrained(cls, path, config=None):
+            calls["policy_path"] = path
+            assert config is not None
+            return cls()
+
+        def eval(self):
+            calls["eval"] = True
+            return self
+
+        def select_action(self, observation):
+            return ("action", observation)
+
+    def module(name, **attrs):
+        m = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        monkeypatch.setitem(sys.modules, name, m)
+        return m
+
+    module("lerobot")
+    module("lerobot.configs")
+    module("lerobot.configs.policies", PreTrainedConfig=FakeConfig)
+    module("lerobot.policies")
+    module("lerobot.policies.factory", get_policy_class=lambda name: FakePolicy)
+    act = load_lerobot_policy("/ckpt/pretrained_model")
+    assert act({"observation.state": [0.0]}) == ("action", {"observation.state": [0.0]})
+    assert calls == {"cfg_path": "/ckpt/pretrained_model", "policy_path": "/ckpt/pretrained_model", "eval": True}

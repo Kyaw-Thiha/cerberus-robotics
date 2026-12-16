@@ -574,3 +574,32 @@ def test_run_il_grid_cli_dry_run(tmp_path):
     assert plan["budget_hours"] == 10.0
     assert plan["planned_cells"] >= 1
     assert all(c["n_eval_episodes"] >= 20 for c in plan["cells"])
+
+
+def test_grid_runner_does_not_precreate_trainer_output_dir(tmp_path):
+    c = cfg()
+    c["manifest_path"] = str(tmp_path / "manifest.yaml")
+    write_manifest(Path(c["manifest_path"]), 25)
+    seen_exists = []
+
+    def fake_cmd(argv):
+        train_out = tmp_path / "work" / "train" / "act" / "n25"
+        seen_exists.append(train_out.exists())
+        # lerobot-train creates its output dir itself
+        target = train_out / "checkpoints" / "last" / "pretrained_model"
+        target.mkdir(parents=True, exist_ok=True)
+
+    runner = rig.make_grid_runner(
+        c,
+        work_dir=tmp_path / "work",
+        converted_dataset_dir=tmp_path / "converted",
+        run_command=fake_cmd,
+        eval_runner=lambda cell: {"successes": 1, "n_eval_episodes": cell["n_eval_episodes"]},
+        subset_writer=lambda src, n, dest: (
+            dest.mkdir(parents=True, exist_ok=True),
+            (dest / "meta").mkdir(exist_ok=True),
+            (dest / "meta" / "info.json").write_text(json.dumps({"total_episodes": n})),
+        ),
+    )
+    runner({"algorithm": "act", "n_demos": 25, "n_eval_episodes": 30})
+    assert seen_exists == [False]

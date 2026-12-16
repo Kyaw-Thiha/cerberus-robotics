@@ -528,7 +528,8 @@ def make_grid_runner(
         algo = get_algorithm(algorithm)
         argv = algo.build_train_command(subset_dir, train_out, algo_cfg)
         if not checkpoint_path.exists():
-            train_out.mkdir(parents=True, exist_ok=True)
+            # Do not pre-create train_out: lerobot-train (0.4.1-3 / 0.7.x) raises FileExistsError
+            # when output_dir already exists and resume is false. Trainers create their own dirs.
             cmd_runner(argv)
             checkpoint_path = resolve_checkpoint_path(train_out, checkpoint_rel)
             if not checkpoint_path.exists():

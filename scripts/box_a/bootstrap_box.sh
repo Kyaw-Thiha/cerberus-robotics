@@ -91,5 +91,12 @@ if [[ "$BOX" == "b" ]]; then
     }
     [[ -s "$NPZ" ]] || { echo "bootstrap_box: fetched reachable_pose_set.npz is empty" >&2; exit 5; }
     echo "[bootstrap_box] fetched required reachable_pose_set.npz -> $NPZ"
+    BASELINE="$REPO_DIR/outputs/s18_status/box_a/phase0_baseline.json"
+    mkdir -p "$(dirname "$BASELINE")"
+    if python3 "$HELPER" fetch s18/leg/box_a/phase0_baseline.json "$BASELINE" --file >/dev/null 2>&1 && [[ -s "$BASELINE" ]]; then
+        echo "[bootstrap_box] fetched phase0_baseline.json"
+    else
+        python3 "$REPO_DIR/scripts/box_a/make_phase0_baseline.py" --out "$BASELINE"
+    fi
 fi
 echo "[bootstrap_box] next: export PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps in container commands"

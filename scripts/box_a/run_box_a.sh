@@ -99,6 +99,16 @@ upload_small() {
     log "WARNING: R2 upload failed for $(basename "$f") (see outputs/s18_status/box_a/r2_upload.err; no secret printed)"
   fi
 }
+upload_as() {  # upload_as FILE REMOTE_FULL_KEY -> 0 on success
+  local f="$1" key="$2"
+  [[ -f "$f" ]] || return 1
+  if python3 "$R2_HELPER" upload "$f" "$key" >/dev/null 2>"$OUT_DIR/r2_upload.err"; then
+    log "uploaded $(basename "$f") -> $key"
+    return 0
+  fi
+  log "WARNING: R2 upload failed for $(basename "$f") -> $key (see outputs/s18_status/box_a/r2_upload.err)"
+  return 1
+}
 container_exec() {  # container_exec LOG TIMEOUT_S INNER_SHELL_CMD
   # Timeout lives INSIDE the container (PID 1 exit tears down the container); outer timeout is a host guard.
   local logfile="$1" timeout_s="$2" cmd="$3"
@@ -219,11 +229,31 @@ step5() {
 step6() {
   local logf="$OUT_DIR/step6_reachable.log" rc=0
   : > "$logf"
+  local set_dir="$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set"
+  local npz="$set_dir/reachable_pose_set.npz" manifest="$set_dir/reachable_pose_set.json"
   container_run "$logf" 1200 "" "policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set" || rc=$?
-  require_file "$logf" "$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz" || rc=1
-  require_file "$logf" "$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.json" || rc=1
+  require_file "$logf" "$npz" || rc=1
+  require_file "$logf" "$manifest" || rc=1
+  if [[ -s "$manifest" ]]; then
+    python3 - "$manifest" <<'PYCHK' || rc=1
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+if d.get("contact_check") != "RUN":
+    print(f"[box_a] reachable pose set manifest contact_check={d.get('contact_check')!r}, expected 'RUN'")
+    sys.exit(1)
+sys.exit(0)
+PYCHK
+  fi
+  # Required for Box B: upload the npz under the fixed key bootstrap_box.sh --box b fetches.
+  if [[ $rc -eq 0 ]]; then
+    upload_as "$npz" "s18/leg/box_a/step6_reachable_pose_set.npz" || rc=1
+    upload_as "$manifest" "s18/leg/box_a/step6_reachable_pose_set.json" || true
+  fi
   write_result 6 step6_reachable_result "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
-    "$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.json" "$logf"
+    "$manifest" "$npz" "$logf"
   return $rc
 }
 
@@ -281,6 +311,10 @@ PY
     "$OUT_DIR/step7_box_b_projection.json" "$OUT_DIR/step7_box_b_projection.md" "$OUT_DIR/step7_warm_start_check.json" "$logf"
   return $rc
 }
+
+# Phase 0 baseline JSON BEFORE any Box B eval (recorded earlier-version numbers; schema checked).
+python3 "$REPO_ROOT/scripts/box_a/make_phase0_baseline.py" --out "$OUT_DIR/phase0_baseline.json" >>"$OUT_DIR/phase0_baseline.log" 2>&1 \
+  && upload_as "$OUT_DIR/phase0_baseline.json" "s18/leg/box_a/phase0_baseline.json" || true
 
 declare -a STEPS=(1 2 3 4 5 6 7)
 FAILS=0

@@ -73,3 +73,10 @@ def test_orchestrator_fixes_static():
     assert 'launch_probe.py' in text and 'kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy' not in text.split('step1()')[1].split('step2()')[0]
     # step7 treats a failed warm-start check / scratch route as non-passing
     assert 'requires approval' in text or 'needs_approval' in text
+
+
+def test_item3_wiring_static():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert "step6_reachable_pose_set.npz" in text
+    assert "contact_check" in text and "RUN" in text
+    assert "make_phase0_baseline.py" in text

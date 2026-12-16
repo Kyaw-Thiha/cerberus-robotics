@@ -519,30 +519,56 @@ checkpoint/window upload small params/throughput/status JSONs via `r2_transfer.p
 
 ### 4.3 Baselines BEFORE v2 eval (required baseline JSON)
 
-Write the Phase 0 arm-stowed numbers beside the gate thresholds **before** evaluating v2; the fixed gate spec is
-`policy/locomotion/eval/arm_motion_stability_spec.yaml` and `verdict()` refuses without this baseline. The
-required schema (from that spec):
+Write the Phase 0 arm-stowed baseline JSON **before** evaluating v2; `eval_jeplo_lab3.py --baseline-json`
+refuses without it and the fixed gate (`policy/locomotion/eval/arm_motion_stability_spec.yaml`) enforces the
+required fields. Do not hand-type numbers and do not edit the thresholds. Generate the JSON from the recorded
+Phase 0 numbers with the pure helper (label is **MEASURED-on-earlier-version**, not a measurement on this box):
+
+```bash
+cd "$HOME/cerberus-robotics"       # works on Box A or Box B (script is in the code package)
+python3 scripts/box_a/make_phase0_baseline.py --out outputs/s18_status/box_a/phase0_baseline.json --print
+python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/phase0_baseline.json s18/leg/box_a/phase0_baseline.json
+```
+
+Required schema (validated by the eval runner; `arm_stowed_v1` is optional extra context):
 
 ```json
 {
-  "eval_protocol": "arm_motion_stability_v2",
-  "velocity_tracking_error": "<PHASE0_ARM_STOWED_VELOCITY_ERROR>",
-  "push_recovery_curve": {"0N@levelflat": "<value>", "...": "<value>"},
-  "arm_stowed_v1": {"no_fall_rate": "<value>", "velocity_tracking_error": "<value>", "env_episodes": 4096}
+  "eval_protocol": "jeplo_lab3_acceptance_v1",
+  "velocity_tracking_error": 0.1220,
+  "push_recovery_curve": {"0.0N@level0": 0.88, "...": "18 cells (6 magnitudes x 3 levels) from GA retrain column"},
+  "arm_stowed_v1": {"velocity_tracking_error": 0.1220, "env_episodes": 64, "no_fall_rate": null}
 }
 ```
 
-Produce the Phase 0 push-recovery CSV with the existing sweep (same grid as the gate docs; never rewrite it):
+Recorded sources (all cited inside the JSON `sources` block):
+- `velocity_tracking_error` **0.1220 m/s** - `outputs/scratch/s12/b/jeplo/report.md` "adapted@16200, arm off"
+  (mean body-velocity error, 64 envs x 20 s, seed 1; JEPLO authors' Sim 5.1 stack).
+- `push_recovery_curve` - `docs/reports/phase0_ga_parity.md` GA-retrain column: 0/40/80/120/160/200 N x
+  terrain levels 0/4/8 (100 trials/cell), stored as success fractions with keys `"0.0N@level0"` ...
+  `"200.0N@level8"` (the key format `load_push_recovery_curve_csv` builds).
+- Capability envelope context - `configs/capabilities/jeplo_adapted.yaml` (0.5 m/s per-axis minimum etc.).
+- Which Phase 0: the recorded earlier-version arm-stowed baseline (`ckpt_model_16199.pt` velocity error +
+  GA-retrain push-recovery curve). If a later re-run on this box disagrees, report both; do not overwrite the
+  recorded baseline to make a gate pass.
+
+Re-running the push-recovery sweep on this box (existing `policy/locomotion/eval/push_recovery_eval.py`,
+never rewritten) - container-wrapped with all placeholders defined:
 
 ```bash
-P="/workspace/isaaclab/isaaclab.sh -p"
-$P policy/locomotion/eval/push_recovery_eval.py --task Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-Play-v2 \
-  --checkpoint <V1_ARM_STOWED_CKPT.pt> --headless --magnitudes 0,40,80,120,160,200 --trials_per_cell 100 \
-  --output outputs/s18_status/box_a/phase0_push_recovery.csv
-# Evaluate the Phase 0 arm-stowed v1 baseline through the same arm-motion eval protocol and write
-# outputs/s18_status/box_a/phase0_baseline.json with the schema above (run after Box A/eval script exists;
-# the required baseline fields are enforced by arm_motion_stability_eval.py).
+cd "$HOME/cerberus-robotics"
+V1_CKPT="/workspace/cerberus-data/s12b/jeplo/ckpt_model_16199.pt"       # packaged v1 arm-stowed checkpoint
+CTR="cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER='[push_recovery_eval]' PYTHONUNBUFFERED=1"
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
+  "$CTR && timeout --kill-after=30s 3600 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/eval/push_recovery_eval.py --task 'Isaac-Go2-Arx5-JeploLab3-Play-v1' --checkpoint '$V1_CKPT' --headless --magnitudes 0,40,80,120,160,200 --terrain_levels 0,4,8 --trials_per_cell 100 --output outputs/s18_status/box_b/phase0_push_recovery.csv"
+python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_b/phase0_push_recovery.csv s18/leg/box_b/phase0_push_recovery.csv
+# If push_recovery_eval.py cannot load the JEPLO CTS checkpoint on this box (its documented rsl-rl/ONNX loader
+# predates the CTS format), record NOT RUN with the exact error; do NOT substitute the withdrawn blind-PPO
+# task and do NOT fabricate a curve - the recorded baseline above remains the Phase 0 reference.
 ```
+
+The acceptance eval's push-recovery hook (`eval_jeplo_lab3.py` prints it, and the command can be run the same
+container-wrapped way) reuses the same script; supply its CSV via `--push-recovery-csv` to the main v2 eval.
 
 ### 4.4 Eval commands (exact spellings from `eval_jeplo_lab3.py` / `measure_capability.py`)
 

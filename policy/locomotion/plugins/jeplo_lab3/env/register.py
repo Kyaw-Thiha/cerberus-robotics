@@ -5,7 +5,9 @@ Registration is CPU-tested with a fake gym; simulator launch is UNTESTED IN SIMU
 
 Task ids align with ``policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml`` (rl track):
 - flat arm-stowed reproduction: ``Isaac-Go2-Arx5-JeploLab3-v1`` (+ ``...-Play-v1``);
-- arm-aware extension: ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`` (+ ``...-ArmAware-Play-v2``).
+- arm-aware extension: ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`` (+ ``...-ArmAware-Play-v2``);
+- arm-aware joint-target interface variant:
+  ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets`` (+ ``...-ArmAware-Play-v2-JointTargets``).
 
 Play configs follow the repo convention used by ``arm_aware_v2/register.py``: ``play=True`` appends
 ``_PLAY`` to the env-cfg entry point string (``Go2LocoEnvCfg_PLAY`` / ``ArmAwareEnvCfg_PLAY``).
@@ -28,6 +30,13 @@ PLAY_TASK_ID_V1 = "Isaac-Go2-Arx5-JeploLab3-Play-v1"
 #: Arm-aware extension (v2) task ids.
 TRAIN_TASK_ID_ARM_AWARE_V2 = "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2"
 PLAY_TASK_ID_ARM_AWARE_V2 = "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2"
+#: Arm-aware joint-target interface variant ids.
+TRAIN_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS = (
+    "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets"
+)
+PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS = (
+    "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2-JointTargets"
+)
 
 # Backwards-friendly aliases used in status notes.
 TRAIN_TASK_ID = TRAIN_TASK_ID_V1
@@ -37,6 +46,8 @@ TASK_IDS: tuple[str, ...] = (
     PLAY_TASK_ID_V1,
     TRAIN_TASK_ID_ARM_AWARE_V2,
     PLAY_TASK_ID_ARM_AWARE_V2,
+    TRAIN_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS,
+    PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS,
 )
 
 ENV_ENTRY_POINT_V1 = "policy.locomotion.plugins.jeplo_lab3.env.tasks.go2_loco_env:Go2LocoEnv"
@@ -48,6 +59,9 @@ ENV_ENTRY_POINT_ARM_AWARE_V2 = (
 )
 ENV_CFG_ENTRY_POINT_ARM_AWARE_V2 = (
     "policy.locomotion.plugins.jeplo_lab3.env.tasks.go2_loco_arm_aware:ArmAwareEnvCfg"
+)
+ENV_CFG_ENTRY_POINT_ARM_AWARE_V2_JOINT_TARGETS = (
+    "policy.locomotion.plugins.jeplo_lab3.env.tasks.go2_loco_arm_aware:ArmAwareJointTargetsEnvCfg"
 )
 
 _REGISTERED = False
@@ -71,6 +85,20 @@ def task_specs(
             PLAY_TASK_ID_ARM_AWARE_V2,
             ENV_ENTRY_POINT_ARM_AWARE_V2,
             ENV_CFG_ENTRY_POINT_ARM_AWARE_V2,
+            True,
+            agent_cfg,
+        ),
+        (
+            TRAIN_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS,
+            ENV_ENTRY_POINT_ARM_AWARE_V2,
+            ENV_CFG_ENTRY_POINT_ARM_AWARE_V2_JOINT_TARGETS,
+            False,
+            agent_cfg,
+        ),
+        (
+            PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS,
+            ENV_ENTRY_POINT_ARM_AWARE_V2,
+            ENV_CFG_ENTRY_POINT_ARM_AWARE_V2_JOINT_TARGETS,
             True,
             agent_cfg,
         ),
@@ -101,15 +129,18 @@ def reset_registration_for_tests() -> None:
 
 __all__ = [
     "ENV_CFG_ENTRY_POINT_ARM_AWARE_V2",
+    "ENV_CFG_ENTRY_POINT_ARM_AWARE_V2_JOINT_TARGETS",
     "ENV_CFG_ENTRY_POINT_V1",
     "ENV_ENTRY_POINT_ARM_AWARE_V2",
     "ENV_ENTRY_POINT_V1",
     "PLAY_TASK_ID",
     "PLAY_TASK_ID_ARM_AWARE_V2",
+    "PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS",
     "PLAY_TASK_ID_V1",
     "TASK_IDS",
     "TRAIN_TASK_ID",
     "TRAIN_TASK_ID_ARM_AWARE_V2",
+    "TRAIN_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS",
     "TRAIN_TASK_ID_V1",
     "register_all",
     "reset_registration_for_tests",

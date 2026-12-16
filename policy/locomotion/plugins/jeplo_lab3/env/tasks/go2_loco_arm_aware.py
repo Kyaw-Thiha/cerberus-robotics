@@ -4,12 +4,16 @@
 UNTESTED IN SIMULATOR.
 
 What it adds (on top of ``Go2LocoEnv``):
-- arm joints (joint1..joint6 by name) are held by Lab 3.0's
-  ``DifferentialInverseKinematicsActionCfg`` (pose, ``use_relative_mode=True``, ``ik_method="dls"``,
-  scale from ``arm_aware_v2.yaml``), driven toward an end-effector goal sampled from the
-  reachable-pose-set npz (reusing ``policy/locomotion/tasks/arm_aware_v2`` env_terms event +
-  torch_ops FK/Jacobian/DCPC/relative-pose helpers) and resampled every 3-6 s (per-env interval
-  event).  The policy action stays the 12-D leg joint targets.
+- arm joints (joint1..joint6 by name) are driven according to ``cfg.arm_interface``:
+  * ``"ik"`` (default): Lab 3.0 ``DifferentialInverseKinematicsActionCfg`` (pose,
+    ``use_relative_mode=True``, ``ik_method="dls"``, scale from ``arm_aware_v2.yaml``) toward an
+    end-effector pose goal sampled from the reachable-pose-set npz;
+  * ``"joint_targets"``: Lab 3.0 ``JointPositionActionCfg`` (preserve_order, absolute targets) whose
+    targets are the joint-space goals sampled from the reachable pose set; the 5-D DCPC goal is the
+    FORWARD KINEMATICS of those commanded joints (torch_ops.forward_kinematics; INFERRED rule).
+  Goals/events are shared (reusing ``policy/locomotion/tasks/arm_aware_v2`` env_terms event +
+  torch_ops FK/Jacobian/DCPC helpers) and resampled every 3-6 s (per-env interval event).  The
+  policy action stays the 12-D leg joint targets; the observation layout is identical in both modes.
 - observation per frame = JEPLO 45-D proprio + arm joint pos (6, by name) + arm joint vel (6) +
   DCPC 5-D message = 62-D (history 10 -> 620); privileged block gets the same 17-D arm addition
   (50 -> 67); critic proprio is the noise-free 62-D frame; total 1049, all slices from
@@ -99,6 +103,9 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
 
         self._torch_ops = torch_ops
         self._arm_cfg = cfg.arm_config or _arm_aware_v2_config()
+        self._arm_interface = str(getattr(cfg, "arm_interface", "ik"))
+        if self._arm_interface not in ("ik", "joint_targets"):
+            raise ValueError(f"unknown arm_interface {self._arm_interface!r}")
         env_terms.ensure_arm_goal_buffers(self)
 
         action_cfg = self._arm_cfg["action"]
@@ -120,16 +127,28 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
             raise ValueError(f"expected exactly one TCP body {TCP_BODY_NAME!r}, got {body_names}")
         self._eef_body_idx = int(body_ids[0])
 
-        self._arm_action_term_cfg = DifferentialInverseKinematicsActionCfg(
-            asset_name="robot",
-            joint_names=list(ARX5_ARM_JOINTS),
-            body_name=TCP_BODY_NAME,
-            controller=DifferentialIKControllerCfg(
-                command_type="pose", use_relative_mode=True, ik_method="dls"
-            ),
-            scale=self._arm_ik_scale,
-            body_offset=None,
-        )
+        if self._arm_interface == "joint_targets":
+            from isaaclab.envs.mdp.actions.actions_cfg import JointPositionActionCfg
+
+            self._arm_action_term_cfg = JointPositionActionCfg(
+                asset_name="robot",
+                joint_names=list(ARX5_ARM_JOINTS),
+                preserve_order=True,
+                scale=1.0,
+                offset=0.0,
+                use_default_offset=False,
+            )
+        else:
+            self._arm_action_term_cfg = DifferentialInverseKinematicsActionCfg(
+                asset_name="robot",
+                joint_names=list(ARX5_ARM_JOINTS),
+                body_name=TCP_BODY_NAME,
+                controller=DifferentialIKControllerCfg(
+                    command_type="pose", use_relative_mode=True, ik_method="dls"
+                ),
+                scale=self._arm_ik_scale,
+                body_offset=None,
+            )
         self._arm_action = instantiate(self._arm_action_term_cfg, self)
 
     # ---- reward hooks ---------------------------------------------------
@@ -189,9 +208,19 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         vel = qd * self._arm_vel_scale
         pos_cur, _ = torch_ops.forward_kinematics(q)
         jac = torch_ops.geometric_jacobian(q)
-        goal_pos = self.arm_goal_pos_b.to(device=pos_cur.device, dtype=pos_cur.dtype)
+        goal_pos = self._dcpc_goal_pos_b(device=pos_cur.device, dtype=pos_cur.dtype)
         dcpc = torch_ops.dcpc_message(goal_pos, pos_cur, jac) * self._dcpc_scale
         return torch.cat([pos, vel, dcpc.to(pos.dtype)], dim=-1)
+
+    def _dcpc_goal_pos_b(self, device, dtype):
+        """5-D DCPC goal position: sampled pose goal (ik) or FK of commanded joints (joint_targets)."""
+        if self._arm_interface == "joint_targets":
+            # INFERRED rule: DCPC goal = forward kinematics of the commanded joint targets.
+            goal_pos, _ = self._torch_ops.forward_kinematics(
+                self.arm_goal_q.to(device=device, dtype=dtype)
+            )
+            return goal_pos.to(device=device, dtype=dtype)
+        return self.arm_goal_pos_b.to(device=device, dtype=dtype)
 
     def _proprio_extra(self):
         return self._arm_block_obs()
@@ -218,6 +247,12 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         root_rot = torch_ops.quat_to_matrix(root_quat_w)
         eef_rot = torch_ops.quat_to_matrix(eef_quat_w)
         cur_rot_b = root_rot.transpose(-1, -2) @ eef_rot
+        if self._arm_interface == "joint_targets":
+            # Joint-space goals from the reachable pose set; JointPositionActionCfg processes
+            # the absolute target (scale 1, zero offset, preserve_order).
+            targets = self.arm_goal_q.to(device=self.device, dtype=torch.float32)
+            self._arm_action.process_actions(targets)
+            return
         goal_pos = self.arm_goal_pos_b.to(device=self.device, dtype=torch.float32)
         goal_rot = self.arm_goal_rot_b.to(device=self.device, dtype=torch.float32)
         arm_cmd = torch_ops.relative_pose_action(
@@ -260,6 +295,13 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
 
 
 @configclass
+class ArmAwareJointTargetsEnvCfg(ArmAwareEnvCfg):
+    """Arm-aware v2 variant with arm joint-target interface (JointPositionActionCfg goals)."""
+
+    arm_interface: str = "joint_targets"
+
+
+@configclass
 class ArmAwareEnvCfg_PLAY(ArmAwareEnvCfg):
     """Play/eval variant of the arm-aware JEPLO Lab 3.0 task (arm goal events kept active)."""
 
@@ -270,4 +312,21 @@ class ArmAwareEnvCfg_PLAY(ArmAwareEnvCfg):
         _make_play(self)
 
 
-__all__ = ["ArmAwareEnvCfg", "ArmAwareEnvCfg_PLAY", "Go2LocoArmAwareEnv"]
+@configclass
+class ArmAwareJointTargetsEnvCfg_PLAY(ArmAwareJointTargetsEnvCfg):
+    """Play/eval variant of the arm-aware joint-targets task."""
+
+    is_play_env: bool = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        _make_play(self)
+
+
+__all__ = [
+    "ArmAwareEnvCfg",
+    "ArmAwareEnvCfg_PLAY",
+    "ArmAwareJointTargetsEnvCfg",
+    "ArmAwareJointTargetsEnvCfg_PLAY",
+    "Go2LocoArmAwareEnv",
+]

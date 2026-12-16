@@ -89,8 +89,8 @@ def test_yaml_arm_joint_names_match_layout_order():
 def test_base_env_cfg_and_env_use_layout_as_single_source():
     cfg_src = (_ENV / "tasks/go2_loco_env_cfg.py").read_text(encoding="utf-8")
     env_src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
-    assert "from ..layout import layout_for" in cfg_src
-    assert "layout = layout_for(bool(self.arm_aware))" in cfg_src
+    assert "from ..layout import layout_for_task" in cfg_src
+    assert "layout = layout_for_task(bool(self.arm_aware), str(self.arm_interface))" in cfg_src
     assert "layout.frame_dim" in cfg_src and "layout.observation_space" in cfg_src
     assert "layout_for(bool(getattr(self.cfg, \"arm_aware\", False)))" in env_src
     # layout.py itself must stay pure python (no torch/isaaclab/numpy)

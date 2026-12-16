@@ -235,3 +235,20 @@ def test_env_layout_is_adapter_over_layout_spec():
     assert "plugins" not in spec_src.split("The target env port")[0] or "not" in spec_src
     assert "from policy.locomotion.plugins" not in spec_src
     assert "import policy.locomotion.plugins" not in spec_src
+
+
+def test_layout_identical_in_both_arm_interfaces():
+    a = layout_mod.layout_for_task(True, "ik")
+    b = layout_mod.layout_for_task(True, "joint_targets")
+    assert a is b is layout_mod.ARM_AWARE_V2_LAYOUT
+    assert a.legacy_ranges() == b.legacy_ranges()
+    assert [t.name for t in a.frame.terms] == [t.name for t in b.frame.terms]
+    assert a.observation_space == b.observation_space == 1049
+    flat_a = layout_mod.layout_for_task(False, "ik")
+    flat_b = layout_mod.layout_for_task(False, "joint_targets")
+    assert flat_a is flat_b is layout_mod.FLAT_V1_LAYOUT
+    assert flat_a.observation_space == 845
+    import pytest
+
+    with pytest.raises(ValueError, match="arm_interface"):
+        layout_mod.layout_for_task(True, "torque")

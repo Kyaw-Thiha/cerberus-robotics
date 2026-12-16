@@ -343,6 +343,16 @@ def layout_for(arm_aware: bool) -> ObservationLayout:
     return ARM_AWARE_V2_LAYOUT if arm_aware else FLAT_V1_LAYOUT
 
 
+ARM_INTERFACES: tuple[str, ...] = ("ik", "joint_targets")
+
+
+def layout_for_task(arm_aware: bool, arm_interface: str = "ik") -> ObservationLayout:
+    """Layout for any task variant; the arm interface never changes the observation layout."""
+    if arm_interface not in ARM_INTERFACES:
+        raise ValueError(f"arm_interface must be one of {ARM_INTERFACES}, got {arm_interface!r}")
+    return layout_for(bool(arm_aware))
+
+
 # Convenient slice constants for consumers.
 ARM_POS_SLICE = ARM_AWARE_V2_LAYOUT.frame.term_slice("arm_joint_pos")
 ARM_VEL_SLICE = ARM_AWARE_V2_LAYOUT.frame.term_slice("arm_joint_vel")
@@ -352,6 +362,7 @@ HISTORY_LENGTH = ARM_AWARE_V2_LAYOUT.history_length
 
 __all__ = [
     "ARM_AWARE_V2_LAYOUT",
+    "ARM_INTERFACES",
     "ARM_JOINT_NAMES",
     "ARM_POS_SLICE",
     "ARM_VEL_SLICE",
@@ -367,4 +378,5 @@ __all__ = [
     "FrameTerm",
     "ObservationLayout",
     "layout_for",
+    "layout_for_task",
 ]

@@ -35,7 +35,7 @@ from common.cerberus_compat.physics import pin_physx
 from common.cerberus_description.go2_arx5_spec import GO2_ARX5_BASE_PRIM_REL_PATH
 
 from ..assets.go2_arx5 import make_go2_arx5_robot_cfg
-from ..layout import layout_for
+from ..layout import layout_for_task
 from ..sensor.lidar_pattern import RaySphericalSlicePatternCfg
 from ..sensor.mid360_raycaster import Mid360RayCaster
 from ..tasks.go2_loco_events import (
@@ -287,6 +287,9 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
     # Dynamic per-step arm occlusion mask in the depth image (INFERRED geometry). False for the flat
     # stowed reproduction; True for the arm-aware task. Logged in params/env.yaml via dump_yaml.
     arm_occlusion_mask: bool = False
+    # Arm control interface variant: "ik" (default, EE pose goals via Lab DLS IK) or
+    # "joint_targets" (arm joint targets sampled from the reachable pose set via JointPositionActionCfg).
+    arm_interface: str = "ik"
     action_space = 12
     action_scale = 0.25
     action_target_clip = (-100.0, 100.0)
@@ -337,7 +340,7 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
 
     def __post_init__(self):
         # ONE layout source: JEPLO flat v1 (45-D frame) or arm-aware v2 (62-D frame, 17-D arm extras)
-        layout = layout_for(bool(self.arm_aware))
+        layout = layout_for_task(bool(self.arm_aware), str(self.arm_interface))
         self.obs_proprio_dim = layout.frame_dim
         self.obs_proprio_hist_dim = layout.proprio_history_dim
         self.obs_height_scan_dim = layout.height_scan_dim

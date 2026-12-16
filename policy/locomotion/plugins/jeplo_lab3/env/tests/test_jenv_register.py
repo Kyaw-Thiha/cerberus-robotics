@@ -38,7 +38,15 @@ def test_task_ids_exact_and_unique():
         assert reg.PLAY_TASK_ID_V1 == "Isaac-Go2-Arx5-JeploLab3-Play-v1"
         assert reg.TRAIN_TASK_ID_ARM_AWARE_V2 == "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2"
         assert reg.PLAY_TASK_ID_ARM_AWARE_V2 == "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2"
-        assert len(reg.TASK_IDS) == 4 == len(set(reg.TASK_IDS))
+        assert (
+            reg.TRAIN_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS
+            == "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets"
+        )
+        assert (
+            reg.PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS
+            == "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2-JointTargets"
+        )
+        assert len(reg.TASK_IDS) == 6 == len(set(reg.TASK_IDS))
         assert reg.TRAIN_TASK_ID_V1.endswith("-JeploLab3-v1")
         assert reg.TRAIN_TASK_ID_ARM_AWARE_V2.endswith("-JeploLab3-ArmAware-v2")
         # no collision with existing task id literals elsewhere in the repo (excluding vendored third_party)
@@ -104,6 +112,8 @@ def test_register_all_fake_gym_play_suffix_idempotent_and_duplicate_check():
         v1_play = fake_gym.registered[reg.PLAY_TASK_ID_V1]
         v2 = fake_gym.registered[reg.TRAIN_TASK_ID_ARM_AWARE_V2]
         v2_play = fake_gym.registered[reg.PLAY_TASK_ID_ARM_AWARE_V2]
+        jt = fake_gym.registered[reg.TRAIN_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS]
+        jt_play = fake_gym.registered[reg.PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS]
         assert v1["entry_point"] == reg.ENV_ENTRY_POINT_V1
         assert v2["entry_point"] == reg.ENV_ENTRY_POINT_ARM_AWARE_V2
         assert v1["entry_point"] != v2["entry_point"]
@@ -111,12 +121,18 @@ def test_register_all_fake_gym_play_suffix_idempotent_and_duplicate_check():
         assert v1_play["kwargs"]["env_cfg_entry_point"] == reg.ENV_CFG_ENTRY_POINT_V1 + "_PLAY"
         assert v2["kwargs"]["env_cfg_entry_point"] == reg.ENV_CFG_ENTRY_POINT_ARM_AWARE_V2
         assert v2_play["kwargs"]["env_cfg_entry_point"] == reg.ENV_CFG_ENTRY_POINT_ARM_AWARE_V2 + "_PLAY"
+        assert jt["entry_point"] == reg.ENV_ENTRY_POINT_ARM_AWARE_V2
+        assert jt["kwargs"]["env_cfg_entry_point"] == reg.ENV_CFG_ENTRY_POINT_ARM_AWARE_V2_JOINT_TARGETS
+        assert (
+            jt_play["kwargs"]["env_cfg_entry_point"]
+            == reg.ENV_CFG_ENTRY_POINT_ARM_AWARE_V2_JOINT_TARGETS + "_PLAY"
+        )
         for spec in fake_gym.registered.values():
             assert spec["disable_env_checker"] is True
             assert spec["kwargs"]["rsl_rl_cfg_entry_point"] is dummy_agent
         # idempotent
         reg.register_all(gym_module=fake_gym, agent_cfg=dummy_agent)
-        assert len(fake_gym.registered) == 4
+        assert len(fake_gym.registered) == 6
         # duplicate rejected by registry helper
         with pytest.raises(ValueError, match="already registered"):
             registry.register_task(reg.TRAIN_TASK_ID_V1, "x:Y", dummy_agent, gym_module=fake_gym)
@@ -135,6 +151,8 @@ def test_register_entry_point_classes_exist_in_source():
     assert "class ArmAwareEnvCfg(" in arm_cfg
     assert "class ArmAwareEnvCfg_PLAY(" in arm_cfg
     assert "class Go2LocoArmAwareEnv(" in arm_cfg
+    assert "class ArmAwareJointTargetsEnvCfg(" in arm_cfg
+    assert "class ArmAwareJointTargetsEnvCfg_PLAY(" in arm_cfg
 
 
 def test_register_without_agent_cfg_allowed():
@@ -149,7 +167,7 @@ def test_register_without_agent_cfg_allowed():
         reg = _load_file("_jenv_register_under_test3", _ENV / "register.py")
         reg.reset_registration_for_tests()
         specs = reg.task_specs(None)
-        assert len(specs) == 4 and all(s[4] is None for s in specs)
+        assert len(specs) == 6 and all(s[4] is None for s in specs)
     finally:
         sys.modules.clear()
         sys.modules.update(saved)

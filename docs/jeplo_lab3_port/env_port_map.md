@@ -74,3 +74,5 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
 - Tests: `env/tests/test_jenv_*.py` only (unique basenames); CPU torch venv (torch 2.11 CPU) runs real Lab 3.0
   `isaaclab.utils.math` by path, `SphericalDepthGenerator` pipeline on CPU torch, yaw/height scan, rewards,
   command curriculum and event functions. Counts in status file (`jeplo_env.md`).
+
+- S3 (round 3): `policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml` default `env.arm_payload.enabled: false` for the fused `GO2_ARX5_CFG` env (the arm is physically modelled; the legs-only JEPLO payload event would double-count ~1.6 kg on `base`). Authors' base-mass randomisation (-2..+5 kg) remains active. rl-owned file edited minimally per coordinator decision; note in REQUESTS.

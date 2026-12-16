@@ -87,7 +87,9 @@ observation:
 
 env:
   arm_payload:
-    enabled: true
+    # Fused GO2_ARX5 already carries the ~1.62 kg ARX5 arm on its links; the legs-only JEPLO
+    # payload event would double-count it on the base body. Keep off by default for the fused env.
+    enabled: false
     range_kg: [1.0, 2.5]
     extend_authors_range: true
     base_mass_kg: 7.277

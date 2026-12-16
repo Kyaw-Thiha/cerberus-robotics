@@ -610,3 +610,12 @@ def test_nominal_base_mass_from_event_torch():
     # returned tensor is a clone (mutating event default_mass later must not alias)
     func.default_mass[0, 2] = -1.0
     torch.testing.assert_close(got[:, 0], nominal_full[:, 2])
+
+
+
+def test_rl_config_arm_payload_disabled_for_fused_env():
+    import yaml
+
+    yaml_path = _REPO / "policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml"
+    data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
+    assert data["env"]["arm_payload"]["enabled"] is False

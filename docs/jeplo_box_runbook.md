@@ -13,7 +13,7 @@ and `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.p
 
 - Route: **R2** = one stack (Isaac Sim 6.2 / Lab 3.0 / Python 3.12 / rsl-rl-lib 5.5.1), XYZW quaternions.
   Fallback **R1** is only for a repeated failure of the Box A reproduction check (section 4, end).
-- Box A cap: **3.0 h** from box start (steps 1–7 below + 3b/3c below). Track elapsed time; write step JSONs even on failure.
+- Box A cap: **3.0 h** from box start (steps in order 1, 2, 3, 6, 3b, 3c, 4, 5, 7 below). Track elapsed time; write step JSONs even on failure.
 - Box B cap: **10 h if warm start** (v1 checkpoint loads through `rl/checkpoint_io` + `expand_first_layer` and
   the Box A reproduction run is sane), else **16 h scratch**. The rule is fixed in the projection JSON/MD.
 - Budget stop: at **80% of the active cap**, stop new experiments and report the current state. A box-side

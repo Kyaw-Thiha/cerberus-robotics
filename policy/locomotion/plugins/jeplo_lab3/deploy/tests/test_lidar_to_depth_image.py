@@ -179,6 +179,19 @@ def test_accumulator_publishes_every_five_steps_with_temporal_minimum():
     assert d_dir.shape == (3,)
 
 
+def test_accumulator_update_grid_matches_shape_and_cadence():
+    acc = l2d.SphericalDepthAccumulator(noise_std_m=0.0, bottom_dropout_fraction=0.0, seed=0)
+    grid = np.full((l2d.V, l2d.H), 1.6, dtype=np.float64)
+    grid[5, 6] = 0.8
+    assert acc.update_grid(grid, 1) is None
+    pub = acc.update_grid(grid, 5)
+    assert pub is not None and pub.shape == (l2d.V, l2d.H)
+    assert pub[5, 6] == pytest.approx(0.8 / 2.0, abs=1e-6)
+    assert pub[0, 0] == pytest.approx(1.6 / 2.0, abs=1e-6)
+    with pytest.raises(ValueError):
+        acc.update_grid(np.zeros((2, 2)), 0)
+
+
 def test_ranges_from_raycaster_hits_and_points_from_ranges():
     hits = np.array([[3.0, 4.0, 0.0], [0.0, 0.0, 2.0], [np.inf, 0.0, 0.0]])
     sensor_pos = np.array([0.0, 0.0, 0.0])

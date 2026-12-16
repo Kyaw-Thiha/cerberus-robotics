@@ -251,3 +251,59 @@ All modules live under `policy/locomotion/plugins/jeplo_lab3/deploy/` (GPL-3.0-d
   `JEPLO_ADAPTED_ONNX_DIR` is set). With `JEPLO_ADAPTED_ONNX_DIR` pointing at the main checkout's
   `outputs/scratch/s12/b/jeplo/adapted_onnx`, the adapted-ONNX smoke passes (1 passed), giving MEASURED end-to-end
   CPU inference through the real adapted pair (still not in simulator).
+
+## Box A check script: `scripts/jeplo_v1_inference_check.py` (item 5)
+
+Status: **UNTESTED IN SIMULATOR** on the laptop. Its pure helpers are CPU-tested; the Isaac Sim/Lab path is not
+run here. The script's top-level imports are stdlib + numpy + `deploy/*`; every simulator import (`torch`,
+`isaaclab`, `policy.locomotion.eval.scene_env`) is lazy inside `run` / `main`.
+
+What it does:
+
+- Builds the fused Go2+ARX5 **locomotion** Play task via `policy.locomotion.eval.scene_env`:
+  `build_flat_env(task=scene_env.task_for_embodiment("go2_arx5"), ...)` by default, or `build_loco_env(scene,
+  [(x, y, yaw, floor_z)], ...)` with `--env scene --scene <id> --start x,y[,yaw]`. It reuses the existing eval
+  harness (same task id `Isaac-Velocity-Rough-Unitree-Go2-Arx5-Cerberus-Play-v0`, deterministic command hook
+  `VelocityCommandHook`, same telemetry helpers as the tour/speed-sweep).
+  - Decision/log: the task card names `policy/manipulation/go2_arx5_stack/env_cfg.py`, but that cfg is the
+    fixed-base tabletop manipulation task (`Go2Arx5StackEnvCfg`: `fix_base=True`, no leg action term, no velocity
+    command;     `policy/manipulation/go2_arx5_stack/env_cfg.py:319-426`), so it cannot stand/walk or fall. The
+    walking robot is the `go2_arx5` locomotion task (`policy/locomotion/core/platforms/go2_arx5/env_cfg.py:110-145`)
+    used by the existing tour/eval scripts. The script uses the walking task.
+- Loads the adapted v1 ONNX pair with `open_onnx_sessions` from `--models` (or `JEPLO_MODELS`); no model is copied
+  into git. The adapted pair lives on the pod at `/workspace/cerberus-data/s12b/jeplo/adapted_onnx`
+  (`scripts/host/s12b_jeplo_export.sh:15`) and in the local main checkout's
+  `outputs/scratch/s12/b/jeplo/adapted_onnx`. Capability/command rules are documented from
+  `configs/capabilities/jeplo_adapted.yaml` (recorded in JSON).
+- Adds the `jeplo_lidar` RayCaster (authors' 25x60 spherical-slice pattern, max range 2.0 m, offset pos
+  `(0.275, 0, 0.148)`, offset rot corrected to Lab 3.0 XYZW `(1, 0, 0, 0)`; see RISKS item 1) at 50 Hz.
+- Loop: stands with zero command for `--stand-steps` (default 50 = 1 s), then walks with forward command
+  `--vx 0.6 m/s` for `--walk-steps` (default 150; enforced >= 100 = 2 s). Each step: rate/hook command, update the
+  depth accumulator with the exact JEPLO processing (`deploy/lidar_to_depth_image.py`), build the 45-D
+  observation with `deploy/jepa_encoder_infer.py`, run `LegPolicyRunner`, convert the runner's joint targets to
+  the Lab velocity action-manager raw action (`target = env_default + 0.25*raw`, so the diagnostic
+  `--action-scale`/`--action-offset` actually change the sim target), step the env, read body-frame base
+  linear/angular velocity, base z, and termination flags.
+- Writes JSON (`--out`): commanded vs measured base velocity mean/median for stand and walk, displacement/speed,
+  `fell`/`fall_step` (termination flags OR base z < `--fall-height`, default 0.15 m), env sim dt/decimation/control
+  dt (read from the built env cfg; not overridden by the script to keep env construction reused unchanged),
+  estimator/actor call counts, per-step trace, and observation dumps for step 0 and the first walking step
+  (raw inputs, scaled 45-D frame + labels, 450-D history, depth image and depth stack, feature/hidden, actions,
+  name-keyed joint targets, hashes). Exit code 0 if no fall, else 1.
+
+Diagnosis diff arguments (card list):
+
+| diff item | argument(s) | default |
+|---|---|---|
+| quaternion order | `--quat-order {xyzw,wxyz}` | `xyzw` (Lab 3.0) |
+| LiDAR pattern | `--lidar-pattern {authors,fov_endpoints,bin_centres}`, `--lidar-offset-quat {x180,legacy}`, `--lidar-projection {ray_order,spherical}` | `authors`, `x180`, `ray_order` |
+| normalisation | `--normalisation {jeplo,none}` (obs scales + depth /2.0 vs raw) | `jeplo` |
+| joint order | `--joint-order {contract,runtime_slice}` | `contract` (by name) |
+| action scale/offset | `--action-scale <float>`, `--action-offset {default,zero}` | `0.25`, `default` |
+| decimation / dt | `--dt <s>` (controller/logging dt) + env `sim_dt`, `decimation`, `env_control_dt` logged and compared (`dt_matches_env`) | `0.02` |
+
+CPU tests added: `scripts/tests/test_jeplo_v1_inference_check.py` (parser defaults/switches, all three ray
+patterns' angles, XYZW/WXYZ conversion, quat rotate/mul/sensor pose, ray-order range grid, velocity summary,
+JSON-safe observation dump, AST check that no simulator libraries are imported at module top level). Full run:
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/deploy/tests scripts/tests/test_jeplo_v1_inference_check.py -q`
+-> **30 passed, 2 skipped** (both skips are the optional `onnx`/adapted-model tests; see item 4).

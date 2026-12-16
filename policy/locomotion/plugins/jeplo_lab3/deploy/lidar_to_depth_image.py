@@ -236,16 +236,14 @@ class SphericalDepthAccumulator:
         """Latest published normalised image, (V, H) float32 in [0, 1]."""
         return self._aggregated.copy()
 
-    def update(self, points_sensor, step_counter: int) -> np.ndarray | None:
-        """Push one sensor-frame point set; publish (return the image) on ``step_counter % update_freq == 0``."""
-        grid = project_to_spherical_grid(
-            points_sensor,
-            vertical_fov_deg=self.vertical_fov_deg,
-            horizontal_fov_deg=self.horizontal_fov_deg,
-            vertical_num_rays=self.vertical_num_rays,
-            horizontal_num_rays=self.horizontal_num_rays,
-            max_distance_m=self.max_distance_m,
-        )
+    def update_grid(self, grid_metres, step_counter: int) -> np.ndarray | None:
+        """Push one already-shaped ``(V, H)`` range grid in metres (e.g. ray-order ranges)."""
+        grid = np.asarray(grid_metres, dtype=np.float64)
+        if grid.shape != (self.vertical_num_rays, self.horizontal_num_rays):
+            raise ValueError(
+                f"range grid must be ({self.vertical_num_rays}, {self.horizontal_num_rays}), "
+                f"got {grid.shape}"
+            )
         scan = process_scan(
             grid,
             rng=self._rng,
@@ -258,6 +256,18 @@ class SphericalDepthAccumulator:
             self._aggregated = np.min(self.hist_scans, axis=0).astype(np.float32)
             return self.depth_image
         return None
+
+    def update(self, points_sensor, step_counter: int) -> np.ndarray | None:
+        """Push one sensor-frame point set; publish (return the image) on ``step_counter % update_freq == 0``."""
+        grid = project_to_spherical_grid(
+            points_sensor,
+            vertical_fov_deg=self.vertical_fov_deg,
+            horizontal_fov_deg=self.horizontal_fov_deg,
+            vertical_num_rays=self.vertical_num_rays,
+            horizontal_num_rays=self.horizontal_num_rays,
+            max_distance_m=self.max_distance_m,
+        )
+        return self.update_grid(grid, step_counter)
 
     def update_hits(
         self, hit_pos_w, sensor_pos_w, sensor_quat_xyzw, step_counter: int

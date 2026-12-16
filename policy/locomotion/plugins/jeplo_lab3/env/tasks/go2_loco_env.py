@@ -789,8 +789,8 @@ class Go2LocoEnv(DirectRLEnv):
         super()._reset_idx(env_ids)
         self._write_hold_targets(env_ids)
 
-        # Gain curriculum (starts after iteration 5000): applied to the LEG joints only via the
-        # 3.0 articulation writers (works for implicit and explicit actuators).
+        # Gain curriculum (starts after iteration 5000): applied to the LEG actuator tensors only
+        # (explicit UnitreeActuator model; never the articulation/sim stiffness writers).
         training_iteration = self.common_step_counter // 24
         gain_curriculum_progress = min(max((training_iteration - 5000) / 5000, 0.0), 1.0)
         if self.cfg.is_play_env:
@@ -834,8 +834,14 @@ class Go2LocoEnv(DirectRLEnv):
             extras[f"Episode/avg_terrain_level_{terrain_name}"] = torch.mean(
                 self._terrain.terrain_levels[mask].to(torch.float)
             )
-        kp_all = _to_torch(self._robot.data.joint_stiffness)[:, self._leg_joint_ids_t]
-        kd_all = _to_torch(self._robot.data.joint_damping)[:, self._leg_joint_ids_t]
+        # Leg gains live on the explicit actuator group tensors (NOT the articulation sim data).
+        try:
+            leg_actuator = self._robot.actuators["base_legs"]
+            kp_all = _to_torch(leg_actuator.stiffness)
+            kd_all = _to_torch(leg_actuator.damping)
+        except Exception:  # noqa: BLE001 - fallback for implicit actuator backends
+            kp_all = _to_torch(self._robot.data.joint_stiffness)[:, self._leg_joint_ids_t]
+            kd_all = _to_torch(self._robot.data.joint_damping)[:, self._leg_joint_ids_t]
         extras["Episode/max_kp"] = torch.max(kp_all).item()
         extras["Episode/max_kd"] = torch.max(kd_all).item()
         extras["Episode/min_kp"] = torch.min(kp_all).item()
@@ -843,26 +849,18 @@ class Go2LocoEnv(DirectRLEnv):
         self.extras["log"] = extras
 
     def _write_leg_gains(self, env_ids: torch.Tensor, kp: torch.Tensor, kd: torch.Tensor) -> None:
-        """Write leg stiffness/damping through Lab 3.0 articulation writer when available."""
+        """Write leg gain curriculum/randomisation to the explicit actuator tensors only.
+
+        Lab 3.0 explicit actuators (UnitreeActuator) compute torques from
+        ``actuator.stiffness`` / ``actuator.damping``; the articulation sim writers do not reach
+        them and would instead enable a PhysX PD drive on the leg DOFs.  The property getter
+        returns the construction tensor for explicit actuators, so slice assignment mutates it
+        in place (JEPLO go2_loco_env.py:928-936 does the same).
+        """
         robot = self._robot
-        try:
-            if hasattr(robot, "write_joint_stiffness_to_sim_index"):
-                robot.write_joint_stiffness_to_sim_index(
-                    stiffness=kp, joint_ids=self._leg_joint_ids_t, env_ids=env_ids
-                )
-                robot.write_joint_damping_to_sim_index(
-                    damping=kd, joint_ids=self._leg_joint_ids_t, env_ids=env_ids
-                )
-                return
-        except Exception:  # noqa: BLE001 - fall through to explicit-actuator tensor update
-            pass
-        # Explicit actuator models (e.g. UnitreeActuator) keep their own stiffness/damping tensors.
-        try:
-            actuator = robot.actuators["base_legs"]
-            actuator.stiffness[env_ids, :] = kp
-            actuator.damping[env_ids, :] = kd
-        except Exception:  # noqa: BLE001
-            pass
+        actuator = robot.actuators["base_legs"]
+        actuator.stiffness[env_ids, :] = kp.to(device=actuator.stiffness.device, dtype=actuator.stiffness.dtype)
+        actuator.damping[env_ids, :] = kd.to(device=actuator.damping.device, dtype=actuator.damping.dtype)
 
     def _reset_goals(self, masks: torch.Tensor | None = None):
         if masks is None:

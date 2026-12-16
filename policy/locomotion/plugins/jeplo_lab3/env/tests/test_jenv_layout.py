@@ -292,3 +292,18 @@ def test_privileged_cat_widths_match_layout_terms():
         # env priv cat comments list the same widths (static)
         assert "contact_forces * 0.01,  # 19" in env_src
         assert "applied_torque * 0.01,  # 12" in env_src
+
+
+def test_leg_gains_write_actuator_tensors_only():
+    """Static guard for B2: no articulation/sim stiffness writers; actuator tensor assignments only."""
+    env_src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
+    assert "def _write_leg_gains" in env_src
+    # The sim writers must not be called anywhere in the env module.
+    assert "write_joint_stiffness_to_sim_index" not in env_src
+    assert "write_joint_damping_to_sim_index" not in env_src
+    # Explicit actuator tensors are updated for the leg group.
+    assert 'actuator = robot.actuators["base_legs"]' in env_src
+    assert "actuator.stiffness[env_ids, :] = kp" in env_src
+    assert "actuator.damping[env_ids, :] = kd" in env_src
+    # Extras read the actuator model gains (not just sim data, which stays 0 for explicit groups).
+    assert 'leg_actuator = self._robot.actuators["base_legs"]' in env_src

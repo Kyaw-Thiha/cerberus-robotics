@@ -331,3 +331,12 @@ def test_task_ids_are_unique_and_namespaced():
     assert len(set(ids)) == len(ids) == 2
     assert all(i.startswith("Cerberus-Go2Arx5-") and i.endswith("-v0") for i in ids)
     assert ids[1] == ids[0].replace("-v0", "-Mimic-v0")
+
+
+def test_mimic_env_cfg_sets_mimic_class_type():
+    tree = _tree("mimic_env_cfg.py")
+    cls = _class(tree, "Go2Arx5StackMimicEnvCfg")
+    assigned = {t.id for n in cls.body if isinstance(n, ast.AnnAssign) for t in [n.target]}
+    assert "class_type" in assigned
+    text = (PKG_DIR / "mimic_env_cfg.py").read_text()
+    assert "policy.manipulation.go2_arx5_stack.mimic_env:Go2Arx5StackMimicEnv" in text

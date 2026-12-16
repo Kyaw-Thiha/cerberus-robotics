@@ -26,6 +26,9 @@ from policy.manipulation.go2_arx5_stack.layout import (
 class Go2Arx5StackMimicEnvCfg(Go2Arx5StackEnvCfg, MimicEnvCfg):
     """Isaac Lab Mimic environment config for the Go2 + ARX5 stack IK-Rel env."""
 
+    # Lab 3.0 stock mimic cfgs override ManagerBasedRLEnvCfg.class_type with the Mimic env class.
+    class_type: type | str = "policy.manipulation.go2_arx5_stack.mimic_env:Go2Arx5StackMimicEnv"
+
     def __post_init__(self):
         # post init of the env cfg parent (it does not chain to MimicEnvCfg, same as the Franka cfg)
         super().__post_init__()

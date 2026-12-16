@@ -263,7 +263,7 @@ hs_resolve_vm() {  # hs_resolve_vm <id|name> -> JSON on stdout, empty when absen
 
 hs_current_ip() {
     if [[ -n "${HYPERSTACK_PUBLIC_IP:-}" ]]; then echo "$HYPERSTACK_PUBLIC_IP"; return; fi
-    curl -s --max-time 15 https://ifconfig.me
+    curl -4 -s --max-time 15 https://ifconfig.me
 }
 
 hs_ssh_cmd() {  # hs_ssh_cmd <ip> [command...]

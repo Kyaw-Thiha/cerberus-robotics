@@ -37,6 +37,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from common.cerberus_compat.quat import from_isaac
+
 LIDAR_BEAMS = 32
 LIDAR_AZIMUTH_RES_DEG = 2.0
 LIDAR_MAX_RANGE_M = 30.0
@@ -272,7 +274,8 @@ class StreamRecorder:
     def gt(self) -> list[float]:
         data = self.robot.data
         pos = [float(v) for v in data.root_pos_w[0].detach().cpu()]
-        quat = [float(v) for v in data.root_quat_w[0].detach().cpu()]  # w,x,y,z
+        # Lab 3.0 root_quat_w is XYZW; streams/pose logs are WXYZ (streams_to_rosbag, lidar_validity)
+        quat = [float(v) for v in from_isaac([float(v) for v in data.root_quat_w[0].detach().cpu()])]
         vel = [float(v) for v in data.root_lin_vel_w[0].detach().cpu()]
         omega = [float(v) for v in data.root_ang_vel_w[0].detach().cpu()]
         return pos + quat + vel + omega
@@ -688,11 +691,11 @@ def run(args) -> int:
         from isaaclab.sensors import RayCasterCfg
 
         from plugins.jeplo.pattern import RaySphericalSlicePatternCfg
-        from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_WXYZ, JeploIsaacBackend
+        from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_ISAAC, JeploIsaacBackend
 
         sensors["jeplo_lidar"] = RayCasterCfg(
             prim_path=base_prim,
-            offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ),
+            offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_ISAAC),
             ray_alignment="base", pattern_cfg=RaySphericalSlicePatternCfg(), max_distance=2.0,
             mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)
     env, scene = se.build_loco_env(args.scene, [(start[0], start[1], yaw, grid.floor_z)], task=task,

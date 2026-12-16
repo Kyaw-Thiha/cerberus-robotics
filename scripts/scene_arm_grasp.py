@@ -88,6 +88,7 @@ def run(args) -> int:
     )
     from isaaclab.sim import RigidBodyPropertiesCfg
 
+    from common.cerberus_compat.quat import from_isaac
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,
         GO2_ARX5_BASE_PRIM_REL_PATH,
@@ -116,8 +117,8 @@ def run(args) -> int:
         env.step(policy(se.fresh_observations(env)))
 
     base = robot.data.root_pos_w[0].detach().cpu().numpy()
-    quat = robot.data.root_quat_w[0].detach().cpu().numpy()
-    yaw = float(np.arctan2(2 * (quat[0] * quat[3] + quat[1] * quat[2]), 1 - 2 * (quat[2] ** 2 + quat[3] ** 2)))
+    quat = robot.data.root_quat_w[0].detach().cpu().numpy()  # Lab 3.0 XYZW
+    yaw = float(cr.yaw_of(from_isaac([float(v) for v in quat])))
     fwd = np.array([math.cos(yaw), math.sin(yaw), 0.0])
 
     # ---- props: a tabletop slab and a 4 cm cube on it, in front of the robot
@@ -245,7 +246,8 @@ def run(args) -> int:
                 cam_pos, cam_quat = rig.world_pose(name)
                 bpos = robot.data.root_pos_w[0].detach().cpu().numpy()
                 bquat = robot.data.root_quat_w[0].detach().cpu().numpy()
-                logs[name].append(t=step / args.fps, base_pos=bpos, base_quat_wxyz=tuple(float(v) for v in bquat),
+                base_quat_wxyz = tuple(float(v) for v in from_isaac([float(v) for v in bquat]))
+                logs[name].append(t=step / args.fps, base_pos=bpos, base_quat_wxyz=base_quat_wxyz,
                                   cam_pos=cam_pos, cam_quat_wxyz=cam_quat)
     finally:
         for writer in writers.values():

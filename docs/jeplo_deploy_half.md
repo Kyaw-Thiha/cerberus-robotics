@@ -256,6 +256,19 @@ Verified against the pinned Isaac Lab 3.0.0 reference (`data/ref/IsaacLab-v3.0.0
    cited script uses that adapter; no code is wrong today. Our new deploy pipeline defaults to ray-order and
    exposes `bin_centres` + `spherical` for diagnosis (see item 5).
 
+### Item 7 fix status
+
+Fixed the confirmed quaternion bugs through the shared helpers (`common/cerberus_compat/quat.py`
+`from_isaac`/`to_isaac` and the existing `common/cerberus_eval/camera_rig.yaw_of`), tiny diffs only:
+`scripts/jeplo_nav.py` (`OFFSET_QUAT_ISAAC = to_isaac(OFFSET_QUAT_WXYZ)` used in both `OffsetCfg` sites),
+`scripts/jeplo_nav_eval.py`, `scripts/host/course_eval.py`, `scripts/house_tour.py` (import the Lab-native
+constant; `StreamRecorder.gt()` converts `root_quat_w` via `from_isaac` for the WXYZ stream contract),
+`scripts/scene_stills.py` / `scene_arm_grasp.py` / `scene_pick_place.py` / `scene_clip.py` (yaw via
+`cr.yaw_of(from_isaac(...))`; `scene_clip.capture_state/apply_state` convert to/from WXYZ;
+`scene_arm_grasp.py`/`scene_pick_place.py` PoseLog inputs converted via `from_isaac`; stale comments fixed).
+CPU regression tests: `scripts/tests/test_quat_risk_fixes.py` (15 passed after fix; 14 failed / 1 passed before the
+fix on the pre-fix tree). RESULT IMPACT is recorded in `outputs/s18_status/leg_deploy.md` (item 7).
+
 ## Deployment module API (items 2-4)
 
 All modules live under `policy/locomotion/plugins/jeplo_lab3/deploy/` (GPL-3.0-derived optional plugin; see

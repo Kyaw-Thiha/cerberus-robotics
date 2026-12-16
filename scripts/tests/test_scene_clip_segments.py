@@ -102,7 +102,8 @@ def _stub_tensor(values, device=None, dtype=None):
     return _FakeTensor(values)
 
 
-def test_capture_state_round_trips_through_a_file(tmp_path: Path):
+def test_capture_state_round_trips_through_a_file(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("CERBERUS_QUAT_CONVENTION", "wxyz")  # _Robot's fake root_quat_w is WXYZ identity
     state = scene_clip.capture_state(_Robot())
     path = tmp_path / "seg0.state.json"
     path.write_text(json.dumps(state))
@@ -114,6 +115,7 @@ def test_capture_state_round_trips_through_a_file(tmp_path: Path):
 
 
 def test_apply_state_writes_pose_velocity_and_joints(monkeypatch):
+    monkeypatch.setenv("CERBERUS_QUAT_CONVENTION", "wxyz")  # _Robot's fake root_quat_w is WXYZ identity
     stub = types.SimpleNamespace(
         float32="float32",
         tensor=_stub_tensor,

@@ -71,7 +71,7 @@ def run(args) -> int:
     from plugins.jeplo.pattern import RaySphericalSlicePatternCfg
     from policy.locomotion.eval import scene_env as se
     from scripts.explore_tour import load_grid, nearest_free
-    from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_WXYZ, JeploIsaacBackend
+    from scripts.jeplo_nav import OFFSET_POS, OFFSET_QUAT_ISAAC, JeploIsaacBackend
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -79,7 +79,7 @@ def run(args) -> int:
     start = nearest_free(grid, *START)
     lidar = RayCasterCfg(
         prim_path="/World/envs/env_0/Robot/base",
-        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_WXYZ), ray_alignment="base",
+        offset=RayCasterCfg.OffsetCfg(pos=OFFSET_POS, rot=OFFSET_QUAT_ISAAC), ray_alignment="base",
         pattern_cfg=RaySphericalSlicePatternCfg(),
         max_distance=2.0, mesh_prim_paths=["/World/scan_proxy"], update_period=0.1, debug_vis=False)
     env, _ = se.build_loco_env(args.scene, [(start[0], start[1], 0.0, grid.floor_z)], task=se.task_for_embodiment("go2"),

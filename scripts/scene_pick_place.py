@@ -364,6 +364,7 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
         GRIPPER_JOINT_NAMES,
     )
     print("[pp] stage=import_isaac_ok", flush=True)
+    from common.cerberus_compat.quat import from_isaac
     from common.cerberus_eval import camera_rig as cr
     print("[pp] stage=import_camera_rig ok", flush=True)
     from common.cerberus_eval.atomic_io import write_json_atomic
@@ -425,8 +426,8 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
     print("[pp] stage=settle ok", flush=True)
 
     base = robot.data.root_pos_w[0].detach().cpu().numpy()
-    quat = robot.data.root_quat_w[0].detach().cpu().numpy()
-    yaw = float(np.arctan2(2 * (quat[0] * quat[3] + quat[1] * quat[2]), 1 - 2 * (quat[2] ** 2 + quat[3] ** 2)))
+    quat = robot.data.root_quat_w[0].detach().cpu().numpy()  # Lab 3.0 XYZW
+    yaw = float(cr.yaw_of(from_isaac([float(v) for v in quat])))
     fwd = np.array([math.cos(yaw), math.sin(yaw), 0.0])
 
     # ---- the object: a spawned rigid body, or a mesh the house already has
@@ -564,8 +565,9 @@ def run(args, out: Path, usd: str, surface: Surface, start: str, width: int, hei
                     frame = rig.capture(cam.name)
                     bpos = robot.data.root_pos_w[0].detach().cpu().numpy()
                     bquat = robot.data.root_quat_w[0].detach().cpu().numpy()
+                    base_quat_wxyz = tuple(float(v) for v in from_isaac([float(v) for v in bquat]))
                     cam_pos, cam_quat = rig.world_pose(cam.name)
-                    logs[cam.name].append(t=phase_index, base_pos=bpos, base_quat_wxyz=tuple(float(v) for v in bquat),
+                    logs[cam.name].append(t=phase_index, base_pos=bpos, base_quat_wxyz=base_quat_wxyz,
                                           cam_pos=cam_pos, cam_quat_wxyz=cam_quat)
                     if cam.name in writers:
                         writers[cam.name].append_data(hud_frame(frame, name, attempt, done,

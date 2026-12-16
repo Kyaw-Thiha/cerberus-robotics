@@ -348,3 +348,13 @@ def test_mimic_register_exposes_stock_robomimic_bc_config_when_ref_present():
     if ref.is_file():
         assert register.ROBOMIMIC_BC_CFG_ENTRY_POINT.endswith(":robomimic/bc_rnn_low_dim.json")
         assert ref.is_file()
+
+
+def test_scoped_cfg_quaternion_identity_writes_are_xyzw():
+    source = (PKG_DIR / "env_cfg.py").read_text()
+    assert "1.0, 0.0, 0.0, 0.0" not in source
+    assert "rot=(0.0, 0.0, 0.0, 1.0)" in source
+    articulated = (_REPO_ROOT / "policy/manipulation/skills/articulated_open/env_cfg.py").read_text()
+    assert "1.0, 0.0, 0.0, 0.0" not in articulated
+    # stock CABINET_CFG (3.0) carries the cabinet's own XYZW rotation; env_cfg only overrides robot pos.
+    assert "GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS)" in articulated

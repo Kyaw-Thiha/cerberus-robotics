@@ -178,3 +178,89 @@ def test_positive_control_rejects_bad_env_ids_default():
             "bad", helper._ManagerTermBaseCfg(ns["bad"], {"x": "y"}), min_argc=2
         )
     assert inspect.signature(ns["bad"]).parameters["env_ids"].default is None
+
+
+def _ref_class_fields(path: Path, name: str) -> set[str]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    classes = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)}
+    assert name in classes, f"{path}: class {name} not found"
+
+    def collect(cls_name: str, seen: set[str]) -> set[str]:
+        if cls_name in seen or cls_name not in classes:
+            return set()
+        seen.add(cls_name)
+        cls = classes[cls_name]
+        fields = set()
+        for n in cls.body:
+            if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name):
+                fields.add(n.target.id)
+        for base in cls.bases:
+            if isinstance(base, ast.Name):
+                fields |= collect(base.id, seen)
+        return fields
+
+    return collect(name, set())
+
+
+def test_manipulation_cfg_classes_and_fields_exist_in_lab3_reference():
+    if not _REF.is_dir():
+        pytest.skip("Isaac Lab 3.0 reference tree absent")
+    checks = [
+        (
+            _REF / "source/isaaclab/isaaclab/envs/mdp/actions/actions_cfg.py",
+            "JointPositionActionCfg",
+            {"use_default_offset", "preserve_order"},
+        ),
+        (
+            _REF / "source/isaaclab/isaaclab/envs/mdp/actions/actions_cfg.py",
+            "BinaryJointPositionActionCfg",
+            {"open_command_expr", "close_command_expr", "joint_names"},
+        ),
+        (
+            _REF / "source/isaaclab/isaaclab/envs/mdp/actions/actions_cfg.py",
+            "DifferentialInverseKinematicsActionCfg",
+            {"joint_names", "body_name", "controller", "body_offset", "scale"},
+        ),
+        (
+            _REF / "source/isaaclab/isaaclab/envs/mdp/commands/commands_cfg.py",
+            "UniformVelocityCommandCfg",
+            {"asset_name", "heading_command", "heading_control_stiffness", "rel_standing_envs", "ranges"},
+        ),
+        (
+            _REF / "source/isaaclab/isaaclab/envs/mimic_env_cfg.py",
+            "MimicEnvCfg",
+            {"datagen_config", "subtask_configs"},
+        ),
+        (
+            _REF / "source/isaaclab/isaaclab/envs/mimic_env_cfg.py",
+            "DataGenConfig",
+            {
+                "name",
+                "generation_guarantee",
+                "generation_keep_failed",
+                "max_num_failures",
+                "seed",
+                "generation_num_trials",
+                "generation_select_src_per_subtask",
+                "generation_transform_first_robot_pose",
+                "generation_interpolate_from_last_target_pose",
+            },
+        ),
+        (
+            _REF / "source/isaaclab_rl/isaaclab_rl/rsl_rl/distillation_cfg.py",
+            "RslRlDistillationRunnerCfg",
+            {"student", "teacher", "algorithm", "policy"},
+        ),
+        (
+            _REF / "source/isaaclab_rl/isaaclab_rl/rsl_rl/rl_cfg.py",
+            "RslRlMLPModelCfg",
+            {"hidden_dims", "activation", "obs_normalization", "distribution_cfg"},
+        ),
+    ]
+    for path, cls, required in checks:
+        fields = _ref_class_fields(path, cls)
+        assert required <= fields, f"{cls}: missing {sorted(required - fields)}"
+    cabinet = _REF / "source/isaaclab_tasks/isaaclab_tasks/core/cabinet/cabinet_env_cfg.py"
+    text = cabinet.read_text(encoding="utf-8")
+    for symbol in ("CABINET_CFG", "FRAME_MARKER_SMALL_CFG", "class CabinetSceneCfg"):
+        assert symbol in text

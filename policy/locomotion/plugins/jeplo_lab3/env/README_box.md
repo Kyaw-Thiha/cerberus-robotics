@@ -1,12 +1,22 @@
 # GPU box checklist — JEPLO Lab 3.0 env (`plugins/jeplo_lab3/env`)
 
-Everything in this package is **UNTESTED IN SIMULATOR** (CPU session 18: only pure numpy/static tests ran:
-`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> 34 passed, 2 skipped). This file is the
-ordered first-launch diagnostic list: do not skip ahead, and stop at the first failure.
+Everything in this package is **UNTESTED IN SIMULATOR**. **MEASURED on CPU (round 2):** default laptop env
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> 41 passed, 7 skipped (no torch); CPU-torch
+venv `$VP -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> 51 passed, 1 skipped (only missing
+real `mid360.npy`). CPU torch tests include the REAL Lab 3.0 `isaaclab.utils.math` loaded by file path against
+env quaternion / spherical-depth / height-scan / yaw code, numpy-vs-torch rewards + command curriculum, and
+stub-env event tests; none of the simulator wiring below has ever been executed. This file is the ordered
+first-launch diagnostic list: do not skip ahead, and stop at the first failure.
 
-Task ids (registered by `env/register.py`):
+Task ids (registered by `env/register.py`, 6 unique ids):
 - flat arm-stowed reproduction: `Isaac-Go2-Arx5-JeploLab3-v1` (Play: `...-Play-v1`)
 - arm-aware extension: `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2` (Play: `...-ArmAware-Play-v2`)
+- arm-aware joint-target interface: `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets`
+  (Play: `...-ArmAware-Play-v2-JointTargets`)
+
+Env cfg flags (MEASURED source/AST + CPU tests): `arm_occlusion_mask` False for v1 / True for arm-aware
+(logged in `params/env.yaml`; env prints `[jenv] arm_occlusion_mask=<bool>`), `arm_interface` `"ik"`
+(default) or `"joint_targets"` (layout identical 845/1049 in both modes).
 
 ## 0. Before launching the app (host-side)
 
@@ -29,8 +39,9 @@ Task ids (registered by `env/register.py`):
 
 ## 1. App + task registration (Kit started / after `isaacsim.SimulationApp`)
 
-1. Import the task registry / env modules; check the four `gym.spec(id)` entries exist and resolve their
-   `env_cfg_entry_point` strings. Failure here is usually import-time:
+1. Import the task registry / env modules; check the six `gym.spec(id)` entries exist and resolve their
+   `env_cfg_entry_point` strings (Play ids append `_PLAY` to the cfg class, e.g. `Go2LocoEnvCfg_PLAY`,
+   `ArmAwareJointTargetsEnvCfg_PLAY`). Failure here is usually import-time:
    - `Factory class Mid360RayCaster must be defined within the 'isaaclab' package` must NOT appear; our
      `Mid360RayCaster` subclasses `isaaclab_physx.sensors.ray_caster.RayCaster`, not `isaaclab.sensors.RayCaster`
      (breakage §2).
@@ -40,7 +51,9 @@ Task ids (registered by `env/register.py`):
    Check in Python:
    - `cfg.observation_space == 845` (v1) or `1049` (arm-aware);
    - `cfg.obs_proprio_dim == 45` or `62`; `cfg.obs_priv_dim == 50` or `67`;
-   - arm-aware: `cfg.arm_config` is the loaded YAML dict and the two `arm_pose_goal_*` events exist.
+   - arm-aware: `cfg.arm_config` is the loaded YAML dict and the two `arm_pose_goal_*` events exist;
+   - `cfg.arm_occlusion_mask is True` for arm-aware, `False` for v1; `cfg.arm_interface == "ik"` by default
+     (or `"joint_targets"` only on the `...-JointTargets` cfg class).
 
 ## 2. First env creation (use 1–4 envs and the Play cfg: `Go2LocoEnvCfg_PLAY` / `ArmAwareEnvCfg_PLAY`)
 
@@ -94,16 +107,26 @@ Order of likely failures here:
    units/xyzw offset and that `mesh_prim_paths=["/World/ground"]` matches generated terrain mesh; verify
    `SphericalDepthGenerator` reads `scanner.data.ray_hits_w` through `.torch` (ProxyArray) and updates on
    `common_step_counter % 5 == 0`; 10-frame stack filled via 2-frame `depth_buffer`.
+   Arm occlusion: when `cfg.arm_occlusion_mask` is true, each fetched depth frame calls
+   `ArmOcclusionMasker.apply` (`env/sensor/arm_occlusion.py`) with arm joints mapped BY NAME; occluded pixels
+   become `1.0` (JEPLO no-hit). On the first GPU run confirm `torch_mask` does not raise; until the upstream
+   line-151 broadcast bug is fixed the wrapper logs `[jenv] arm occlusion torch_mask failed; using local
+   corrected torch twin` once and uses the local corrected torch segment-distance twin. If the mask is
+   all-False for a big arm pose, check `sensor_pose_in_base` xyzw->wxyz conversion and capsule config.
 4. Height scan 300-D (`height_scanner` 20×15 grid at 0.1 m) and reward-only small scanner (`0.4×0.3`) must read
-   `.data.ray_hits_w.torch`; if NaNs leak, `height_data.nan_to_num_` and `.clip` handle them.
+   `.data.ray_hits_w.torch`; `height_scan_features` (`tasks/height_scan_math.py`) applies the JEPLO
+   nan_to_num/clip*0.5 formula (numpy/torch unit-tested, CPU torch MEASURED).
 5. Render/UI: Play cfg is headless-safe; no `viewport_camera_controller`, no `go2_loco_env_window` imports.
    If someone toggles the old debug-viz path, `omni.isaac.debug_draw` is legacy; leave `is_play_env` debug off.
 
 ## 5. Arm-aware-specific checks (only after §4 passes for v1)
 
-1. `DifferentialInverseKinematicsAction` term constructed in `Go2LocoArmAwareEnv.__init__`: logs resolved
-   `joint_ids` = six arm joints (`joint1..joint6`) and body `eef_link`; `body_offset=None`.
-   If `joint_ids` length ≠ 6 or the term gets all 20 joints, stop — IK will drive legs.
+1. Action term constructed in `Go2LocoArmAwareEnv.__init__` from `cfg.arm_interface`:
+   - `"ik"` (default): `DifferentialInverseKinematicsAction` term logs resolved `joint_ids` = six arm joints
+     (`joint1..joint6`) and body `eef_link`; `body_offset=None`.
+   - `"joint_targets"`: `JointPositionActionCfg` (absolute, preserve_order, 6 arm joints) with targets =
+     sampled reachable-pose `arm_goal_q`; DCPC goal is FK of those commanded joints (INFERRED rule).
+   If `joint_ids` length ≠ 6 or the term gets all 20 joints, stop — arm control will drive legs.
 2. Reset fills `env.arm_goal_q` `(N,6)`, `arm_goal_pos_b` `(N,3)`, `arm_goal_rot_b` `(N,3,3)` from the npz via
    `arm_aware_v2.env_terms.resample_arm_goal` (FK). Confirm goals vary across envs and `arm_goal_pos_b` is in
    the Go2 `base` frame; interval event resamples each env every 3–6 s (`[:3,6]` sampled per env).
@@ -120,7 +143,7 @@ Order of likely failures here:
    (`enabled: false`, weight 0.0 by default). Check episode reward keys include both and tilt term is zero
    when disabled. Commands remain JEPLO v1 base-velocity ranges (no roll/pitch command).
 6. Reset behaviour: `_arm_reset` clears action state and writes arm joints back to default stowed; next steps
-   resume IK. Arm/gripper gains never enter the leg gain curriculum.
+   resume the configured interface (IK or joint targets). Arm/gripper gains never enter the leg gain curriculum.
 
 ## 6. Training wrapper hand-off
 
@@ -145,5 +168,8 @@ Order of likely failures here:
 | depth all 1.0 | ray mesh path / `.torch` data access / scan table missing | `env/sensor/spherical_depth_generator.py`, `mid360_raycaster.py`, `JEPLO_SCAN_MODE_DIR` |
 | arm-aware FileNotFoundError npz | reachable pose set not generated on box | `arm_aware_v2/configs/arm_aware_v2.yaml` `reachable_pose_set.npz_path` |
 | arm does not move / IK error | action term resolved wrong joints or goal buffers not filled | `env/tasks/go2_loco_arm_aware.py`, `arm_aware_v2/env_terms.resample_arm_goal` |
+| `RuntimeError` in torch_mask / warning about local corrected twin | upstream `torch_mask.py:151` broadcast bug | `env/sensor/arm_occlusion.py` fallback; request one-line fix `d1.unsqueeze(0)` |
+| arm occlusion mask all false | arm joint names not mapped by name or sensor pose quat order | `Go2LocoEnv._apply_arm_occlusion_mask`, `arm_occlusion.py` xyzw->wxyz |
+| joint_targets task not found | id not in rl YAML / registry | `env/register.py` `...-ArmAware-v2-JointTargets`; REQUEST rl YAML |
 | gripper closes at spawn | non-leg default targets not written | `Go2LocoEnv._write_hold_targets` (`go2_loco_env.py`) |
 | `AttributeError: _ui_in_place_rotation` in Play | missing playback state | `Go2LocoEnv.__init__` initializes UI placeholders |

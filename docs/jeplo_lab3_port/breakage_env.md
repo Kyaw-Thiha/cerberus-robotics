@@ -6,9 +6,11 @@ Isaac Lab 3.0.0 / Isaac Sim 6.2.0 / Python 3.12 for the fused `GO2_ARX5_CFG` emb
 
 Evidence is from the two read-only Lab source trees on the laptop:
 `data/ref/IsaacLab-v2.3.2` and `data/ref/IsaacLab-v3.0.0` (paths below are relative to `source/` unless noted).
-Nothing in this table was run in a simulator (CPU-only session): every "fix" is a source-level port, tested on CPU
-only where the code is pure Python/numpy/torch-free. Labels: MEASURED = observed on this laptop (diff/reading/tests),
-INFERRED = derived from source, NOT RUN = simulator execution.
+Nothing in this table was run in a simulator (CPU-only session): every "fix" is a source-level port.
+Round 2 added CPU torch testing in the CPU venv (`data/ref/venv_cpu`, torch 2.11 CPU) and comparisons against
+the REAL Lab 3.0 `isaaclab.utils.math` loaded by file path. Labels: MEASURED = observed on this laptop
+(diff/reading/CPU numpy + CPU torch tests), INFERRED = derived from source, NOT RUN = simulator execution.
+Simulator-facing code remains UNTESTED IN SIMULATOR.
 
 Status legend: **DONE** = fixed in `policy/locomotion/plugins/jeplo_lab3/env/`; **TODO** = not fixed here.
 
@@ -244,7 +246,24 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
 
 ## 8. Status counts
 
-- DONE rows: 1-6, 8-32 (32 rows).
-- TODO: row 7? no (loader done, data not committed is documented inside row 7 as DONE), row 33/35 optional window
-  (1 row, not required by the task card list).
-- All simulator-facing port code is **UNTESTED IN SIMULATOR**; CPU tests cover pure numpy/torch-free parts.
+- DONE rows: 1-6, 8-32 (32 rows); row 7 loader done (data not committed is documented inside row 7); row 35
+  optional Play UI window is not ported (cfg `ui_window_class_type=None`).
+- **MEASURED on CPU torch (venv_cpu, torch 2.11 CPU, round 2):**
+  - `policy/locomotion/plugins/jeplo_lab3/env/tests` -> 51 passed, 1 skipped (only real third_party
+    `mid360.npy` data skip). Default laptop env (no torch) -> 41 passed, 7 skipped (torch/real-math skips).
+  - Real Lab 3.0 `isaaclab.utils.math` loaded by path (package __init__ needs missing `lazy_loader`; file imports
+    only torch/numpy/stdlib) and compared to env code: xyzw Mid360 offset literal `(1,0,0,0)` = 180° about x,
+    `torch_ops.quat_to_matrix` == `matrix_from_quat`, `quat_rotate_inverse` == `quat_apply_inverse`,
+    `euler_xyz_from_quat_xyzw` == `euler_xyz_from_quat`, yaw (`yaw_quat` / `quat_apply_yaw`) agreement.
+  - Actual `SphericalDepthGenerator` pipeline (fake `isaaclab.assets`, real math module) on a known root
+    Euler rotation + Mid360 mount: sensor pose, per-bin projection and scan normalisation recover the exact
+    synthetic ranges and match numpy `spherical_depth_math`.
+  - Height-scan post-processing (`tasks/height_scan_math.py`, new shared helper) matches numpy/torch and
+    real `quat_apply_yaw` rotated ray grids; event functions exercised with stub env torch tensors
+    (`reset_root_state_uniform`, `randomize_motor_zero_offset`), which found/fixed the double-`.torch`
+    `as_tensor(...).torch` unwrap in `go2_loco_events.py`.
+  - Command curriculum + all 15 reward formulas verified numpy vs torch; arm occlusion wrapper numpy/torch
+    tested (torch_mask upstream line-151 broadcast bug worked around locally + reported).
+- **UNTESTED IN SIMULATOR:** every class instantiated against real `isaaclab`/Sim 6.2 (Mid360 ray caster,
+  terrain importer/generator, env/action terms, events Manager, contact/height sensors, PhysX backend,
+  Go2HV actuator dynamics, Play render loop). No simulator run, no training/eval run.

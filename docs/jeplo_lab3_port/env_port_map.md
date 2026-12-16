@@ -56,3 +56,21 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
 7. **Observations**: flat layout identical to JEPLO (45-D frame × 10 history, 300 height, 50 priv,
    45 critic = 845); arm-aware layout extends per-frame to 62-D (item 3 `layout.py`).
 8. **Torch-free formulas**: numpy path used in CPU tests; torch path used by env (same function bodies).
+
+## Round-2 additions (CPU torch MEASURED; simulator UNTESTED IN SIMULATOR)
+
+- `env/layout.py` is now an adapter over the non-GPL single source `policy/locomotion/jeplo_layout/layout_spec.py`
+  (all dims/offsets/term names derive from `BASE_PROPRIO_TERMS` / `PRIV_TERMS` / `ARM_EXTRA_TERMS`; identical
+  layout for `arm_interface` `"ik"` and `"joint_targets"`).
+- `env/sensor/arm_occlusion.py` (`ArmOcclusionMasker`, flag `cfg.arm_occlusion_mask`: false v1 / true arm-aware)
+  masks dynamically arm-occluded depth pixels to JEPLO no-hit `1.0` using
+  `policy/locomotion/analysis/arm_lidar_blocking/{dynamic_mask,torch_mask}.py`; arm joints mapped BY NAME.
+  Local corrected torch twin fallback exists for upstream `torch_mask.py:151` broadcast bug (REQUEST logged).
+- `env/tasks/go2_loco_arm_aware.py`: `arm_interface` `"ik"` (default) or `"joint_targets"` (sampled reachable
+  joint goals via `JointPositionActionCfg`; DCPC goal = FK of commanded joints, INFERRED rule); cfg classes
+  `ArmAwareJointTargetsEnvCfg(_PLAY)` and register ids `...-ArmAware-v2-JointTargets` / Play.
+- `env/tasks/height_scan_math.py` (`height_scan_features`), `array_ops` nan_to_num/clip; `go2_loco_events`
+  double-`.torch` bug fixed.
+- Tests: `env/tests/test_jenv_*.py` only (unique basenames); CPU torch venv (torch 2.11 CPU) runs real Lab 3.0
+  `isaaclab.utils.math` by path, `SphericalDepthGenerator` pipeline on CPU torch, yaw/height scan, rewards,
+  command curriculum and event functions. Counts in status file (`jeplo_env.md`).

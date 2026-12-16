@@ -510,3 +510,22 @@ def test_parser_iterations_and_absolute_flags():
     both = parser.parse_args(["--iterations", "10", "--max-iterations", "100"])
     with pytest.raises(ValueError, match="mutually exclusive"):
         train.apply_args_to_config(cfg, both)
+
+
+def test_empirical_normalization_must_be_false():
+    cfg = cfg_mod.load_config()
+    assert cfg["training"]["empirical_normalization"] is False
+    assert cfg_mod.runner_config(cfg)["empirical_normalization"] is False
+    bad = cfg_mod.apply_cli_overrides(cfg)
+    bad["training"]["empirical_normalization"] = True
+    with pytest.raises(ValueError, match="empirical_normalization=True is not supported"):
+        cfg_mod.validate_config(bad)
+    bad = cfg_mod.apply_cli_overrides(cfg)
+    bad["training"]["empirical_normalization"] = "no"
+    with pytest.raises(ValueError, match="empirical_normalization must be a bool"):
+        cfg_mod.validate_config(bad)
+    # runner_config run explicitly refuses a manually constructed enabled config too
+    raw = cfg_mod.load_config()
+    raw["training"]["empirical_normalization"] = True
+    with pytest.raises(ValueError, match="empirical_normalization"):
+        cfg_mod.runner_config(raw)

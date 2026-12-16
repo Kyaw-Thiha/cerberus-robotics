@@ -235,7 +235,9 @@ Verified against the pinned Isaac Lab 3.0.0 reference (`data/ref/IsaacLab-v3.0.0
      before consumers interpret it.
    - `scripts/scene_clip.py:126-128` stores raw `root_quat_w` under key `root_quat_wxyz`; `apply_state`
      (`:153`) writes the same raw values back into Lab's XYZW API, so its own round trip is order-agnostic but
-     the field name and any external reader are wrong. Confirmed semantic bug.
+     the field name and any external reader are wrong. Confirmed semantic bug. Fixed later: v2 state files carry
+     `"state_version": 2` and store WXYZ; unversioned pre-fix files (raw XYZW under that key) are converted with
+     a warning in `apply_state`, and unknown versions are refused.
    - `scripts/scene_arm_grasp.py:247-249` and `scripts/scene_pick_place.py:566-569` pass raw `root_quat_w` as
      `base_quat_wxyz` to `PoseLog.append`, which converts `base_quat_wxyz -> base_quat_xyzw` (`camera_rig.py:807-816`);
      the logged `base_quat_xyzw` is therefore re-ordered a second time and wrong. Confirmed bug.

@@ -142,6 +142,7 @@ def test_scene_clip_apply_state_converts_wxyz_to_xyzw(monkeypatch):
     import scene_clip
 
     state = {
+        "state_version": 2,
         "root_pos_w": [1.0, 2.0, 0.35],
         "root_quat_wxyz": list(Q_WXYZ_YAW30),
         "root_lin_vel_w": [0.0, 0.0, 0.0],
@@ -174,3 +175,31 @@ def test_pose_log_inputs_convert_to_wxyz(rel):
     text = (ROOT / rel).read_text(encoding="utf-8")
     assert "base_quat_wxyz=tuple(float(v) for v in bquat)" not in text, rel
     assert "from_isaac([float(v) for v in bquat])" in text, rel
+
+
+def test_scene_clip_apply_state_converts_legacy_unversioned_xyzw(monkeypatch):
+    monkeypatch.setenv("CERBERUS_QUAT_CONVENTION", "xyzw")
+    monkeypatch.setitem(sys.modules, "torch", _TorchStub)
+    import scene_clip
+
+    # Pre-fix (unversioned) files stored Lab 3.0 XYZW under root_quat_wxyz.
+    state = {
+        "root_pos_w": [1.0, 2.0, 0.35],
+        "root_quat_wxyz": list(Q_XYZW_YAW30),
+        "root_lin_vel_w": [0.0, 0.0, 0.0],
+        "root_ang_vel_w": [0.0, 0.0, 0.0],
+        "joint_pos": [0.0] * 20,
+        "joint_vel": [0.0] * 20,
+    }
+    target = _Robot()
+    scene_clip.apply_state(target, state, "cpu")
+    assert target.written["root_pose"].values[3:] == pytest.approx(Q_XYZW_YAW30)
+
+
+def test_scene_clip_apply_state_refuses_unknown_version(monkeypatch):
+    import scene_clip
+
+    state = {"state_version": 999, "root_pos_w": [0, 0, 0], "root_quat_wxyz": [0, 0, 0, 1],
+             "joint_pos": [], "joint_vel": []}
+    with pytest.raises(ValueError, match="state_version"):
+        scene_clip.apply_state(_Robot(), state, "cpu")

@@ -121,11 +121,15 @@ def arm_demo_targets(t: float, *, stowed: dict[str, float], span: float = 4.0) -
 
 # ---- segment state (crash-tolerant rendering) -------------------------------------------------------------------
 
+STATE_VERSION = 2  # v2: root_quat_wxyz is WXYZ (Lab 3.0 XYZW in v1/unversioned files)
+
+
 def capture_state(robot) -> dict:
     """The robot state a later launch needs to continue exactly: root pose/velocity and every joint position/velocity."""
     from common.cerberus_compat.quat import from_isaac
 
     return {
+        "state_version": STATE_VERSION,
         "root_pos_w": [float(v) for v in robot.data.root_pos_w[0].detach().cpu().tolist()],
         "root_quat_wxyz": [float(v) for v in from_isaac(robot.data.root_quat_w[0].detach().cpu().tolist())],
         "root_lin_vel_w": [float(v) for v in robot.data.root_lin_vel_w[0].detach().cpu().tolist()],
@@ -146,15 +150,31 @@ def load_state(path: str | Path) -> dict:
 
 
 def apply_state(robot, state: dict, device) -> None:
-    """Write a captured state into the articulation (pose, velocity, joints) so the segment continues where it stopped."""
-    import torch
+    """Write a captured state into the articulation (pose, velocity, joints) so the segment continues where it stopped.
 
-    from common.cerberus_compat.quat import to_isaac
+    Versioned state (``state_version == 2``) stores ``root_quat_wxyz`` in WXYZ. Unversioned pre-fix files stored
+    Lab 3.0 XYZW under that key; they are converted (XYZW -> WXYZ) here with a warning instead of being mis-read.
+    Unknown future versions are refused.
+    """
+    from common.cerberus_compat.quat import to_isaac, to_wxyz
+
+    version = state.get("state_version")
+    if version is None:
+        print("[scene_clip] WARNING: unversioned state file (pre-fix); treating root_quat_wxyz as Lab XYZW", flush=True)
+        quat_wxyz = list(to_wxyz(list(state["root_quat_wxyz"]), convention="xyzw"))
+    elif version == STATE_VERSION:
+        quat_wxyz = list(state["root_quat_wxyz"])
+    else:
+        raise ValueError(
+            f"unsupported scene_clip state_version {version!r}; expected {STATE_VERSION} or unversioned legacy file"
+        )
+
+    import torch
 
     def t(values):
         return torch.tensor([values], device=device, dtype=torch.float32)
 
-    root_pose = t(state["root_pos_w"] + list(to_isaac(state["root_quat_wxyz"])))
+    root_pose = t(state["root_pos_w"] + list(to_isaac(quat_wxyz)))
     robot.write_root_pose_to_sim(root_pose)
     if "root_lin_vel_w" in state and "root_ang_vel_w" in state:
         robot.write_root_velocity_to_sim(t(state["root_lin_vel_w"] + state["root_ang_vel_w"]))

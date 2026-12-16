@@ -64,7 +64,7 @@ def _as_env_ids(env_ids: Any, env: Any):
     return torch.as_tensor(list(env_ids), device=env.device, dtype=torch.long)
 
 
-def resample_arm_goal(env: Any, env_ids: Any = None, npz_path: str = "") -> None:
+def resample_arm_goal(env: Any, env_ids: Any, npz_path: str = "") -> None:
     """Event term: sample one reachable pose per env and store its joint vector + FK TCP pose.
 
     Used as both a reset event (initial/reshuffled pose on episode reset) and an interval event

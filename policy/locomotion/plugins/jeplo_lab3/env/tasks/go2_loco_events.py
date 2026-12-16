@@ -56,7 +56,7 @@ def nominal_base_mass_from_event(event_manager, base_body_id: int, num_envs: int
     return nominal[:, int(base_body_id) : int(base_body_id) + 1].clone()
 
 
-def randomize_motor_zero_offset(env, env_ids=None, offset_range=(-0.035, 0.035)) -> None:
+def randomize_motor_zero_offset(env, env_ids, offset_range=(-0.035, 0.035)) -> None:
     """Apply RobotLab's per-joint motor zero-offset distribution (policy leg joints, action order)."""
     import isaaclab.utils.math as math_utils
     import torch

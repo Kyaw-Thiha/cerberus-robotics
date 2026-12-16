@@ -89,3 +89,53 @@ def test_steps_3b_3c_wired_static():
     assert "check_env_sanity.py" in text
     assert "step3b_env_overhead.json" in text
     assert "--env-overhead-json" in text
+
+
+_MARKER = "# Phase 0 baseline JSON BEFORE"
+
+
+def _load_orchestrator(tmp_path):
+    """Extract the script up to the main loop so functions can be sourced with stubs."""
+    prefix = _SCRIPT.read_text(encoding="utf-8")
+    prefix = prefix[: prefix.index(_MARKER)]
+    dest = tmp_path / "scripts/box_a/run_box_a.sh"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(prefix, encoding="utf-8")
+    return dest
+
+
+def test_step_order_generates_pose_set_before_arm_aware_smoke():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert "declare -a STEPS=(1 2 3 6 3b 3c 4 5 7)" in text
+    proc = subprocess.run(["bash", str(_SCRIPT), "--dry-run"], cwd=_REPO, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0
+    order = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("[dry-run] step "):
+            order.append(line.split()[2].rstrip(":"))
+    assert order == ["1", "2", "3", "6", "3b", "3c", "4", "5", "7"], order
+    runbook = (_REPO / "docs/jeplo_box_runbook.md").read_text(encoding="utf-8")
+    assert runbook.index("### Step 6 —") < runbook.index("### Step 3b —")
+    assert "1, 2, 3, 6, 3b, 3c, 4, 5, 7" in runbook
+
+
+def test_step3b_preflight_fails_before_kit_when_npz_missing(tmp_path):
+    script = _load_orchestrator(tmp_path)
+    smoke = tmp_path / "policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py"
+    smoke.parent.mkdir(parents=True, exist_ok=True)
+    smoke.write_text("# stub\n", encoding="utf-8")
+    calls = tmp_path / "calls.txt"
+    cmd = (
+        f'source "{script}"; '
+        f'container_run() {{ echo CALLED >> "{calls}"; return 0; }}; '
+        'step3b; echo RC=$?'
+    )
+    proc = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert "RC=1" in proc.stdout, proc.stdout + proc.stderr
+    assert not calls.exists()
+    log = (tmp_path / "outputs/s18_status/box_a/step3b_env_smoke.log").read_text(encoding="utf-8")
+    assert "preflight FAILED" in log and "step 6" in log
+    import json
+
+    result = json.loads((tmp_path / "outputs/s18_status/box_a/step3b_env_smoke.json").read_text())
+    assert result["status"] == "failed" and result["ok"] is False

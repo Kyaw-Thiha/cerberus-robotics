@@ -51,11 +51,11 @@ if [[ $DRY -eq 1 ]]; then
 [dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + container python3 scripts/host/launch_probe.py --window ${STARTUP_WINDOW} --max-launches 10 -> step1_r2_launch.json
 [dry-run] step 2: use/fetch packaged s12/b/jeplo/adapted_onnx; container isaaclab.sh -p deploy/v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
 [dry-run] step 3: container isaaclab.sh -p train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --throughput-json ... ; then isaaclab.sh -p repro_compare.py -> step3_repro_compare.json
-[dry-run] step 3b: container isaaclab.sh -p env/smoke_arm_aware.py (via kit_retry) flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets 16 envs x 200 steps + ArmAware-v2 256 envs -> step3b_*.json
+[dry-run] step 6: container isaaclab.sh -p gpu_contact_check.py -> outputs/arm_aware_v2/reachable_pose_set (+ upload required npz)
+[dry-run] step 3b: container isaaclab.sh -p env/smoke_arm_aware.py (via kit_retry; requires step 6 npz preflight) flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets 16 envs x 200 steps + ArmAware-v2 256 envs -> step3b_*.json
 [dry-run] step 3c: host check_env_sanity.py over the 3b reports (joint-stiffness/contact-slot/delta_mass sanity prints) -> step3c_env_sanity.json + step3b_env_overhead.json
 [dry-run] step 4: container isaaclab.sh -p export_untrained_v2.py --output-dir outputs/s18_status/box_a/untrained_v2_onnx (no kit_retry); frozen_policy_in_skill_env.py with marker [frozen-skill] stage=register_and_cfg -> step4_frozen_policy.json
 [dry-run] step 5: articulation audit CPU stage + GPU stage (scene ${SCENE_ID}; docs/articulation_audit_runbook.md) -> articulation_gpu_results
-[dry-run] step 6: container isaaclab.sh -p gpu_contact_check.py -> outputs/arm_aware_v2/reachable_pose_set (+ upload required npz)
 [dry-run] step 7: container isaaclab.sh -p check_warm_start.py + host box_b_projection.py -> step7_box_b_projection.json/.md + outputs/s18_status/box_a_box_b_projection.json/.md (scratch route stops for approval)
 [dry-run] wall-clock cap ${CAP_MINUTES} min; stop new steps at 80% (${STOP_AT_MINUTES} min) from BOX_A_START_EPOCH
 [dry-run] every executed step writes a result JSON under outputs/s18_status/box_a/ and calls r2_transfer.py upload
@@ -193,6 +193,14 @@ step3b() {
   local smoke="policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py"
   if [[ ! -f "$REPO_ROOT/$smoke" ]]; then
     echo "[box_a] $smoke missing (env-track merge not present); step 3b cannot run" >>"$logf"
+    write_result 3b step3b_env_smoke failed 1 0 "$logf" "$logf"
+    return 1
+  fi
+  # Step 6 must have produced the pose set: ArmAwareEnvCfg raises FileNotFoundError at cfg
+  # construction without it, so fail before booting Kit for the three arm-aware smokes.
+  local pose_npz="$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz"
+  if [[ ! -s "$pose_npz" ]]; then
+    echo "[box_a] preflight FAILED: required $pose_npz missing/empty (step 6 must run before step 3b)" >>"$logf"
     write_result 3b step3b_env_smoke failed 1 0 "$logf" "$logf"
     return 1
   fi
@@ -375,7 +383,7 @@ PY
 python3 "$REPO_ROOT/scripts/box_a/make_phase0_baseline.py" --out "$OUT_DIR/phase0_baseline.json" >>"$OUT_DIR/phase0_baseline.log" 2>&1 \
   && upload_as "$OUT_DIR/phase0_baseline.json" "s18/leg/box_a/phase0_baseline.json" || true
 
-declare -a STEPS=(1 2 3 3b 3c 4 5 6 7)
+declare -a STEPS=(1 2 3 6 3b 3c 4 5 7)
 FAILS=0
 for s in "${STEPS[@]}"; do
   ELAPSED_MIN=$(( ( $(date +%s) - BOX_START_EPOCH ) / 60 ))

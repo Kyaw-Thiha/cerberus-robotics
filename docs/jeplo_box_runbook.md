@@ -240,8 +240,9 @@ launch wrapper itself: run it plainly inside the container with `python3` (it in
 `kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p` internally; never double-wrap it).
 
 Always `set -a; . ~/.r2env; set +a` in shells that call R2, create the result directory and upload the step
-result after every step even if it fails. The thin orchestrator `scripts/box_a/run_box_a.sh` runs steps 1–7 in
-order with these rules, enforces the 80% wall-clock stop (`BOX_A_CAP_MINUTES=180`), writes every step JSON,
+result after every step even if it fails. The thin orchestrator `scripts/box_a/run_box_a.sh` runs steps in the
+order **1, 2, 3, 6, 3b, 3c, 4, 5, 7** (step 6 generates the required `reachable_pose_set.npz` before step 3b
+constructs any arm-aware env) with these rules, enforces the 80% wall-clock stop (`BOX_A_CAP_MINUTES=180`), writes every step JSON,
 checks artifacts/tracebacks, and exits non-zero on any failure (including a `scratch` route needing approval).
 `bash scripts/box_a/run_box_a.sh --dry-run` prints the plan without executing anything.
 
@@ -328,9 +329,28 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3_repro
   top-up (section 4.1) — STOP and report rather than provisioning a 16 h box. If this 30-minute check fails a
   second time, use the R1 fallback only (section 4).
 
+### Step 6 — reachable-pose set on the GPU (time box 15 min; REQUIRED for Box B)
+
+```bash
+cd "$HOME/cerberus-robotics"
+CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set'
+```
+
+- **Expected:** `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz` and manifest JSON with
+  `"contact_check": "RUN"` and kept counts; file non-empty (~82 KB, 1024 poses; small enough to upload).
+- **Pass/fail:** pass = npz + manifest exist and `contact_check == "RUN"`; failure = record log and mark NOT RUN.
+  **This step is mandatory:** the arm-aware env raises `FileNotFoundError` at construction without the npz; Box B
+  will not train. Upload the npz to `s18/leg/box_a/step6_reachable_pose_set.npz` (and the manifest JSON), and
+  Box B `bootstrap_box.sh --box b` re-fetches it to the same repo path. CPU fallback if the GPU hook cannot run:
+  `PYTHONPATH=. python3 policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py --out-dir outputs/arm_aware_v2/reachable_pose_set`
+  (label `contact_check: NOT RUN`; the npz is still produced and required).
+
 ### Step 3b — build the arm-aware JEPLO envs + step-time smoke (time box 20 min)
 
-Runs the env track's `policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py` (CLI `--task --num-envs
+Preflight: step 6 must have produced `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz`
+(`test -f ...`; `ArmAwareEnvCfg` raises `FileNotFoundError` at construction without it). Runs the env track's
+`policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py` (CLI `--task --num-envs
 --steps --out --headless`; imported after `AppLauncher`, UNTESTED IN SIMULATOR) for flat v1 (step-time baseline),
 `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`, `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets` at 16 envs x 200
 random-action steps, then `...-ArmAware-v2` at 256 envs. It logs construct OK, obs shapes (1051 / `(2,25,60)`;
@@ -437,23 +457,6 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step5_audit
 - **Expected:** per-object JSONs under the out-dir, available FP/contact fields as described in that runbook;
   record **GPU MEASURED** or **NOT RUN** honestly (the contact bound is provisional per that doc). Time box 20 min;
   on failure upload the error JSON/log and record NOT RUN; do not rewrite or debug the audit track's package here.
-
-### Step 6 — reachable-pose set on the GPU (time box 15 min; REQUIRED for Box B)
-
-```bash
-cd "$HOME/cerberus-robotics"
-CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set'
-```
-
-- **Expected:** `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz` and manifest JSON with
-  `"contact_check": "RUN"` and kept counts; file non-empty (~82 KB, 1024 poses; small enough to upload).
-- **Pass/fail:** pass = npz + manifest exist and `contact_check == "RUN"`; failure = record log and mark NOT RUN.
-  **This step is mandatory:** the arm-aware env raises `FileNotFoundError` at construction without the npz; Box B
-  will not train. Upload the npz to `s18/leg/box_a/step6_reachable_pose_set.npz` (and the manifest JSON), and
-  Box B `bootstrap_box.sh --box b` re-fetches it to the same repo path. CPU fallback if the GPU hook cannot run:
-  `PYTHONPATH=. python3 policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py --out-dir outputs/arm_aware_v2/reachable_pose_set`
-  (label `contact_check: NOT RUN`; the npz is still produced and required).
 
 ### Step 7 — throughput projection and Box B route decision (time box 5 min)
 

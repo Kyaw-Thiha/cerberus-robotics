@@ -128,10 +128,13 @@ def arm_aware_expansion_specs(old_layout, new_layout) -> dict[str, tuple[object,
 
     ``old_layout``/``new_layout`` are ``ObservationLayout`` instances (e.g. ``jeplo_v1_layout()``
     and ``arm_aware_layout()``). The first-layer weights whose input width changes are:
-    actor (current proprio 45->62), critic (845->1049), proprio history encoders (450->620),
-    priv encoder (50->67), student proprio encoder (450->620) and the estimator's prop_hist
-    encoder (450->620). The height encoder/student high-feature encoder inputs are unchanged and
-    are not listed (their tensors load as-is).
+    actor (current proprio 45->62), critic (845->1051 = +170 history arm, +19 privileged
+    arm/arm-contact, +17 critic-proprio arm), proprio history encoders (450->620), priv encoder
+    (50->69 = +17 arm + 2 arm-contact), student proprio encoder (450->620) and the estimator's
+    prop_hist encoder (450->620). The 19 JEPLO-order contact-force columns keep their v1 tags
+    (positions unchanged within the 50-D base privileged block); the 2 arm-contact columns are
+    new and receive zero weight columns. The height encoder/student high-feature encoder inputs
+    are unchanged and are not listed (their tensors load as-is).
     """
     pairs = {
         "actor.0.weight": (old_layout.actor_input_columns(), new_layout.actor_input_columns()),

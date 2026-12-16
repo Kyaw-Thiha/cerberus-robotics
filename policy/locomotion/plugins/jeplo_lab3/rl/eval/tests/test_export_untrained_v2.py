@@ -112,7 +112,8 @@ def test_export_untrained_v2_outputs_checkpoint_onnx_and_manifest(tmp_path):
     assert manifest["layout"]["frame_dim"] == 62
     assert manifest["layout"]["history_length"] == 10
     assert manifest["layout"]["proprio_hist_dim"] == 620
-    assert manifest["layout"]["total_obs_dim"] == 1049
+    assert manifest["layout"]["priv_dim"] == 69
+    assert manifest["layout"]["total_obs_dim"] == 1051
     assert manifest["onnx_contract"]["policy.onnx"]["inputs"]["proprio_hist"] == [1, 620]
     assert manifest["onnx_contract"]["sensor_estimator.onnx"]["inputs"]["prop_hist"] == [1, 620]
     assert any("PROPRIO_DIM" in r["request"] for r in manifest["deploy_requests"])
@@ -124,9 +125,9 @@ def test_export_untrained_v2_outputs_checkpoint_onnx_and_manifest(tmp_path):
     estimator_sd = checkpoint_io.extract_estimator_state_dict(loaded)
     assert estimator_sd is not None
     assert policy_sd["actor.0.weight"].shape == (512, 254)
-    assert policy_sd["critic.0.weight"].shape == (512, 1049)
+    assert policy_sd["critic.0.weight"].shape == (512, 1051)
     assert policy_sd["proprio_hist_encoder.0.weight"].shape[1] == 620
-    assert policy_sd["priv_encoder.0.weight"].shape[1] == 67
+    assert policy_sd["priv_encoder.0.weight"].shape[1] == 69
     assert policy_sd["student_encoder.proprio_encoder.0.weight"].shape[1] == 620
     assert estimator_sd["prop_hist_encoder.0.weight"].shape[1] == 620
     layout = export_mod._LAYOUT_SPEC.arm_aware_layout()

@@ -41,10 +41,10 @@ def _v1_policy_shapes():
 def _v2_policy_shapes():
     return cio.expected_jeplo_policy_shapes(
         actor_input_dim=254,
-        critic_input_dim=1049,
+        critic_input_dim=1051,
         proprio_hist_dim=620,
         height_scan_dim=300,
-        priv_dim=67,
+        priv_dim=69,
         jepa_feature_dim=512,
         num_actions=12,
     )
@@ -100,6 +100,7 @@ def test_yaml_matches_adapted_v1_by_original_command_and_jepo_values():
     assert e["sigreg_coef"] == 0.1
     assert e["sigreg_knots"] == 17
     payload = cfg["env"]["arm_payload"]
+    assert payload["enabled"] is False  # fused GO2_ARX5 already carries the arm (reviewer S3)
     assert payload["range_kg"] == [1.0, 2.5]
     assert payload["mount_xyz_m"] == [0.0, 0.0, 0.07]
     assert payload["base_mass_kg"] == pytest.approx(7.277)
@@ -370,7 +371,9 @@ def test_final_step_exports_onnx_by_default_via_stub_runner(tmp_path):
 
 def test_payload_failures_reraise_unless_disabled_or_reproduction():
     cfg = cfg_mod.load_config()
-    assert cfg["env"]["arm_payload"]["enabled"] is True
+    assert cfg["env"]["arm_payload"]["enabled"] is False  # default off for fused env
+    # explicitly enabled payload must raise on failure (not swallow)
+    cfg["env"]["arm_payload"]["enabled"] = True
     env_cfg = object()
     calls = []
 

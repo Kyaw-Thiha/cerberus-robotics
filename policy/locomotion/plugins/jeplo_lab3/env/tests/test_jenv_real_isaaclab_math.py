@@ -287,12 +287,10 @@ def test_real_math_event_functions_with_stub_env():
         n = 3
 
         class _RobotData:
-            default_root_state = _Proxy(
-                torch.tensor(
-                    [[0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]] * n,
-                    dtype=torch.float32,
-                )
+            default_root_pose = _Proxy(
+                torch.tensor([[0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0]] * n, dtype=torch.float32)
             )
+            default_root_vel = _Proxy(torch.zeros((n, 6), dtype=torch.float32))
 
         class _Robot:
             data = _RobotData()

@@ -26,6 +26,7 @@ What it adds (on top of ``Go2LocoEnv``):
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from isaaclab.managers import EventTermCfg as EventTerm
@@ -70,6 +71,12 @@ class ArmAwareEnvCfg(Go2LocoEnvCfg):
 
         rps = arm_cfg["reachable_pose_set"]
         npz_path = str(resolve_repo_path(rps["npz_path"]))
+        # Pre-flight: fail on config construction, before simulator/env reset.
+        if not Path(npz_path).is_file():
+            raise FileNotFoundError(
+                f"reachable pose set npz not found: {npz_path}. Generate it on the GPU box with "
+                "policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py (Box A step in the runbook)."
+            )
         interval = tuple(float(v) for v in rps["resample_interval_s"])
         if len(interval) != 2 or interval[0] > interval[1]:
             raise ValueError(f"invalid resample_interval_s {interval}")

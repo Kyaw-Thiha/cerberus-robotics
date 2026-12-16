@@ -619,3 +619,17 @@ def test_rl_config_arm_payload_disabled_for_fused_env():
     yaml_path = _REPO / "policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml"
     data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
     assert data["env"]["arm_payload"]["enabled"] is False
+
+
+def test_nits_deprecated_fields_and_preflight():
+    env_src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
+    events_src = (_ENV / "tasks/go2_loco_events.py").read_text(encoding="utf-8")
+    arm_src = (_ENV / "tasks/go2_loco_arm_aware.py").read_text(encoding="utf-8")
+    motor_src = (_ENV / "motor/random_dc_motor.py").read_text(encoding="utf-8")
+    assert "root_state_w" not in env_src
+    assert "_ALL_INDICES" not in env_src
+    assert "robot.data.default_root_state" not in events_src
+    assert "default_root_pose" in events_src and "default_root_vel" in events_src
+    assert "_joint_vel" not in motor_src
+    assert "Path(npz_path).is_file()" in arm_src
+    assert "if not Path(npz_path).is_file():" in arm_src

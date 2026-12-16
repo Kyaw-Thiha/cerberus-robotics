@@ -797,11 +797,12 @@ class Go2LocoEnv(DirectRLEnv):
             self._env_next_goals_idx >= self._terrain.terrain_generator_class.num_goals
         ) & self._waypoint_command_terrain_mask
         time_out |= reach_goal_cutoff
+        root_pos_w = _to_torch(self._robot.data.root_pos_w)
         root_quat_w = _to_torch(self._robot.data.root_quat_w)
         roll, pitch, _ = math_utils.euler_xyz_from_quat(root_quat_w)
         roll_cutoff = torch.abs(math_utils.wrap_to_pi(roll)) > 1.5
         pitch_cutoff = torch.abs(math_utils.wrap_to_pi(pitch)) > 1.5
-        height_cutoff = _to_torch(self._robot.data.root_state_w)[:, 2] < -5.0
+        height_cutoff = root_pos_w[:, 2] < -5.0
         died = roll_cutoff | pitch_cutoff | height_cutoff
         self._reset_buf[:] = died
         self._terminal_obs[:] = self._get_observations(pure=True)["policy"]
@@ -809,7 +810,7 @@ class Go2LocoEnv(DirectRLEnv):
 
     def _reset_idx(self, env_ids):
         if env_ids is None:
-            env_ids = self._robot._ALL_INDICES
+            env_ids = torch.arange(self.num_envs, device=self.device, dtype=torch.long)
         env_ids = torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
         if env_ids.numel() == 0:
             return

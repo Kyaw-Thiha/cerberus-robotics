@@ -83,7 +83,10 @@ def reset_root_state_uniform(env, env_ids, pose_range: dict, velocity_range: dic
     if ids.numel() == 0:
         return
     robot = env._robot
-    default_root_state = as_tensor(robot.data.default_root_state)
+    # default_root_state is a deprecated alias; compose the non-deprecated default pose + vel.
+    default_root_state = torch.cat(
+        [as_tensor(robot.data.default_root_pose), as_tensor(robot.data.default_root_vel)], dim=-1
+    )
     root_states = default_root_state[ids].clone()
 
     root_states[:, :2] = env._env_goals[ids, 0, :2]

@@ -31,6 +31,9 @@ def test_teacher_runbook_uses_isaaclab_path_and_real_smoke_artifact_path():
     f0 = text[text.index("### F.0") : text.index("### F.1")]
     assert "PY=${PY:-/isaac-sim/python.sh}" in f0
     assert "train_rsl_rl.py:107" in text and "train_rsl_rl.py:198" not in text
+    assert "export HEADLESS=1" in text
+    assert "--num_envs 64 --max_iterations 3 --seed 42 --headless" not in text
+    assert "--num_envs 4096 --max_iterations 3000 --seed 42 --headless" not in text
 
 
 def test_box_c_runbook_writes_spec_file_and_expands_data():

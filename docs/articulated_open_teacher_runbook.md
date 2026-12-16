@@ -76,6 +76,7 @@ the task before the callback runs):
 
 ```bash
 export PYTHONPATH=/workspace/cerberus
+export HEADLESS=1  # Lab 3.0 launcher dropped --headless; it reads the HEADLESS env var (no --viz kit => headless)
 ISAACLAB_PATH=/workspace/isaaclab
 TRAIN=third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/reinforcement_learning/train.py
 
@@ -84,7 +85,7 @@ $ISAACLAB_PATH/isaaclab.sh -p "$TRAIN" \
   --task Cerberus-Go2Arx5-ArticulatedOpen-v0 \
   --external_callback policy.manipulation.skills.articulated_open.register.register_all \
   --agent rsl_rl_cfg_entry_point \
-  --num_envs 64 --max_iterations 3 --seed 42 --headless \
+  --num_envs 64 --max_iterations 3 --seed 42 \
   --experiment_name s18_articulated_open_teacher_smoke --run_name smoke
 ```
 
@@ -146,7 +147,7 @@ $ISAACLAB_PATH/isaaclab.sh -p "$TRAIN" \
   --task Cerberus-Go2Arx5-ArticulatedOpen-v0 \
   --external_callback policy.manipulation.skills.articulated_open.register.register_all \
   --agent rsl_rl_cfg_entry_point \
-  --num_envs 4096 --max_iterations 3000 --seed 42 --headless \
+  --num_envs 4096 --max_iterations 3000 --seed 42 \
   --experiment_name s18_articulated_open_teacher --run_name drawer_boxE
 ```
 

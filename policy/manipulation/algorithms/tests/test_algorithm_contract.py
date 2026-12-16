@@ -212,3 +212,25 @@ def test_teacher_and_student_configs_target_registered_rsl_rl_task():
     )
     assert dagger_cfg["task"] == register.TASK_ID_DRAWER
     assert "rsl_rl_cfg_entry_point" in tasks[dagger_cfg["task"]]
+
+
+def test_teacher_and_student_train_commands_omit_headless_flag(tmp_path):
+    manifest = {
+        "data_source": "scripted",
+        "skill": "pick_place",
+        "task": "go2_arx5_stack",
+        "n_episodes": 1,
+        "camera_keys": [],
+        "image_shape": [],
+        "fps": 20,
+        "action_dim": 7,
+        "obs_dim": 8,
+        "success_only": True,
+        "predicate_version": "pick_place_strict_v1",
+        "created_with": "test",
+    }
+    for name in ("ppo_teacher", "dagger_student"):
+        cmd = get_algorithm(name).build_train_command(
+            tmp_path / "ds", tmp_path / "out", {"manifest": manifest}
+        )
+        assert "--headless" not in cmd, name  # Lab 3.0 train.py launcher has no --headless flag

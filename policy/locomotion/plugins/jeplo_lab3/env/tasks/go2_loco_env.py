@@ -46,6 +46,7 @@ from .command_curriculum import (
     update_direct_command_max_distance,
 )
 from .go2_loco_env_cfg import Go2LocoEnvCfg
+from .go2_loco_events import nominal_base_mass_from_event
 from .go2_loco_rewards import (
     action_smoothness_l2,
     base_height,
@@ -107,11 +108,25 @@ class Go2LocoEnv(DirectRLEnv):
         base_body_ids, _ = self._robot.find_bodies("base")
         base_body_id = int(base_body_ids[0])
         masses = _to_torch(self._robot.data.body_mass).to(self.device)
-        # NOTE: data.default_mass may capture the already-randomized mass in Lab 3.0 (lazy property).
-        default_mass = _to_torch(self._robot.data.default_mass).to(self.device)
-        self._delta_masses = (masses[:, base_body_id : base_body_id + 1] - default_mass[:, base_body_id : base_body_id + 1]).to(
-            self.device
+        # Nominal mass comes from the startup mass-randomization event term (it owns the
+        # pre-randomization snapshot); the articulation data default-mass lazy clone would be
+        # sampled after startup events and equal the already-randomized mass.
+        nominal_mass = nominal_base_mass_from_event(
+            self.event_manager, base_body_id, self.num_envs, self.device
         )
+        if nominal_mass is None:
+            if not self.cfg.is_play_env:
+                raise RuntimeError(
+                    "mass-randomization event 'randomize_rigid_body_mass_base' has no nominal snapshot"
+                )
+            nominal_mass = masses[:, base_body_id : base_body_id + 1]
+        self._delta_masses = (
+            masses[:, base_body_id : base_body_id + 1] - nominal_mass.to(device=self.device)
+        ).to(self.device)
+        if not self.cfg.is_play_env and float(self._delta_masses.abs().max()) <= 0.0:
+            raise RuntimeError(
+                "delta_mass privileged signal is identically zero after startup mass randomization"
+            )
         try:
             import warp as wp
 

@@ -28,6 +28,34 @@ def _env_id_tensor(env, env_ids):
     return torch.as_tensor(list(env_ids), device=env.device, dtype=torch.long)
 
 
+def nominal_base_mass_from_event(event_manager, base_body_id: int, num_envs: int, device: str):
+    """Nominal base-body mass snapshot owned by the startup mass-randomization event term.
+
+    Lab 3.0 ``mdp.randomize_rigid_body_mass`` (class term) clones the pre-randomization
+    ``asset.data.body_mass`` into ``self.default_mass`` on its first call (startup event).
+    Returns ``(num_envs, 1)`` tensor or ``None`` when the term is absent (e.g. Play cfg).
+    """
+    import torch
+
+    if event_manager is None:
+        return None
+    try:
+        term_cfg = event_manager.get_term_cfg("randomize_rigid_body_mass_base")
+    except (ValueError, KeyError):
+        return None
+    func = getattr(term_cfg, "func", None)
+    default_mass = getattr(func, "default_mass", None)
+    if default_mass is None:
+        return None
+    nominal = as_tensor(default_mass)
+    nominal = torch.as_tensor(nominal, device=device)
+    if nominal.ndim != 2 or nominal.shape[0] != int(num_envs):
+        raise ValueError(
+            f"mass-event default_mass shape {tuple(nominal.shape)} != ({int(num_envs)}, num_bodies)"
+        )
+    return nominal[:, int(base_body_id) : int(base_body_id) + 1].clone()
+
+
 def randomize_motor_zero_offset(env, env_ids=None, offset_range=(-0.035, 0.035)) -> None:
     """Apply RobotLab's per-joint motor zero-offset distribution (policy leg joints, action order)."""
     import isaaclab.utils.math as math_utils

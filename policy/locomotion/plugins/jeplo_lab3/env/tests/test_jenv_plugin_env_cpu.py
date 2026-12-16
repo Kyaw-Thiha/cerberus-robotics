@@ -547,3 +547,39 @@ def test_all_rewards_and_curriculum_torch_matches_numpy():
     )
     np.testing.assert_array_equal(up.numpy(), [True, False, False])
     np.testing.assert_array_equal(down.numpy(), [False, True, True])
+
+
+def test_nominal_base_mass_from_event_static():
+    src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
+    assert "nominal_base_mass_from_event(" in src
+    assert "self._robot.data.default_mass" not in src
+    assert "delta_mass privileged signal is identically zero" in src
+    events_src = (_ENV / "tasks/go2_loco_events.py").read_text(encoding="utf-8")
+    assert "def nominal_base_mass_from_event" in events_src
+    assert 'get_term_cfg("randomize_rigid_body_mass_base")' in events_src
+
+
+def test_nominal_base_mass_from_event_torch():
+    torch = pytest.importorskip("torch")
+    events = _load("tasks.go2_loco_events")
+    assert events.nominal_base_mass_from_event(None, 2, 3, "cpu") is None
+
+    class _FakeEventManager:
+        def __init__(self, func):
+            self._func = func
+
+        def get_term_cfg(self, name):
+            assert name == "randomize_rigid_body_mass_base"
+            if self._func is None:
+                raise ValueError("missing")
+            return types.SimpleNamespace(func=self._func)
+
+    assert events.nominal_base_mass_from_event(_FakeEventManager(None), 2, 3, "cpu") is None
+    nominal_full = torch.arange(3 * 5, dtype=torch.float32).reshape(3, 5)
+    func = types.SimpleNamespace(default_mass=nominal_full.clone())
+    got = events.nominal_base_mass_from_event(_FakeEventManager(func), 2, 3, "cpu")
+    assert tuple(got.shape) == (3, 1)
+    torch.testing.assert_close(got[:, 0], nominal_full[:, 2])
+    # returned tensor is a clone (mutating event default_mass later must not alias)
+    func.default_mass[0, 2] = -1.0
+    torch.testing.assert_close(got[:, 0], nominal_full[:, 2])

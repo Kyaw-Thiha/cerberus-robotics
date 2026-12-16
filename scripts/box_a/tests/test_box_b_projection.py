@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 _PATH = Path(__file__).resolve().parents[1] / "box_b_projection.py"
 _spec = importlib.util.spec_from_file_location("_box_b_projection_under_test", _PATH)
 bp = importlib.util.module_from_spec(_spec)
@@ -29,7 +31,7 @@ def test_decision_rule_warm_start_cap_and_scratch_cap():
     )
     assert warm["decision"]["route"] == "warm_start"
     assert warm["decision"]["cap_hours"] == 10.0
-    assert warm["box_b"]["train_max_minutes"] == round((10.0 - 0.3 - 20.0 / 60.0) * 60)
+    assert warm["box_b"]["train_max_minutes"] == round((10.0 - bp.SETUP_HOURS - bp.EVAL_RESERVE_MINUTES / 60.0) * 60)
     assert warm["box_b"]["steps_that_fit"] > 0
 
     # Either condition false -> scratch 16 h.
@@ -42,6 +44,8 @@ def test_decision_rule_warm_start_cap_and_scratch_cap():
         )
         assert proj["decision"]["route"] == "scratch"
         assert proj["decision"]["cap_hours"] == 16.0
+        assert proj["decision"]["stop_and_report"] is True
+        assert "STOP" in bp.render_markdown(proj)
 
 
 def test_report_interpreters_and_markdown():
@@ -86,3 +90,35 @@ def test_cli_writes_json_and_md(tmp_path):
     payload = json.loads(out_json.read_text(encoding="utf-8"))
     assert payload["decision"]["route"] == "warm_start"
     assert "Box B" in out_md.read_text(encoding="utf-8")
+
+
+def test_arm_aware_overhead_ratio_scales_effective_throughput_and_schedule():
+    base = bp.build_projection(
+        throughput=_throughput(1000.0),
+        warm_start=False,
+        repro_sane=False,
+        total_steps=1000.0,
+    )
+    slow = bp.build_projection(
+        throughput=_throughput(1000.0),
+        warm_start=False,
+        repro_sane=False,
+        total_steps=1000.0,
+        env_overhead_report={"overhead_ratio": 2.0},
+    )
+    assert slow["throughput"]["env_steps_per_second"] == pytest.approx(500.0)
+    assert slow["throughput"]["measured_flat_env_steps_per_second"] == pytest.approx(1000.0)
+    assert slow["throughput"]["arm_aware_overhead_ratio"] == pytest.approx(2.0)
+    assert slow["throughput"]["env_overhead_available"] is True
+    assert slow["box_b"]["steps_that_fit"] < base["box_b"]["steps_that_fit"]
+    assert base["throughput"]["arm_aware_overhead_ratio"] == 1.0
+    assert base["throughput"]["env_overhead_available"] is False
+    assert "arm-aware overhead" in bp.render_markdown(slow)
+
+
+def test_overhead_json_ratio_validation():
+    assert bp.arm_aware_overhead_ratio(None) is None
+    assert bp.arm_aware_overhead_ratio({"overhead_ratio": 0}) is None
+    assert bp.arm_aware_overhead_ratio({"overhead_ratio": float("nan")}) is None
+    assert bp.arm_aware_overhead_ratio({"overhead_ratio": True}) is None
+    assert bp.arm_aware_overhead_ratio({"overhead_ratio": 1.5}) == 1.5

@@ -102,3 +102,44 @@ def test_load_csv_and_cli(tmp_path):
     assert report["sanity"]["pass"] is True
     assert report["sanity"]["iterations"]["count"] == 3
     assert rc.load_training_curve(csv_path)["metrics"]["Train/mean_reward"] == [1.0, 2.0, 3.0]
+
+
+def test_tfevents_ragged_rsl_rl_5p5_1_shape_has_no_padding_nans(tmp_path):
+    """Regression for rsl-rl 5.5.1 ragged tfevents: episode length appears late, /time tags use seconds."""
+    pytest.importorskip("torch")
+    from torch.utils.tensorboard import SummaryWriter
+
+    log_dir = tmp_path / "run"
+    writer = SummaryWriter(log_dir=str(log_dir))
+    for i in range(5):
+        writer.add_scalar("Train/mean_teacher_reward", 1.0 + 0.1 * i, i)
+        writer.add_scalar("Loss/surrogate", 2.0 - 0.1 * i, i)
+        writer.add_scalar("Perf/collection_time", 0.5, i)
+        writer.add_scalar("Train/mean_teacher_reward/time", 100.0 + i, 1000 + i * 37)
+    for i in range(2, 5):  # ragged: only present once rewbuffer is non-empty
+        writer.add_scalar("Train/mean_teacher_episode_length", 10.0 + i, i)
+    writer.flush()
+    writer.close()
+    events = sorted(log_dir.glob("events.out.tfevents*"))
+    assert events
+    curve = rc.load_training_curve(events[0])
+    report = rc.sanity_check(curve)
+    assert report["pass"] is True
+    no_nans = report["checks"]["no_nans"]
+    assert no_nans["pass"] is True
+    assert no_nans["nonfinite_values"] == 0
+    # 5 reward + 5 loss + 5 perf + 3 episode length = 18 real values; /time tags are excluded
+    assert no_nans["total_values"] == 18
+    assert "Train/mean_teacher_reward/time" not in curve["metrics"]
+    assert "Train/mean_teacher_reward" in curve["metrics"]
+    # A genuinely NaN event value is still counted.
+    log_dir2 = tmp_path / "run_nan"
+    writer2 = SummaryWriter(log_dir=str(log_dir2))
+    for i in range(3):
+        writer2.add_scalar("Train/mean_teacher_reward", 1.0 + i, i)
+        writer2.add_scalar("Loss/surrogate", float("nan") if i == 1 else 1.0, i)
+    writer2.flush(); writer2.close()
+    ev2 = min(log_dir2.glob("events.out.tfevents*"))
+    report2 = rc.sanity_check(rc.load_training_curve(ev2))
+    assert report2["checks"]["no_nans"]["pass"] is False
+    assert report2["checks"]["no_nans"]["nonfinite_values"] == 1

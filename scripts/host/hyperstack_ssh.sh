@@ -5,6 +5,9 @@
 #   scripts/host/hyperstack_ssh.sh NAME [command...]
 #   scripts/host/hyperstack_ssh.sh --id 123 [command...]
 #   scripts/host/hyperstack_ssh.sh NAME            # interactive shell
+#
+# Dedicated key: export HYPERSTACK_SSH_KEY="$HOME/.ssh/s18q-key" for the whole session; the shared lib
+# (hyperstack_lib.sh:31) reads it, defaulting to ~/.ssh/cerberus_hyperstack only when it is unset.
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../.." && pwd)"

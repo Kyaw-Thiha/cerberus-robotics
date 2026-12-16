@@ -15,6 +15,7 @@ tests. Anything that needs Isaac Lab/Isaac Sim is **UNTESTED IN SIMULATOR** here
 
 from __future__ import annotations
 
+import sys
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -62,6 +63,124 @@ ESTIMATOR_INPUT_NAMES = ("prop_hist", "depth_stack", "hidden_in")
 ESTIMATOR_OUTPUT_NAMES = ("feature", "hidden_out")
 ACTOR_INPUT_NAMES = ("proprio_hist", "high_feat")
 ACTOR_OUTPUT_NAMES = ("actions",)
+NO_HIT_DEPTH_VALUE = 1.0
+
+_PLUGIN_DIR = Path(__file__).resolve().parents[1]
+_REPO_ROOT = _PLUGIN_DIR.parents[3]
+_ANALYSIS_DIR = _REPO_ROOT / "policy/locomotion/analysis/arm_lidar_blocking"
+_LIDAR_MATH_PATH = _PLUGIN_DIR / "env/sensor/lidar_math.py"
+
+
+def _load_file_module(path: Path, name: str):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load module from {path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_dynamic_mask():
+    return _load_file_module(_ANALYSIS_DIR / "dynamic_mask.py", "_jeplo_deploy_dynamic_mask")
+
+
+def _load_lidar_math():
+    return _load_file_module(_LIDAR_MATH_PATH, "_jeplo_deploy_lidar_math")
+
+
+def arm_joint_positions_by_name(
+    observation: Mapping[str, Any],
+    arm_joint_names: Sequence[str] = ARM_JOINT_NAMES,
+) -> dict[str, float]:
+    """Extract the measured arm joint positions BY NAME from an observation dict.
+
+    Accepts a mapping keyed by joint name (``joint1..joint6``) or a 6-array in ``arm_joint_names``
+    order; never guesses order from a positional slice of a mixed articulation.
+    """
+    names = list(arm_joint_names)
+    if len(names) != 6:
+        raise ValueError(f"arm_joint_names must have 6 names, got {len(names)}")
+    if "arm_joint_pos" not in observation:
+        raise JepaObservationError(
+            "arm-aware v2 arm occlusion mask needs observation['arm_joint_pos'] keyed by joint name "
+            "(pass arm_occlusion=False to disable the mask)"
+        )
+    raw = observation["arm_joint_pos"]
+    if isinstance(raw, Mapping):
+        missing = [name for name in names if name not in raw]
+        if missing:
+            raise JepaObservationError(f"arm_joint_pos is missing joints {missing}")
+        return {name: float(raw[name]) for name in names}
+    arr = np.asarray(raw, dtype=np.float64).reshape(-1)
+    if arr.size != 6:
+        raise JepaObservationError(f"arm_joint_pos as an array must have 6 values, got {arr.size}")
+    return {name: float(arr[i]) for i, name in enumerate(names)}
+
+
+def make_arm_occlusion_mask_fn(
+    *,
+    config_path: str | Path | None = None,
+    ray_dirs_sensor: Any | None = None,
+    capsules_cfg: Any | None = None,
+    sensor_pose_in_base: Any | None = None,
+    max_range_m: float | None = None,
+    gripper_joint_pos_by_name: Mapping[str, Any] | None = None,
+    arm_joint_names: Sequence[str] = ARM_JOINT_NAMES,
+):
+    """Build a mask function ``observation -> (25,60) bool`` using the shared numpy geometry.
+
+    Uses ``policy/locomotion/analysis/arm_lidar_blocking/dynamic_mask.py`` (the same non-GPL
+    ray-capsule geometry the training env applies) with the bin-centre spherical-slice ray
+    directions and the sensor mount/capsules from that analysis config by default.  True marks
+    pixels the arm blocks; the runner replaces them with the JEPLO no-hit value ``1.0``.
+    **INFERRED geometry (CPU); UNTESTED IN SIMULATOR.**
+    """
+    dm = _load_dynamic_mask()
+    config = dm.load_config(config_path)
+    if ray_dirs_sensor is None:
+        lidar_math = _load_lidar_math()
+        pattern = config["pattern"]
+        dirs = lidar_math.spherical_slice_ray_directions(
+            tuple(pattern["horizontal_fov_deg"]),
+            int(pattern["horizontal_rays"]),
+            tuple(pattern["vertical_fov_deg"]),
+            int(pattern["vertical_rays"]),
+        )
+        ray_dirs_sensor = dirs.reshape(int(pattern["vertical_rays"]), int(pattern["horizontal_rays"]), 3)
+    capsules = config["capsules"] if capsules_cfg is None else capsules_cfg
+    pose = config["sensor"] if sensor_pose_in_base is None else sensor_pose_in_base
+    range_m = float(config["pattern"]["max_range_m"]) if max_range_m is None else float(max_range_m)
+    names = tuple(arm_joint_names)
+
+    def mask_fn(observation: Mapping[str, Any]) -> np.ndarray:
+        arm_pos = arm_joint_positions_by_name(observation, names)
+        gripper = gripper_joint_pos_by_name
+        if gripper is None:
+            for key in ("gripper_joint_pos", "arm_gripper_joint_pos"):
+                value = observation.get(key)
+                if isinstance(value, Mapping):
+                    gripper = value
+                    break
+        mask = dm.arm_occlusion_pixel_mask(
+            arm_pos,
+            ray_dirs_sensor,
+            capsules,
+            pose,
+            max_range_m=range_m,
+            gripper_joint_pos_by_name=gripper,
+            config_path=config_path,
+        )
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != (DEPTH_H, DEPTH_W):
+            raise JepaObservationError(
+                f"arm occlusion mask shape {mask.shape} != expected {(DEPTH_H, DEPTH_W)}"
+            )
+        return mask
+
+    return mask_fn
 
 
 class JepaObservationError(ValueError):
@@ -308,6 +427,8 @@ class LegPolicyRunner:
         arm_pos_scale: float = 1.0,
         arm_vel_scale: float = 1.0,
         dcpc_scale: float = 1.0,
+        arm_occlusion_mask_fn: Any | None = None,
+        arm_occlusion: bool | None = None,
     ) -> None:
         self.joint_order = tuple(joint_order)
         if len(self.joint_order) != 12:
@@ -348,6 +469,20 @@ class LegPolicyRunner:
         self.arm_pos_scale = float(arm_pos_scale)
         self.arm_vel_scale = float(arm_vel_scale)
         self.dcpc_scale = float(dcpc_scale)
+        # Deploy-side arm occlusion parity: training blanks arm-occluded depth pixels to the
+        # no-hit value; default OFF for v1 (arm stowed) and ON for arm-aware v2.  Pass an explicit
+        # callable to override, or arm_occlusion=False to disable.
+        use_mask = bool(self.arm_aware) if arm_occlusion is None else bool(arm_occlusion)
+        if arm_occlusion is False:
+            self.arm_occlusion_mask_fn = None
+        elif arm_occlusion_mask_fn is not None:
+            self.arm_occlusion_mask_fn = arm_occlusion_mask_fn
+        elif use_mask:
+            self.arm_occlusion_mask_fn = make_arm_occlusion_mask_fn(
+                arm_joint_names=self.arm_joint_names
+            )
+        else:
+            self.arm_occlusion_mask_fn = None
         self.frame_dim = FRAME_DIM_V2 if self.arm_aware else PROPRIO_DIM
         self.history_dim = self.frame_dim * self.history_size
         self.estimator_calls = 0
@@ -428,6 +563,17 @@ class LegPolicyRunner:
         depth = np.asarray(depth, dtype=np.float32)
         if depth.shape != (DEPTH_H, DEPTH_W):
             raise JepaObservationError(f"depth must be ({DEPTH_H}, {DEPTH_W}), got {depth.shape}")
+        if self.arm_occlusion_mask_fn is not None:
+            mask = self.arm_occlusion_mask_fn(observation)
+            if mask is not None:
+                mask = np.asarray(mask, dtype=bool)
+                if mask.shape != (DEPTH_H, DEPTH_W):
+                    raise JepaObservationError(
+                        f"arm occlusion mask shape {mask.shape} != expected {(DEPTH_H, DEPTH_W)}"
+                    )
+                if bool(mask.any()):
+                    depth = depth.copy()
+                    depth[mask] = np.float32(NO_HIT_DEPTH_VALUE)
 
         frame = build_proprio_frame(
             observation,
@@ -589,6 +735,7 @@ __all__ = [
     "HISTORY_DIM",
     "HISTORY_DIM_V2",
     "JOINT_ORDER",
+    "NO_HIT_DEPTH_VALUE",
     "OBS_CLIP",
     "OBS_SCALES",
     "PROPRIO_DIM",
@@ -596,9 +743,11 @@ __all__ = [
     "LegPolicyRunner",
     "NumpySession",
     "arm_extra_labels",
+    "arm_joint_positions_by_name",
     "build_arm_extra",
     "build_proprio_frame",
     "joint_targets_to_array",
+    "make_arm_occlusion_mask_fn",
     "obs_scales",
     "open_onnx_sessions",
     "proprio_frame_labels",

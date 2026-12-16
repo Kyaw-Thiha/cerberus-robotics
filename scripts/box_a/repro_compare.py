@@ -126,18 +126,31 @@ def _load_tfevents(path: Path, tags: Sequence[str] | None = None) -> dict[str, A
     accumulator = EventAccumulator(str(path), size_guidance={"scalars": 0})
     accumulator.Reload()
     available = list(accumulator.Tags().get("scalars", []))
-    selected = list(tags) if tags is not None else available
-    selected = [tag for tag in selected if tag in available]
+    if tags is None:
+        # rsl-rl 5.5.1 also writes ``<tag>/time`` scalars whose x-axis is wall-clock seconds, not the
+        # iteration; mixing them into the union step grid padded every real metric with NaNs.
+        selected = [tag for tag in available if not tag.endswith("/time")]
+    else:
+        selected = [tag for tag in tags if tag in available]
     if not selected:
         raise CurveFormatError(f"{path}: no requested scalar tags found (available: {available})")
+    series: dict[str, dict[str, list[float]]] = {}
     by_tag: dict[str, dict[int, float]] = {}
     for tag in selected:
-        by_tag[tag] = {int(event.step): float(event.value) for event in accumulator.Scalars(tag)}
+        events = [(int(event.step), float(event.value)) for event in accumulator.Scalars(tag)]
+        by_tag[tag] = {step: value for step, value in events}
+        series[tag] = {"steps": [float(step) for step, _ in events], "values": [value for _, value in events]}
     iterations = sorted({step for values in by_tag.values() for step in values})
     metrics = {
         tag: [values.get(step, float("nan")) for step in iterations] for tag, values in by_tag.items()
     }
-    return {"iterations": [float(step) for step in iterations], "metrics": metrics}
+    return {
+        "iterations": [float(step) for step in iterations],
+        "metrics": metrics,
+        # Padding NaNs above only align ragged tags on the display/comparison grid; the real event
+        # values are kept per tag so non-finite counts never include padding.
+        "series": series,
+    }
 
 
 def load_training_curve(path: str | Path, tags: Sequence[str] | None = None) -> dict[str, Any]:
@@ -224,7 +237,13 @@ def _nonfinite_summary(curve: Mapping[str, Any]) -> dict[str, Any]:
     total = 0
     nonfinite = 0
     by_metric: dict[str, int] = {}
-    for name, values in curve.get("metrics", {}).items():
+    series = curve.get("series")
+    if isinstance(series, Mapping) and series:
+        # tfevents: count only real event values (never ragged-grid padding).
+        items = [(name, entry.get("values", [])) for name, entry in series.items() if isinstance(entry, Mapping)]
+    else:
+        items = list(curve.get("metrics", {}).items())
+    for name, values in items:
         bad = 0
         for value in values:
             total += 1

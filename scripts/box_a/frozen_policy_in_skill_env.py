@@ -32,6 +32,11 @@ from typing import Any
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+# Deploy modules live under plugins/jeplo_lab3/deploy (no generic top-level ``deploy`` package);
+# inserting the plugin root matches the deploy tests and makes ``from deploy import ...`` work.
+_PLUGIN_ROOT = _REPO_ROOT / "policy/locomotion/plugins/jeplo_lab3"
+if str(_PLUGIN_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PLUGIN_ROOT))
 DEFAULT_TASK_ID = "Cerberus-Go2Arx5-ArticulatedOpen-v0"
 MIN_STEPS = 100
 SENSOR_OFFSET_POS = (0.275, 0.0, 0.148)
@@ -214,11 +219,6 @@ def _run(args, stages: StageLog) -> tuple[str, bool, int, dict[str, Any]]:
 
         from common.cerberus_compat.cfg_registry import load_env_cfg
         from common.cerberus_compat.isaac_data import as_tensor
-        from policy.locomotion.tasks.arm_aware_v2 import arm_kinematics as kin
-        from policy.locomotion.tasks.arm_aware_v2.dcpc import dcpc_message
-        from policy.manipulation.skills.articulated_open import (
-            register as skill_register,
-        )
 
         if not args.models:
             raise SystemExit("--models (or JEPLO_V2_MODELS) is required")
@@ -232,6 +232,14 @@ def _run(args, stages: StageLog) -> tuple[str, bool, int, dict[str, Any]]:
         simulation_app = app_launcher.app
 
         stages.enter("register_and_cfg", args.task)
+        # policy.locomotion.__init__ imports isaaclab_tasks.utils, so every policy.* import must
+        # happen AFTER AppLauncher (Kit started).
+        from policy.locomotion.tasks.arm_aware_v2 import arm_kinematics as kin
+        from policy.locomotion.tasks.arm_aware_v2.dcpc import dcpc_message
+        from policy.manipulation.skills.articulated_open import (
+            register as skill_register,
+        )
+
         skill_register.register_all()
         env_cfg = load_env_cfg(args.task)
         env_cfg.scene.num_envs = 1

@@ -126,3 +126,85 @@ def test_validate_onnx_contract_arm_aware_requires_620():
 
     with pytest.raises(ValueError, match="unexpected sensor_estimator inputs"):
         je.validate_onnx_contract(enc, pol, arm_aware=False)
+
+
+def test_arm_occlusion_mask_fn_defaults_off_v1_on_v2_and_accepts_explicit():
+    obs, arm_default = _obs()
+    sessions = _V2Sessions()
+    v1 = je.LegPolicyRunner(sessions.encoder, sessions.actor)
+    assert v1.arm_occlusion_mask_fn is None
+    v2_default = je.LegPolicyRunner(
+        _V2Sessions().encoder, _V2Sessions().actor, arm_aware=True, arm_default_joint_pos=arm_default
+    )
+    assert callable(v2_default.arm_occlusion_mask_fn)
+    disabled = je.LegPolicyRunner(
+        _V2Sessions().encoder, _V2Sessions().actor, arm_aware=True, arm_occlusion=False
+    )
+    assert disabled.arm_occlusion_mask_fn is None
+
+    capsule = [{"link": "base_link", "p0": [0.5, 0.0, 0.0], "p1": [1.0, 0.0, 0.0], "radius_m": 0.05}]
+    mask_fn = je.make_arm_occlusion_mask_fn(
+        capsules_cfg=capsule,
+        sensor_pose_in_base=((0.0, 0.0, 0.07), (1.0, 0.0, 0.0, 0.0)),
+    )
+    zeros_obs = dict(obs)
+    zeros_obs["arm_joint_pos"] = {name: 0.0 for name in je.ARM_JOINT_NAMES}
+    mask = mask_fn(zeros_obs)
+    assert mask.shape == (je.DEPTH_H, je.DEPTH_W) and mask.dtype == bool
+    assert int(mask.sum()) > 0
+    assert int(mask.sum()) < mask.size
+
+
+def test_runner_blanks_arm_occluded_pixels_with_synthetic_pose():
+    obs, arm_default = _obs()
+    zeros = {name: 0.0 for name in je.ARM_JOINT_NAMES}
+    obs["arm_joint_pos"] = zeros
+    obs["arm_joint_vel"] = zeros
+    obs["depth"] = np.full((je.DEPTH_H, je.DEPTH_W), 0.4, dtype=np.float32)
+    capsule = [{"link": "base_link", "p0": [0.5, 0.0, 0.0], "p1": [1.0, 0.0, 0.0], "radius_m": 0.05}]
+    mask_fn = je.make_arm_occlusion_mask_fn(
+        capsules_cfg=capsule,
+        sensor_pose_in_base=((0.0, 0.0, 0.07), (1.0, 0.0, 0.0, 0.0)),
+    )
+    mask = mask_fn(obs)
+    sessions = _V2Sessions()
+    runner = je.LegPolicyRunner(
+        sessions.encoder,
+        sessions.actor,
+        arm_aware=True,
+        arm_default_joint_pos=arm_default,
+        arm_occlusion_mask_fn=mask_fn,
+    )
+    before = obs["depth"].copy()
+    result = runner.act(obs)
+    np.testing.assert_array_equal(obs["depth"], before)  # input observation not mutated
+    stack = sessions.encoder_feeds[0]["depth_stack"][0]
+    np.testing.assert_allclose(stack[0][mask], 1.0, atol=0.0)
+    np.testing.assert_allclose(stack[0][~mask], 0.4, atol=1e-6)
+    np.testing.assert_allclose(result["depth_stack"][0, -1][mask], 1.0, atol=0.0)
+    # The mask is identical when the caller disables it explicitly.
+    plain_sessions = _V2Sessions()
+    plain = je.LegPolicyRunner(
+        plain_sessions.encoder,
+        plain_sessions.actor,
+        arm_aware=True,
+        arm_default_joint_pos=arm_default,
+        arm_occlusion=False,
+    )
+    plain.act(obs)
+    np.testing.assert_allclose(plain_sessions.encoder_feeds[0]["depth_stack"][0], 0.4, atol=1e-6)
+
+
+def test_arm_joint_positions_resolved_by_name_never_positionally():
+    named = {name: float(10 + i) for i, name in enumerate(je.ARM_JOINT_NAMES)}
+    shuffled = {name: named[name] for name in reversed(list(je.ARM_JOINT_NAMES))}
+    assert je.arm_joint_positions_by_name({"arm_joint_pos": shuffled}) == named
+    # array form follows the canonical ARM_JOINT_NAMES order
+    arr = np.array([named[name] for name in je.ARM_JOINT_NAMES])
+    assert je.arm_joint_positions_by_name({"arm_joint_pos": arr}) == named
+    import pytest
+
+    with pytest.raises(je.JepaObservationError, match="missing"):
+        je.arm_joint_positions_by_name({"arm_joint_pos": {"joint1": 0.0}})
+    with pytest.raises(je.JepaObservationError, match="arm_joint_pos"):
+        je.arm_joint_positions_by_name({})

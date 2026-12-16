@@ -321,6 +321,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Export an UNTRAINED arm-aware v2 JEPLO model pair + checkpoint.")
     parser.add_argument(
         "--output-dir",
+        "--out-dir",
+        dest="output_dir",
         type=str,
         default=str(_REPO_ROOT / "outputs/jeplo_lab3/untrained_v2"),
     )

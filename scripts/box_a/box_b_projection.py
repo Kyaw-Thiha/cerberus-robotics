@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import sys
 from pathlib import Path
 from typing import Any
@@ -35,8 +36,8 @@ _spec.loader.exec_module(_tp)
 
 WARM_START_CAP_HOURS = 10.0
 SCRATCH_CAP_HOURS = 16.0
-EVAL_RESERVE_MINUTES = 20.0
-SETUP_HOURS = 0.3
+EVAL_RESERVE_MINUTES = 60.0
+SETUP_HOURS = 0.75
 NUM_ENVS = 4096
 NUM_STEPS_PER_ENV = 24
 TOTAL_STEPS_DEFAULT = 3000 * NUM_STEPS_PER_ENV * NUM_ENVS  # 294,912,000 (v2 config)
@@ -81,6 +82,19 @@ def reproduction_sane(report: dict[str, Any] | None) -> bool:
     return False
 
 
+def arm_aware_overhead_ratio(report: dict[str, Any] | None) -> float | None:
+    """Read ``overhead_ratio`` from the step 3b/3c overhead JSON (None when absent/invalid)."""
+    if not report:
+        return None
+    value = report.get("overhead_ratio")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    ratio = float(value)
+    if not math.isfinite(ratio) or ratio <= 0.0:
+        return None
+    return ratio
+
+
 def build_projection(
     *,
     throughput: dict[str, Any],
@@ -89,8 +103,16 @@ def build_projection(
     total_steps: float = TOTAL_STEPS_DEFAULT,
     warm_start_report: dict[str, Any] | None = None,
     repro_report: dict[str, Any] | None = None,
+    env_overhead_report: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    sps = float(throughput["env_steps_per_second"])
+    measured_sps = float(throughput["env_steps_per_second"])
+    overhead_ratio = arm_aware_overhead_ratio(env_overhead_report)
+    effective_ratio = overhead_ratio if overhead_ratio is not None else 1.0
+    # The Box A step-3 throughput is the flat arm-stowed task; Box B trains the arm-aware v2 env.
+    # Apply the measured per-env-step overhead ratio; ratio 1.0 when step 3b/3c was not available.
+    sps = measured_sps / effective_ratio
+    if not math.isfinite(sps) or sps <= 0.0:
+        raise ValueError(f"effective env_steps_per_second invalid: {sps}")
     decision = bool(warm_start and repro_sane)
     cap_hours = WARM_START_CAP_HOURS if decision else SCRATCH_CAP_HOURS
     eval_hours = EVAL_RESERVE_MINUTES / 60.0
@@ -112,9 +134,14 @@ def build_projection(
             "cap_hours": cap_hours,
             "eval_reserve_minutes": EVAL_RESERVE_MINUTES,
             "setup_hours": SETUP_HOURS,
+            "requires_coordinator_approval": not decision,
+            "stop_and_report": not decision,
         },
         "throughput": {
             "env_steps_per_second": sps,
+            "measured_flat_env_steps_per_second": measured_sps,
+            "arm_aware_overhead_ratio": effective_ratio,
+            "env_overhead_available": overhead_ratio is not None,
             "num_envs": int(throughput.get("num_envs", NUM_ENVS)),
             "source_schema": throughput.get("schema"),
         },
@@ -133,6 +160,7 @@ def build_projection(
         "inputs": {
             "warm_start_report": warm_start_report,
             "reproduction_report": repro_report,
+            "env_overhead_report": env_overhead_report,
         },
     }
 
@@ -153,7 +181,9 @@ def render_markdown(projection: dict[str, Any]) -> str:
         "",
         "| field | value |",
         "|---|---|",
-        f"| measured throughput | {t['env_steps_per_second']:.2f} env-steps/s |",
+        f"| measured flat throughput | {t['measured_flat_env_steps_per_second']:.2f} env-steps/s |",
+        f"| arm-aware overhead ratio (3b; 1.0 if absent) | {t['arm_aware_overhead_ratio']:.3f} |",
+        f"| effective arm-aware throughput | {t['env_steps_per_second']:.2f} env-steps/s |",
         f"| Box B cap | {d['cap_hours']:.1f} h (80% stop/report at {b['eighty_percent_cap_hours']:.1f} h) |",
         f"| setup / eval reserve | {d['setup_hours']:.1f} h / {d['eval_reserve_minutes']:.0f} min |",
         f"| projected training wall-clock (planned steps) | {b['projected_training_hours']:.2f} h |",
@@ -168,6 +198,14 @@ def render_markdown(projection: dict[str, Any]) -> str:
             "this file is the small JSON+MD record under `outputs/s18_status/`."
         ),
         "",
+        (
+            "**Scratch route gate:** `decision.route == scratch` requires a coordinator top-up row before any "
+            "Box B box is created: STOP, write the request, do not auto-provision the 16 h box. Warm start "
+            "(10 h) proceeds only when the wave budget row still covers it."
+            if d.get("stop_and_report")
+            else "**Warm-start route:** proceeds only after `budget_guard.py` confirms the wave budget covers Box B."
+        ),
+        "",
     ]
     return "\n".join(lines)
 
@@ -177,6 +215,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--throughput-json", required=True)
     p.add_argument("--warm-start-json", default=None, help="checkpoint load check report JSON")
     p.add_argument("--repro-compare-json", default=None, help="repro_compare.py report JSON")
+    p.add_argument(
+        "--env-overhead-json",
+        default=None,
+        help="step 3b/3c env overhead JSON (arm-aware vs flat step time); absent -> ratio 1.0",
+    )
     p.add_argument("--warm-start-loaded", action="store_true", help="explicit override when no report exists")
     p.add_argument("--reproduction-sane", action="store_true", help="explicit override when no report exists")
     p.add_argument("--total-steps", type=float, default=TOTAL_STEPS_DEFAULT)
@@ -194,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit(f"throughput JSON not found: {args.throughput_json}")
     warm_report = _load_json(args.warm_start_json)
     repro_report = _load_json(args.repro_compare_json)
+    overhead_report = _load_json(args.env_overhead_json)
     warm = args.warm_start_loaded or warm_start_loaded(warm_report)
     sane = args.reproduction_sane or reproduction_sane(repro_report)
     projection = build_projection(
@@ -203,6 +247,7 @@ def main(argv: list[str] | None = None) -> int:
         total_steps=float(args.total_steps),
         warm_start_report=warm_report,
         repro_report=repro_report,
+        env_overhead_report=overhead_report,
     )
     out_json = Path(args.out_json)
     out_md = Path(args.out_md)

@@ -61,3 +61,35 @@ def test_stage_log_payload_always_has_last_stage():
 def test_watchdog_rejects_nonpositive_timeout():
     with pytest.raises(ValueError), fs.watchdog(0):
         pass
+
+
+def test_frozen_policy_has_plugin_root_on_sys_path_and_imports_policy_after_launcher():
+    plugin_root = _PATH.resolve().parents[2] / "policy/locomotion/plugins/jeplo_lab3"
+    assert str(plugin_root) in [str(Path(p).resolve()) if Path(p).exists() else p for p in sys.path] or str(plugin_root) in sys.path
+    # deploy imports resolve with the plugin root inserted (deploy is a package under the plugin)
+    import deploy.jepa_encoder_infer as je  # noqa: F401
+    source = _PATH.read_text(encoding="utf-8")
+    launch_idx = source.index("stages.enter(\"launch_app\"")
+    assert launch_idx < source.index("from policy.locomotion.tasks.arm_aware_v2 import arm_kinematics")
+    assert launch_idx < source.index("from policy.manipulation.skills.articulated_open import")
+    # The retry marker is printed after AppLauncher returns (not before Kit starts).
+    assert source.index("stages.enter(\"register_and_cfg\"") < source.index("skill_register.register_all()")
+
+
+def test_check_warm_start_loads_pure_modules_by_path_without_policy_import():
+    warm = _PATH.parent / "check_warm_start.py"
+    source = warm.read_text(encoding="utf-8")
+    assert "from policy.locomotion" not in source
+    assert "_load_file_module" in source
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_check_warm_start_under_test", warm)
+    ws = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ws
+    spec.loader.exec_module(ws)
+    mod = ws._load_file_module(
+        "policy/locomotion/plugins/jeplo_lab3/rl/checkpoint_io.py", "_ws_checkpoint_io_test"
+    )
+    assert hasattr(mod, "plan_layout_warm_start")
+    layout = ws._load_file_module("policy/locomotion/jeplo_layout/layout_spec.py", "_ws_layout_test")
+    assert layout.arm_aware_layout().total_obs_dim == 1051

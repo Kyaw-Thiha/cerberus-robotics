@@ -123,7 +123,8 @@ state survives). Do not edit shards by hand. Raw shards stay under `shards/` for
 ## 4. Convert HDF5 -> LeRobot v3.0
 
 Use the repo's v3.0 writer (pyarrow is on the image); Arena 0.4.0's converter writes v2.1 which LeRobot 0.7.1
-refuses:
+refuses (version assumption: LeRobot 0.7.1 / v3.0 layout, from `docs/arena_mimic_check.md`; `lerobot-train` flags
+in `policy/manipulation/algorithms/*/config.yaml` remain UNVERIFIED until the box run):
 
 ```bash
 PYTHONPATH=.:docs/arena_spike/q4/post /isaac-sim/python.sh \
@@ -133,6 +134,7 @@ PYTHONPATH=.:docs/arena_spike/q4/post /isaac-sim/python.sh \
   --repo-id pick_place_scripted \
   --fps 20 \
   --backend auto \
+  --clone "" \
   --report "$DATA/lerobot/conversion_report.json"
 ```
 

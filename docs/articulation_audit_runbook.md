@@ -59,7 +59,7 @@ Render tables / sanitized summary (no hashes or scene data in the committed outp
 
 ```bash
 $PY -m common.cerberus_worlds.compiler.articulation_audit.cli \
-    --audits <audit1.json> <audit2.json> \
+    --audits <audit1.json> --audits <audit2.json> \
     --render-md docs/articulation_audit.md --summary-out docs/articulation_audit_summary.json
 ```
 
@@ -76,6 +76,7 @@ Exact commands for this stage:
 ```bash
 # on the GPU pod (shell inside the container), from the repo root
 export ISAACLAB_PATH=${ISAACLAB_PATH:-/workspace/isaaclab}
+PY=${PY:-python3}
 
 # 0. produce the CPU audit and overlay plan for the scene/models on the pod
 $PY -m common.cerberus_worlds.compiler.articulation_audit.cli \

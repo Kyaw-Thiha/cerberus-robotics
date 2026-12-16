@@ -470,6 +470,22 @@ def _resolve_manifest(cfg: Mapping[str, Any], converted_dir: Path):
         ) from exc
 
 
+def resolve_checkpoint_path(train_out: Path, checkpoint_rel: str | Path) -> Path:
+    """Resolve a configured checkpoint path relative to ``train_out``.
+
+    A relative path may be an exact path or a glob (e.g. ``**/model_epoch_200.pth``) for trainers
+    whose run directory has a timestamp. Glob matches are sorted; the most recently modified match wins.
+    """
+    rel = str(checkpoint_rel)
+    candidate = train_out / rel
+    if not any(ch in rel for ch in "*?["):
+        return candidate
+    matches = [p for p in train_out.glob(rel) if p.exists()]
+    if not matches:
+        return candidate
+    return max(matches, key=lambda p: (p.stat().st_mtime_ns, str(p)))
+
+
 def make_grid_runner(
     cfg: Mapping[str, Any],
     *,
@@ -505,7 +521,7 @@ def make_grid_runner(
         checkpoint_rel = checkpoints.get(algorithm)
         if not checkpoint_rel:
             raise ValueError(f"no checkpoint path configured for algorithm {algorithm!r}")
-        checkpoint_path = train_out / str(checkpoint_rel)
+        checkpoint_path = resolve_checkpoint_path(train_out, checkpoint_rel)
         overrides = dict(train_overrides.get(algorithm, {}) or {})
         algo_cfg: dict[str, Any] = {"manifest": manifest_dict}
         algo_cfg.update(overrides)
@@ -514,6 +530,11 @@ def make_grid_runner(
         if not checkpoint_path.exists():
             train_out.mkdir(parents=True, exist_ok=True)
             cmd_runner(argv)
+            checkpoint_path = resolve_checkpoint_path(train_out, checkpoint_rel)
+            if not checkpoint_path.exists():
+                raise FileNotFoundError(
+                    f"{algorithm} training finished but checkpoint {train_out / str(checkpoint_rel)} was not found"
+                )
         eval_cell = dict(cell)
         eval_cell["checkpoint_path"] = str(checkpoint_path)
         eval_cell["subset_dataset_dir"] = str(subset_dir)

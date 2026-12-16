@@ -93,3 +93,57 @@ def test_check_warm_start_loads_pure_modules_by_path_without_policy_import():
     assert hasattr(mod, "plan_layout_warm_start")
     layout = ws._load_file_module("policy/locomotion/jeplo_layout/layout_spec.py", "_ws_layout_test")
     assert layout.arm_aware_layout().total_obs_dim == 1051
+
+
+def test_main_writes_ok_json_before_close_when_close_raises_system_exit(tmp_path, monkeypatch):
+    import json
+
+    out = tmp_path / "step4_frozen.json"
+    events = []
+
+    class StubApp:
+        def close(self):
+            events.append("close")
+            payload = json.loads(out.read_text())
+            assert payload["status"] == "ok" and payload["ok"] is True
+            raise SystemExit(0)
+
+    def fake_run(args, stages, app_holder=None):
+        events.append("run")
+        app_holder["app"] = StubApp()
+        return "ok", True, 100, {"actor_calls": 100, "estimator_calls": 20}
+
+    from common.cerberus_compat import launcher as _launcher
+
+    monkeypatch.setattr(_launcher, "add_launcher_args", lambda parser: None)
+    monkeypatch.setattr(fs, "_run", fake_run)
+    rc = fs.main(["--models", "fake_onnx", "--out", str(out)], exit_fn=lambda code: events.append(("exit", code)))
+    assert rc == 0
+    assert events == ["run", "close"]
+    payload = json.loads(out.read_text())
+    assert payload["status"] == "ok" and payload["steps_completed"] == 100
+
+
+def test_main_failure_writes_json_and_preserves_rc_before_close(tmp_path, monkeypatch):
+    import json
+
+    out = tmp_path / "step4_fail.json"
+    events = []
+
+    class StubApp:
+        def close(self):
+            events.append("close")
+
+    def fake_run(args, stages, app_holder=None):
+        app_holder["app"] = StubApp()
+        raise RuntimeError("boom")
+
+    from common.cerberus_compat import launcher as _launcher
+
+    monkeypatch.setattr(_launcher, "add_launcher_args", lambda parser: None)
+    monkeypatch.setattr(fs, "_run", fake_run)
+    rc = fs.main(["--models", "fake_onnx", "--out", str(out)], exit_fn=lambda code: events.append(("exit", code)))
+    assert rc == 1
+    assert events == [("exit", 1)]
+    payload = json.loads(out.read_text())
+    assert payload["status"] == "failed" and payload["ok"] is False

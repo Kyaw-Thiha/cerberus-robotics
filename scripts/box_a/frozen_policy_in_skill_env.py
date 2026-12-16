@@ -159,9 +159,14 @@ class StageLog:
 
 
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
+    """Write the JSON and flush+fsync it so a later app.close() cannot drop it."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    data = json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
     os.replace(tmp, path)
 
 
@@ -197,8 +202,15 @@ def _make_lidar_cfg(update_period: float):
     )
 
 
-def _run(args, stages: StageLog) -> tuple[str, bool, int, dict[str, Any]]:
-    """Simulator path (all heavy imports are lazy inside this function)."""
+def _run(
+    args, stages: StageLog, app_holder: dict[str, Any] | None = None
+) -> tuple[str, bool, int, dict[str, Any]]:
+    """Simulator path (all heavy imports are lazy inside this function).
+
+    ``simulation_app`` is stored in ``app_holder["app"]`` and closed by :func:`main` AFTER the
+    result JSON is written+fsynced (SimulationApp.close() exits 0 and would otherwise turn a
+    clean run into ``status: failed``).
+    """
     steps_completed = 0
     extra: dict[str, Any] = {
         "task": args.task,
@@ -230,6 +242,8 @@ def _run(args, stages: StageLog) -> tuple[str, bool, int, dict[str, Any]]:
         stages.enter("launch_app", "AppLauncher")
         app_launcher = AppLauncher(args)
         simulation_app = app_launcher.app
+        if app_holder is not None:
+            app_holder["app"] = simulation_app
 
         stages.enter("register_and_cfg", args.task)
         # policy.locomotion.__init__ imports isaaclab_tasks.utils, so every policy.* import must
@@ -382,14 +396,10 @@ def _run(args, stages: StageLog) -> tuple[str, bool, int, dict[str, Any]]:
                 env.close()
             except Exception:  # noqa: BLE001
                 pass
-        if simulation_app is not None:
-            try:
-                simulation_app.close()
-            except Exception:  # noqa: BLE001
-                pass
+        # simulation_app is closed last by main(), after the result JSON is written.
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, exit_fn: Any = None) -> int:
     parser = build_parser()
     from common.cerberus_compat.launcher import add_launcher_args
 
@@ -402,9 +412,10 @@ def main(argv: list[str] | None = None) -> int:
     if not math.isfinite(args.timeout_s) or args.timeout_s <= 0:
         parser.error("--timeout-s must be finite and > 0")
     stages = StageLog()
+    app_holder: dict[str, Any] = {"app": None}
     try:
         with watchdog(float(args.timeout_s)):
-            status, ok, completed, extra = _run(args, stages)
+            status, ok, completed, extra = _run(args, stages, app_holder)
     except WatchdogTimeout as exc:
         status, ok, completed, extra = "timeout", False, 0, {"error_detail": str(exc)}
     except BaseException as exc:  # noqa: BLE001
@@ -421,13 +432,27 @@ def main(argv: list[str] | None = None) -> int:
         error=error,
         extra=extra,
     )
+    # Write + flush + fsync BEFORE simulation_app.close() (close exits 0 per docs/dev_machine.md:138).
     _write_json(Path(args.out), payload)
     print(
         f"[frozen-skill] wrote {args.out} status={status} last_stage={payload['last_stage_reached']} "
         f"steps={completed}/{args.steps}",
         flush=True,
     )
-    return 0 if ok else (124 if status == "timeout" else 1)
+    sys.stdout.flush()
+    sys.stderr.flush()
+    rc = 0 if ok else (124 if status == "timeout" else 1)
+    if rc != 0:
+        # Repo crash/exit pattern: preserve the non-zero rc even if close() would exit 0.
+        (exit_fn or os._exit)(rc)
+        return rc
+    app = app_holder.get("app")
+    if app is not None:
+        try:
+            app.close()
+        except BaseException as exc:  # noqa: BLE001 - clean run already wrote its JSON; close is last
+            print(f"[frozen-skill] app close raised: {type(exc).__name__}")
+    return rc
 
 
 if __name__ == "__main__":

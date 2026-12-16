@@ -32,7 +32,7 @@ from common.cerberus_description.go2_arx5_spec import ARX5_ARM_JOINTS, TCP_BODY_
 
 from ..layout import ARM_AWARE_V2_LAYOUT, layout_for
 from .go2_loco_env import Go2LocoEnv
-from .go2_loco_env_cfg import Go2LocoEnvCfg
+from .go2_loco_env_cfg import Go2LocoEnvCfg, _make_play
 
 
 def _arm_aware_v2_config() -> dict[str, Any]:
@@ -258,4 +258,15 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
             robot.write_joint_state_to_sim(default_pos, zeros, joint_ids=self._arm_joint_ids_t, env_ids=env_ids)
 
 
-__all__ = ["ArmAwareEnvCfg", "Go2LocoArmAwareEnv"]
+@configclass
+class ArmAwareEnvCfg_PLAY(ArmAwareEnvCfg):
+    """Play/eval variant of the arm-aware JEPLO Lab 3.0 task (arm goal events kept active)."""
+
+    is_play_env: bool = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        _make_play(self)
+
+
+__all__ = ["ArmAwareEnvCfg", "ArmAwareEnvCfg_PLAY", "Go2LocoArmAwareEnv"]

@@ -371,10 +371,55 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
             sub_terrain.proportion = uniform_proportion
 
 
+def _make_play(cfg) -> None:
+    """Deterministic eval variant: small scene, no physical randomization/pushes, fixed reset pose."""
+    cfg.is_play_env = True
+    cfg.scene.num_envs = 16
+    for name in (
+        "randomize_rigid_body_mass_base",
+        "randomize_rigid_body_mass_others",
+        "randomize_com_positions",
+        "randomize_push_robot",
+        "randomize_rigid_body_material",
+        "randomize_motor_zero_offset",
+    ):
+        if hasattr(cfg.events, name):
+            setattr(cfg.events, name, None)
+    if getattr(cfg.events, "reset_robot_joints", None) is not None:
+        cfg.events.reset_robot_joints.params = {
+            "position_range": (1.0, 1.0),
+            "velocity_range": (0.0, 0.0),
+        }
+    if getattr(cfg.events, "reset_base", None) is not None:
+        cfg.events.reset_base.params = {
+            "pose_range": {"x": (0.0, 0.0), "y": (0.0, 0.0), "z": (0.0, 0.0), "yaw": (0.0, 0.0)},
+            "velocity_range": {
+                "x": (0.0, 0.0),
+                "y": (0.0, 0.0),
+                "z": (0.0, 0.0),
+                "roll": (0.0, 0.0),
+                "pitch": (0.0, 0.0),
+                "yaw": (0.0, 0.0),
+            },
+        }
+
+
+@configclass
+class Go2LocoEnvCfg_PLAY(Go2LocoEnvCfg):
+    """Play/eval variant of the flat arm-stowed JEPLO Lab 3.0 task."""
+
+    is_play_env: bool = True
+
+    def __post_init__(self):
+        super().__post_init__()
+        _make_play(self)
+
+
 __all__ = [
     "BASE_PRIM_PATH",
     "EventCfg",
     "Go2LocoEnvCfg",
+    "Go2LocoEnvCfg_PLAY",
     "Go2LocoSceneCfg",
     "RewardCfg",
 ]

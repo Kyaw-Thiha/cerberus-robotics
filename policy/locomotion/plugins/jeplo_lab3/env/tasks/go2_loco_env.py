@@ -95,6 +95,10 @@ class Go2LocoEnv(DirectRLEnv):
         self._arm_joint_ids_t = torch.tensor(self._arm_joint_ids, device=self.device, dtype=torch.long)
 
         self._reset_buf = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        # UI/playback state expected by the Play branch (no window in headless 3.0)
+        self._ui_in_place_rotation = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._ui_in_place_ang_vel = torch.zeros(self.num_envs, device=self.device)
+        self._track_env_id = 0
 
         # ---- privileged summaries of startup-randomized physics ----
         base_body_ids, _ = self._robot.find_bodies("base")
@@ -258,6 +262,12 @@ class Go2LocoEnv(DirectRLEnv):
         print(f"Height map shape: {self._height_map_shape}")
         self._show_debug_viz = False
         self._pred_height_map = None
+        # Non-policy joints (arm + gripper on GO2_ARX5_CFG): hold their default (stowed/open) targets.
+        self._non_leg_joint_ids = [i for i in range(self._robot.num_joints) if i not in self._leg_joint_ids]
+        self._non_leg_joint_ids_t = torch.tensor(
+            self._non_leg_joint_ids, device=self.device, dtype=torch.long
+        )
+        self._write_hold_targets(None)
 
     # ------------------------------------------------------------------ hooks for arm-aware subclass
     def _proprio_extra(self) -> torch.Tensor | None:
@@ -288,6 +298,22 @@ class Go2LocoEnv(DirectRLEnv):
 
     def _extra_reward_rates(self) -> dict:
         return {}
+
+    def _write_hold_targets(self, env_ids) -> None:
+        """Set position targets of non-policy joints (arm/gripper) to their default pose."""
+        if self._non_leg_joint_ids_t.numel() == 0:
+            return
+        defaults = _to_torch(self._robot.data.default_joint_pos)[:, self._non_leg_joint_ids_t]
+        if env_ids is not None:
+            defaults = defaults[env_ids]
+        try:
+            self._robot.set_joint_position_target_index(
+                target=defaults.clone(), joint_ids=self._non_leg_joint_ids_t, env_ids=env_ids
+            )
+        except Exception:  # noqa: BLE001 - deprecated fallback
+            self._robot.set_joint_position_target(
+                defaults.clone(), joint_ids=self._non_leg_joint_ids, env_ids=env_ids
+            )
 
     # ------------------------------------------------------------------ scene / reset
     def _setup_scene(self):
@@ -735,6 +761,7 @@ class Go2LocoEnv(DirectRLEnv):
         self._max_move_distance[env_ids] = 0.0
 
         super()._reset_idx(env_ids)
+        self._write_hold_targets(env_ids)
 
         # Gain curriculum (starts after iteration 5000): applied to the LEG joints only via the
         # 3.0 articulation writers (works for implicit and explicit actuators).

@@ -33,10 +33,10 @@ def v1_policy_shapes():
 def v2_policy_shapes():
     return cio.expected_jeplo_policy_shapes(
         actor_input_dim=254,
-        critic_input_dim=1049,
+        critic_input_dim=1051,
         proprio_hist_dim=620,
         height_scan_dim=300,
-        priv_dim=67,
+        priv_dim=69,
         jepa_feature_dim=512,
         num_actions=12,
     )
@@ -102,9 +102,9 @@ def test_v2_arm_aware_policy_shapes_change_only_the_expanded_inputs():
         "student_encoder.proprio_encoder.0.weight",
     }
     assert new["actor.0.weight"] == (512, 254)
-    assert new["critic.0.weight"] == (512, 1049)
+    assert new["critic.0.weight"] == (512, 1051)
     assert new["proprio_hist_encoder.0.weight"] == (256, 620)
-    assert new["priv_encoder.0.weight"] == (256, 67)
+    assert new["priv_encoder.0.weight"] == (256, 69)
     assert new["student_encoder.proprio_encoder.0.weight"] == (512, 620)
     # height encoder unchanged (height scan 300 is identical)
     assert old["height_map_encoder.0.weight"] == new["height_map_encoder.0.weight"]

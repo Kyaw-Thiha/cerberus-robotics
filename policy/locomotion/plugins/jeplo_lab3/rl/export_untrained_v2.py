@@ -7,7 +7,7 @@
 
 This is a smoke/fixture exporter, NOT a training step: weights are random-seeded. It builds the
 v2 layout (62-D frames = 45-D JEPLO base + 6 arm joint pos + 6 arm joint vel + 5 DCPC, history 10
--> proprio_hist 620, critic obs 1049, privileged 67) from
+-> proprio_hist 620; privileged 69 = 50 base + 17 arm + 2 arm-contact; critic obs 1051) from
 ``policy/locomotion/jeplo_layout/layout_spec.py``, exports the JEPLO-named ONNX pair
 (``policy.onnx`` + ``sensor_estimator.onnx``) and writes a JEPLO-format checkpoint.
 
@@ -196,8 +196,16 @@ def build_untrained_components(*, seed: int = 0, config: dict[str, Any] | None =
 
     cfg = _CONFIG.load_config() if config is None else config
     layout = arm_aware_layout()
-    if layout.frame_dim != 62 or layout.proprio_hist_dim != 620:
-        raise ValueError(f"arm-aware v2 layout must be 62-D frame / 620-D history, got {layout.frame_dim}/{layout.proprio_hist_dim}")
+    if (
+        layout.frame_dim != 62
+        or layout.proprio_hist_dim != 620
+        or layout.priv_dim != 69
+        or layout.total_obs_dim != 1051
+    ):
+        raise ValueError(
+            "arm-aware v2 layout must be 62-D frame / 620-D history / 69 priv / 1051 total, got "
+            f"{layout.frame_dim}/{layout.proprio_hist_dim}/{layout.priv_dim}/{layout.total_obs_dim}"
+        )
     torch.manual_seed(int(seed))
     policy_cfg = cfg["policy"]
     est_cfg = cfg["estimator"]

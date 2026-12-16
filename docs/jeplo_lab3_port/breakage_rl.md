@@ -112,7 +112,7 @@ Thus the JEPLO runner expects a raw tensor observation and finds `depth` under
   source is not on the laptop; the fork's unmodified `actor_critic.py`, `student_teacher.py`, `ppo.py`,
   `distillation.py`, `rollout_storage.py` were inspected for API shape only).
 - Actual torch 2.11.0+cpu / Python 3.12.16 execution of the port modules: **MEASURED on CPU** in
-  `data/ref/venv_cpu` (round-4 final: **61 passed, 0 skipped** in the CPU torch venv; **52 passed, 3 skipped**
+  `data/ref/venv_cpu` (integration-fix final own suites: **62 passed, 0 skipped** in the CPU torch venv; **52 passed, 4 skipped**
   in the laptop default env where torch is absent). Simulator/Isaac Lab/CUDA execution: **still UNTESTED IN
   SIMULATOR**; real env task ids, arm payload events and multi-GPU were not run through the simulator. The
   independent reviewer also loaded the real v1 checkpoint into the v1 port modules and expanded it on CPU
@@ -148,3 +148,20 @@ Thus the JEPLO runner expects a raw tensor observation and finds `depth` under
   0.0), numpy ordered-accumulation bit-identical only, torch outputs float-tolerance (reviewer real-checkpoint
   max|diff| actor 4.8e-6, critic 3.3e-6, teacher latent 7.5e-6, student latent 1.75e-4; torch.equal False).
   `empirical_normalization=true` rejected with a clear error (config validation + runner guard).
+
+## Integration-fix notes (env merge: v2 privileged 69 / total 1051)
+
+- Merged `integration` after the env branch: arm-aware layout now has privileged 69 (50 base + 17 arm +
+  2 arm-contact `base_link`/`eef_link`) and total observation 1051; the 19 JEPLO-order contact-force slots keep
+  their tags/positions (Head_upper/Head_lower zero-padded on the fused USD). `rl` code/tests/docs updated
+  (checkpoint_io shape plans, eval docstrings, export_untrained_v2, weight_expansion doc, README_box,
+  observation_layout; payload default in env config is now false for the fused GO2_ARX5 env).
+- `expand_first_layer` end-to-end with the real v1 checkpoint `ckpt_model_16199.pt` (`completed_iterations=16200`,
+  `iter=16199`) is CPU-tested in `rl/tests/test_real_v1_warm_start.py` under venv_cpu: strict load into v1-layout
+  models, expansion into 1051/69 v2 models (5 policy first layers + estimator prop_hist encoder; old columns
+  bit-exact copies, new columns exactly 0.0, 19 contact slots retain positions, arm-contact priv cols 67/68 zero),
+  strict load into v2 models, and actor/critic outputs on old-layout inputs with new columns zero match v1 within
+  `atol=rtol=1e-5` (measured actor 3.3e-6, critic 4.1e-6, estimator feature 6.7e-7). Weights exact; torch outputs
+  float-tolerance (not bit-identical).
+- Full requested CPU suites (policy/locomotion/{jeplo_layout,plugins/jeplo_lab3,analysis} + scripts/tests):
+  default env **656 passed, 19 skipped**; venv_cpu **639 passed, 23 skipped**.

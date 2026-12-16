@@ -47,6 +47,7 @@ Typical box usage (inside the Isaac Lab 3.0 container)::
 from __future__ import annotations
 
 import argparse
+import ast
 import importlib.util
 import json
 import sys
@@ -80,9 +81,40 @@ _CHECKPOINT_IO = _load_file_module(
     "policy/locomotion/plugins/jeplo_lab3/rl/checkpoint_io.py", "_jeplo_accept_checkpoint_io"
 )
 
-#: Task ids registered in ``plugins/jeplo_lab3/env/register.py`` (Play variants).
-PLAY_TASK_ID_V1 = "Isaac-Go2-Arx5-JeploLab3-Play-v1"
-PLAY_TASK_ID_ARM_AWARE_V2 = "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2"
+
+def _env_register_constants() -> dict[str, str]:
+    """Read string task-id constants from env/register.py (single source; no package import).
+
+    This avoids duplicating the literal task ids (the env test asserts task-id literals live only
+    in env/register.py), while keeping this eval module CPU-importable without gymnasium/Isaac.
+    """
+    path = _REPO_ROOT / "policy/locomotion/plugins/jeplo_lab3/env/register.py"
+    if not path.is_file():
+        return {}
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+        ):
+            try:
+                value = ast.literal_eval(node.value)
+            except (ValueError, TypeError, SyntaxError):
+                continue
+            if isinstance(value, str):
+                out[node.targets[0].id] = value
+    return out
+
+
+_ENV_REGISTER_CONSTANTS = _env_register_constants()
+#: Play task ids owned by plugins/jeplo_lab3/env/register.py (single source, read by AST above).
+PLAY_TASK_ID_V1 = _ENV_REGISTER_CONSTANTS.get("PLAY_TASK_ID_V1", "")
+PLAY_TASK_ID_ARM_AWARE_V2 = _ENV_REGISTER_CONSTANTS.get("PLAY_TASK_ID_ARM_AWARE_V2", "")
+PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS = _ENV_REGISTER_CONSTANTS.get(
+    "PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS", ""
+)
 JOINT_TARGETS_TASK_SUFFIX = "-JointTargets"
 
 DEFAULT_EVAL_PROTOCOL = "jeplo_lab3_acceptance_v1"
@@ -115,12 +147,14 @@ def default_task_id(arm_stowed: bool, arm_interface: str, explicit: str | None =
         return str(explicit)
     base = PLAY_TASK_ID_V1 if arm_stowed else PLAY_TASK_ID_ARM_AWARE_V2
     if arm_interface == "joint_targets":
+        if not arm_stowed and PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS:
+            return PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS
         return base + JOINT_TARGETS_TASK_SUFFIX
     return base
 
 
 def layout_mode(arm_stowed: bool) -> str:
-    """Observation layout selected by the run mode ('v1' 845-D or 'v2' 1049-D)."""
+    """Observation layout selected by the run mode ('v1' 845-D or 'v2' 1051-D)."""
     return "v1" if arm_stowed else "v2"
 
 

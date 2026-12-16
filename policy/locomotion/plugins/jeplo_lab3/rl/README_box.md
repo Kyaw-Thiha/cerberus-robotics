@@ -4,7 +4,9 @@
 the venv `data/ref/venv_cpu` (versions/sizes in `docs/jeplo_lab3_port/cpu_torch_env.md`): fake-VecEnv construction,
 3-iteration `OnPolicyRunnerTeacherCTS.learn`, checkpoint save/load roundtrip, synthetic v1->arm-aware warm-start
 expansion, ONNX export + onnxruntime equality, the acceptance-eval/capability-sweep pure logic, and the untrained
-v2 export through the deploy-compat contract. **Simulator-facing behaviour is still UNTESTED IN SIMULATOR**
+v2 export through the deploy-compat contract, and the real v1 checkpoint (`ckpt_model_16199.pt`) strict load +
+1051/69-layout expansion + actor/critic equality within 1e-5 on old-layout inputs with new columns zero.
+**Simulator-facing behaviour is still UNTESTED IN SIMULATOR**
 (Isaac Sim 6.2 / Isaac Lab 3.0.0 / real tasks / CUDA / multi-GPU were not available). The checks below start from
 the source analysis in `docs/jeplo_lab3_port/breakage_rl.md` and `docs/jeplo_lab3_port/observation_layout.md`; each
 step is cheap and fails loud before the multi-minute Kit boot where possible.
@@ -15,14 +17,14 @@ step is cheap and fails loud before the multi-minute Kit boot where possible.
 # CPU torch venv (torch 2.11.0+cpu, Python 3.12.16, pytest 9.2.0):
 VP=/home/kevin/Documents/Projects/cerberus-robotics/data/ref/venv_cpu/bin/python
 $VP -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests policy/locomotion/plugins/jeplo_lab3/rl/eval/tests -q
-# -> 61 passed, 0 skipped (laptop default env, no torch: 52 passed, 3 skipped)
+# -> 62 passed, 0 skipped (laptop default env, no torch: 52 passed, 4 skipped)
 ```
 
 Verified on CPU torch (see `test_cpu_torch_rl_smoke.py`, `test_torch_port_smoke.py`): `ActorCriticTeacherCTS` and
 `JepaEstimatorSensorSS` construction/state-dict shapes/forward; one full `OnPolicyRunnerTeacherCTS.learn(3)` with
 8 fake envs and the teacher/student partition 6/2 (TensorDict `policy`+`depth`, `extras["time_outs"]`); PPO and
 estimator losses finite and parameters updated; checkpoint save + `runner.load` roundtrip via `checkpoint_io`;
-synthetic JEPLO-style v1 checkpoint (845-D obs, JEPLO key names) expanded into the arm-aware v2 layout (1049-D)
+synthetic JEPLO-style v1 checkpoint (845-D obs, JEPLO key names) expanded into the arm-aware v2 layout (1051-D)
 via `load_or_warm_start_checkpoint`/`expand_first_layer` with actor output unchanged on old-layout inputs and
 new arm columns zero; ONNX export (policy + sensor estimator, opset 20) matched by onnxruntime. `import lejepa`,
 `torch.distributed.nn.ReduceOp`, `torch.distributed._functional_collectives.all_reduce` and `import rsl_rl`
@@ -127,8 +129,10 @@ $PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jep
   error, the env register module is missing/not called or the ids differ: pass `--task` / check env/register.py.
 - **Observation layout mismatch** is detected in the runner with an explicit message:
   `Environment policy observation dim X != ObservationLayout.total_obs_dim Y`.
-  Expected: arm-aware = **1049** (frame 62 = 45 base + 6 arm pos + 6 arm vel + 5 DCPC; history 620; height 300;
-  priv 67 = 50+17; critic proprio 62), reproduction/v1 = **845** (frame 45; history 450; height 300; priv 50;
+  Expected: arm-aware = **1051** (frame 62 = 45 base + 6 arm pos + 6 arm vel + 5 DCPC; history 620; height 300;
+  priv 69 = 50 base + 17 arm + 2 arm-contact (`base_link`/`eef_link` in the privileged arm block); the 19
+  JEPLO-order contact slots keep Head_upper/Head_lower zero-padded; critic proprio 62), reproduction/v1 = **845**
+  (frame 45; history 450; height 300; priv 50;
   critic proprio 45). The env port must use `policy/locomotion/jeplo_layout/layout_spec.py` as the single source
   (offsets/history frame-major newest-first/per-frame arm slice order `[45:51] pos, [51:57] vel, [57:62] DCPC`).
   If the env exposes `obs_proprio_dim`/`arm_aware` attributes on env_cfg, the train entry validates them too; for
@@ -142,13 +146,12 @@ $PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jep
   - `ValueError: depth observation shape ... != estimator expected (2, 25, 60)` -> depth stack/channel mismatch;
     fix env depth buffer or estimator config (`estimator.num_depth_channels` is 2 in YAML; raw 25x60 is hardcoded
     by JEPLO `SmallViT` patch/grid, do not change without updating `checkpoint_io` shapes).
-- **Arm payload events**: `train_jeplo_lab3.py` calls `policy/locomotion/core/arm_payload.py:apply_jeplo_payload_events`
-  (adapted recipe: payload 1.0-2.5 kg added to base-mass event extending authors' range, CoM range mass-weighted
-  mount ±(3+3) cm). It requires the authors' event names `randomize_rigid_body_mass_base` and
-  `randomize_com_positions` on `env_cfg.events`; if the env port renamed them it prints
-  `[WARNING] arm payload events not applied: ...` and keeps going — fix env cfg or set
-  `env.arm_payload.enabled: false` deliberately and log it. Check the dumped `params/env.yaml` has the extended
-  mass range (`-1.0, 7.5`) and CoM range when enabled.
+- **Arm payload events**: `env.arm_payload.enabled` is **false by default** in the config for the fused
+  GO2_ARX5 env (the arm links already add ~1.62 kg on the base; the legs-only JEPLO payload event would
+  double-count it; integrated env decision S3). If explicitly enabled, `train_jeplo_lab3.py` applies
+  `policy/locomotion/core/arm_payload.py:apply_jeplo_payload_events` and **re-raises on failure** (no silent
+  swallow; disabled or reproduction mode skips with a report). It needs `randomize_rigid_body_mass_base` and
+  `randomize_com_positions`; when enabled check `params/env.yaml` has the extended mass range (`-1.0, 7.5`).
 - **`common_step_counter`**: estimator runs every 5 policy steps when
   `env.unwrapped.common_step_counter % 5 == 0`; Lab 3.0 DirectRLEnv/ManagerBasedRLEnv have `common_step_counter`,
   if absent the runner falls back to an internal counter. Check estimator loss keys `jepa_*` appear after the
@@ -166,7 +169,7 @@ python policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py \
 
 Check, in order:
 
-1. Runner construction prints `on policy runner CTS (Lab 3.0 port): num_obs=1049, depth_shape=(2, 25, 60)`
+1. Runner construction prints `on policy runner CTS (Lab 3.0 port): num_obs=1051, depth_shape=(2, 25, 60)`
    and estimator parameter count/feature dim 512, then `CTS environment split: teacher envs 12, student envs 4`
    (16 x 0.75/0.25).
 2. Lab 3.0 wrapper calls `env.reset()` in its constructor; the first `get_observations()` must return TensorDict
@@ -209,9 +212,15 @@ Check, in order:
   obs / 450-D history, MHA dims) was warm-started into an arm-aware v2 runner through
   `train_jeplo_lab3.load_or_warm_start_checkpoint`; `expanded_policy_keys` were the 5 expected keys,
   `expanded_estimator_keys == ['prop_hist_encoder.0.weight']`, new arm columns were exactly zero, optimizers were
-  fresh, iteration/curriculum/step counter inherited, and the teacher actor output on old-layout inputs matched
-  the v1 policy within 1e-5 (also with arbitrary nonzero new arm columns since their weights start at zero).
-  The real v1 checkpoint still needs the torch load check below on the box.
+  fresh, the absolute iteration counter was kept and by default the env curriculum/schedule counters reset to 0,
+  and the teacher actor output on old-layout inputs matched the v1 policy within 1e-5 (also with arbitrary nonzero
+  new arm columns since their weights start at zero).
+- **Real v1 checkpoint warm-start on CPU (venv_cpu, MEASURED):** `rl/tests/test_real_v1_warm_start.py` loads
+  `ckpt_model_16199.pt` (`completed_iterations=16200`, `iter=16199`) strictly into the v1-layout models, expands
+  for the NEW 1051/69 layout (19 JEPLO-order contact slots keep tags/positions; 2 arm-contact columns at priv
+  67/68 are exactly zero), strict-loads into v2 models, and reproduces v1 actor/critic outputs on old-layout
+  inputs with new columns zero within `atol=rtol=1e-5` (measured actor 3.3e-6, critic 4.1e-6, estimator feature
+  6.7e-7). Weights are exact; torch outputs are float-tolerance (not bit-identical).
 - v1 checkpoint locations are not committed; on the box/VM look for the s12b adapted checkpoint
   (`ckpt_model_16199.pt` / `model_16199.pt`, R2 `s12/b/jeplo/checkpoints/`) or the released
   `model_15000.pt`. Test loading on CPU first:
@@ -298,8 +307,8 @@ iterations run or the run stops early). `runner.export_policy_onnx("<dir>")` can
 - No keys/tokens are required for training; do not print or commit `.env`/credentials. Checkpoints and logs go to
   the gitignored `policy/locomotion/checkpoints/jeplo_lab3/` and `outputs/`; ONNX/checkpoint artefacts derived from
   JEPLO remain GPL-3.0 obligations.
-- CPU torch 2.11.0+cpu / Python 3.12.16 tests are MEASURED (**61 passed, 0 skipped** in `venv_cpu`; **52 passed,
-  3 skipped** in laptop default env; layout-only 11 passed both). All torch/simulator files in this port remain
+- CPU torch 2.11.0+cpu / Python 3.12.16 tests are MEASURED (**62 passed, 0 skipped** in `venv_cpu`; **52 passed,
+  4 skipped** in laptop default env; layout-only 11 passed both). All torch/simulator files in this port remain
   **UNTESTED IN SIMULATOR** (the real env path is additionally gated by reviewer B1-B3 in env/, fixed by the env
   track, do not touch env/**); if one of the checks above fails, fix the cheapest first (env layout/task
   id/dependency import) before attempting a long run. `empirical_normalization` must stay false

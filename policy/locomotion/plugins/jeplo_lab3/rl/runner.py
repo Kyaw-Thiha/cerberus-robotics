@@ -492,13 +492,17 @@ class OnPolicyRunnerTeacherCTS:
 
     # ------------------------------------------------------------------ estimator helpers
     def record_estimator_data(self, prop_hist, depth_stack, hidden_states):
-        self.estimator_transition.proprio_hist = prop_hist.detach()
-        self.estimator_transition.depth_stack = depth_stack.detach()
-        self.estimator_transition.hidden_states = hidden_states.detach()
+        # Clone: the learn loop reuses/updates these buffers in place before the pending
+        # transition is flushed into storage at the next estimator interval (a bare .detach()
+        # aliases the live buffer and stores the later-step values instead of the values at
+        # collection time).
+        self.estimator_transition.proprio_hist = prop_hist.detach().clone()
+        self.estimator_transition.depth_stack = depth_stack.detach().clone()
+        self.estimator_transition.hidden_states = hidden_states.detach().clone()
 
     def process_estimator_step(self, dones, action_hist):
-        self.estimator_transition.action_hist = action_hist.detach()
-        self.estimator_transition.dones = dones.detach()
+        self.estimator_transition.action_hist = action_hist.detach().clone()
+        self.estimator_transition.dones = dones.detach().clone()
         self.estimator_storage.add_transitions(self.estimator_transition)
         self.estimator_transition.clear()
 

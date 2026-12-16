@@ -341,4 +341,26 @@ def test_arm_aware_expansion_specs_and_remap_state_dict():
 
 
 def test_pure_layout_modules_do_not_import_torch():
-    assert "torch" not in sys.modules
+    # Run in a fresh interpreter: a pytest session that also collects torch-dependent tests has
+    # already imported torch during collection, so checking sys.modules of this process is
+    # order-dependent. Load the two pure modules by path in a subprocess and assert torch stays
+    # unimported there.
+    import subprocess
+
+    script = (
+        "import importlib.util, sys\n"
+        "for name in ('layout_spec', 'weight_expansion'):\n"
+        "    path = sys.argv[1] + '/' + name + '.py'\n"
+        "    spec = importlib.util.spec_from_file_location('_pure_' + name, path)\n"
+        "    mod = importlib.util.module_from_spec(spec)\n"
+        "    sys.modules[spec.name] = mod\n"
+        "    spec.loader.exec_module(mod)\n"
+        "assert 'torch' not in sys.modules, 'pure layout module imported torch'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(PKG_DIR)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

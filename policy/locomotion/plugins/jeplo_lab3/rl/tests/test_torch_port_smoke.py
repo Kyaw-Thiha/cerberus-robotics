@@ -10,7 +10,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("rsl_rl")
-pytest.importorskip("isaaclab_tasks")  # importing policy.locomotion registers Isaac Lab tasks
+pytest.importorskip("lejepa")
 
 
 def test_ported_modules_state_dict_keys():

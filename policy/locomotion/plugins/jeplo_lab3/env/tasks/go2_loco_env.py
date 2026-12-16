@@ -530,7 +530,12 @@ class Go2LocoEnv(DirectRLEnv):
             self._obs_buffer = torch.cat([noisy_proprio_buf[:, None, :], self._obs_buffer[:, :-1, :]], dim=1)
 
         robot = self._robot
-        applied_torque = _to_torch(robot.data.applied_torque)
+        # Leg-only 12-D vector in policy joint order (GO2_ARX5_CFG has 20 joints: 12 legs + arm/fingers).
+        applied_torque = _to_torch(robot.data.applied_torque)[:, self._leg_joint_ids_t]
+        if applied_torque.shape[1] != len(POLICY_JOINT_NAMES):
+            raise RuntimeError(
+                f"applied_torque leg slice width {applied_torque.shape[1]} != {len(POLICY_JOINT_NAMES)}"
+            )
         try:
             stiffness = _to_torch(robot.actuators["base_legs"].stiffness)[:, 0:1]
             damping = _to_torch(robot.actuators["base_legs"].damping)[:, 0:1]

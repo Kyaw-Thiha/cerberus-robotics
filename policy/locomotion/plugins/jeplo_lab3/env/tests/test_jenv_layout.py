@@ -252,3 +252,43 @@ def test_layout_identical_in_both_arm_interfaces():
 
     with pytest.raises(ValueError, match="arm_interface"):
         layout_mod.layout_for_task(True, "torque")
+
+
+def test_privileged_cat_widths_match_layout_terms():
+    """Static width check for the env `priv` cat: every component width = layout term dim (B1)."""
+    env_src = (_ENV / "tasks/go2_loco_env.py").read_text(encoding="utf-8")
+    # B1 regression guard: leg torque must be sliced by named leg joint ids (20-DoF fused robot)
+    assert "applied_torque = _to_torch(robot.data.applied_torque)[:, self._leg_joint_ids_t]" in env_src
+    assert "applied_torque.shape[1] != len(POLICY_JOINT_NAMES)" in env_src
+    for arm_aware in (False, True):
+        layout = layout_mod.FLAT_V1_LAYOUT if not arm_aware else layout_mod.ARM_AWARE_V2_LAYOUT
+        priv = layout.block("privileged")
+        # The 50-D JEPLO base privileged block in exact order.
+        base_names = (
+            "base_lin_vel",
+            "foot_clearance",
+            "feet_contact",
+            "terrain_flat_one_hot",
+            "contact_forces",
+            "applied_torque",
+            "stiffness",
+            "damping",
+            "physics_parameters",
+            "delta_masses",
+        )
+        widths = [priv.term_slice(name).stop - priv.term_slice(name).start for name in base_names]
+        assert widths == [3, 4, 4, 2, 19, 12, 1, 1, 3, 1]
+        expected = list(widths)
+        if arm_aware:
+            arm_widths = [priv.term_slice(n).stop - priv.term_slice(n).start for n in ("arm_joint_pos", "arm_joint_vel", "dcpc")]
+            assert arm_widths == [6, 6, 5]
+            expected += arm_widths
+            # S2 arm-body contact forces appended in the arm block of the privileged vector
+            if any(t.name == "arm_contact_forces" for t in priv.terms):
+                ac = priv.term_slice("arm_contact_forces")
+                assert ac.stop - ac.start == 2
+                expected += [2]
+        assert sum(expected) == priv.dim == layout.spec.priv_dim
+        # env priv cat comments list the same widths (static)
+        assert "contact_forces * 0.01,  # 19" in env_src
+        assert "applied_torque * 0.01,  # 12" in env_src

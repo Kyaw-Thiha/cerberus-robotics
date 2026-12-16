@@ -104,6 +104,8 @@ def validate_config(cfg: dict) -> None:
     _positive_int("training.num_envs", training["num_envs"])
     _positive_int("training.num_steps_per_env", training["num_steps_per_env"])
     _nonnegative_int("training.max_total_iterations", training["max_total_iterations"])
+    if training.get("iterations") is not None:
+        _nonnegative_int("training.iterations", training["iterations"])
     _positive_int("training.save_interval", training["save_interval"])
     _nonnegative_int("training.seed", training["seed"])
     if not isinstance(training.get("logger"), str) or training["logger"] not in (
@@ -215,6 +217,8 @@ def validate_config(cfg: dict) -> None:
         raise ValueError("run.max_minutes must be null or > 0")
     if run.get("resume_checkpoint") is not None and not isinstance(run["resume_checkpoint"], str):
         raise ValueError("run.resume_checkpoint must be null or a path string")
+    if not isinstance(run.get("reset_iteration_counters_on_warm_start", True), bool):
+        raise ValueError("run.reset_iteration_counters_on_warm_start must be a bool")
 
 
 def runner_config(cfg: dict) -> dict:
@@ -249,6 +253,7 @@ def apply_cli_overrides(
     *,
     num_envs: int | None = None,
     max_iterations: int | None = None,
+    iterations: int | None = None,
     seed: int | None = None,
     run_name: str | None = None,
     logger: str | None = None,
@@ -256,13 +261,22 @@ def apply_cli_overrides(
     throughput_json: str | Path | None = None,
     reproduction_mode: bool = False,
     resume_checkpoint: str | None = None,
+    reset_iteration_counters_on_warm_start: bool | None = None,
 ) -> dict:
     """Return a deep-copied config with runtime flags applied (does not mutate input)."""
     out = copy.deepcopy(cfg)
     if num_envs is not None:
         out["training"]["num_envs"] = int(num_envs)
+    if iterations is not None and max_iterations is not None:
+        raise ValueError(
+            "--iterations (NEW iterations this run) and --max-iterations/--max-total-iterations "
+            "(ABSOLUTE total target) are mutually exclusive; pass only one"
+        )
+    if iterations is not None:
+        out["training"]["iterations"] = int(iterations)
     if max_iterations is not None:
         out["training"]["max_total_iterations"] = int(max_iterations)
+        out["training"]["iterations"] = None
     if seed is not None:
         out["training"]["seed"] = int(seed)
     if run_name is not None:
@@ -275,6 +289,8 @@ def apply_cli_overrides(
         out["run"]["throughput_json"] = str(throughput_json)
     if resume_checkpoint is not None:
         out["run"]["resume_checkpoint"] = str(resume_checkpoint)
+    if reset_iteration_counters_on_warm_start is not None:
+        out["run"]["reset_iteration_counters_on_warm_start"] = bool(reset_iteration_counters_on_warm_start)
     if reproduction_mode:
         # Reproduction run mode: flat arm-stowed task, JEPLO v1 layout (45-D frames, 845 obs),
         # no arm payload events. Same script/config; this flag is the only switch.

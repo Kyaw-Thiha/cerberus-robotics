@@ -234,8 +234,18 @@ Check, in order:
   otherwise behave as normal. This is an **INFERRED** trick (not proven on a GPU).
 - Same-layout resume: `--resume-checkpoint <our model_*.pt>` should call `runner.load(...)` restoring
   optimizer/student-encoder optimiser/estimator optimiser/iteration/curriculum and print
-  `[resume] same-layout checkpoint ...`. JEPLO's resume semantics: `max_total_iterations` is a TOTAL target, so a
-  checkpoint at `completed_iterations=16200` runs `17000-16200=800` more iterations.
+  `[resume] same-layout checkpoint ...`. **Iteration target semantics (round-4 item 15):**
+  `--iterations N` = N NEW iterations after the warm start/resume (no subtraction); the absolute JEPLO
+  target option `--max-iterations`/`--max-total-iterations` means remaining = `max_total - completed`.
+  The two are mutually exclusive. The train entry prints a loud `ITERATION PLAN` banner.
+  **Real v1 checkpoint fact (MEASURED):** `ckpt_model_16199.pt` has `completed_iterations=16200`
+  (`iter=16199`) and a `curriculum_state`; with the default absolute target 17000 the remaining count
+  is only **800**, so pass `--iterations N` (e.g. `--iterations 17000`) for a full new arm-aware phase.
+  **Warm-start counters:** `run.reset_iteration_counters_on_warm_start: true` (default) resets the
+  env-facing schedule counters (`common_step_counter`, terrain progress) to 0 for the new arm-aware
+  phase (reward schedules, gain curriculum from 5000, in-place-rotation threshold 1000 restart),
+  while the absolute iteration/logging counter and the learning-rate schedule are kept; use
+  `--no-reset-iteration-counters-on-warm-start` to restore the checkpoint's counters instead.
 - If a checkpoint was saved on GPU and loaded on CPU (or vice versa), `runner.load` passes `map_location=device`;
   `torch.load(weights_only=False)` is required (checkpoint contains non-tensor curriculum/infos).
 

@@ -13,7 +13,13 @@ helpers without a simulator.
 Usage (inside the GPU container):
     <isaaclab python> policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py \\
         --task <task-id> [--config <yaml>] [--resume-checkpoint <v1.pt>] \\
-        [--max-minutes 360] [--throughput-json <json>] [--reproduction-mode]
+        --iterations 17000 [--max-minutes 360] [--throughput-json <json>] [--reproduction-mode]
+
+Iteration target semantics:
+* ``--iterations N`` = NEW iterations this run after a warm start/resume (no subtraction);
+* ``--max-iterations`` / ``--max_total_iterations`` = ABSOLUTE total target (JEPLO semantics,
+  remaining = max_total - completed); mutually exclusive with ``--iterations``;
+* remaining iterations are printed in a loud ITERATION PLAN banner before training.
 
 All hyperparameters come from ``policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml``
 (adapted-v1 command of docs/locomotion_v2_recipe.md section 2.1: 4096 envs, 17000 total
@@ -24,8 +30,13 @@ iterations, student_env_ratio 0.25, warmup_iters (0,0), lr 3e-4, payload 1.0-2.5
   curriculum restored);
 * v1 (45-D frame, 845 obs) checkpoint into the arm-aware v2 layout -> warm start via
   ``checkpoint_io.plan_layout_warm_start`` + ``jeplo_layout.weight_expansion`` (zero columns for
-  arm inputs; fresh optimizers; iteration/curriculum inherited). This is the INFERRED warm-start
-  trick documented in docs/jeplo_lab3_port/observation_layout.md.
+  arm inputs; fresh optimizers). The absolute iteration/logging/learning-rate schedule counter is
+  kept from the checkpoint; by default
+  ``run.reset_iteration_counters_on_warm_start: true`` resets the env-facing curriculum/schedule
+  counters (``common_step_counter`` + terrain progress) to 0 for the NEW arm-aware phase. Real v1
+  checkpoint fact: ``completed_iterations=16200`` (so the default absolute 17000 target would leave
+  only 800 iterations; pass ``--iterations N`` for N new iterations). This is the INFERRED
+  warm-start trick documented in docs/jeplo_lab3_port/observation_layout.md.
 
 ``--max-minutes`` stops gracefully at the next iteration boundary and still saves the final
 checkpoint. ``--throughput-json`` writes the first-window env-steps/second JSON using
@@ -67,12 +78,32 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=None, help="Override jeplo_lab3_cts.yaml path.")
     parser.add_argument("--num-envs", "--num_envs", dest="num_envs", type=int, default=None)
     parser.add_argument(
+        "--iterations",
+        dest="iterations",
+        type=int,
+        default=None,
+        help="NEW iterations to run this invocation after a warm start/resume (no subtraction of completed "
+        "iterations). Mutually exclusive with --max-iterations/--max-total-iterations.",
+    )
+    parser.add_argument(
         "--max-iterations",
         "--max_iterations",
+        "--max-total-iterations",
+        "--max_total_iterations",
         dest="max_iterations",
         type=int,
         default=None,
-        help="TOTAL iteration target override (JEPLO semantics: run max_total - completed more).",
+        help="ABSOLUTE total iteration target (JEPLO semantics: run max_total - completed more). "
+        "Mutually exclusive with --iterations.",
+    )
+    parser.add_argument(
+        "--reset-iteration-counters-on-warm-start",
+        "--no-reset-iteration-counters-on-warm-start",
+        dest="reset_iteration_counters_on_warm_start",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="On a layout-expansion warm start reset the env curriculum/schedule counters "
+        "(common_step_counter/terrain state) to 0 for the new arm-aware phase (default from config: true).",
     )
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--run-name", "--run_name", dest="run_name", type=str, default=None)
@@ -200,6 +231,55 @@ def run_training_and_final_export(
     return train_result
 
 
+def resolve_remaining_iterations(cfg: dict, current_learning_iteration: int) -> tuple[int, str]:
+    """Resolve how many NEW iterations to run and which CLI/config semantics produced it.
+
+    * ``training.iterations`` (CLI ``--iterations N``) = NEW iterations after warm start/resume,
+      never reduced by the loaded iteration counter;
+    * otherwise ``training.max_total_iterations`` (CLI ``--max-iterations``/``--max-total-iterations``)
+      is the JEPLO ABSOLUTE total target: remaining = max(0, total - completed).
+    """
+    training = cfg["training"]
+    new_iterations = training.get("iterations")
+    if new_iterations is not None:
+        value = int(new_iterations)
+        if value < 0:
+            raise ValueError(f"training.iterations must be >= 0, got {new_iterations}")
+        return value, "new_iterations"
+    total = int(training["max_total_iterations"])
+    return compute_remaining_iterations(total, current_learning_iteration), "absolute_total"
+
+
+def print_iteration_plan(
+    *,
+    current_learning_iteration: int,
+    remaining: int,
+    semantics: str,
+    cfg: dict,
+    resume_report: dict | None,
+) -> None:
+    """Print the iteration plan loudly so a small remaining count (e.g. 800 from 16200/17000) cannot be missed."""
+    training = cfg["training"]
+    if semantics == "new_iterations":
+        mode = f"NEW iterations this run = {remaining} (--iterations / training.iterations; ignores completed counter)"
+    else:
+        mode = (
+            f"ABSOLUTE total target = {int(training['max_total_iterations'])}; "
+            f"completed = {int(current_learning_iteration)} -> remaining = {remaining}"
+        )
+    print("=" * 78)
+    print("[train_jeplo_lab3] ITERATION PLAN")
+    print(f"  {mode}")
+    if resume_report and resume_report.get("mode") == "warm_start_zero_columns":
+        print(
+            "  warm start: reset_iteration_counters_on_warm_start="
+            f"{resume_report.get('reset_iteration_counters_on_warm_start')} "
+            "(env curriculum/schedule counters start at 0 for the new arm-aware phase; "
+            "absolute iteration/logging/learning-rate schedule counter is kept)"
+        )
+    print("=" * 78)
+
+
 def apply_args_to_config(cfg: dict, args: argparse.Namespace) -> dict:
     """Apply CLI overrides (including --reproduction-mode) to a deep copy of the config."""
     reproduction = bool(
@@ -209,6 +289,7 @@ def apply_args_to_config(cfg: dict, args: argparse.Namespace) -> dict:
         cfg,
         num_envs=getattr(args, "num_envs", None),
         max_iterations=getattr(args, "max_iterations", None),
+        iterations=getattr(args, "iterations", None),
         seed=getattr(args, "seed", None),
         run_name=getattr(args, "run_name", None),
         logger=getattr(args, "logger", None),
@@ -216,6 +297,9 @@ def apply_args_to_config(cfg: dict, args: argparse.Namespace) -> dict:
         throughput_json=getattr(args, "throughput_json", None),
         reproduction_mode=reproduction,
         resume_checkpoint=getattr(args, "resume_checkpoint", None),
+        reset_iteration_counters_on_warm_start=getattr(
+            args, "reset_iteration_counters_on_warm_start", None
+        ),
     )
 
 
@@ -286,10 +370,23 @@ def _expected_estimator_shapes(layout, cfg: dict, num_actions: int):
     )
 
 
-def load_or_warm_start_checkpoint(runner, checkpoint_path: str, layout, cfg: dict, device: str) -> dict:
+def load_or_warm_start_checkpoint(
+    runner,
+    checkpoint_path: str,
+    layout,
+    cfg: dict,
+    device: str,
+    *,
+    reset_iteration_counters_on_warm_start: bool | None = None,
+) -> dict:
     """Load a JEPLO checkpoint: same layout -> full resume; v1 -> v2 -> zero-column warm start.
 
     Torch-facing (UNTESTED WITHOUT TORCH / UNTESTED IN SIMULATOR). Returns a small report dict.
+    On the layout-expansion warm start, if ``reset_iteration_counters_on_warm_start`` (default from
+    ``run.reset_iteration_counters_on_warm_start``: true) the env-facing curriculum/schedule
+    counters (``common_step_counter`` and terrain curriculum state restored by the env) are reset
+    to 0 for the NEW arm-aware phase; the absolute iteration counter used for logging/checkpoint
+    names and any iteration-based learning-rate schedule is kept from the checkpoint.
     """
     import torch
 
@@ -348,24 +445,48 @@ def load_or_warm_start_checkpoint(runner, checkpoint_path: str, layout, cfg: dic
         )
         runner._estimator.load_state_dict(_to_tensor_dict(expanded_estimator_arrays, device), strict=True)
 
-    # Inherit iteration / curriculum counters so iteration-based reward schedules do not restart.
+    # Absolute iteration counter (logging / checkpoint names / learning-rate schedule counter)
+    # is kept from the checkpoint. Env-facing curriculum/schedule counters are reset by default.
     if "completed_iterations" in loaded:
-        runner.current_learning_iteration = int(loaded["completed_iterations"])
+        loaded_completed = int(loaded["completed_iterations"])
     elif "iter" in loaded:
-        runner.current_learning_iteration = int(loaded["iter"]) + 1
+        loaded_completed = int(loaded["iter"]) + 1
     else:
-        runner.current_learning_iteration = 0
+        loaded_completed = 0
+    runner.current_learning_iteration = loaded_completed
     runner.alg.set_iteration(runner.current_learning_iteration)
-    curriculum_state = loaded.get("curriculum_state")
-    if curriculum_state is not None:
-        runner._restore_curriculum_state(curriculum_state)
-    default_timesteps = (
-        runner.current_learning_iteration
-        * runner.num_steps_per_env
-        * int(runner.env.num_envs)
-        * int(runner.gpu_world_size)
+
+    reset_counters = (
+        bool(cfg.get("run", {}).get("reset_iteration_counters_on_warm_start", True))
+        if reset_iteration_counters_on_warm_start is None
+        else bool(reset_iteration_counters_on_warm_start)
     )
-    runner.tot_timesteps = int(loaded.get("tot_timesteps", default_timesteps))
+    curriculum_state = loaded.get("curriculum_state")
+    checkpoint_common_step = (
+        int(curriculum_state.get("common_step_counter", 0))
+        if isinstance(curriculum_state, dict)
+        else None
+    )
+    if reset_counters:
+        # The env reads common_step_counter for reward schedules (_update_reward_weights:
+        # lin_vel_z_l2 0..1500, base_height_l2 0..5000), gain curriculum (>=5000), in-place
+        # rotation resets (>=1000), model height_map, estimator/depth cadence (%5); restoring
+        # the checkpoint's 16200*24 counter would start the NEW arm-aware phase fully advanced.
+        # Reset to 0 and do NOT restore saved terrain progress; fresh env terrain starts at 0.
+        runner._restore_curriculum_state({"common_step_counter": 0})
+        runner.tot_timesteps = 0
+        counters_reset = True
+    else:
+        if curriculum_state is not None:
+            runner._restore_curriculum_state(curriculum_state)
+        default_timesteps = (
+            runner.current_learning_iteration
+            * runner.num_steps_per_env
+            * int(runner.env.num_envs)
+            * int(runner.gpu_world_size)
+        )
+        runner.tot_timesteps = int(loaded.get("tot_timesteps", default_timesteps))
+        counters_reset = False
     # Fresh optimizers on layout change (Adam shapes for expanded layers differ); normalizer none.
     report = {
         "mode": "warm_start_zero_columns",
@@ -374,6 +495,13 @@ def load_or_warm_start_checkpoint(runner, checkpoint_path: str, layout, cfg: dic
         "expanded_estimator_keys": list(expanded_estimator_keys),
         "optimizer_state_loaded": False,
         "iteration": runner.current_learning_iteration,
+        "completed_iterations_from_checkpoint": loaded_completed,
+        "iteration_is_absolute": True,
+        "reset_iteration_counters_on_warm_start": reset_counters,
+        "curriculum_counters_reset": counters_reset,
+        "checkpoint_common_step_counter": checkpoint_common_step,
+        "env_common_step_counter_after_warm_start": int(runner._step_counter()),
+        "tot_timesteps_after_warm_start": int(runner.tot_timesteps),
         "label": "INFERRED warm-start trick (see docs/jeplo_lab3_port/observation_layout.md)",
     }
     print(f"[warm-start] {report}")
@@ -504,13 +632,20 @@ def _run_after_launch(args: argparse.Namespace, cfg: dict) -> dict:
             default=str,
         )
 
-    total_target = int(cfg["training"]["max_total_iterations"])
-    remaining = compute_remaining_iterations(total_target, runner.current_learning_iteration)
-    print(
-        f"[train_jeplo_lab3] iteration {runner.current_learning_iteration} done; "
-        f"running {remaining} more to reach total target {total_target}."
+    remaining, semantics = resolve_remaining_iterations(cfg, runner.current_learning_iteration)
+    print_iteration_plan(
+        current_learning_iteration=runner.current_learning_iteration,
+        remaining=remaining,
+        semantics=semantics,
+        cfg=cfg,
+        resume_report=resume_report,
     )
-    result = {"remaining_iterations": remaining, "resume": resume_report, "last_loss_dict": None}
+    result = {
+        "remaining_iterations": remaining,
+        "iteration_semantics": semantics,
+        "resume": resume_report,
+        "last_loss_dict": None,
+    }
     try:
         result.update(run_training_and_final_export(runner, remaining, log_dir, cfg))
         result["resume"] = resume_report

@@ -225,9 +225,24 @@ Preserved by warm start (weights copied/expanded):
    mapping-compatible with the widened layout; decision: do not attempt to map them — reset/drop normalizer state on
    expansion (checkpoint_io flags `obs_normalizer.*` keys as unexpected under strict shape validation, and the runner
    warns).
-3. **Iteration/curriculum counters**: not part of the weights; inherited from the v1 checkpoint on warm start
-   (iteration counter and `curriculum_state`/`common_step_counter` restored so iteration-based reward schedules do
-   not restart). Logged as a decision in the train entry.
+3. **Iteration/curriculum counters**: not part of the weights. JEPLO's checkpoint stores
+   `curriculum_state` from `env.get_curriculum_state()` (`common_step_counter` + `terrain_levels`). The env reads
+   `common_step_counter` for the iteration-based schedules: reward schedules `lin_vel_z_l2` (0..1500) and
+   `base_height_l2` (0..5000) via `_update_reward_weights` (`common_step_counter // 24`), gain curriculum
+   (starts at iteration 5000, `(it-5000)/5000`), in-place-rotation command resets (`>=1000`), plus the estimator
+   and depth cadence (`% 5`). **Coordinator decision (round-4 item 15):** on a layout-expansion warm start the
+   env-facing curriculum/schedule counters are RESET to 0 for the NEW arm-aware phase, implemented by
+   `run.reset_iteration_counters_on_warm_start: true` (default; explicit flag/CLI
+   `--reset-iteration-counters-on-warm-start/--no-...`): `common_step_counter` is set to 0 and the saved
+   `terrain_levels` are not restored (fresh env terrain starts at 0), so the gain curriculum/reward schedules start
+   from the beginning of the new phase. **Except the learning-rate schedule:** the absolute iteration/logging
+   counter (`completed_iterations` -> `current_learning_iteration`) is kept (in this port the LR schedule is
+   JEPLO's KL-adaptive schedule, not an iteration counter; on a layout change optimizers are fresh at the configured
+   lr). Same-layout resume (`--resume-checkpoint` shapes match) is NOT a warm start and restores everything via
+   `runner.load`. **Real v1 checkpoint fact (MEASURED):** `ckpt_model_16199.pt` has `completed_iterations=16200`,
+   `iter=16199`, and a `curriculum_state`; with the default ABSOLUTE `max_total_iterations=17000` that leaves only
+   800 iterations, so the train entry prints an `ITERATION PLAN` banner loudly and offers `--iterations N` = NEW
+   iterations after the warm start (mutually exclusive with the absolute `--max-iterations`/`--max-total-iterations`).
 4. **Behavioural caveat**: zero columns make the new inputs inert only at initialization; after training the policy
    can depend on arm inputs. The warm start therefore preserves the initial policy function on old-layout inputs
    (arm columns zero-weight) — it does not claim that the trained v1 policy's sensor estimator latent matches v2

@@ -428,3 +428,85 @@ def test_payload_failures_reraise_unless_disabled_or_reproduction():
     skipped_cfg_repro = train.apply_arm_payload(env_cfg, cfg_repro, apply_fn=must_not_call)
     assert skipped_cfg_repro["applied"] is False and "reproduction" in skipped_cfg_repro["reason"]
     assert called == []
+
+
+def test_iterations_semantics_new_vs_absolute_and_warm_start_reset_flag(capsys):
+    cfg = cfg_mod.load_config()
+    assert cfg["training"]["iterations"] is None
+    assert cfg["training"]["max_total_iterations"] == 17000
+    assert cfg["run"]["reset_iteration_counters_on_warm_start"] is True
+
+    # real v1 checkpoint fact: completed_iterations=16200 -> default absolute target leaves 800
+    remaining, semantics = train.resolve_remaining_iterations(cfg, 16200)
+    assert remaining == 800 and semantics == "absolute_total"
+    train.print_iteration_plan(
+        current_learning_iteration=16200,
+        remaining=remaining,
+        semantics=semantics,
+        cfg=cfg,
+        resume_report={"mode": "warm_start_zero_columns", "reset_iteration_counters_on_warm_start": True},
+    )
+    out = capsys.readouterr().out
+    assert "ITERATION PLAN" in out
+    assert "ABSOLUTE total target = 17000" in out and "remaining = 800" in out
+    assert "reset_iteration_counters_on_warm_start=True" in out
+
+    # --iterations N = NEW iterations after warm start (no subtraction of completed iterations)
+    new_cfg = cfg_mod.apply_cli_overrides(cfg, iterations=1500)
+    assert new_cfg["training"]["iterations"] == 1500
+    assert train.resolve_remaining_iterations(new_cfg, 16200) == (1500, "new_iterations")
+    assert train.resolve_remaining_iterations(new_cfg, 0) == (1500, "new_iterations")
+    train.print_iteration_plan(
+        current_learning_iteration=16200,
+        remaining=1500,
+        semantics="new_iterations",
+        cfg=new_cfg,
+        resume_report=None,
+    )
+    out_new = capsys.readouterr().out
+    assert "NEW iterations this run = 1500" in out_new and "ignores completed counter" in out_new
+
+    # explicit absolute option still wins when passed alone; clears training.iterations
+    abs_cfg = cfg_mod.apply_cli_overrides(new_cfg, max_iterations=18000)
+    assert abs_cfg["training"]["max_total_iterations"] == 18000
+    assert abs_cfg["training"]["iterations"] is None
+    assert train.resolve_remaining_iterations(abs_cfg, 16200) == (1800, "absolute_total")
+
+    # both together refused
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        cfg_mod.apply_cli_overrides(cfg, iterations=10, max_iterations=17000)
+
+    # reset flag override
+    off = cfg_mod.apply_cli_overrides(cfg, reset_iteration_counters_on_warm_start=False)
+    assert off["run"]["reset_iteration_counters_on_warm_start"] is False
+    on = cfg_mod.apply_cli_overrides(off, reset_iteration_counters_on_warm_start=True)
+    assert on["run"]["reset_iteration_counters_on_warm_start"] is True
+
+    # config validation
+    bad = cfg_mod.apply_cli_overrides(cfg)
+    bad["training"]["iterations"] = -1
+    with pytest.raises(ValueError, match="training.iterations"):
+        cfg_mod.validate_config(bad)
+    bad = cfg_mod.apply_cli_overrides(cfg)
+    bad["run"]["reset_iteration_counters_on_warm_start"] = "yes"
+    with pytest.raises(ValueError, match="reset_iteration_counters_on_warm_start"):
+        cfg_mod.validate_config(bad)
+
+
+def test_parser_iterations_and_absolute_flags():
+    parser = train.build_parser()
+    a = parser.parse_args(["--iterations", "123", "--no-reset-iteration-counters-on-warm-start"])
+    assert a.iterations == 123
+    assert a.max_iterations is None
+    assert a.reset_iteration_counters_on_warm_start is False
+    b = parser.parse_args(["--max-total-iterations", "19000"])
+    assert b.max_iterations == 19000 and b.iterations is None
+    c = parser.parse_args(["--max_iterations", "18000", "--reset-iteration-counters-on-warm-start"])
+    assert c.max_iterations == 18000 and c.reset_iteration_counters_on_warm_start is True
+    # train entry maps both into the config; passing both raises via apply_cli_overrides
+    cfg = cfg_mod.load_config()
+    out = train.apply_args_to_config(cfg, a)
+    assert out["training"]["iterations"] == 123
+    both = parser.parse_args(["--iterations", "10", "--max-iterations", "100"])
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        train.apply_args_to_config(cfg, both)

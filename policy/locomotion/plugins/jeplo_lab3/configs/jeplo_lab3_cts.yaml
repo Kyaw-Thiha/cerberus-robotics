@@ -27,7 +27,10 @@ tasks:
 training:
   num_envs: 4096
   num_steps_per_env: 24
+  # ABSOLUTE total iteration target (JEPLO semantics: run max_total_iterations - completed more).
+  # For NEW iterations after a warm start use the CLI --iterations N (or training.iterations).
   max_total_iterations: 17000
+  iterations: null
   seed: 42
   save_interval: 250
   experiment_name: jeplo_lab3
@@ -101,3 +104,7 @@ run:
   output_root: policy/locomotion/checkpoints/jeplo_lab3
   resume_checkpoint: null
   reproduction_mode: false
+  # On a layout-expansion warm start reset the env-facing iteration/curriculum counters
+  # (common_step_counter/terrain state) to 0 for the NEW arm-aware phase; the absolute
+  # iteration/logging/learning-rate schedule counter is kept.
+  reset_iteration_counters_on_warm_start: true

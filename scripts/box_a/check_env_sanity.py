@@ -197,12 +197,34 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _load_or_error(path: str | Path) -> dict[str, Any]:
+    """Load a smoke report; on a missing/bad file return a failure report instead of raising.
+
+    The failure report flows through :func:`check_report`, so the per-role row is still written to
+    the summary JSON with ``pass: false`` and the exact path/error in ``failures``.
+    """
+    try:
+        return load_report(path)
+    except (OSError, ValueError) as exc:
+        return {
+            "schema": "cerberus.jeplo_lab3_env_smoke/1",
+            "task": None,
+            "num_envs": 0,
+            "steps": None,
+            "ok": False,
+            "error": f"{type(exc).__name__}: {exc} (path={path})",
+            "failures": [f"could not load smoke report {path}: {type(exc).__name__}: {exc}"],
+            "sanity": {},
+            "checks": {},
+        }
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
-    flat = load_report(args.flat) if args.flat else None
-    arm = load_report(args.arm_aware)
-    jt = load_report(args.joint_targets)
-    arm256 = load_report(args.arm_aware_256) if args.arm_aware_256 else None
+    flat = _load_or_error(args.flat) if args.flat else None
+    arm = _load_or_error(args.arm_aware)
+    jt = _load_or_error(args.joint_targets)
+    arm256 = _load_or_error(args.arm_aware_256) if args.arm_aware_256 else None
     summary = check_all(flat=flat, arm_aware=arm, joint_targets=jt, arm_aware_256=arm256)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

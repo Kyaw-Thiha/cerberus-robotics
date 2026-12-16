@@ -103,3 +103,31 @@ def test_cli_and_pass_fail_summary(tmp_path):
     rc2 = cs.main(["--flat", str(flat), "--arm-aware", str(arm), "--joint-targets", str(jt), "--out", str(out)])
     assert rc2 == 1
     assert json.loads(out.read_text())["pass"] is False
+
+
+def test_main_writes_failure_json_when_input_report_missing(tmp_path):
+    """SF-7: a missing required report must not crash with a traceback."""
+    flat = _report("flat", mean_s=0.3)
+    flat_path = tmp_path / "flat.json"
+    flat_path.write_text(json.dumps(flat), encoding="utf-8")
+    out = tmp_path / "step3c_env_sanity.json"
+    overhead = tmp_path / "step3b_env_overhead.json"
+    rc = cs.main([
+        "--flat", str(flat_path),
+        "--arm-aware", str(tmp_path / "missing_arm.json"),
+        "--joint-targets", str(tmp_path / "missing_jt.json"),
+        "--arm-aware-256", str(tmp_path / "missing_256.json"),
+        "--out", str(out),
+        "--overhead-out", str(overhead),
+    ])
+    assert rc == 1
+    summary = json.loads(out.read_text())
+    assert summary["pass"] is False
+    for role, name in (("arm_aware", "missing_arm.json"), ("joint_targets", "missing_jt.json"), ("flat", "flat.json")):
+        row = summary["roles"][role]
+        if role == "flat":
+            assert row["pass"] is True
+        else:
+            assert row["pass"] is False
+            assert any(name in f for f in row["failures"])
+    assert overhead.is_file()

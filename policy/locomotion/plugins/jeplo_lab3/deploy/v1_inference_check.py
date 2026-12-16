@@ -2,7 +2,7 @@
 """Box A check: run the adapted JEPLO v1 perceptive leg policy on the Sim 6.2 / Isaac Lab 3.0 stack.
 
 **UNTESTED IN SIMULATOR** (this script cannot run on the CPU laptop; its pure helpers are CPU-tested in
-``scripts/tests/test_jeplo_v1_inference_check.py``). Until a pod run produces a JSON with ``"run_label":
+``policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.py``). Until a pod run produces a JSON with ``"run_label":
 "MEASURED"``, the simulator path below is NOT RUN.
 
 What it does (thin; simulator imports are lazy inside :func:`run` / :func:`main`):
@@ -30,7 +30,7 @@ What it does (thin; simulator imports are lazy inside :func:`run` / :func:`main`
 
 Usage (in the Isaac container)::
 
-    /workspace/isaaclab/isaaclab.sh -p scripts/jeplo_v1_inference_check.py --headless \\
+    /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --headless \\
         --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx \\
         --out outputs/scratch/jeplo_v1_inference_check/box_a.json
 """
@@ -48,16 +48,47 @@ from typing import Any
 
 import numpy as np
 
-_REPO_ROOT = Path(__file__).resolve().parents[1]
+_REPO_ROOT = Path(__file__).resolve().parents[5]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-_PLUGIN_ROOT = _REPO_ROOT / "policy" / "locomotion" / "plugins" / "jeplo_lab3"
-if str(_PLUGIN_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_ROOT))
 
-from deploy import jepa_encoder_infer as je
-from deploy import lidar_to_depth_image as l2d
-from deploy.quat import projected_gravity_xyzw, wxyz_to_xyzw
+# Import sibling deploy modules without a generic top-level ``deploy`` package on sys.path.
+# Normal package import is used when imported as policy.locomotion.plugins.jeplo_lab3.deploy.*;
+# direct script execution uses a private synthetic package rooted at this file's directory.
+try:
+    if not __package__:
+        raise ImportError("direct script execution")
+    from . import jepa_encoder_infer as je
+    from . import lidar_to_depth_image as l2d
+    from .quat import projected_gravity_xyzw, wxyz_to_xyzw
+except ImportError:
+    import importlib.util
+    import types
+
+    def _load_sibling_module(filename: str):
+        deploy_dir = Path(__file__).resolve().parent
+        pkg_name = "_jeplo_lab3_deploy_internal"
+        pkg = sys.modules.get(pkg_name)
+        if pkg is None:
+            pkg = types.ModuleType(pkg_name)
+            pkg.__path__ = [str(deploy_dir)]  # type: ignore[attr-defined]
+            pkg.__package__ = pkg_name
+            sys.modules[pkg_name] = pkg
+        mod_name = filename[:-3]
+        full = f"{pkg_name}.{mod_name}"
+        if full in sys.modules:
+            return sys.modules[full]
+        spec = importlib.util.spec_from_file_location(full, deploy_dir / filename)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[full] = module
+        spec.loader.exec_module(module)
+        return module
+
+    je = _load_sibling_module("jepa_encoder_infer.py")
+    l2d = _load_sibling_module("lidar_to_depth_image.py")
+    _deploy_quat = _load_sibling_module("quat.py")
+    projected_gravity_xyzw = _deploy_quat.projected_gravity_xyzw
+    wxyz_to_xyzw = _deploy_quat.wxyz_to_xyzw
 
 SENSOR_OFFSET_POS = (0.275, 0.0, 0.148)
 # 180 deg about x in Lab 3.0 XYZW (the authors' Lab 2.3.2 WXYZ tuple (0, 1, 0, 0)).
@@ -523,7 +554,7 @@ def run(args) -> int:
         duration = float(walk_rows_completed) * float(args.dt)
         measured_walk["mean_speed_from_displacement_m_s"] = round(d_xy / duration, 4) if duration > 0 else None
     summary = {
-        "script": "scripts/jeplo_v1_inference_check.py",
+        "script": "policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py",
         "script_label": "UNTESTED IN SIMULATOR before a pod run; this JSON is written by a simulator run",
         "run_label": "MEASURED (simulator run of this script; check the log for the app/run)",
         "models_dir": str(args.models),

@@ -304,7 +304,7 @@ All modules live under `policy/locomotion/plugins/jeplo_lab3/deploy/` (GPL-3.0-d
   `outputs/scratch/s12/b/jeplo/adapted_onnx`, the adapted-ONNX smoke passes (1 passed), giving MEASURED end-to-end
   CPU inference through the real adapted pair (still not in simulator).
 
-## Box A check script: `scripts/jeplo_v1_inference_check.py` (item 5)
+## Box A check script: `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py` (item 5)
 
 Status: **UNTESTED IN SIMULATOR** on the laptop. Its pure helpers are CPU-tested; the Isaac Sim/Lab path is not
 run here. The script's top-level imports are stdlib + numpy + `deploy/*`; every simulator import (`torch`,
@@ -354,8 +354,8 @@ Diagnosis diff arguments (card list):
 | action scale/offset | `--action-scale <float>`, `--action-offset {default,zero}` | `0.25`, `default` |
 | decimation / dt | `--dt <s>` (controller/logging dt) + env `sim_dt`, `decimation`, `env_control_dt` logged and compared (`dt_matches_env`) | `0.02` |
 
-CPU tests added: `scripts/tests/test_jeplo_v1_inference_check.py` (parser defaults/switches, all three ray
+CPU tests added: `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.py` (parser defaults/switches, all three ray
 patterns' angles, XYZW/WXYZ conversion, quat rotate/mul/sensor pose, ray-order range grid, velocity summary,
 JSON-safe observation dump, AST check that no simulator libraries are imported at module top level). Full run:
-`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/deploy/tests scripts/tests/test_jeplo_v1_inference_check.py -q`
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/deploy/tests policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.py -q`
 -> **30 passed, 2 skipped** (both skips are the optional `onnx`/adapted-model tests; see item 4).

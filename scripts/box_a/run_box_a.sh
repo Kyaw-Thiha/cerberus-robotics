@@ -30,7 +30,7 @@ if [[ $DRY -eq 1 ]]; then
   cat <<PLAN
 [dry-run] Box A orchestrator (no commands executed; no R2 config created)
 [dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + vm_container/kit_retry launch_probe --window ${STARTUP_WINDOW} -> step1_r2_launch.json
-[dry-run] step 2: fetch s12/b/jeplo/adapted_onnx; vm_container/kit_retry scripts/jeplo_v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
+[dry-run] step 2: fetch s12/b/jeplo/adapted_onnx; vm_container/kit_retry policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
 [dry-run] step 3: vm_container/kit_retry train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 25 --throughput-json ... -> step3_repro_compare.json
 [dry-run] step 4: vm_container/kit_retry export_untrained_v2.py -> untrained_v2_onnx; frozen_policy_in_skill_env.py --steps 100 --timeout-s 600 -> step4_frozen_policy.json
 [dry-run] step 5: articulation audit GPU stage (docs/articulation_audit_runbook.md; scene ${SCENE_ID}) -> articulation_gpu_results
@@ -118,7 +118,7 @@ step2() {
   local logf="$OUT_DIR/step2_v1_check.log" fetch_rc=0 c_rc=0
   : > "$logf"
   python3 "$R2_HELPER" fetch s12/b/jeplo/adapted_onnx "$HOST_DATA/s12b/jeplo/adapted_onnx" >/dev/null 2>>"$logf" || fetch_rc=$?
-  container_run "$logf" 1200 "" "scripts/jeplo_v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6" || c_rc=$?
+  container_run "$logf" 1200 "" "policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6" || c_rc=$?
   # Information, not a gate: record failure but let Box A continue.
   write_result 2 step2_result "$([[ $fetch_rc -eq 0 && $c_rc -eq 0 ]] && echo ok || echo failed)" \
     "$c_rc" 0 "$logf" "$OUT_DIR/step2_v1_check.json" "$logf"

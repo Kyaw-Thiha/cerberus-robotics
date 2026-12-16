@@ -7,7 +7,7 @@ route is replaced by this file; `docs/locomotion_v2_box_runbook.md` is a pointer
 
 Labels: **MEASURED** = observed in a run; **INFERRED** = derived from source/CPU analysis; **NOT RUN** = never
 executed on a GPU. CPU-only tests are in `policy/locomotion/plugins/jeplo_lab3/**/tests`, `scripts/box_a/tests`
-and `scripts/tests/test_jeplo_v1_inference_check.py`.
+and `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.py`.
 
 ## 0. Fixed route, caps and decision rules
 
@@ -152,7 +152,7 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.s
 cd "$HOME/cerberus-robotics"
 python3 scripts/box_a/r2_transfer.py fetch s12/b/jeplo/adapted_onnx "$HOME/cerberus-data/s12b/jeplo/adapted_onnx"
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/jeplo_v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6'
+  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6'
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step2_v1_check.json s18/leg/box_a/step2_v1_check.json
 ```
 
@@ -163,7 +163,7 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step2_v1_ch
 - **If it fails, <= 30 min diagnosis:** run the diff switches one at a time against the Phase 0 pipeline:
   `--quat-order wxyz` (wrong-order detector), `--lidar-pattern fov_endpoints|bin_centres`,
   `--lidar-offset-quat legacy` (the old wrong WXYZ `(0,1,0,0)` vs the Lab 3.0 XYZW `(1,0,0,0)` fixed by
-  `scripts/jeplo_v1_inference_check.py`; default `x180` is correct), `--lidar-projection spherical|ray_order`,
+  `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py`; default `x180` is correct), `--lidar-projection spherical|ray_order`,
   `--normalisation none`, `--joint-order runtime_slice` (wrong-order detector), `--action-scale 1.0`,
   `--action-offset zero`, `--dt 0.01`. Stop at 30 min, record findings, continue.
 

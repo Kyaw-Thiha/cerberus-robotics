@@ -32,10 +32,6 @@ from typing import Any
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
-_PLUGIN_ROOT = _REPO_ROOT / "policy" / "locomotion" / "plugins" / "jeplo_lab3"
-if str(_PLUGIN_ROOT) not in sys.path:
-    sys.path.insert(0, str(_PLUGIN_ROOT))
-
 DEFAULT_TASK_ID = "Cerberus-Go2Arx5-ArticulatedOpen-v0"
 MIN_STEPS = 100
 SENSOR_OFFSET_POS = (0.275, 0.0, 0.148)

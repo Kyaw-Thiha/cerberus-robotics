@@ -1,18 +1,23 @@
-"""CPU tests for scripts/jeplo_v1_inference_check.py (pure helpers/parser; simulator path UNTESTED IN SIMULATOR)."""
+"""CPU tests for the plugin deploy v1 inference check (pure helpers/parser; simulator path UNTESTED IN SIMULATOR)."""
 
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import math
+import sys
 from pathlib import Path
 
-import jeplo_v1_inference_check as jvic
 import numpy as np
 import pytest
-from deploy import jepa_encoder_infer as je
 
-SCRIPT = Path(jvic.__file__).resolve()
+SCRIPT = Path(__file__).resolve().parents[1] / "v1_inference_check.py"
+_spec = importlib.util.spec_from_file_location("_jeplo_v1_check_under_test", SCRIPT)
+jvic = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = jvic
+_spec.loader.exec_module(jvic)
+je = jvic.je
 
 
 def test_parser_defaults_and_diagnosis_switches(monkeypatch):

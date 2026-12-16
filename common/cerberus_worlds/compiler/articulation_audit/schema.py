@@ -59,7 +59,12 @@ JOINT_TYPES: tuple[str, ...] = ("revolute", "prismatic", "fixed", "other")
 
 @dataclass
 class HandleGeometry:
-    """Bounding box of a prim identified by the handle name heuristic, in metres."""
+    """Bounding box of a handle candidate, in metres.
+
+    ``source`` is ``"name_tokens"`` for the original prim-name heuristic, or
+    ``"protruding_submesh_proxy"`` for the INFERRED moving-link geometry proxy (smallest cross-section of a
+    protruding sub-mesh; see ``handle_proxy`` in config.yaml).
+    """
 
     prim_path: str
     tokens_matched: list[str] = field(default_factory=list)
@@ -68,6 +73,12 @@ class HandleGeometry:
     size_m: list[float] | None = None
     grasp_dimension_m: float | None = None
     fits_gripper: bool | None = None
+    source: str = "name_tokens"
+    label: str | None = None
+    protrusion_m: float | None = None
+    moving_link_extent_along_pull_m: float | None = None
+    pull_direction_world: list[float] | None = None
+    protruding_submesh_count: int | None = None
 
 
 @dataclass
@@ -92,6 +103,9 @@ class JointAudit:
     moving_link: str | None = None
     moving_link_source: str = "unknown"
     handle: HandleGeometry | None = None
+    handle_proxy_status: str | None = None       # protruding_graspable | protruding_too_large | no_protruding_part
+    moving_link_extent_along_pull_m: float | None = None
+    pull_direction_world: list[float] | None = None
 
 
 @dataclass
@@ -220,7 +234,8 @@ JOINT_SCHEMA: dict[str, Any] = {
     "required": [
         "prim_path", "joint_type", "axis", "lower_raw", "upper_raw", "raw_units", "lower", "upper",
         "normalized_units", "range", "joint_enabled", "drive", "friction", "body0", "body1",
-        "moving_link", "moving_link_source", "handle",
+        "moving_link", "moving_link_source", "handle", "handle_proxy_status",
+        "moving_link_extent_along_pull_m", "pull_direction_world",
     ],
     "properties": {
         "prim_path": {"type": "string"},
@@ -247,7 +262,8 @@ JOINT_SCHEMA: dict[str, Any] = {
                     "type": "object",
                     "required": [
                         "prim_path", "tokens_matched", "bbox_min_m", "bbox_max_m", "size_m",
-                        "grasp_dimension_m", "fits_gripper",
+                        "grasp_dimension_m", "fits_gripper", "source", "label", "protrusion_m",
+                        "moving_link_extent_along_pull_m", "pull_direction_world", "protruding_submesh_count",
                     ],
                     "properties": {
                         "prim_path": {"type": "string"},
@@ -257,10 +273,23 @@ JOINT_SCHEMA: dict[str, Any] = {
                         "size_m": _VEC3,
                         "grasp_dimension_m": _NULLABLE_NUMBER,
                         "fits_gripper": {"type": ["boolean", "null"]},
+                        "source": {"type": "string"},
+                        "label": _NULLABLE_STRING,
+                        "protrusion_m": _NULLABLE_NUMBER,
+                        "moving_link_extent_along_pull_m": _NULLABLE_NUMBER,
+                        "pull_direction_world": _VEC3,
+                        "protruding_submesh_count": {"type": ["integer", "null"]},
                     },
                 },
             ]
         },
+        "handle_proxy_status": {
+            "type": ["string", "null"],
+            "enum": ["protruding_graspable", "protruding_too_large", "protruding_fit_unknown",
+                     "no_protruding_part", "no_moving_link", "no_submeshes", None],
+        },
+        "moving_link_extent_along_pull_m": _NULLABLE_NUMBER,
+        "pull_direction_world": _VEC3,
     },
 }
 

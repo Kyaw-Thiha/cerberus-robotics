@@ -28,6 +28,21 @@ handle:
   tokens: [handle, knob, pull]
   source: ours-INFERRED (the track specification names these three; no semantic labels in GRScenes USDs)
 
+handle_proxy:
+  # INFERRED geometry proxy used when no prim name matches the handle tokens (GRScenes names every
+  # sub-mesh SM_00..SM_NN): for each movable joint, find sub-meshes under the moving link that are small
+  # relative to the moving link AND protrude beyond the union bbox of the large body sub-meshes along
+  # the pull direction; pick the smallest cross-section (min bbox dimension). Labelled INFERRED proxy;
+  # it never changes the CPU verdict/reason (only the name-token handle feeds handle_too_large).
+  enabled: true
+  label: "INFERRED proxy"
+  body_min_dimension_fraction: 0.5     # part max dim >= this * moving-link max dim => body/panel, not a handle
+  max_part_fraction: 0.5               # handle candidate max dim < this * moving-link max dim
+  min_protrusion_m: 0.001              # >= 1 mm beyond the body bbox along the pull direction
+  hinge_min_distance_m: 0.05           # revolute only: reject parts within 5 cm of the hinge axis (hinges)
+  hinge_min_distance_fraction: 0.25    # ... and within 25 % of the moving link's extent across the hinge axis
+  source: ours-INFERRED (bbox geometry from usd-core; never measured in a simulator)
+
 overlay:
   # OVERLAY PLAN ONLY: every value produced from this section is labelled `assigned` (not measured).
   # The mass formula matches scripts/host/add_physics_to_scene.py::default_mass, kept in config so the

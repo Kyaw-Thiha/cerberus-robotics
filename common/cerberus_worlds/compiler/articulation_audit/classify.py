@@ -68,7 +68,9 @@ def joint_reasons(joint: JointAudit, thresholds: dict[str, Any]) -> list[str]:
     if joint.joint_enabled is False:
         reasons.append(DISABLED_REASON)
     handle = joint.handle
-    if handle is not None and handle.fits_gripper is False:
+    # Only name-token handles (firm evidence) gate the verdict; the INFERRED geometry proxy is reported
+    # separately in the summary and never changes the CPU verdict/reason.
+    if handle is not None and handle.fits_gripper is False and handle.source == "name_tokens":
         reasons.append("handle_too_large")
     # keep deterministic order, deduplicated
     return [r for r in REASON_PRECEDENCE if r in reasons]

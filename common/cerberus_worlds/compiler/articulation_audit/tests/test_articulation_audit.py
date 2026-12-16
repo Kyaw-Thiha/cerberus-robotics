@@ -119,6 +119,55 @@ def _inspect(tmp_path: Path, name: str, **kwargs):
     return path, obj
 
 
+def make_proxy_stage(
+    path: Path,
+    *,
+    joint_kind: str = "prismatic",
+    axis: str = "X",
+    parts: tuple[tuple[str, tuple[float, float, float], tuple[float, float, float]], ...] = (
+        ("body", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0)),
+        ("SM_00", (0.02, 0.02, 0.02), (0.15, 0.0, 0.0)),
+    ),
+    moving_translate: tuple[float, float, float] | None = None,
+) -> Path:
+    """Synthetic model with generic SM_xx sub-meshes (no handle-token prim name) for the geometry proxy."""
+    from pxr import Gf
+
+    stage = Usd.Stage.CreateNew(str(path))
+    UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
+    UsdGeom.SetStageMetersPerUnit(stage, 1.0)
+    root = UsdGeom.Xform.Define(stage, "/Root").GetPrim()
+    stage.SetDefaultPrim(root)
+    UsdGeom.Xform.Define(stage, "/Root/Instance/Group_static")
+    moving = UsdGeom.Xform.Define(stage, "/Root/Instance/Group_moving").GetPrim()
+    UsdPhysics.RigidBodyAPI.Apply(moving)
+    if moving_translate is not None:
+        UsdGeom.Xformable(moving).AddTranslateOp().Set(Gf.Vec3d(*moving_translate))
+    for index, (name, size, pos) in enumerate(parts):
+        cube = UsdGeom.Cube.Define(stage, f"/Root/Instance/Group_moving/{name}")
+        cube.GetSizeAttr().Set(1.0)
+        cube.AddTranslateOp().Set(Gf.Vec3d(*pos))
+        cube.AddScaleOp().Set(Gf.Vec3f(*size))
+        if index == 0:
+            UsdPhysics.CollisionAPI.Apply(cube.GetPrim())
+    UsdPhysics.MassAPI.Apply(moving).CreateMassAttr().Set(1.0)
+    if joint_kind == "revolute":
+        joint = UsdPhysics.RevoluteJoint.Define(stage, "/Root/Instance/Constraint_moving")
+        joint.CreateLowerLimitAttr(0.0)
+        joint.CreateUpperLimitAttr(90.0)
+    else:
+        joint = UsdPhysics.PrismaticJoint.Define(stage, "/Root/Instance/Constraint_moving")
+        joint.CreateLowerLimitAttr(0.0)
+        joint.CreateUpperLimitAttr(0.4)
+    joint.CreateAxisAttr(axis)
+    joint.CreateBody0Rel().SetTargets([Sdf.Path("/Root/Instance/Group_static")])
+    joint.CreateBody1Rel().SetTargets([Sdf.Path("/Root/Instance/Group_moving")])
+    joint.CreateJointEnabledAttr(True)
+    stage.GetRootLayer().Save()
+    del stage
+    return path
+
+
 # ---------------------------------------------------------------------------------------------------------
 # synthetic verdicts
 # ---------------------------------------------------------------------------------------------------------
@@ -320,6 +369,111 @@ def test_document_validates_against_schema_contract(tmp_path):
     errors = validate_document(bad)
     assert any("verdict" in e for e in errors)
     assert any("reason" in e for e in errors)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# INFERRED handle proxy (moving-link geometry, no handle-name tokens)
+# ---------------------------------------------------------------------------------------------------------
+def test_handle_proxy_finds_protruding_graspable_submesh(tmp_path):
+    path = make_proxy_stage(tmp_path / "proxy_fits.usda")
+    obj, logs = inspect_model_file(path, cfg=load_config())
+    assert obj.verdict == VERDICT_CANDIDATE
+    joint = obj.joints[0]
+    assert joint.handle_proxy_status == "protruding_graspable"
+    handle = joint.handle
+    assert handle is not None
+    assert handle.source == "protruding_submesh_proxy"
+    assert handle.label == "INFERRED proxy"
+    assert handle.tokens_matched == []
+    assert handle.prim_path.endswith("/SM_00")
+    assert handle.grasp_dimension_m == pytest.approx(0.02)
+    assert handle.fits_gripper is True
+    assert handle.protrusion_m == pytest.approx(0.06, abs=1e-6)
+    assert handle.moving_link_extent_along_pull_m == pytest.approx(0.26, abs=1e-6)
+    assert handle.pull_direction_world == pytest.approx([1.0, 0.0, 0.0])
+    assert handle.protruding_submesh_count == 1
+    assert joint.moving_link_extent_along_pull_m == pytest.approx(0.26, abs=1e-6)
+    assert joint.pull_direction_world == pytest.approx([1.0, 0.0, 0.0])
+    proxy_logs = [row for row in logs if row.get("rule") == "handle_proxy"]
+    assert len(proxy_logs) == 1
+    assert proxy_logs[0]["label"] == "INFERRED proxy"
+    assert proxy_logs[0]["status"] == "protruding_graspable"
+    summary = summarize_documents([AuditDocument(source_usd=str(path), objects=[obj])])
+    hp = summary["objects_sets"]["unlabelled"]["handle_proxy"]
+    assert hp["evaluated"] == 1
+    assert hp["graspable"] == 1
+    assert hp["candidate_joints"] == 1
+    assert hp["candidate_graspable"] == 1
+    assert hp["candidate_none"] == 0
+
+
+def test_handle_proxy_too_large_is_labelled_but_does_not_change_verdict(tmp_path):
+    path = make_proxy_stage(
+        tmp_path / "proxy_big.usda",
+        parts=(
+            ("body", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0)),
+            ("SM_00", (0.1, 0.1, 0.1), (0.25, 0.0, 0.0)),
+        ),
+    )
+    obj, _ = inspect_model_file(path, cfg=load_config())
+    joint = obj.joints[0]
+    assert joint.handle_proxy_status == "protruding_too_large"
+    assert joint.handle is not None
+    assert joint.handle.source == "protruding_submesh_proxy"
+    assert joint.handle.grasp_dimension_m == pytest.approx(0.1)
+    assert joint.handle.fits_gripper is False
+    # The INFERRED proxy is reported, not used to gate the CPU verdict (firm name-token handles still gate).
+    assert obj.verdict == VERDICT_CANDIDATE
+
+
+def test_handle_proxy_no_protruding_part(tmp_path):
+    path = make_proxy_stage(
+        tmp_path / "proxy_none.usda",
+        parts=(("body", (0.2, 0.2, 0.2), (0.0, 0.0, 0.0)),),
+    )
+    obj, _ = inspect_model_file(path, cfg=load_config())
+    joint = obj.joints[0]
+    assert joint.handle is None
+    assert joint.handle_proxy_status == "no_protruding_part"
+    assert joint.moving_link_extent_along_pull_m == pytest.approx(0.2)
+    assert joint.pull_direction_world == pytest.approx([1.0, 0.0, 0.0])
+    summary = summarize_documents([AuditDocument(source_usd=str(path), objects=[obj])])
+    hp = summary["objects_sets"]["unlabelled"]["handle_proxy"]
+    assert hp["none"] == 1
+    assert hp["candidate_none"] == 1
+    assert hp["candidate_graspable"] == 0
+
+
+def test_handle_proxy_revolute_rejects_part_near_hinge_axis(tmp_path):
+    # Door panel 0.4 (X) x 0.05 (Y thickness) x 1.0 (Z height) centred at x=0.2; hinge axis Z at x=0.
+    # A small part near the hinge axis (x=0.02) is a hinge; one far away (x=0.35) is the handle.
+    path = make_proxy_stage(
+        tmp_path / "proxy_door.usda",
+        joint_kind="revolute",
+        axis="Z",
+        parts=(
+            ("body", (0.4, 0.05, 1.0), (0.2, 0.0, 0.5)),
+            ("SM_01", (0.01, 0.08, 0.14), (0.02, 0.0, 0.5)),
+            ("SM_02", (0.012, 0.08, 0.05), (0.35, 0.0, 0.6)),
+        ),
+    )
+    obj, _ = inspect_model_file(path, cfg=load_config())
+    joint = obj.joints[0]
+    assert joint.handle_proxy_status == "protruding_graspable"
+    assert joint.handle is not None
+    assert joint.handle.prim_path.endswith("/SM_02")
+    assert joint.pull_direction_world == pytest.approx([0.0, 1.0, 0.0])
+    assert joint.handle.grasp_dimension_m == pytest.approx(0.012)
+
+
+def test_handle_proxy_config_thresholds_present():
+    cfg = load_config()
+    hp = cfg["handle_proxy"]
+    assert hp["label"] == "INFERRED proxy"
+    assert 0.0 < hp["body_min_dimension_fraction"] < 1.0
+    assert hp["min_protrusion_m"] > 0.0
+    assert hp["hinge_min_distance_m"] > 0.0
+    assert hp["hinge_min_distance_fraction"] > 0.0
 
 
 # ---------------------------------------------------------------------------------------------------------

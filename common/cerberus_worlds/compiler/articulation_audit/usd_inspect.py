@@ -99,6 +99,7 @@ def _thresholds_record(cfg: dict[str, Any]) -> dict[str, Any]:
     return {
         "classify": dict(cfg.get("thresholds") or {}),
         "handle_tokens": list((cfg.get("handle") or {}).get("tokens") or []),
+        "handle_proxy": dict(cfg.get("handle_proxy") or {}),
         "gpu": dict(cfg.get("gpu") or {}),
     }
 
@@ -305,6 +306,8 @@ def _find_handle(
             size_m=size_m,
             grasp_dimension_m=round(grasp, 6),
             fits_gripper=fits,
+            source="name_tokens",
+            label=None,
         )
         break
     log = {
@@ -315,6 +318,234 @@ def _find_handle(
         "chosen": chosen.prim_path if chosen else None,
     }
     return chosen, [m[0] for m in matches[:20]], log
+
+
+def _quat_wxyz(value: Any) -> tuple[float, float, float, float]:
+    """Read a USD quaternion attribute as (w, x, y, z) (Gf.Quat real-first or a 4-sequence)."""
+    if value is None:
+        return 1.0, 0.0, 0.0, 0.0
+    real = getattr(value, "GetReal", None)
+    imag = getattr(value, "GetImaginary", None)
+    if real is not None and imag is not None:
+        w = float(real())
+        i = imag()
+        return w, float(i[0]), float(i[1]), float(i[2])
+    vals = [float(v) for v in value]
+    if len(vals) != 4:
+        return 1.0, 0.0, 0.0, 0.0
+    return vals[0], vals[1], vals[2], vals[3]
+
+
+def _joint_world_axis_anchor(stage, joint: JointAudit) -> tuple[list[float] | None, list[float] | None]:
+    """Unit world direction of the joint axis and its world anchor from body0 + localPos0/localRot0.
+
+    Returns ``(axis_world, anchor_world_stage_units)``; ``(None, None)`` when the axis attribute is absent.
+    """
+    from pxr import Gf, Usd, UsdGeom
+
+    prim = stage.GetPrimAtPath(joint.prim_path) if joint.prim_path else None
+    if prim is None or not prim.IsValid():
+        return None, None
+    axis_letter = joint.axis
+    if not axis_letter:
+        attr = prim.GetAttribute("physics:axis")
+        axis_letter = attr.Get() if attr and attr.HasAuthoredValue() else None
+    if not axis_letter:
+        return None, None
+    axis_letter = str(axis_letter).strip().upper()[:1]
+    local_axis = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}.get(axis_letter)
+    if local_axis is None:
+        return None, None
+    xc = UsdGeom.XformCache(Usd.TimeCode.Default())
+    m0 = Gf.Matrix4d(1.0)
+    if joint.body0:
+        b0 = stage.GetPrimAtPath(joint.body0)
+        if b0 is not None and b0.IsValid():
+            m0 = xc.GetLocalToWorldTransform(b0)
+    pos_attr = prim.GetAttribute("physics:localPos0")
+    pos = pos_attr.Get() if pos_attr and pos_attr.HasAuthoredValue() else None
+    pos_vec = Gf.Vec3d(float(pos[0]), float(pos[1]), float(pos[2])) if pos is not None else Gf.Vec3d(0, 0, 0)
+    rot_attr = prim.GetAttribute("physics:localRot0")
+    rot = rot_attr.Get() if rot_attr and rot_attr.HasAuthoredValue() else None
+    w, x, y, z = _quat_wxyz(rot)
+    r = Gf.Matrix4d(1.0)
+    if rot is not None:
+        r = Gf.Matrix4d(1.0)
+        r.SetRotate(Gf.Quatd(w, Gf.Vec3d(x, y, z)))
+    anchor = m0.Transform(pos_vec)
+    axis_local = Gf.Vec3d(*local_axis)
+    axis = r.TransformDir(axis_local)
+    axis = m0.TransformDir(axis)
+    norm = float(axis.GetLength())
+    if norm < 1e-12:
+        return None, None
+    axis = axis / norm
+    return [float(axis[0]), float(axis[1]), float(axis[2])], [float(anchor[0]), float(anchor[1]), float(anchor[2])]
+
+
+def _projection_interval(lo: list[float], hi: list[float], direction: list[float]) -> tuple[float, float]:
+    """Interval of a world-aligned bbox projected onto a unit direction."""
+    centre = [(lo[i] + hi[i]) * 0.5 for i in range(3)]
+    half = 0.5 * sum(abs(direction[i]) * (hi[i] - lo[i]) for i in range(3))
+    mid = sum(centre[i] * direction[i] for i in range(3))
+    return mid - half, mid + half
+
+
+def _handle_proxy_for_joint(
+    stage,
+    joint: JointAudit,
+    moving_prim,
+    cache,
+    mpu: float,
+    gripper: dict[str, Any],
+    cfg: dict[str, Any],
+    object_id: str,
+) -> tuple[HandleGeometry | None, dict[str, Any]]:
+    """INFERRED handle proxy from moving-link geometry (used when no prim name matched the handle tokens).
+
+    Finds small sub-meshes under the moving link that protrude beyond the union bbox of the large body parts
+    along the pull direction (prismatic: world joint axis; revolute: thinnest moving-link bbox axis, the door
+    panel normal), rejects revolute parts near the hinge axis, and picks the candidate with the smallest
+    bbox cross-section (min bbox dimension) as the grasp dimension. Never changes the verdict/reason.
+    """
+    proxy_cfg = cfg.get("handle_proxy") or {}
+    label = str(proxy_cfg.get("label", "INFERRED proxy"))
+    meta: dict[str, Any] = {
+        "rule": "handle_proxy",
+        "object": object_id,
+        "joint": joint.prim_path,
+        "label": label,
+        "source": "protruding_submesh_proxy",
+    }
+    if not bool(proxy_cfg.get("enabled", True)):
+        meta["status"] = "disabled"
+        return None, meta
+    if moving_prim is None or not moving_prim.IsValid():
+        meta["status"] = "no_moving_link"
+        return None, meta
+    moving_bbox = _bbox_m(moving_prim, cache, mpu)
+    if moving_bbox is None:
+        meta["status"] = "no_moving_link"
+        return None, meta
+    moving_lo, moving_hi, moving_size = moving_bbox
+    moving_max = max(moving_size)
+    parts: list[tuple[Any, tuple[list[float], list[float], list[float]]]] = []
+    for child in moving_prim.GetChildren():
+        bbox = _bbox_m(child, cache, mpu)
+        if bbox is None or max(bbox[2]) <= 1e-9:
+            continue
+        parts.append((child, bbox))
+    if not parts:
+        meta["status"] = "no_submeshes"
+        return None, meta
+
+    axis_world, anchor_world = _joint_world_axis_anchor(stage, joint)
+    if joint.joint_type == "prismatic":
+        if axis_world is None:
+            meta["status"] = "no_protruding_part"
+            return None, meta
+        pull = list(axis_world)
+    else:
+        # Door panel normal: the world-aligned bbox axis with the smallest moving-link extent.
+        thinnest = min(range(3), key=lambda i: moving_size[i])
+        pull = [0.0, 0.0, 0.0]
+        pull[thinnest] = 1.0
+
+    extent_along_pull = round(sum(abs(pull[i]) * moving_size[i] for i in range(3)), 6)
+    pull_rounded = [round(v, 6) for v in pull]
+    meta["moving_link_extent_along_pull_m"] = extent_along_pull
+    meta["pull_direction_world"] = pull_rounded
+
+    body_frac = float(proxy_cfg.get("body_min_dimension_fraction", 0.5))
+    max_part_frac = float(proxy_cfg.get("max_part_fraction", 0.5))
+    body_parts = [(child, b) for child, b in parts if max(b[2]) >= body_frac * moving_max]
+    if body_parts:
+        body_lo = [min(b[0][i] for _, b in body_parts) for i in range(3)]
+        body_hi = [max(b[1][i] for _, b in body_parts) for i in range(3)]
+    else:
+        body_lo, body_hi = moving_lo, moving_hi
+    body_proj_lo, body_proj_hi = _projection_interval(body_lo, body_hi, pull)
+
+    hinge_min = 0.0
+    anchor_m = None
+    if joint.joint_type == "revolute" and anchor_world is not None and axis_world is not None:
+        anchor_m = [anchor_world[i] * mpu for i in range(3)]
+        perp_extent = max(moving_size[i] * (1.0 - abs(axis_world[i])) for i in range(3))
+        hinge_min = max(
+            float(proxy_cfg.get("hinge_min_distance_m", 0.05)),
+            float(proxy_cfg.get("hinge_min_distance_fraction", 0.25)) * perp_extent,
+        )
+    min_protrusion = float(proxy_cfg.get("min_protrusion_m", 0.001))
+    opening = gripper.get("max_opening_m")
+    margin = gripper.get("margin_m")
+
+    candidates: list[dict[str, Any]] = []
+    for child, bbox in parts:
+        size = bbox[2]
+        if max(size) >= body_frac * moving_max:
+            continue
+        if max(size) > max_part_frac * moving_max + 1e-9:
+            continue
+        centre = [(bbox[0][i] + bbox[1][i]) * 0.5 for i in range(3)]
+        if anchor_m is not None and axis_world is not None:
+            d = [centre[i] - anchor_m[i] for i in range(3)]
+            along = sum(d[i] * axis_world[i] for i in range(3))
+            perp = math.sqrt(max(0.0, sum((d[i] - along * axis_world[i]) ** 2 for i in range(3))))
+            if perp < hinge_min:
+                continue
+        part_lo, part_hi = _projection_interval(bbox[0], bbox[1], pull)
+        protrusion = max(body_proj_lo - part_lo, part_hi - body_proj_hi, 0.0)
+        if protrusion < min_protrusion - 1e-9:
+            continue
+        grasp = min(size)
+        fits = None
+        if opening is not None and margin is not None:
+            fits = bool(grasp <= float(opening) - float(margin))
+        candidates.append({
+            "child": child,
+            "bbox": bbox,
+            "protrusion": protrusion,
+            "grasp": grasp,
+            "fits": fits,
+            "prim_path": str(child.GetPath()),
+        })
+    meta["protruding_submesh_count"] = len(candidates)
+    if not candidates:
+        meta["status"] = "no_protruding_part"
+        return None, meta
+    candidates.sort(key=lambda c: (c["grasp"], -c["protrusion"], c["prim_path"]))
+    best = candidates[0]
+    bbox = best["bbox"]
+    fits = best["fits"]
+    if fits is True:
+        status = "protruding_graspable"
+    elif fits is False:
+        status = "protruding_too_large"
+    else:
+        status = "protruding_fit_unknown"
+    handle = HandleGeometry(
+        prim_path=best["prim_path"],
+        tokens_matched=[],
+        bbox_min_m=bbox[0],
+        bbox_max_m=bbox[1],
+        size_m=bbox[2],
+        grasp_dimension_m=round(float(best["grasp"]), 6),
+        fits_gripper=fits,
+        source="protruding_submesh_proxy",
+        label=label,
+        protrusion_m=round(float(best["protrusion"]), 6),
+        moving_link_extent_along_pull_m=extent_along_pull,
+        pull_direction_world=pull_rounded,
+        protruding_submesh_count=len(candidates),
+    )
+    meta.update({
+        "status": status,
+        "prim_path": best["prim_path"],
+        "protrusion_m": handle.protrusion_m,
+        "grasp_dimension_m": handle.grasp_dimension_m,
+        "fits_gripper": fits,
+    })
+    return handle, meta
 
 
 def _usd_mesh():
@@ -523,6 +754,22 @@ def _inspect_stage_prim(
             # A handle prim with no movable joint still belongs to the object; expose it on a synthetic entry only
             # through heuristics log; objects with no joints are already no_joint.
             pass
+    # INFERRED geometry proxy for movable joints that got no name-token handle (GRScenes has no handle prim names).
+    if bool((cfg.get("handle_proxy") or {}).get("enabled", True)):
+        for joint in joints:
+            if joint.joint_type not in ("revolute", "prismatic") or joint.handle is not None:
+                continue
+            moving_prim = stage.GetPrimAtPath(joint.moving_link) if joint.moving_link else None
+            handle_proxy, proxy_meta = _handle_proxy_for_joint(
+                stage, joint, moving_prim, cache, mpu, gripper, cfg, object_id
+            )
+            joint.handle_proxy_status = proxy_meta.get("status")
+            joint.moving_link_extent_along_pull_m = proxy_meta.get("moving_link_extent_along_pull_m")
+            joint.pull_direction_world = proxy_meta.get("pull_direction_world")
+            if handle_proxy is not None:
+                joint.handle = handle_proxy
+            proxy_meta["object"] = object_id
+            logs.append(proxy_meta)
     links = _collect_links(prims, joints, cache, mpu)
     mass_present = mass_api_count > 0
     damping_present = damping_prim_found or any(link.has_damping for link in links)

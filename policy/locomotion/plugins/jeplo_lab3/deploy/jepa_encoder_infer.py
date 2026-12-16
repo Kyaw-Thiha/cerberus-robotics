@@ -296,6 +296,7 @@ class LegPolicyRunner:
         estimator_every: int = ESTIMATOR_EVERY,
         history: int = HISTORY,
         depth_stack_size: int = DEPTH_STACK,
+        depth_delay_frames: int = 0,
         scales: Mapping[str, float] | None = None,
         obs_clip: float = OBS_CLIP,
         feature_dim: int = FEATURE_DIM,
@@ -327,6 +328,11 @@ class LegPolicyRunner:
         self.estimator_every = int(estimator_every)
         self.history_size = int(history)
         self.depth_stack_size = int(depth_stack_size)
+        if int(depth_delay_frames) < 0:
+            raise ValueError(f"depth_delay_frames must be >= 0, got {depth_delay_frames!r}")
+        # Default 0 matches the authors' deployment (deploy.cpp: previous estimator frame + current).
+        # Training feeds the oldest num_depth_stack of a num_depth_stack+depth_delay buffer (delay 1).
+        self.depth_delay_frames = int(depth_delay_frames)
         self.scales = OBS_SCALES if scales is None else dict(scales)
         self.obs_clip = float(obs_clip)
         self.clip_actions = float(clip_actions)
@@ -347,7 +353,9 @@ class LegPolicyRunner:
         self.estimator_calls = 0
         self.actor_calls = 0
         self._history: deque[np.ndarray] = deque(maxlen=self.history_size)
-        self._depth_stack: deque[np.ndarray] = deque(maxlen=self.depth_stack_size)
+        self._depth_stack: deque[np.ndarray] = deque(
+            maxlen=self.depth_stack_size + self.depth_delay_frames
+        )
         self._feature = np.zeros((1, self.feature_dim), dtype=np.float32)
         self._hidden = np.zeros((1, self.hidden_dim), dtype=np.float32)
         self._last_action = np.zeros(12, dtype=np.float32)
@@ -386,9 +394,13 @@ class LegPolicyRunner:
 
     def _run_encoder(self, hist: np.ndarray, depth: np.ndarray) -> None:
         self._depth_stack.append(depth.copy())
-        while len(self._depth_stack) < self.depth_stack_size:
+        need = self.depth_stack_size + self.depth_delay_frames
+        while len(self._depth_stack) < need:
             self._depth_stack.appendleft(depth.copy())
-        depth_stack = np.stack(list(self._depth_stack), axis=0)[None].astype(np.float32)
+        # Training feeds buffer[:, :num_depth_stack] = the OLDEST frames of a stack+delay buffer;
+        # deployment (default delay=0) feeds previous/current with no delay.
+        frames = list(self._depth_stack)[: self.depth_stack_size]
+        depth_stack = np.stack(frames, axis=0)[None].astype(np.float32)
         feature, hidden = _session_run(
             self.encoder,
             ESTIMATOR_OUTPUT_NAMES,

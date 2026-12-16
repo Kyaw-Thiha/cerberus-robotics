@@ -234,3 +234,8 @@ def test_flat_task_terrain_and_conditional_measured_label(monkeypatch):
     versions = jvic.runtime_versions_info()
     assert versions["quaternion_convention_detected"] == "xyzw"
     assert set(versions["framework_versions"]) == {"isaaclab", "isaacsim"}
+
+
+def test_depth_delay_argument_default_and_override():
+    assert jvic.build_parser().parse_args(["--out", "o.json"]).depth_delay_frames == 0
+    assert jvic.build_parser().parse_args(["--out", "o.json", "--depth-delay-frames", "1"]).depth_delay_frames == 1

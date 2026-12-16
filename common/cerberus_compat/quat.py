@@ -14,6 +14,8 @@ unchanged (no copy). Treat results as read-only.
 from __future__ import annotations
 
 import os
+import sys
+import warnings
 from importlib import metadata
 
 ENV_OVERRIDE = "CERBERUS_QUAT_CONVENTION"
@@ -39,6 +41,16 @@ def isaac_quat_convention() -> str:
     try:
         version = metadata.version("isaaclab")
     except metadata.PackageNotFoundError:
+        simulator_loaded = any(
+            name.startswith(("isaaclab", "isaacsim")) for name in sys.modules
+        )
+        if simulator_loaded:
+            warnings.warn(
+                "isaaclab package metadata is missing while simulator modules are loaded; "
+                "quaternion convention defaults to wxyz (Lab < 3). Set CERBERUS_QUAT_CONVENTION=xyzw for Lab 3.0.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
         return "wxyz"
     try:
         major = int(version.split(".")[0])
@@ -78,12 +90,16 @@ def to_xyzw(q, convention: str | None = None):
 
 
 def from_isaac(q):
-    """Native Isaac order -> Cerberus internal (w-first)."""
+    """Native Isaac order -> Cerberus internal (w-first).
+
+    Order detection reads the isaaclab package metadata (defaults to wxyz if missing); see
+    :func:`isaac_quat_convention` for the simulator/PYTHONPATH caveat.
+    """
     return to_wxyz(q, isaac_quat_convention())
 
 
 def to_isaac(q):
-    """Cerberus internal (w-first) -> native Isaac order."""
+    """Cerberus internal (w-first) -> native Isaac order (metadata-based; defaults wxyz if absent)."""
     return _convert(q, "wxyz", isaac_quat_convention())
 
 

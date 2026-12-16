@@ -166,7 +166,9 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step2_v1_ch
   `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py`; default `x180` is correct),
   `--lidar-projection spherical|ray_order` (spherical is unreliable with the `authors` half-bin pattern; use default `ray_order` or `--lidar-pattern bin_centres`),
   `--normalisation none`, `--joint-order runtime_slice` (wrong-order detector), `--action-scale 1.0`,
-  `--action-offset zero`, `--dt 0.01`. Stop at 30 min, record findings, continue.
+  `--action-offset zero`, `--dt 0.01`, and `--depth-delay-frames 1` (INFERRED-risk: training feeds the oldest two of
+  three depth frames = one estimator-frame/100 ms delay, while the deployment default and `LegPolicyRunner` default
+  use no delay; try 1 only as diagnosis). Stop at 30 min, record findings, continue.
 
 ### Step 3 — reproduction run, arm stowed, <= 30 min (time box 30 min)
 

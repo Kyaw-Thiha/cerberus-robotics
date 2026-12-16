@@ -306,6 +306,21 @@ All modules live under `policy/locomotion/plugins/jeplo_lab3/deploy/` (GPL-3.0-d
   `outputs/scratch/s12/b/jeplo/adapted_onnx`, the adapted-ONNX smoke passes (1 passed), giving MEASURED end-to-end
   CPU inference through the real adapted pair (still not in simulator).
 
+### Depth-stack timing (training vs deployment) — added item 15
+
+- **Training** keeps a depth buffer of `num_depth_stack + depth_delay = 2 + 1 = 3` frames
+  (`third_party/jeplo/.../go2_loco_env.py:222-224`, `go2_loco_env_cfg.py:249-251`), shifts a new depth image in every
+  `depth_update_freq = 5` policy steps (`go2_loco_env.py:596-598`), and feeds `depth_buffer[:, :2]` = the two
+  **oldest** frames (`go2_loco_env.py:666`). That is a one-estimator-frame (~100 ms at 10 Hz) delay with the newest
+  image excluded.
+- **Authors' deployment** (`third_party/jeplo/deployment/go2_deploy/deploy/src/deploy.cpp:1944-1958` **local
+  checkout**) and `LegPolicyRunner` default (`depth_delay_frames=0`) feed `[previous estimator-time depth, current
+  depth]` with **no delay**. `LegPolicyRunner(depth_delay_frames=1)` reproduces training's oldest-two-of-three
+  timing (tested in `deploy/tests/test_jepa_encoder_infer.py`).
+- **INFERRED-risk for Box A step 2 diagnosis:** this timing difference is not a crash, but could affect walk
+  quality; the check script exposes `--depth-delay-frames 1` and records `depth_delay_frames` in JSON `args` so the
+  default deployment timing (0) can be A/B-tested against training parity (1) within the 30-minute diagnostic box.
+
 ## Box A check script: `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py` (item 5)
 
 Status: **UNTESTED IN SIMULATOR** on the laptop. Its pure helpers are CPU-tested; the Isaac Sim/Lab path is not

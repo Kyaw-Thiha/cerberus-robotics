@@ -143,6 +143,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lidar-seed", type=int, default=0)
     p.add_argument("--lidar-noise-std", type=float, default=l2d.NOISE_STD_M)
     p.add_argument("--lidar-dropout", type=float, default=l2d.BOTTOM_DROPOUT_FRACTION)
+    p.add_argument("--depth-delay-frames", type=int, default=0,
+                   help="estimator-frame delay for the depth stack: 0 = authors' deployment (default), "
+                        "1 = training's oldest-two-of-three buffer (100 ms at 10 Hz); INFERRED risk for diagnosis")
     return p
 
 
@@ -522,6 +525,7 @@ def run(args) -> int:
         action_scale=args.action_scale,
         action_offset=args.action_offset,
         estimator_every=je.ESTIMATOR_EVERY,
+        depth_delay_frames=int(args.depth_delay_frames),
     )
     accumulator = l2d.SphericalDepthAccumulator(
         noise_std_m=args.lidar_noise_std,
@@ -649,6 +653,7 @@ def run(args) -> int:
             "action_scale": args.action_scale, "action_offset": args.action_offset,
             "dt": args.dt, "lidar_seed": args.lidar_seed,
             "lidar_noise_std": args.lidar_noise_std, "lidar_dropout": args.lidar_dropout,
+            "depth_delay_frames": int(args.depth_delay_frames),
         },
         "runtime": runtime_info,
         "terrain": terrain_info,

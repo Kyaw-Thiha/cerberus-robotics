@@ -29,7 +29,12 @@ while [[ $# -gt 0 ]]; do
     *) echo "run_box_b_train: unknown argument $1" >&2; exit 2 ;;
   esac
 done
-[[ -s "$PROJ" ]] || { echo "run_box_b_train: projection JSON missing: $PROJ" >&2; exit 2; }
+[[ -s "$PROJ" ]] || {
+  echo "run_box_b_train: projection JSON missing: $PROJ" >&2
+  echo "run_box_b_train: it is uploaded by Box A step 7 to R2 s18/leg/box_a/step7_box_b_projection.json;" >&2
+  echo "run_box_b_train: fresh Box B fetches it via bootstrap_box.sh --box b, or run: python3 scripts/box_a/r2_transfer.py fetch s18/leg/box_a/step7_box_b_projection.json $PROJ --file" >&2
+  exit 2
+}
 
 read -r ROUTE ITERS MAX_MIN STOP_REQ < <(python3 - "$PROJ" <<'PY'
 import json, sys
@@ -58,7 +63,6 @@ STARTUP_WINDOW="${CERBERUS_STARTUP_WINDOW_S:-1500}"
 OUT_DIR="$REPO_ROOT/outputs/s18_status/box_b"
 LOG_PATH="$OUT_DIR/box_b_train.log"
 HB_PATH="$OUT_DIR/box_b_train.heartbeat"
-mkdir -p "$OUT_DIR"
 export CERBERUS_HOST_REPO="$REPO_ROOT"
 export CERBERUS_HOST_DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 export CERBERUS_GPUS="${CERBERUS_GPUS:-device=0}"
@@ -73,6 +77,7 @@ if [[ $DRY -eq 1 ]]; then
   echo "bash scripts/host/vm_container.sh '$INNER'"
   exit 0
 fi
+mkdir -p "$OUT_DIR"
 
 hb_loop() {
   local child_pid="$1"

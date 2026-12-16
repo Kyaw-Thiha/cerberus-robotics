@@ -12,7 +12,8 @@
 #                                  [--data-dir "$HOME/cerberus-data"]
 #                                  [--helper PATH] [--dry-run]
 # Box b also requires the reachable_pose_set.npz uploaded by Box A step 6
-# (s18/leg/box_a/step6_reachable_pose_set.npz) and fails loudly when it is missing.
+# (s18/leg/box_a/step6_reachable_pose_set.npz) and the step-7 projection JSON
+# (s18/leg/box_a/step7_box_b_projection.json), and fails loudly when either is missing.
 set -uo pipefail
 
 COMMIT=""
@@ -44,7 +45,7 @@ done
 
 if [[ $DRY -eq 1 ]]; then
     echo "[bootstrap_box] dry-run: fetch s18/code/$COMMIT -> unpack repo to $REPO_DIR and box_data to $DATA_DIR/s12b"
-    [[ "$BOX" == "b" ]] && echo "[bootstrap_box] dry-run: also fetch required s18/leg/box_a/step6_reachable_pose_set.npz"
+    [[ "$BOX" == "b" ]] && echo "[bootstrap_box] dry-run: also fetch required s18/leg/box_a/step6_reachable_pose_set.npz and s18/leg/box_a/step7_box_b_projection.json"
     exit 0
 fi
 
@@ -98,5 +99,13 @@ if [[ "$BOX" == "b" ]]; then
     else
         python3 "$REPO_DIR/scripts/box_a/make_phase0_baseline.py" --out "$BASELINE"
     fi
+    PROJ="$REPO_DIR/outputs/s18_status/box_a/step7_box_b_projection.json"
+    mkdir -p "$(dirname "$PROJ")"
+    python3 "$HELPER" fetch s18/leg/box_a/step7_box_b_projection.json "$PROJ" --file || {
+        echo "bootstrap_box: REQUIRED step7_box_b_projection.json missing from R2 (s18/leg/box_a/step7_box_b_projection.json, uploaded by Box A step 7); run_box_b_train.sh refuses without it. STOP and report." >&2
+        exit 5
+    }
+    [[ -s "$PROJ" ]] || { echo "bootstrap_box: fetched step7_box_b_projection.json is empty" >&2; exit 5; }
+    echo "[bootstrap_box] fetched step7_box_b_projection.json -> $PROJ"
 fi
 echo "[bootstrap_box] next: export PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps in container commands"

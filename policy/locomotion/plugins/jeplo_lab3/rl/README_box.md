@@ -6,6 +6,13 @@ the venv `data/ref/venv_cpu` (versions/sizes in `docs/jeplo_lab3_port/cpu_torch_
 expansion, ONNX export + onnxruntime equality, the acceptance-eval/capability-sweep pure logic, and the untrained
 v2 export through the deploy-compat contract, and the real v1 checkpoint (`ckpt_model_16199.pt`) strict load +
 1051/69-layout expansion + actor/critic equality within 1e-5 on old-layout inputs with new columns zero.
+
+**Interpreter rule (same as `docs/jeplo_box_runbook.md`):** inside the GPU container, commands
+that run with Isaac/Isaac Lab (the dependency probe, env/import checks, training) use
+`/workspace/isaaclab/isaaclab.sh -p`, never bare `python`. CPU-only helper snippets below are
+written with `$PYTHON`, which is that same `/workspace/isaaclab/isaaclab.sh -p` inside the
+container and `VP` (the CPU-torch venv python) offline.
+
 **Simulator-facing behaviour is still UNTESTED IN SIMULATOR**
 (Isaac Sim 6.2 / Isaac Lab 3.0.0 / real tasks / CUDA / multi-GPU were not available). The checks below start from
 the source analysis in `docs/jeplo_lab3_port/breakage_rl.md` and `docs/jeplo_lab3_port/observation_layout.md`; each
@@ -62,7 +69,7 @@ Required on the GPU box (Isaac Sim 6.2 / Isaac Lab 3.0.0 / Python 3.12 image):
 Quick dependency/import probe (safe, prints no secrets):
 
 ```bash
-python - <<'PY'
+/workspace/isaaclab/isaaclab.sh -p - <<'PY'
 import importlib.metadata as md
 for pkg in ("rsl-rl-lib", "tensordict", "torch", "onnx", "onnxscript", "scipy", "tensorboard"):
     try:
@@ -105,7 +112,7 @@ modules (`jeplo_layout/*`, `rl/config.py`, `rl/checkpoint_io.py`) are importable
 
 ```bash
 grep -rn "plugins.jeplo_lab3" common policy/locomotion/core policy/locomotion/tasks 2>/dev/null   # expect none
-python policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py --help
+$PYTHON policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py --help
 ```
 
 Confirm the help lists `--task`, `--config`, `--resume-checkpoint`, `--max-minutes`, `--throughput-json`,
@@ -113,7 +120,7 @@ Confirm the help lists `--task`, `--config`, `--resume-checkpoint`, `--max-minut
 unskip the smoke test):
 
 ```bash
-$PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests -q
+$PYTHON -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests -q
 ```
 
 ## 2. Task ids and env layout (first likely break)
@@ -122,7 +129,7 @@ $PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jep
   `tasks.arm_aware = Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`,
   `tasks.reproduction = Isaac-Go2-Arx5-JeploLab3-v1`.
   Check the files:
-  `python -c "import policy.locomotion.plugins.jeplo_lab3.env.register as r; print(getattr(r,'TASK_IDS',None))"` (after
+  `/workspace/isaaclab/isaaclab.sh -p -c "import policy.locomotion.plugins.jeplo_lab3.env.register as r; print(getattr(r,'TASK_IDS',None))"` (after
   env track merges). Pass `--task <exact id>` if they differ.
 - `train_jeplo_lab3.py` tries `env.register.register_all()` if present, then
   `common.cerberus_compat.cfg_registry.load_env_cfg(task_id)`. If `gym.spec(task_id)` fails with a task-not-found
@@ -160,8 +167,7 @@ $PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jep
 ## 3. Smoke run (16 envs, 2-3 iterations, no resume, tensorboard)
 
 ```bash
-PY=<isaaclab python>   # inside the GPU container
-python policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py \
+/workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py \
     --task <JeploLab3-ArmAware-v2 task id> \
     --num-envs 16 --max-iterations 3 --max-minutes 20 \
     --throughput-json outputs/jeplo_lab3/throughput_smoke.json --headless
@@ -183,7 +189,7 @@ Check, in order:
 4. `model_0.pt` written under `policy/locomotion/checkpoints/jeplo_lab3/<exp>/<timestamp>/`. Verify the key format
    (our JEPLO-compatible format, not stock rsl-rl 5 split):
    ```bash
-   python - <<'PY'
+   $PYTHON - <<'PY'
    import torch
    from policy.locomotion.plugins.jeplo_lab3.rl import checkpoint_io
    ckpt = torch.load(".../model_0.pt", map_location="cpu", weights_only=False)
@@ -225,7 +231,7 @@ Check, in order:
   (`ckpt_model_16199.pt` / `model_16199.pt`, R2 `s12/b/jeplo/checkpoints/`) or the released
   `model_15000.pt`. Test loading on CPU first:
   ```bash
-  python - <<'PY'
+  $PYTHON - <<'PY'
   import torch
   from policy.locomotion.plugins.jeplo_lab3.rl import checkpoint_io
   from policy.locomotion.jeplo_layout.layout_spec import arm_aware_layout, jeplo_v1_layout

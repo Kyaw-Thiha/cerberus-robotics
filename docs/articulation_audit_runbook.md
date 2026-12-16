@@ -34,7 +34,10 @@ on assets that lack composed physics.
 ## 1. CPU audit (works on the laptop)
 
 ```bash
-PY=/home/kevin/Documents/Projects/cerberus-robotics/.pixi/envs/default/bin/python
+# Run from the repo root. PY defaults to python3 on PATH; use any Python with pxr (usd-core),
+# numpy and yaml (e.g. the repo pixi default env on the laptop), or set
+# PY=/workspace/isaaclab/isaaclab.sh -p inside the GPU container.
+PY=${PY:-python3}
 
 # One model or one scene interaction USD (sibling interactive_obj_list.json selects scene mode)
 $PY -m common.cerberus_worlds.compiler.articulation_audit.cli \

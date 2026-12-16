@@ -10,9 +10,11 @@ Layout code: `policy/locomotion/jeplo_layout/layout_spec.py` (pure stdlib). Weig
 `policy/locomotion/jeplo_layout/weight_expansion.py` (pure numpy). Neither is GPL-derived. The env port's
 `plugins/jeplo_lab3/env/layout.py` is now an adapter over this module (it imports `layout_spec` and derives every
 offset/dim/range from it, adding named terms/columns; integrated env branch). Round-4 integration updates the
-arm-aware layout to **privileged 69 / total 1051**: 2-D arm-contact forces (`base_link`, `eef_link`) are appended
-to the privileged arm block after the 17-D arm block, and the 19-slot contact-force block keeps JEPLO order
-(base, Head_upper/Head_lower zero-padded on the fused USD, hips, thighs, calves, feet).
+arm-aware layout to **privileged 69 / total 1051**: 2-D arm-contact forces (`base_link`, `eef_link`,
+scaled by `*0.01` like the 19-slot block; `layout_spec.ARM_PRIV_EXTRA_TERMS`) are appended to the
+privileged arm block after the 17-D arm block, and the 19-slot contact-force block keeps JEPLO order —
+**ASSUMED contact-slot order, verified only against the URDF body list** (base, Head_upper/Head_lower
+zero-padded on the fused USD, hips, thighs, calves, feet).
 
 ## (a) What the privileged teacher and the JEPA student see in JEPLO (v1)
 
@@ -53,7 +55,8 @@ frame 9** (frame-major). Range `obs_proprio_hist_range = (0, 450)` (`go2_loco_en
 | `[800:845]` | noise-free current proprio (`proprio_buf`, unscaled by noise) for the critic | `go2_loco_env.py:660`; cfg `:256` | 45 |
 
 Privileged 50 dims order (`go2_loco_env.py:648-658`): base CoM linear velocity body frame (3), foot clearance (4),
-feet contact (4), terrain-flat one-hot (2), contact forces `*0.01` (19), applied torque `*0.01` (12), actuator
+feet contact (4), terrain-flat one-hot (2), contact forces `*0.01` (19; **ASSUMED contact-slot order,
+verified only against the URDF body list**), applied torque `*0.01` (12), actuator
 stiffness `*0.01` (1), damping `*0.25` (1), physics parameters (3), delta masses `*0.2` (1). Total observation space
 `845` (`go2_loco_env_cfg.py:258-262`).
 
@@ -127,9 +130,11 @@ new index `f*62 + j`; the 17 arm columns of frame `f` are at `f*62 + 45 .. f*62 
 
 The arm additions are also appended to the other observation blocks: per JEPLO, the privileged block gets the
 17-D arm block (arm pos 6, arm vel 6, DCPC 5) appended at the end; the arm-aware env additionally appends the
-2-D **arm-contact forces** (`base_link`, `eef_link` contact-force norms) to the privileged arm block, giving
-privileged **69**. The critic noise-free proprio block gets the same 17-D frame arm block (62). This is our v2
-layout definition in `layout_spec.py`:
+2-D **arm-contact forces** (`base_link`, `eef_link` contact-force norms, **scaled by `*0.01`** like the
+19-slot block; `layout_spec.ARM_PRIV_EXTRA_TERMS = (("arm_contact_forces", 2),)`) to the privileged arm block,
+giving privileged **69**. The critic noise-free proprio block gets the same 17-D frame arm block (62). This is
+our v2 layout definition in `layout_spec.py` (all dims/ranges below match `arm_aware_layout()` /
+`jeplo_v1_layout()`):
 
 | block | v1 dim | v2 dim | v2 range (flat obs vector) |
 |---|---|---|---|
@@ -213,7 +218,8 @@ Tests in `policy/locomotion/jeplo_layout/tests/test_layout_and_expansion.py`:
 - **Real v1 checkpoint end-to-end test** (`rl/tests/test_real_v1_warm_start.py`, venv_cpu only, uses
   `cerberus-robotics/outputs/scratch/s12/b/jeplo/ckpt_model_16199.pt` or `JEPLO_V1_CHECKPOINT`): strict-loads the
   real v1 checkpoint into the v1-layout models (`completed_iterations=16200`, `iter=16199`), expands with the
-  new 1051/69 layout (19 contact slots keep tags/positions; 2 arm-contact columns at priv 67/68 are exactly zero),
+  new 1051/69 layout (19 contact slots keep tags/positions; 2 arm-contact columns at priv cols 67,68
+  (`[67:69]`) are exactly zero),
   strict-loads into v2 models, and checks old-layout inputs with new columns zero reproduce v1 actor/critic
   outputs under `atol=rtol=1e-5` (measured: actor max|diff| 3.3e-6, critic 4.1e-6, estimator feature 6.7e-7).
 - `test_new_arm_columns_are_inert_at_init_but_wired_after_update`: nonzero arm values fed into the new input

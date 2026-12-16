@@ -23,6 +23,10 @@ from common.cerberus_worlds.compiler.articulation_audit.gpu_stage import (
     build_candidates,
     merge_gpu_results,
 )
+from common.cerberus_worlds.compiler.articulation_audit.opening_direction import (
+    count_openable_joints_opening_to_lower,
+    opening_direction_counts,
+)
 from common.cerberus_worlds.compiler.articulation_audit.schema import (
     STAGE_CPU,
     STAGE_GPU,
@@ -59,6 +63,7 @@ def make_stage(
     mass: bool = True,
     damping: bool = False,
     handle_size: float | None = None,
+    handle_translate: tuple[float, float, float] = (0.0, 0.0, 0.15),
     drive: bool = False,
     friction: bool = False,
 ) -> Path:
@@ -81,7 +86,7 @@ def make_stage(
     if handle_size is not None:
         handle = UsdGeom.Cube.Define(stage, "/Root/Instance/Group_moving/handle")
         handle.GetSizeAttr().Set(handle_size)
-        handle.AddTranslateOp().Set((0.0, 0.0, 0.15))
+        handle.AddTranslateOp().Set(handle_translate)
     if joint_kind:
         if joint_kind == "fixed":
             joint = UsdPhysics.FixedJoint.Define(stage, "/Root/Instance/Constraint_moving")
@@ -603,3 +608,110 @@ def test_table_renderer_has_one_table_per_set_and_stage_labels(tmp_path):
     summary = summarize_documents([doc])
     assert "SECRET" not in json.dumps(summary)
     assert summary["objects_sets"]["GRScenes interaction home"]["objects"] == 1
+
+
+# ---------------------------------------------------------------------------------------------------------
+# opening direction (handle pull -> lower / upper limit)
+# ---------------------------------------------------------------------------------------------------------
+def test_prismatic_opening_direction_follows_handle_protrusion_along_joint_axis(tmp_path):
+    path_up = make_stage(
+        tmp_path / "drawer_up.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+        handle_size=0.02, handle_translate=(0.15, 0.0, 0.0),
+    )
+    obj_up, _ = inspect_model_file(path_up, cfg=load_config())
+    joint_up = obj_up.joints[0]
+    assert joint_up.opening_direction == "upper"
+    assert "handle_protrusion" in (joint_up.opening_direction_source or "")
+
+    path_down = make_stage(
+        tmp_path / "drawer_down.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+        handle_size=0.02, handle_translate=(-0.15, 0.0, 0.0),
+    )
+    obj_down, _ = inspect_model_file(path_down, cfg=load_config())
+    assert obj_down.joints[0].opening_direction == "lower"
+
+    # handle off the joint axis cannot decide a direction -> unknown (never invented)
+    path_unknown = make_stage(
+        tmp_path / "drawer_unknown.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+        handle_size=0.02, handle_translate=(0.0, 0.0, 0.15),
+    )
+    obj_unknown, _ = inspect_model_file(path_unknown, cfg=load_config())
+    assert obj_unknown.joints[0].opening_direction is None
+    assert (obj_unknown.joints[0].opening_direction_source or "").startswith("unknown")
+
+
+def test_revolute_opening_direction_follows_handle_pull_torque_about_hinge(tmp_path):
+    base_parts = (
+        ("body", (0.4, 0.05, 1.0), (0.2, 0.0, 0.5)),
+        ("hinge_tag", (0.4, 0.05, 1.0), (0.2, 0.0, 0.0)),
+    )
+    # handle protrudes +Y at x=0.35 relative to hinge Z at x=0 -> torque +Z -> upper
+    up = make_proxy_stage(
+        tmp_path / "door_up.usda", joint_kind="revolute", axis="Z",
+        parts=(
+            base_parts[0],
+            ("handle", (0.012, 0.08, 0.05), (0.35, 0.05, 0.6)),
+        ),
+    )
+    obj_up, _ = inspect_model_file(up, cfg=load_config())
+    assert obj_up.joints[0].opening_direction == "upper"
+
+    down = make_proxy_stage(
+        tmp_path / "door_down.usda", joint_kind="revolute", axis="Z",
+        parts=(
+            base_parts[0],
+            ("handle", (0.012, 0.08, 0.05), (0.35, -0.05, 0.6)),
+        ),
+    )
+    obj_down, _ = inspect_model_file(down, cfg=load_config())
+    assert obj_down.joints[0].opening_direction == "lower"
+
+
+def test_count_openable_joints_opening_to_lower_from_audit_json_and_summary():
+    doc = {
+        "source_usd": "x",
+        "object_set": "GRScenes interaction home",
+        "objects": [
+            {
+                "object_id": "open_candidate", "object_kind": "drawer", "verdict": VERDICT_CANDIDATE,
+                "joints": [
+                    {"prim_path": "/j0", "joint_type": "prismatic", "lower": 0.0, "upper": 0.4, "range": 0.4,
+                     "opening_direction": "lower"},
+                    {"prim_path": "/j1", "joint_type": "prismatic", "lower": 0.0, "upper": 0.4, "range": 0.4,
+                     "opening_direction": "upper"},
+                    {"prim_path": "/j2", "joint_type": "fixed", "lower": None, "upper": None, "range": None,
+                     "opening_direction": "lower"},
+                ],
+            },
+            {
+                "object_id": "open_gpu", "object_kind": "door", "verdict": VERDICT_DRIVE,
+                "joints": [
+                    {"prim_path": "/j3", "joint_type": "revolute", "lower": 0.0, "upper": 1.57, "range": 1.57,
+                     "opening_direction": "lower"},
+                    {"prim_path": "/j4", "joint_type": "revolute", "lower": 0.0, "upper": 1.57, "range": 1.57},
+                ],
+            },
+            {
+                "object_id": "rejected", "object_kind": "door", "verdict": VERDICT_NOT_OPENABLE,
+                "joints": [
+                    {"prim_path": "/j0", "joint_type": "prismatic", "lower": 0.0, "upper": 0.4, "range": 0.4,
+                     "opening_direction": "lower"},
+                ],
+            },
+        ],
+    }
+    assert count_openable_joints_opening_to_lower(doc) == 2
+    counts = opening_direction_counts(doc)
+    assert counts == {
+        "openable_joints": 4,
+        "lower": 2,
+        "upper": 1,
+        "unknown": 1,
+        "openable_joints_opening_to_lower": 2,
+    }
+    summary = summarize_documents([doc])
+    assert summary["openable_joints_opening_to_lower"] == 2
+    assert summary["opening_direction"]["lower"] == 2
+    assert summary["objects_sets"]["GRScenes interaction home"]["opening_direction"][
+        "openable_joints_opening_to_lower"
+    ] == 2

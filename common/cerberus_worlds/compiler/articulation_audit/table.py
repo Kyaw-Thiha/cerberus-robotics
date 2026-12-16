@@ -13,6 +13,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from .opening_direction import opening_direction_counts as _opening_direction_counts
 from .schema import (
     STAGE_CPU,
     STAGE_NOT_RUN,
@@ -216,6 +217,20 @@ def render_markdown(
         first = next(iter(sorted(grippers)))
         lines.append(f"Gripper opening record: `{first}` (INFERRED from the embodiment spec, not measured in sim).")
         lines.append("")
+    opening = _opening_direction_counts(docs)
+    lines.append(
+        "Openable joints by opening direction (INFERRED from handle pull): "
+        f"lower=`{opening['openable_joints_opening_to_lower']}`, "
+        f"upper=`{opening['upper']}`, unknown=`{opening['unknown']}` "
+        f"(of `{opening['openable_joints']}` openable joints)."
+    )
+    if opening["openable_joints_opening_to_lower"] > 0:
+        lines.append(
+            "WARNING: at least one openable joint opens toward its LOWER limit; the pre-registered "
+            "articulated_open predicate (success definition unchanged) may need v1.1 measuring from the "
+            "initial pose toward the farther limit."
+        )
+    lines.append("")
     lines.append("License note: GRScenes is CC BY-NC-SA 4.0. This table carries only object kinds and joint numbers, "
                  "no scene data, no USD, no mesh data and no model hashes; full per-asset audit JSONs stay outside "
                  "git in the status directory.")
@@ -271,9 +286,14 @@ def summarize_documents(documents: list[AuditDocument | dict[str, Any]]) -> dict
             },
             "limits": {"revolute_deg": {"min": None, "max": None, "count": 0},
                        "prismatic_m": {"min": None, "max": None, "count": 0}},
+            "opening_direction": {"openable_joints": 0, "lower": 0, "upper": 0, "unknown": 0,
+                                  "openable_joints_opening_to_lower": 0},
         })
         bucket["documents"] += 1
         for obj in doc.objects:
+            per_obj_opening = _opening_direction_counts({"objects": [obj]})
+            for key, value in per_obj_opening.items():
+                bucket["opening_direction"][key] += value
             bucket["objects"] += 1
             if obj.reason == "unresolved_references":
                 bucket["unresolved"] += 1
@@ -357,10 +377,13 @@ def summarize_documents(documents: list[AuditDocument | dict[str, Any]]) -> dict
                 lim["min"] = round(lim["min"], 6)
                 lim["max"] = round(lim["max"], 6)
         out_sets[name] = clean
+    overall_opening = _opening_direction_counts(docs)
     return {
         "schema_version": 1,
         "label": ("INFERRED (CPU usd-core inspection, never run in a simulator) unless a row says GPU MEASURED / "
                   "NOT RUN"),
+        "openable_joints_opening_to_lower": overall_opening["openable_joints_opening_to_lower"],
+        "opening_direction": overall_opening,
         "objects_sets": out_sets,
     }
 

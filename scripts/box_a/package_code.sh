@@ -113,7 +113,7 @@ done
 cp -f "$CKPT" "$PKG/box_data/s12b/jeplo/ckpt_model_16199.pt"
 copy_tree "$ONNX_DIR" "$PKG/box_data/s12b/jeplo/adapted_onnx"
 
-if find "$PKG" -name '.env' -o -name '.env.*' | grep -q .; then
+if find "$PKG" \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' | grep -q .; then
     echo "package_code: refusing: a .env file landed in the package" >&2
     exit 4
 fi

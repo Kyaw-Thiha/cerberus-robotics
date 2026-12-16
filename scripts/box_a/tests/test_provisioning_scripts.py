@@ -115,3 +115,9 @@ def test_runbook_scipy_install_uses_no_deps_and_verifies_numpy_not_shadowed():
     runbook = (REPO / "docs/jeplo_box_runbook.md").read_text(encoding="utf-8")
     assert "pip install -q --no-deps --target /workspace/cerberus-data/pydeps scipy" in runbook
     assert 'assert \\"pydeps/numpy\\" not in numpy.__file__' in runbook
+
+
+def test_package_code_refuses_env_but_allows_tracked_example():
+    source = (BOX_A / "package_code.sh").read_text(encoding="utf-8")
+    assert "! -name '.env.example'" in source
+    assert "refusing: a .env file landed in the package" in source

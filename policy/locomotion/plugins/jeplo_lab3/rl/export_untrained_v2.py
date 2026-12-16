@@ -38,9 +38,13 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def _ensure_cpu_policy_packages() -> None:
-    """Let CPU-only venv imports work without executing policy/locomotion/__init__.py (needs Isaac Lab)."""
-    if importlib.util.find_spec("isaaclab_tasks") is not None:
-        return
+    """Let CPU-only venv imports work without executing policy/locomotion/__init__.py (needs Isaac Lab).
+
+    Always install the stub package modules, even when ``isaaclab_tasks`` is importable (GPU box /
+    container): this exporter is CPU-only and never needs Isaac, while the real
+    ``policy/locomotion/__init__.py`` imports ``isaaclab_tasks.utils`` and registers Lab tasks
+    (needs an AppLauncher / Kit app, and must not run before it).
+    """
     if "policy" not in sys.modules:
         mod = types.ModuleType("policy")
         mod.__path__ = [str(_REPO_ROOT / "policy")]

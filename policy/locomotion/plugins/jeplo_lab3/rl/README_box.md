@@ -1,9 +1,37 @@
 # JEPLO CTS Lab 3.0 port — what to check first on the GPU box
 
-Everything in this port was written/tested on the CPU-only laptop **without torch, rsl-rl-lib,
-lejepa, or Isaac Sim**. Expected failure points below come from the source analysis in
-`docs/jeplo_lab3_port/breakage_rl.md` and `docs/jeplo_lab3_port/observation_layout.md`. Check in this order; each
-step is cheap and fails loud before the multi-minute Kit boot where possible.
+**Updated after item 7:** the port has now been executed on **CPU torch 2.11.0+cpu / Python 3.12.16** in the
+venv `data/ref/venv_cpu` (versions/sizes in `docs/jeplo_lab3_port/cpu_torch_env.md`): fake-VecEnv construction,
+3-iteration `OnPolicyRunnerTeacherCTS.learn`, checkpoint save/load roundtrip, synthetic v1->arm-aware warm-start
+expansion, and `policy.onnx`/`sensor_estimator.onnx` opset-20 export + onnxruntime equality all pass on CPU.
+**Simulator-facing behaviour is still UNTESTED IN SIMULATOR** (Isaac Sim 6.2 / Isaac Lab 3.0.0 / real tasks /
+CUDA / multi-GPU were not available). The checks below start from the source analysis in
+`docs/jeplo_lab3_port/breakage_rl.md` and `docs/jeplo_lab3_port/observation_layout.md`; each step is cheap and
+fails loud before the multi-minute Kit boot where possible.
+
+## 0a. Already verified on CPU torch — do not repeat as "unknown"
+
+```bash
+# CPU torch venv (torch 2.11.0+cpu, Python 3.12.16, pytest 9.2.0):
+VP=/home/kevin/Documents/Projects/cerberus-robotics/data/ref/venv_cpu/bin/python
+$VP -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests -q
+# -> 35 passed (laptop default env, no torch: 28 passed, 2 skipped)
+```
+
+Verified on CPU torch (see `test_cpu_torch_rl_smoke.py`, `test_torch_port_smoke.py`): `ActorCriticTeacherCTS` and
+`JepaEstimatorSensorSS` construction/state-dict shapes/forward; one full `OnPolicyRunnerTeacherCTS.learn(3)` with
+8 fake envs and the teacher/student partition 6/2 (TensorDict `policy`+`depth`, `extras["time_outs"]`); PPO and
+estimator losses finite and parameters updated; checkpoint save + `runner.load` roundtrip via `checkpoint_io`;
+synthetic JEPLO-style v1 checkpoint (845-D obs, JEPLO key names) expanded into the arm-aware v2 layout (1049-D)
+via `load_or_warm_start_checkpoint`/`expand_first_layer` with actor output unchanged on old-layout inputs and
+new arm columns zero; ONNX export (policy + sensor estimator, opset 20) matched by onnxruntime. `import lejepa`,
+`torch.distributed.nn.ReduceOp`, `torch.distributed._functional_collectives.all_reduce` and `import rsl_rl`
+5.5.1 all work on torch 2.11.0+cpu. One bug was fixed here (`runner.record_estimator_data` now clones live
+estimator buffers before they are mutated in the learn loop).
+
+`conftest.py` at the repo root is a guarded CPU-test harness: only when torch is installed and `isaaclab_tasks`
+is absent it exposes `locomotion`/`policy.locomotion` directories without running `policy/locomotion/__init__.py`
+(pytest 9 package collection); it is a no-op in the laptop default env and on the GPU box.
 
 ## 0. Box setup dependencies (verify before launching)
 
@@ -52,12 +80,13 @@ PY
 ```
 
 - If `lejepa` import fails with missing `scipy`: install scipy (above).
-- If `torch.distributed.nn.ReduceOp` or `_functional_collectives` import fails under torch 2.11: lejepa's
-  `univariate/epps_pulley.py:5` and `multivariate/slicing.py:3` use those torch internals; the minimal useful
-  pieces are only `EppsPulley` and `SlicingUnivariateTest` — do NOT copy them in silently; if the import cannot be
-  fixed in the box env, vendor only those two minimal classes with a note in `docs/techniques.md`/status and keep
-  the lejepa licence record. This port imports `lejepa` lazily inside `JepaEstimatorSensorSS.__init__`; importing
-  any other plugin module does not require it.
+- `torch.distributed.nn.ReduceOp` and `_functional_collectives.all_reduce` were verified importable on
+  torch 2.11.0+cpu, and `import lejepa` works with scipy installed (CPU venv). If the GPU box still fails on
+  these under torch 2.11 + CUDA: lejepa's `univariate/epps_pulley.py:5` and `multivariate/slicing.py:3` use those
+  torch internals; the minimal useful pieces are only `EppsPulley` and `SlicingUnivariateTest` — do NOT copy them
+  in silently; if the import cannot be fixed in the box env, vendor only those two minimal classes with a note in
+  `docs/techniques.md`/status and keep the lejepa licence record. This port imports `lejepa` lazily inside
+  `JepaEstimatorSensorSS.__init__`; importing any other plugin module does not require it.
 
 Do not import `policy.locomotion` before `AppLauncher` (its `__init__` imports `isaaclab_tasks.utils`); our pure
 modules (`jeplo_layout/*`, `rl/config.py`, `rl/checkpoint_io.py`) are importable standalone, and
@@ -169,6 +198,13 @@ Check, in order:
 
 ## 4. Resume / v1 warm start checks
 
+- **Already verified on CPU torch:** a *synthetic* JEPLO-style v1 checkpoint (JEPLO key names/split dict, 845-D
+  obs / 450-D history, MHA dims) was warm-started into an arm-aware v2 runner through
+  `train_jeplo_lab3.load_or_warm_start_checkpoint`; `expanded_policy_keys` were the 5 expected keys,
+  `expanded_estimator_keys == ['prop_hist_encoder.0.weight']`, new arm columns were exactly zero, optimizers were
+  fresh, iteration/curriculum/step counter inherited, and the teacher actor output on old-layout inputs matched
+  the v1 policy within 1e-5 (also with arbitrary nonzero new arm columns since their weights start at zero).
+  The real v1 checkpoint still needs the torch load check below on the box.
 - v1 checkpoint locations are not committed; on the box/VM look for the s12b adapted checkpoint
   (`ckpt_model_16199.pt` / `model_16199.pt`, R2 `s12/b/jeplo/checkpoints/`) or the released
   `model_15000.pt`. Test loading on CPU first:
@@ -203,17 +239,24 @@ Check, in order:
 - If a checkpoint was saved on GPU and loaded on CPU (or vice versa), `runner.load` passes `map_location=device`;
   `torch.load(weights_only=False)` is required (checkpoint contains non-tensor curriculum/infos).
 
-## 5. ONNX export / parity checks (optional but likely failure point)
+## 5. ONNX export / parity checks (verified on CPU torch; still check on the box)
 
 `export_onnx_on_save` is **false** by default in the YAML to keep training robust; enable it in the YAML or call
-`runner.export_policy_onnx("<dir>")` after a smoke. Likely failures:
+`runner.export_policy_onnx("<dir>")` after a smoke.
 
-- `ModuleNotFoundError: No module named 'onnxscript'` -> install `onnxscript>=0.5.4` (rsl-rl-lib 5.5.1 metadata).
-- `torch.onnx.export(..., opset_version=20)` unsupported / exporter API changes on torch 2.11 -> set
-  `training.onnx_opset: 18` (rsl-rl 5.5.1 itself exports opset 18; JEPLO used 20). Check exported graph input
-  names: `policy.onnx` inputs `proprio_hist`, `high_feat`, output `actions`; `sensor_estimator.onnx` inputs
-  `prop_hist`, `depth_stack`, `hidden_in`, outputs `feature`, `hidden_out`, `depth_latent`, `prop_hist_latent`.
-  In arm-aware v2 widths are `proprio_hist=620`, `prop_hist=620`; in reproduction v1 widths 450/450.
+- **Already verified on CPU torch 2.11.0+cpu** (opset 20, `onnxscript==0.7.2`, `onnx==1.23.2`,
+  `onnxruntime==1.32.0`): `policy.onnx` and `sensor_estimator.onnx` export, pass `onnx.checker`, and match torch
+  outputs on random inputs (policy `actions`; estimator `feature`, `hidden_out`, `depth_latent`,
+  `prop_hist_latent`) within 1e-4. The only export messages are torch.onnx deprecation warnings about
+  `dynamic_axes={}` with dynamo=True; they are harmless (do not pass `dynamic_shapes` on older torch).
+- Still check on the GPU box: GPU-trained checkpoint export, opset compatibility, onnxruntime availability, and
+  real-arm v2 widths. Likely failures if the box environment differs from the CPU venv:
+  - `ModuleNotFoundError: No module named 'onnxscript'` -> install `onnxscript>=0.5.4` (rsl-rl-lib 5.5.1 metadata).
+  - `torch.onnx.export(..., opset_version=20)` unsupported -> set `training.onnx_opset: 18` (rsl-rl 5.5.1 itself
+    exports opset 18; JEPLO used 20). Check exported graph input names: `policy.onnx` inputs `proprio_hist`,
+    `high_feat`, output `actions`; `sensor_estimator.onnx` inputs `prop_hist`, `depth_stack`, `hidden_in`, outputs
+    `feature`, `hidden_out`, `depth_latent`, `prop_hist_latent`. In arm-aware v2 widths are `proprio_hist=620`,
+    `prop_hist=620`; in reproduction v1 widths 450/450.
 - The JEPLO reference test-case recorder was not ported (minimum viable); for v1 reproduction-layout parity use the
   existing reference cases in `outputs/scratch/s12/b/jeplo/adapted_onnx/test_cases` (local/ignored) and compare
   against `policy.onnx`/`sensor_estimator.onnx` with onnxruntime, or use the repo's
@@ -234,5 +277,6 @@ Check, in order:
 - No keys/tokens are required for training; do not print or commit `.env`/credentials. Checkpoints and logs go to
   the gitignored `policy/locomotion/checkpoints/jeplo_lab3/` and `outputs/`; ONNX/checkpoint artefacts derived from
   JEPLO remain GPL-3.0 obligations.
-- All torch/simulator files in this port are **UNTESTED IN SIMULATOR**; if one of the checks above fails, fix the
-  cheapest first (env layout/task id/dependency import) before attempting a long run.
+- CPU torch 2.11.0+cpu / Python 3.12.16 tests are MEASURED (35 passed in `venv_cpu`; 28 passed + 2 skipped in
+  laptop default env). All torch/simulator files in this port remain **UNTESTED IN SIMULATOR**; if one of the
+  checks above fails, fix the cheapest first (env layout/task id/dependency import) before attempting a long run.

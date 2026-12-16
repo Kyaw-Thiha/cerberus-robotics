@@ -2174,7 +2174,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
             _obj = env.scene[emb.pick_entity_name(opts)]
             _pos = _t(_obj.data.root_pos_w)[0]
             _obj.write_root_pose_to_sim(
-                _torch.tensor([[_pos[0], _pos[1], args.cube_z_override, 1.0, 0.0, 0.0, 0.0]], device=env.device)
+                _torch.tensor([[_pos[0], _pos[1], args.cube_z_override, 0.0, 0.0, 0.0, 1.0]], device=env.device)  # Lab 3.0 XYZW identity
             )
             _obj.write_root_velocity_to_sim(_torch.zeros((1, 6), device=env.device))
             for _ in range(15):  # let it settle at the new height before planning

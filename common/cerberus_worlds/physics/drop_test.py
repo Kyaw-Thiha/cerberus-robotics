@@ -358,7 +358,7 @@ class _LabBody:
                     return None
                 pose = torch.zeros((1, 7), device=pos.device)
                 pose[0, :3] = pos[0, :3]
-                pose[0, 3] = 1.0
+                pose[0, 6] = 1.0  # Lab 3.0 XYZW identity (qw is column 6)
             target = pose.clone()
             target[0, 2] = float(z)
             self.obj.write_root_pose_to_sim(target)

@@ -123,3 +123,7 @@ GPL-3.0 derived: only inside `plugins/jeplo_lab3/env/` (README at plugin root).
   checks, warm-up-excluded per-step wall time, README_box sanity prints (stiffness max 0, delta_mass
   nonzero non-Play, 19 + 2 contact slots, priv width 69/50, contact sensor body names) and JSON report.
   Used by Box A step 3b for flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets.
+- **Round-4 final counts (MEASURED both interpreters)**: env 55 passed/10 skipped (default) and 68/1
+  (venv_cpu); jeplo_layout 11/11; analysis 13/2 and 15/0; arm_aware_v2 53/6 and 58/1; rl 22/3 and 30/0;
+  rl/eval 19/1 and 21/0; whole-repo collect-only 3466 collected/2 unrelated errors (default) and
+  2964/19 unrelated (venv_cpu), 0 errors from owned suites.

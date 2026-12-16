@@ -283,6 +283,17 @@ Torch-based test of `math_utils` calls is marked `pytest.importorskip("torch")` 
 - **UNTESTED IN SIMULATOR:** every class instantiated against real `isaaclab`/Sim 6.2 (Mid360 ray caster,
   terrain importer/generator, env/action terms, events Manager, contact/height sensors, PhysX backend,
   Go2HV actuator dynamics, Play render loop). No simulator run, no training/eval run.
+- **Round-4 final CPU counts (MEASURED, both interpreters; default `.pixi` no torch, `$VP` CPU torch venv):**
+  - `plugins/jeplo_lab3/env/tests`: default **55 passed, 10 skipped**; `$VP` **68 passed, 1 skipped** (real
+    `mid360.npy` absent).
+  - `jeplo_layout/tests`: default **11 passed**; `$VP` **11 passed**.
+  - `analysis/arm_lidar_blocking/tests`: default **13 passed, 2 skipped**; `$VP` **15 passed**.
+  - `tasks/arm_aware_v2/tests`: default **53 passed, 6 skipped**; `$VP` **58 passed, 1 skipped**.
+  - `plugins/jeplo_lab3/rl/tests`: default **22 passed, 3 skipped**; `$VP` **30 passed**.
+  - `plugins/jeplo_lab3/rl/eval/tests`: default **19 passed, 1 skipped**; `$VP` **21 passed**.
+  - Whole-repo `pytest --collect-only -q -p no:cacheprovider`: default **3466 collected, 2 unrelated errors**
+    (docs/arena_spike q4 tests missing worktree `data/` URDF); `$VP` **2964 collected, 19 unrelated errors**
+    (ROS/cv2/missing external deps); **0 errors from env/layout/analysis/arm_aware_v2/rl**.
 
 
 ## 9. Round-4 review fixes (review_env_round2 blockers + SHOULD-FIX decisions)

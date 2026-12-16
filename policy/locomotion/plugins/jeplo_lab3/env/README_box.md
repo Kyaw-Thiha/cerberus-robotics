@@ -1,15 +1,17 @@
 # GPU box checklist — JEPLO Lab 3.0 env (`plugins/jeplo_lab3/env`)
 
-Everything in this package is **UNTESTED IN SIMULATOR**. **MEASURED on CPU (round 3):** tests are uniquely
+Everything in this package is **UNTESTED IN SIMULATOR**. **MEASURED on CPU (round 4):** tests are uniquely
 named `test_jenv_*.py` so this command really collects under the default interpreter:
-`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> **48 passed, 8 skipped** (no torch);
-CPU-torch venv `$VP -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> **59 passed, 1 skipped**
+`$PY -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> **55 passed, 10 skipped** (no torch);
+CPU-torch venv `$VP -m pytest policy/locomotion/plugins/jeplo_lab3/env/tests -q` -> **68 passed, 1 skipped**
 (only missing real `mid360.npy`). CPU torch tests include the REAL Lab 3.0 `isaaclab.utils.math` loaded by
 file path against env quaternion / spherical-depth / height-scan / yaw code, numpy-vs-torch rewards + command
-curriculum, and stub-env event tests; none of the simulator wiring below has ever been executed. Round-3
-review blockers fixed (B1 leg torque slice, B2 actuator-only gains, B3 event nominal mass; S2 JEPLO-order
-contact slots + arm contact block; S3 payload off; S5 all non-leg joint reset; S6 feet by name; nit fixes). This file is the ordered
-first-launch diagnostic list: do not skip ahead, and stop at the first failure.
+curriculum, stub-env event tests, the Lab 3.0 manager-term signature sweep, and the real arm-aware methods
+on Lab-shaped ProxyArray fake data. Round-4 fixed review blockers 1-2 (event-term `env_ids` defaults +
+sweep test; arm-aware single unwrap via `_to_torch`) and SHOULD-FIX decisions (a self-collision pose-set
+filter, b manipulability weight 3.3333 INFERRED TUNING = 5% of JEPLO tracking, c arm-contact scale 0.01,
+d contact-slot order labelled ASSUMED, e train/deploy occlusion parity rule), plus new `smoke_arm_aware.py`.
+This file is the ordered first-launch diagnostic list: do not skip ahead, and stop at the first failure.
 
 Task ids (registered by `env/register.py`, 6 unique ids):
 - flat arm-stowed reproduction: `Isaac-Go2-Arx5-JeploLab3-v1` (Play: `...-Play-v1`)

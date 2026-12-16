@@ -114,14 +114,16 @@ upload_as() {  # upload_as FILE REMOTE_FULL_KEY -> 0 on success
 container_exec() {  # container_exec LOG TIMEOUT_S INNER_SHELL_CMD
   # Timeout lives INSIDE the container (PID 1 exit tears down the container); outer timeout is a host guard.
   local logfile="$1" timeout_s="$2" cmd="$3"
+  local start=0
+  [[ -f "$logfile" ]] && start=$(stat -c %s "$logfile" 2>/dev/null || echo 0)
   local inner="$CONTAINER_ENV && export CERBERUS_ALLOW_BAD_DRIVER_RENDER=${CERBERUS_ALLOW_BAD_DRIVER_RENDER:-1} && timeout --kill-after=30s ${timeout_s}s bash -lc $(printf '%q' "$cmd")"
   timeout --kill-after=30s $((timeout_s + 120))s bash "$REPO_ROOT/scripts/host/vm_container.sh" "$inner" >>"$logfile" 2>&1
   local rc=$?
   if [[ $rc -eq 124 || $rc -eq 137 ]]; then
     echo "[box_a] inner timeout after ${timeout_s}s" >>"$logfile"
   fi
-  if [[ $rc -eq 0 ]] && grep -q "Traceback (most recent call last)" "$logfile"; then
-    echo "[box_a] traceback detected in log despite rc=0; treating as failure" >>"$logfile"
+  if [[ $rc -eq 0 ]] && tail -c +$((start + 1)) "$logfile" | grep -q "Traceback (most recent call last)"; then
+    echo "[box_a] traceback detected in this command's log output despite rc=0; treating as failure" >>"$logfile"
     rc=1
   fi
   return $rc

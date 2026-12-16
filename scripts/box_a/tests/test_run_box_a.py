@@ -213,3 +213,31 @@ step7; echo RC=$?
     assert result["status"] == "failed" and result["ok"] is False
     log = (tmp_path / "outputs/s18_status/box_a/step7_projection.log").read_text(encoding="utf-8")
     assert "phase0 baseline generation/upload failed" in log
+
+
+def test_container_exec_traceback_guard_checks_only_new_log_bytes(tmp_path):
+    script = _load_orchestrator(tmp_path)
+    fake_vc = tmp_path / "scripts/host/vm_container.sh"
+    fake_vc.parent.mkdir(parents=True, exist_ok=True)
+    fake_vc.write_text(
+        "#!/usr/bin/env bash\n"
+        'case "$1" in\n'
+        '  *MODE_TRACEBACK*) echo "Traceback (most recent call last)"; echo "benign"; exit 0 ;;\n'
+        '  *MODE_CLEAN*) echo "clean output"; exit 0 ;;\n'
+        '  *MODE_FAIL*) echo "Traceback (most recent call last)"; exit 1 ;;\n'
+        "esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    logf = tmp_path / "step.log"
+    logf.write_text("", encoding="utf-8")
+    cmd = f'''
+source "{script}"
+container_exec "{logf}" 5 "MODE_TRACEBACK"; echo RC1=$?
+container_exec "{logf}" 5 "MODE_CLEAN"; echo RC2=$?
+container_exec "{logf}" 5 "MODE_FAIL"; echo RC3=$?
+'''
+    proc = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert "RC1=1" in proc.stdout, proc.stdout + proc.stderr
+    assert "RC2=0" in proc.stdout, proc.stdout + proc.stderr
+    assert "RC3=1" in proc.stdout, proc.stdout + proc.stderr

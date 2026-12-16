@@ -528,6 +528,15 @@ withdrawn blind-PPO fallback) for this route.
   `deadman_vm.sh`) or a sleep inhibitor as documented there.
 - Record small per-step/box status under `outputs/s18_status/box_a/` and upload to `s18/leg/box_b/`; no
   per-box ledger row.
+- **Laptop-only budget + create command for Box B** (never run on Box B; the ledger path exists only on the
+  operator laptop):
+  ```bash
+  eval "$(python3 scripts/box_a/budget_guard.py plan \
+      --ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours 10 --track s18)"
+  scripts/host/hyperstack_up.sh --name cerberus-s18-box-b --flavor n3-L40x1-bigroot \
+    --hours 10 --key-name s18q-key --ssh-key "$HYPERSTACK_SSH_KEY"
+  ```
+  (Use `--box-hours 16` only after the coordinator appends an explicit scratch top-up row.)
 - **Box A -> Box B lifecycle (one live VM at a time allowed by the wrapper):** after Box A step 7 (and the new
   3b/3c steps) uploads are verified, delete Box A (`scripts/host/hyperstack_down.sh cerberus-s18-box-a`),
   verify it is gone (`hyperstack_kill.sh --check cerberus-s18-box-a` -> "already gone", `hyperstack_status.sh
@@ -570,11 +579,12 @@ The launcher backgrounds the container command with `nohup`, writes `outputs/s18
 stdout to `outputs/kit_launches/attempt_NN.log` (replayed into the log only after exit), so tail that file and read
 the run's tfevents for progress:
 
+Box-side only (the ledger and `budget_guard.py plan` are **laptop-only** and are already run before Box B is
+created; Box B never touches `~/cerberus-results/`):
+
 ```bash
 cd "$HOME/cerberus-robotics"
 mkdir -p outputs/s18_status/box_b
-eval "$(python3 scripts/box_a/budget_guard.py plan \
-    --ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours <10_OR_16> --track s18)"
 bash scripts/box_a/run_box_b_train.sh --dry-run        # inspect the exact resolved command
 bash scripts/box_a/run_box_b_train.sh --background    # nohup; pid in outputs/s18_status/box_b/box_b_train.pid
 # live views:

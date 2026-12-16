@@ -42,3 +42,13 @@ def test_runbook_states_exact_refusal_text_and_no_agent_append():
     ) in text
     assert "coordinator runs this ONE-TIME command" in text
     assert "agent never appends ledger rows" in text
+
+
+def test_runbook_box_side_train_block_has_no_laptop_ledger_command():
+    text = _RUNBOOK.read_text(encoding="utf-8")
+    box_side = text.split("### 4.2 Train command", 1)[1].split("### 4.3", 1)[0]
+    assert "budget_guard.py plan" not in box_side
+    assert "laptop-only" in box_side.lower()
+    laptop = text.split("### 4.1 Budget / lifecycle rules", 1)[1].split("### 4.2", 1)[0]
+    assert "Laptop-only budget + create command" in laptop
+    assert "--ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours 10 --track s18" in laptop

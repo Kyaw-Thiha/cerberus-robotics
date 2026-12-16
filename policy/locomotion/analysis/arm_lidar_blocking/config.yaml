@@ -1,0 +1,84 @@
+# Arm LiDAR blocking analysis — INFERRED CPU geometry configuration (not measured in a simulator).
+# Units: metres, degrees, radians where named. All ray/link numbers cite where they come from.
+
+schema: 1
+label: "INFERRED (CPU ray-capsule geometry; never simulated)"
+
+sensor:
+  # JEPLO Mid-360 ray-caster offset on the Go2 base body frame. Our repo uses the same offset for the
+  # 60x25 depth camera: plugins/jeplo/sensor.py header, scripts/jeplo_nav.py OFFSET_POS/OFFSET_QUAT_WXYZ,
+  # third_party/jeplo/.../tasks/go2_loco_env_cfg.py:234 (pos=(0.275, 0.0, 0.148), rot=(0,1,0,0) wxyz).
+  # (The navigation/SLAM rig in common/cerberus_description/sensors/sensor_configs.py LIDAR_CFG is a
+  # different 100-channel 360-deg RayCaster at (0,0,0.05), not this depth camera.)
+  origin_base_m: [0.275, 0.0, 0.148]
+  orientation_quat_wxyz: [0.0, 1.0, 0.0, 0.0]
+
+pattern:
+  # plugins/jeplo/pattern.py RaySphericalSlicePatternCfg + configs/scene_profiles/go2_arx5_jeplo.yaml
+  # depth_camera: 60 horizontal x 25 vertical rays, vertical -4.5..45.5 deg, horizontal -60..60 deg,
+  # 2.0 m max range, directions x=cos(v)cos(h), y=cos(v)sin(h), z=sin(v) in the sensor frame.
+  vertical_rays: 25
+  horizontal_rays: 60
+  vertical_fov_deg: [-4.5, 45.5]
+  horizontal_fov_deg: [-60.0, 60.0]
+  max_range_m: 2.0
+
+gripper:
+  # Assumption: stowed/open finger position while walking (common/cerberus_description/go2_arx5_spec.py
+  # GRIPPER_OPEN_M = 0.044 per finger, ARX5_STOWED_JOINT_POS uses the open value).
+  joint7_m: 0.044
+  joint8_m: 0.044
+
+capsules:
+  # Arm links approximated by capsules in each link frame. URDF source on this laptop:
+  # data/assets/go2_arx5/urdf/go2_arx5.urdf (link frames identical to arm_kinematics.CHAIN); mesh bboxes
+  # from third_party/arx-model/X5/X5A/meshes/{link}.STL. Segment endpoints are the link long axis / joint
+  # axis from the URDF; radii are stated assumptions from the mesh cross-section (largest transverse
+  # half-dimension, rounded up; fingers use pad depth 0.015 m + margin because the STL also carries a
+  # carriage tail). link6 gets a second capsule for its wide crossbar (+-0.087 m in y from the STL).
+  - link: base_link
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.0, 0.0, 0.0625]
+    radius_m: 0.030
+  - link: link1
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.02, 0.0, 0.04]
+    radius_m: 0.040
+  - link: link2
+    p0: [-0.292, 0.0, 0.0]
+    p1: [0.028, 0.0, 0.0]
+    radius_m: 0.036
+  - link: link3
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.245, 0.0, -0.056]
+    radius_m: 0.055
+  - link: link4
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.06775, 0.0005, -0.0865]
+    radius_m: 0.045
+  - link: link5
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.02895, 0.0, 0.0865]
+    radius_m: 0.050
+  - link: link6
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.084, 0.0, 0.0]
+    radius_m: 0.030
+  - link: link6
+    p0: [0.043, -0.087, 0.0]
+    p1: [0.043, 0.087, 0.0]
+    radius_m: 0.040
+  - link: link7
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.071, 0.0, 0.0]
+    radius_m: 0.020
+  - link: link8
+    p0: [0.0, 0.0, 0.0]
+    p1: [0.071, 0.0, 0.0]
+    radius_m: 0.020
+
+mask:
+  # blocked_pixel_mask(frequency, threshold): mask pixels blocked in >= threshold of sampled poses.
+  # Decision (docs/jeplo_arm_lidar_blocking.md): a fixed mask is NOT chosen; this threshold is kept for
+  # reproducibility of the evaluated alternative (at 0.05 it masks only 5 of 1500 pixels).
+  threshold: 0.05

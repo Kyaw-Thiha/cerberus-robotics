@@ -314,6 +314,69 @@ def make_log_dir(cfg: dict) -> str:
     return str(log_dir)
 
 
+CRASH_JSON_SCHEMA = "cerberus.crash/1"
+
+
+def write_crash_json(path, exc: BaseException, *, context: str = "train_jeplo_lab3"):
+    """Write a small crash status JSON next to the run outputs; return the path (or None)."""
+    if path is None:
+        return None
+    import traceback
+
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "schema": CRASH_JSON_SCHEMA,
+        "context": context,
+        "status": "crashed",
+        "exit_code": 3,
+        "error_type": type(exc).__name__,
+        "error": str(exc),
+        "traceback": "".join(traceback.format_exception(type(exc), exc, exc.__traceback__)),
+    }
+    out.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return out
+
+
+def run_with_simulation_app(
+    simulation_app,
+    body,
+    *,
+    crash_path=None,
+    exit_fn=None,
+    context: str = "train_jeplo_lab3",
+):
+    """Run ``body`` with a live Kit app; never let ``SimulationApp.close()`` hide a crash.
+
+    On any exception: print the traceback, write ``crash.json`` next to the outputs when
+    ``crash_path`` is given, flush stdout/stderr, then exit non-zero (``os._exit(3)`` after
+    flushing, as scripts/jeplo_nav.py and v1_inference_check.py do). ``exit_fn`` is injectable
+    so the pure logic can be tested with a stub app without killing the test process.
+    """
+    import os
+    import traceback
+
+    if exit_fn is None:
+        exit_fn = os._exit
+    try:
+        return body()
+    except BaseException as exc:  # record any crash before Kit shutdown can hide it
+        traceback.print_exc()
+        try:
+            write_crash_json(crash_path, exc, context=context)
+        except Exception as write_exc:  # noqa: BLE001 - never mask the original traceback
+            print(f"[WARNING] could not write crash.json ({crash_path}): {write_exc}")
+        sys.stdout.flush()
+        sys.stderr.flush()
+        exit_fn(3)
+        raise
+    finally:
+        try:
+            simulation_app.close()
+        except Exception:  # noqa: BLE001 - best-effort shutdown
+            pass
+
+
 def _to_numpy_dict(state_dict: dict) -> dict:
     import numpy as np
 
@@ -508,7 +571,7 @@ def load_or_warm_start_checkpoint(
     return report
 
 
-def _run_after_launch(args: argparse.Namespace, cfg: dict) -> dict:
+def _run_after_launch(args: argparse.Namespace, cfg: dict, *, log_dir: str | None = None) -> dict:
     """Everything after AppLauncher has created the Kit app. Imports heavy libs lazily."""
     import gymnasium as gym
     import torch
@@ -580,7 +643,7 @@ def _run_after_launch(args: argparse.Namespace, cfg: dict) -> dict:
         print(f"[WARNING] requested device {device} but CUDA is unavailable; using cpu")
         device = "cpu"
 
-    log_dir = make_log_dir(cfg)
+    log_dir = make_log_dir(cfg) if log_dir is None else str(log_dir)
     print(f"[train_jeplo_lab3] log_dir={log_dir}")
     runner_cfg = _config.runner_config(cfg)
     throughput_path = _config.resolve_repo_path(cfg["run"]["throughput_json"])
@@ -670,13 +733,13 @@ def main(argv=None) -> int:
 
     app_launcher = AppLauncher(args)
     simulation_app = app_launcher.app
-    try:
-        _run_after_launch(args, cfg)
-    finally:
-        try:
-            simulation_app.close()
-        except Exception:  # noqa: BLE001 - best-effort shutdown
-            pass
+    log_dir = make_log_dir(cfg)
+    run_with_simulation_app(
+        simulation_app,
+        lambda: _run_after_launch(args, cfg, log_dir=log_dir),
+        crash_path=Path(log_dir) / "crash.json",
+        context="train_jeplo_lab3",
+    )
     return 0
 
 

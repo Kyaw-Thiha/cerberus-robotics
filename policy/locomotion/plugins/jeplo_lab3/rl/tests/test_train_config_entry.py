@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -367,6 +368,107 @@ def test_final_step_exports_onnx_by_default_via_stub_runner(tmp_path):
     assert stub_off.learn_calls == [2]
     assert stub_off.export_calls == []
     assert result_off["exported_onnx_dir"] is None
+
+
+class _StubSimulationApp:
+    def __init__(self, *, fail_close: bool = False):
+        self.close_calls = 0
+        self.fail_close = fail_close
+
+    def close(self):
+        self.close_calls += 1
+        if self.fail_close:
+            raise RuntimeError("close failed")
+
+
+class _FlushSpy:
+    def __init__(self):
+        self.parts = []
+        self.flushes = 0
+
+    def write(self, text):
+        self.parts.append(text)
+        return len(text)
+
+    def flush(self):
+        self.flushes += 1
+
+    @property
+    def text(self):
+        return "".join(self.parts)
+
+
+def test_run_with_simulation_app_success_returns_and_closes():
+    app = _StubSimulationApp(fail_close=True)
+    exits = []
+    result = train.run_with_simulation_app(app, lambda: 7, crash_path=None, exit_fn=exits.append)
+    assert result == 7
+    assert app.close_calls == 1
+    assert exits == []
+
+
+def test_run_with_simulation_app_crash_prints_writes_json_flushes_and_exits_3(tmp_path, monkeypatch):
+    out_spy, err_spy = _FlushSpy(), _FlushSpy()
+    monkeypatch.setattr(sys, "stdout", out_spy)
+    monkeypatch.setattr(sys, "stderr", err_spy)
+    app = _StubSimulationApp()
+    exits = []
+    crash_path = tmp_path / "run" / "crash.json"
+
+    def boom():
+        raise ValueError("boom-42")
+
+    with pytest.raises(ValueError, match="boom-42"):
+        train.run_with_simulation_app(
+            app, boom, crash_path=crash_path, exit_fn=exits.append, context="unit-train"
+        )
+    assert exits == [3]
+    assert app.close_calls == 1
+    assert out_spy.flushes >= 1 and err_spy.flushes >= 1
+    assert "Traceback (most recent call last)" in err_spy.text
+    assert "ValueError: boom-42" in err_spy.text
+    payload = json.loads(crash_path.read_text(encoding="utf-8"))
+    assert payload["schema"] == "cerberus.crash/1"
+    assert payload["context"] == "unit-train"
+    assert payload["status"] == "crashed"
+    assert payload["exit_code"] == 3
+    assert payload["error_type"] == "ValueError"
+    assert payload["error"] == "boom-42"
+    assert "ValueError: boom-42" in payload["traceback"]
+
+
+def test_run_with_simulation_app_crash_without_crash_path_still_exits_3(capsys):
+    app = _StubSimulationApp()
+    exits = []
+
+    def boom():
+        raise RuntimeError("no-output-path")
+
+    with pytest.raises(RuntimeError, match="no-output-path"):
+        train.run_with_simulation_app(app, boom, crash_path=None, exit_fn=exits.append)
+    assert exits == [3]
+    assert app.close_calls == 1
+    assert "RuntimeError: no-output-path" in capsys.readouterr().err
+    assert train.write_crash_json(None, RuntimeError("x")) is None
+
+
+def test_run_with_simulation_app_crash_write_failure_keeps_traceback_and_exit(tmp_path, capsys):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    bad_path = blocker / "crash.json"
+    app = _StubSimulationApp()
+    exits = []
+
+    def boom():
+        raise KeyError("bad-write-path")
+
+    with pytest.raises(KeyError, match="bad-write-path"):
+        train.run_with_simulation_app(app, boom, crash_path=bad_path, exit_fn=exits.append)
+    assert exits == [3]
+    assert app.close_calls == 1
+    captured = capsys.readouterr()
+    assert "could not write crash.json" in captured.out
+    assert "KeyError: 'bad-write-path'" in captured.err
 
 
 def test_payload_failures_reraise_unless_disabled_or_reproduction():

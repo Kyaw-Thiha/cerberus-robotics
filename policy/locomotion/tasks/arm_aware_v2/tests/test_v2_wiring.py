@@ -311,3 +311,69 @@ def test_gpu_contact_hook_pure_reject_mask():
         contact_hook.contact_reject_mask([float("nan")], 1.0)
     with pytest.raises(ValueError):
         contact_hook.contact_reject_mask([0.0], -1.0)
+
+
+class _StubSimulationApp:
+    def __init__(self, *, fail_close: bool = False):
+        self.close_calls = 0
+        self.fail_close = fail_close
+
+    def close(self):
+        self.close_calls += 1
+        if self.fail_close:
+            raise RuntimeError("close failed")
+
+
+class _FlushSpy:
+    def __init__(self):
+        self.parts = []
+        self.flushes = 0
+
+    def write(self, text):
+        self.parts.append(text)
+        return len(text)
+
+    def flush(self):
+        self.flushes += 1
+
+    @property
+    def text(self):
+        return "".join(self.parts)
+
+
+def test_gpu_contact_guard_success_and_crash(tmp_path, monkeypatch):
+    contact_hook = _load_file("_gpu_contact_guard_for_test", _V2 / "gpu_contact_check.py")
+    import json
+
+    app = _StubSimulationApp(fail_close=True)
+    exits = []
+    assert contact_hook.run_with_simulation_app(app, lambda: 5, crash_path=None, exit_fn=exits.append) == 5
+    assert app.close_calls == 1 and exits == []
+
+    out_spy, err_spy = _FlushSpy(), _FlushSpy()
+    monkeypatch.setattr(sys, "stdout", out_spy)
+    monkeypatch.setattr(sys, "stderr", err_spy)
+    app_crash = _StubSimulationApp()
+    exits_crash = []
+    crash_path = tmp_path / "reachable" / "crash.json"
+
+    def boom():
+        raise ValueError("hook-boom")
+
+    with pytest.raises(ValueError, match="hook-boom"):
+        contact_hook.run_with_simulation_app(
+            app_crash, boom, crash_path=crash_path, exit_fn=exits_crash.append
+        )
+    assert exits_crash == [3]
+    assert app_crash.close_calls == 1
+    assert out_spy.flushes >= 1 and err_spy.flushes >= 1
+    assert "Traceback (most recent call last)" in err_spy.text
+    assert "ValueError: hook-boom" in err_spy.text
+    payload = json.loads(crash_path.read_text(encoding="utf-8"))
+    assert payload["schema"] == "cerberus.crash/1"
+    assert payload["context"] == "gpu_contact_check"
+    assert payload["status"] == "crashed"
+    assert payload["exit_code"] == 3
+    assert payload["error_type"] == "ValueError"
+    assert payload["error"] == "hook-boom"
+    assert "ValueError: hook-boom" in payload["traceback"]

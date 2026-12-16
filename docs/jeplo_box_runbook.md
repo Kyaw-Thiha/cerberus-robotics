@@ -40,6 +40,12 @@ and `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.p
   create a box and do not append any ledger row. `box_b_projection.py` marks `route == scratch` with
   `requires_coordinator_approval: true` / `stop_and_report: true`: **STOP** and request an explicit top-up row
   from the coordinator (do not auto-provision the 16 h box on the wave-1 row, which only covers 15 h total).
+- Deploy-side occlusion parity (CPU-tested, **UNTESTED IN SIMULATOR**): training blanks arm-occluded depth pixels
+  to the JEPLO no-hit value (1.0); deployment now applies the same optional `arm_occlusion_mask_fn` in
+  `LegPolicyRunner` (`policy/locomotion/plugins/jeplo_lab3/deploy/jepa_encoder_infer.py`), built from
+  `policy/locomotion/analysis/arm_lidar_blocking/dynamic_mask.py` and fed the measured arm joint positions
+  **by name**. Default **OFF** for v1 (arm stowed) and **ON** for v2; pass `arm_occlusion=False` to disable or a
+  custom callable to override. Tested on CPU with a synthetic pose; no simulator run.
 - Dedicated SSH key: `export HYPERSTACK_SSH_KEY="$HOME/.ssh/s18q-key"` for the whole session (before
   `hyperstack_up.sh` **and** every `hyperstack_ssh.sh`); the shared lib reads that env var. Do not rely on the
   default `~/.ssh/cerberus_hyperstack`.

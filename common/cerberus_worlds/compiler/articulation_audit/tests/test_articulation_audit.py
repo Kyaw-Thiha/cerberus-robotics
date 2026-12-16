@@ -20,8 +20,13 @@ from common.cerberus_worlds.compiler.articulation_audit.assign_missing_physics i
 )
 from common.cerberus_worlds.compiler.articulation_audit.classify import verdict_for
 from common.cerberus_worlds.compiler.articulation_audit.gpu_stage import (
+    GPU_RESULT_SCHEMA_VERSION,
+    author_isolated_object_usd,
     build_candidates,
+    evaluate_limit_attempt,
     merge_gpu_results,
+    resolve_object_load_plan,
+    run_candidate_with_adapter,
 )
 from common.cerberus_worlds.compiler.articulation_audit.opening_direction import (
     count_openable_joints_opening_to_lower,
@@ -292,6 +297,7 @@ def test_thresholds_are_in_config_not_code():
     assert cfg["thresholds"]["min_range_prismatic_m"] > 0
     assert cfg["gripper"]["margin_m"] >= 0
     assert cfg["handle"]["tokens"] == ["handle", "knob", "pull"]
+    assert 0.0 < cfg["gpu"]["stall_fraction"] < 1.0
 
 
 def test_classify_unknown_limits_as_locked():
@@ -374,6 +380,9 @@ def test_document_validates_against_schema_contract(tmp_path):
     errors = validate_document(bad)
     assert any("verdict" in e for e in errors)
     assert any("reason" in e for e in errors)
+    bad_direction = json.loads(json.dumps(data))
+    bad_direction["objects"][0]["joints"][0]["opening_direction"] = "sideways"
+    assert any("opening_direction" in e for e in validate_document(bad_direction))
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -574,8 +583,172 @@ def test_merge_gpu_results_failure_reasons_and_not_checked_candidate():
 
 
 # ---------------------------------------------------------------------------------------------------------
+# Box A pure driver + isolated object load (stub sim adapter)
+# ---------------------------------------------------------------------------------------------------------
+def test_evaluate_limit_attempt_measures_from_start_and_never_false_stalls_at_limit():
+    # start at the lower limit and commanded to lower: already there -> not a stall, fraction 1.0
+    at_limit = evaluate_limit_attempt(0.0, 0.0, 0.0, 0.4, 0.05)
+    assert at_limit["already_at_limit"] is True
+    assert at_limit["opened_fraction"] == 1.0
+    assert at_limit["stall"] is False
+    # start mid-range, drive toward lower limit: 90% of start->lower distance -> no stall
+    toward_lower = evaluate_limit_attempt(0.2, 0.02, 0.0, 0.4, 0.05)
+    assert toward_lower["opened_fraction"] == pytest.approx(0.9)
+    assert toward_lower["motion_toward_target"] == pytest.approx(0.18)
+    assert toward_lower["stall"] is False
+    # no motion toward limit -> stall
+    stalled = evaluate_limit_attempt(0.2, 0.2, 0.0, 0.4, 0.05)
+    assert stalled["opened_fraction"] == 0.0
+    assert stalled["stall"] is True
+    assert stalled["stall_reason"] == "motion_toward_limit_below_stall_fraction"
+    # motion away from target -> 0 fraction and stall
+    away = evaluate_limit_attempt(0.2, 0.15, 0.4, 0.4, 0.05)
+    assert away["motion_toward_target"] == pytest.approx(-0.05)
+    assert away["opened_fraction"] == 0.0
+    assert away["stall"] is True
+    # configured threshold: 5% vs 2.5%
+    no_stall = evaluate_limit_attempt(0.2, 0.218, 0.4, 0.4, 0.05)
+    stall = evaluate_limit_attempt(0.2, 0.205, 0.4, 0.4, 0.05)
+    assert no_stall["stall"] is False and no_stall["opened_fraction"] == pytest.approx(0.09)
+    assert stall["stall"] is True and stall["opened_fraction"] == pytest.approx(0.025)
+
+
+class _StubAdapter:
+    loaded_usd = "/tmp/isolated_stub.usda"
+    load_mode = "isolated_scene_object"
+
+    def __init__(self, names, starts, outcomes):
+        self._names = names
+        self._starts = starts
+        self._outcomes = outcomes
+        self.commands = []
+
+    def joint_names(self):
+        return list(self._names)
+
+    def initial_joint_positions(self, joint_names):
+        return {name: self._starts[name] for name in joint_names}
+
+    def drive_joint(self, joint_name, initial_position, target, steps, settle_steps):
+        self.commands.append((joint_name, initial_position, target, steps, settle_steps))
+        outcome = self._outcomes.get((joint_name, target))
+        if callable(outcome):
+            return outcome(initial_position, target)
+        if isinstance(outcome, Exception):
+            raise outcome
+        if outcome is None:
+            return {"end_pos": initial_position, "max_penetration_m": 0.0}
+        return {"end_pos": outcome, "max_penetration_m": 0.0}
+
+
+def test_run_candidate_with_stub_adapter_fixes_false_stall_at_lower_limit():
+    doc = _candidate_doc()
+    candidates = build_candidates(doc)
+    candidate = candidates[0]
+    # start at lower=0; commanding lower keeps it at 0 (was a false stall); commanding upper reaches 0.4
+    adapter = _StubAdapter(["j"], {"j": 0.0}, {("j", 0.0): 0.0, ("j", 0.4): 0.4})
+    cfg = load_config()
+    result = run_candidate_with_adapter(adapter, candidate, cfg)
+    assert result["schema_version"] == GPU_RESULT_SCHEMA_VERSION
+    assert result["object_id"] == "o1"
+    assert result["load_mode"] == "isolated_scene_object"
+    assert result["loaded_usd"] == "/tmp/isolated_stub.usda"
+    assert adapter.commands == [
+        ("j", 0.0, 0.0, cfg["gpu"]["drive_steps"], cfg["gpu"]["settle_steps"]),
+        ("j", 0.0, 0.4, cfg["gpu"]["drive_steps"], cfg["gpu"]["settle_steps"]),
+    ]
+    joint = result["drive"]["joints"][0]
+    assert joint["attempts"]["lower"]["already_at_limit"] is True
+    assert joint["attempts"]["lower"]["stall"] is False
+    assert joint["attempts"]["upper"]["opened_fraction"] == 1.0
+    assert joint["stall"] is False
+    assert joint["opened_fraction"] == 1.0
+    assert result["drive"]["stall"] is False
+    # schema remains merge-compatible
+    merged = merge_gpu_results(_candidate_doc(), {"o1": result}, cfg)
+    assert merged.objects[0].verdict == VERDICT_DRIVE
+
+
+def test_run_candidate_with_stub_adapter_reports_stall_from_start_toward_both_limits():
+    candidate = build_candidates(_candidate_doc())[0]
+    cfg = load_config()
+    adapter = _StubAdapter(["j"], {"j": 0.2}, {("j", 0.0): 0.2, ("j", 0.4): 0.2})
+    result = run_candidate_with_adapter(adapter, candidate, cfg)
+    joint = result["drive"]["joints"][0]
+    assert joint["start_pos"] == 0.2
+    assert joint["attempts"]["lower"]["motion_toward_target"] == 0.0
+    assert joint["attempts"]["upper"]["motion_toward_target"] == 0.0
+    assert joint["stall"] is True
+    assert result["drive"]["stall"] is True
+    merged = merge_gpu_results(_candidate_doc(), {"o1": result}, cfg)
+    assert merged.objects[0].verdict == VERDICT_NOT_OPENABLE
+    assert merged.objects[0].reason == "gpu_stall"
+
+
+def test_resolve_object_load_plan_and_author_isolated_object_only(tmp_path):
+    objects = _make_composed_scene(tmp_path / "iso", scene_name="SYNTH_iso", enabled=False)
+    scene = tmp_path / "iso" / "home" / "scenes" / "SYNTH_iso" / "start_result_interaction.usd"
+    resolved, _missing = objects
+    doc = AuditDocument(source_usd=str(scene), objects=[resolved])
+    candidate = build_candidates(doc)[0]
+    assert candidate["needs_enable"] is True
+    plan = resolve_object_load_plan(candidate)
+    assert plan["mode"] == "isolated_scene_object"
+    assert plan["object_path"] == resolved.object_path
+    out = tmp_path / "isolated" / "door.usda"
+    meta = author_isolated_object_usd(plan, out, enable_joint_paths=[resolved.joints[0].prim_path])
+    assert meta["load_mode"] == "isolated_scene_object"
+    assert meta["loaded_usd"] == str(out)
+    assert meta["enabled_joints"] == [resolved.joints[0].prim_path]
+    stage = Usd.Stage.Open(str(out))
+    assert stage.GetPrimAtPath(resolved.object_path).IsValid()
+    assert list(stage.GetPrimAtPath(resolved.object_path).GetChildren())  # only the audited object subtree
+    # sibling scene object is NOT referenced/loaded
+    assert not stage.GetPrimAtPath("/Root/Meshes/BaseAnimation/door/model_ffffffffffffffff_0").IsValid()
+    # joint enabled override from the audit record survives composition
+    from pxr import UsdPhysics
+    joint_prim = stage.GetPrimAtPath(resolved.joints[0].prim_path)
+    assert joint_prim.IsValid()
+    assert UsdPhysics.Joint(joint_prim).GetJointEnabledAttr().Get() is True
+    # scene override (box-local scene path) is honoured
+    override_plan = resolve_object_load_plan(candidate, scene_usd_override=str(scene))
+    assert override_plan["source_usd"] == str(scene)
+
+
+def test_resolve_object_load_plan_model_only_uses_model_usd(tmp_path):
+    model = make_stage(tmp_path / "model_drawer.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+                       handle_size=0.02, handle_translate=(0.15, 0.0, 0.0))
+    obj, _ = inspect_model_file(model, cfg=load_config())
+    candidate = build_candidates(AuditDocument(source_usd=str(model), objects=[obj]))[0]
+    plan = resolve_object_load_plan(candidate)
+    assert plan["mode"] == "isolated_model"
+    assert plan["source_usd"] == str(model)
+    assert plan["object_path"] is None
+    out = tmp_path / "isolated" / "model_drawer.usda"
+    meta = author_isolated_object_usd(plan, out)
+    assert meta["load_mode"] == "isolated_model"
+    stage = Usd.Stage.Open(str(out))
+    assert stage.GetPrimAtPath("/Root").IsValid()
+    assert stage.GetPrimAtPath(obj.joints[0].prim_path).IsValid()
+
+
+# ---------------------------------------------------------------------------------------------------------
 # CLI + Markdown renderer
 # ---------------------------------------------------------------------------------------------------------
+def test_cli_summary_prints_openable_joints_opening_to_lower(tmp_path, capsys):
+    usd = make_stage(
+        tmp_path / "lower_drawer.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+        handle_size=0.02, handle_translate=(-0.15, 0.0, 0.0),
+    )
+    summary = tmp_path / "summary.json"
+    rc = cli.main(["--usd", str(usd), "--kind", "drawer", "--summary-out", str(summary)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "opening toward lower limit: 1" in out
+    data = json.loads(summary.read_text())
+    assert data["openable_joints_opening_to_lower"] == 1
+
+
 def test_cli_contract_and_overlay_output(tmp_path):
     usd = make_stage(tmp_path / "cli.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
                      handle_size=0.02)
@@ -715,3 +888,18 @@ def test_count_openable_joints_opening_to_lower_from_audit_json_and_summary():
     assert summary["objects_sets"]["GRScenes interaction home"]["opening_direction"][
         "openable_joints_opening_to_lower"
     ] == 2
+
+
+def test_runbook_documents_gpu_stage_schema_and_honesty():
+    root = Path(__file__).resolve().parents[5]
+    text = (root / "docs/articulation_audit_runbook.md").read_text(encoding="utf-8")
+    for needle in (
+        "AUDITED OBJECT ONLY",
+        "isolated_scene_object",
+        "stall_fraction",
+        "already_at_limit",
+        "UNTESTED IN SIMULATOR",
+        "openable_joints_opening_to_lower",
+        "v1.1",
+    ):
+        assert needle in text, needle

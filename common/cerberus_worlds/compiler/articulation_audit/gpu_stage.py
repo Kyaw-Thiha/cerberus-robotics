@@ -5,14 +5,27 @@ per-object JSON schema, the promotion rules and ``merge_gpu_results`` are pure a
 Lab driving code below is deliberately small and isolated behind lazy imports; run it only from a GPU pod using the
 commands in ``docs/articulation_audit_runbook.md``.
 
-What Box A measures per candidate object:
-1. ``drive``: drive every joint to each limit (lower and upper), record achieved fraction of joint range, stall and
-   penetration. A candidate passes by drive when every joint reaches >= config.gpu.open_success_fraction and never
-   stalls nor penetrates beyond config.gpu.max_penetration_m.
-2. ``contact``: if drive does not pass, pull at the identified handle with bounded force (config.gpu.max_pull_force_n),
+What Box A measures per candidate object (result schema ``GPU_RESULT_SCHEMA_VERSION = 2``):
+1. ``load``: each candidate is loaded as the AUDITED OBJECT only (model USD, or a scene-object reference
+   isolated from the interaction scene at the audit record's ``object_path``), never the whole interaction
+   scene as one articulation. Result fields: ``object_id``, ``object_kind``, ``object_path``, ``source_usd``,
+   ``load_mode`` (``isolated_scene_object`` or ``isolated_model``), ``loaded_usd`` (the isolated stage file).
+2. ``drive``: for every movable joint, record the START pose, then drive to the LOWER limit and to the UPPER
+   limit (each attempt resets to that start pose first). Per attempt ``attempts.<lower|upper>`` records
+   ``target``, ``start_pos``, ``end_pos``, ``distance_to_target``, ``motion_toward_target``,
+   ``motion_toward_target_fraction`` (= ``opened_fraction``, measured from START toward that limit),
+   ``traversed_range_fraction``, ``stall`` and ``max_penetration_m``. ``stall`` is true only when motion toward
+   that limit is below ``config.gpu.stall_fraction`` (never because the joint already sits at the commanded
+   limit). The joint summary keeps ``opened_fraction`` (max of attempts), ``stall`` (any attempt), and the
+   inferred ``opening_direction`` (lower/upper/unknown) from the audit record.
+3. ``contact``: if drive does not pass, pull at the identified handle with bounded force (config.gpu.max_pull_force_n),
    record opened fraction, stall and penetration. Pass = opened fraction >= threshold, no stall, no penetration.
-3. ``merge_gpu_results`` folds the per-object JSONs into an audit document, promoting only CPU candidates:
+4. ``merge_gpu_results`` folds the per-object JSONs into an audit document, promoting only CPU candidates:
    candidate_openable -> openable_by_drive / openable_by_contact / not_openable(gpu_*). CPU rejections never promote.
+
+The pure functions (stall/start-relative measurement, load plan, result assembly) are CPU-tested with a stub sim
+adapter. The Isaac Lab adapter (``_IsaacLabAuditAdapter`` + ``_run_candidate_in_sim``) is thin and labelled
+UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations
@@ -21,7 +34,7 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from .schema import (
     STAGE_GPU,
@@ -32,6 +45,9 @@ from .schema import (
     AuditDocument,
 )
 from .usd_inspect import load_config, utc_now
+
+GPU_RESULT_SCHEMA_VERSION = 2
+MOVABLE_JOINT_TYPES = ("revolute", "prismatic")
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -58,6 +74,8 @@ def build_candidates(document: AuditDocument | dict[str, Any]) -> list[dict[str,
                 "moving_link": joint.moving_link,
                 "handle": joint.handle.prim_path if joint.handle else None,
                 "handle_prim_path": joint.handle.prim_path if joint.handle else None,
+                "opening_direction": joint.opening_direction,
+                "opening_direction_source": joint.opening_direction_source,
             })
         handle_path = next((j["handle"] for j in joints if j["handle"]), None)
         candidates.append({
@@ -71,6 +89,320 @@ def build_candidates(document: AuditDocument | dict[str, Any]) -> list[dict[str,
             "needs_enable": obj.needs_enable,
         })
     return candidates
+
+
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, float(value)))
+
+
+def joint_name_from_entry(entry: dict[str, Any]) -> str:
+    """Articulation joint name: last prim-path segment (audit prim_path or handle)."""
+    prim_path = str(entry.get("prim_path") or "")
+    return prim_path.rsplit("/", 1)[-1]
+
+
+def evaluate_limit_attempt(
+    start_pos: float,
+    end_pos: float,
+    target: float,
+    span: float,
+    stall_fraction: float,
+) -> dict[str, Any]:
+    """Score one drive attempt from the START pose toward ONE commanded limit (pure).
+
+    The opened fraction is motion toward the commanded limit divided by the distance from the START
+    pose to that limit (clamped to [0, 1]); it is NOT measured from the lower limit, so commanding
+    the lower limit from a pose already at/near lower no longer reads as 0 % and can never trigger a
+    spurious stall. A stall is reported only when motion toward the limit is below the configured
+    ``stall_fraction``. If the joint already sits at the commanded limit at the START pose, no motion
+    is required: the attempt records ``already_at_limit=True`` and is not a stall.
+    """
+    span = max(float(span), 1e-12)
+    start_pos = float(start_pos)
+    end_pos = float(end_pos)
+    target = float(target)
+    distance = target - start_pos
+    epsilon = max(1e-9, 1e-6 * span)
+    moved = end_pos - start_pos
+    motion_toward = 0.0
+    progress = 0.0
+    already_at_limit = abs(distance) <= epsilon
+    if already_at_limit:
+        progress = 1.0
+        stall = False
+        stall_reason = None
+    else:
+        sign = 1.0 if distance > 0.0 else -1.0
+        motion_toward = moved * sign
+        progress = _clamp01(motion_toward / abs(distance))
+        stall = bool(progress < float(stall_fraction))
+        stall_reason = "motion_toward_limit_below_stall_fraction" if stall else None
+    return {
+        "target": round(target, 6),
+        "start_pos": round(start_pos, 6),
+        "end_pos": round(end_pos, 6),
+        "distance_to_target": round(abs(distance), 6),
+        "motion_toward_target": round(motion_toward, 6),
+        "motion_toward_target_fraction": round(progress, 6),
+        "opened_fraction": round(progress, 6),
+        "traversed_range_fraction": round(_clamp01(abs(moved) / span), 6),
+        "already_at_limit": already_at_limit,
+        "stall": stall,
+        "stall_reason": stall_reason,
+    }
+
+
+def evaluate_joint_attempts(
+    entry: dict[str, Any],
+    raw_attempts: dict[str, dict[str, Any]],
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Fold the lower/upper drive attempts of one joint into the per-joint result schema (pure)."""
+    gpu_cfg = dict(cfg.get("gpu") or {})
+    stall_fraction = float(gpu_cfg.get("stall_fraction", 0.05))
+    lower = float(entry.get("lower") or 0.0)
+    upper = float(entry.get("upper") or 0.0)
+    span = max(abs(upper - lower), 1e-9)
+    attempts: dict[str, dict[str, Any]] = {}
+    penetration = 0.0
+    for limit_name, target in (("lower", lower), ("upper", upper)):
+        raw = raw_attempts.get(limit_name) or {}
+        if raw.get("error"):
+            attempts[limit_name] = {"target": round(target, 6), "error": str(raw["error"]), "stall": True,
+                                    "opened_fraction": 0.0, "max_penetration_m": 0.0}
+            continue
+        start_pos = float(raw.get("start_pos", 0.0))
+        end_pos = float(raw.get("end_pos", start_pos))
+        evaluated = evaluate_limit_attempt(start_pos, end_pos, target, span, stall_fraction)
+        evaluated["max_penetration_m"] = round(float(raw.get("max_penetration_m", 0.0) or 0.0), 6)
+        attempts[limit_name] = evaluated
+        penetration = max(penetration, evaluated["max_penetration_m"])
+    fractions = [float(a.get("opened_fraction", 0.0) or 0.0) for a in attempts.values()]
+    best_fraction = max(fractions) if fractions else 0.0
+    return {
+        "prim_path": entry.get("prim_path"),
+        "joint_name": joint_name_from_entry(entry),
+        "joint_type": entry.get("joint_type"),
+        "lower": round(lower, 6),
+        "upper": round(upper, 6),
+        "range": round(span, 6),
+        "opening_direction": entry.get("opening_direction"),
+        "opening_direction_source": entry.get("opening_direction_source"),
+        "start_pos": round(float((raw_attempts.get("lower") or raw_attempts.get("upper") or {}).get("start_pos", 0.0)), 6),
+        "attempts": attempts,
+        "opened_fraction": round(best_fraction, 6),
+        "reached_fraction": round(best_fraction, 6),
+        "stall": any(bool(a.get("stall", False)) for a in attempts.values()),
+        "max_penetration_m": round(penetration, 6),
+    }
+
+
+class AuditSimAdapter(Protocol):
+    """Minimal sim adapter protocol; the pure driver never imports Isaac/torch.
+
+    ``drive_joint`` must reset the articulation/joint to ``initial_position`` before commanding
+    ``target``, step ``steps + settle_steps``, and return at least ``{"end_pos": float}`` (plus
+    ``max_penetration_m`` and optionally ``error``).
+    """
+
+    loaded_usd: str
+    load_mode: str
+
+    def joint_names(self) -> list[str]: ...
+
+    def initial_joint_positions(self, joint_names: list[str]) -> dict[str, float]: ...
+
+    def drive_joint(
+        self, joint_name: str, initial_position: float, target: float, steps: int, settle_steps: int
+    ) -> dict[str, Any]: ...
+
+
+def run_candidate_with_adapter(
+    adapter: AuditSimAdapter,
+    candidate: dict[str, Any],
+    cfg: dict[str, Any],
+) -> dict[str, Any]:
+    """Drive every candidate joint through the adapter and return the per-object result schema (pure)."""
+    gpu_cfg = dict(cfg.get("gpu") or {})
+    steps = int(gpu_cfg.get("drive_steps", 200))
+    settle = int(gpu_cfg.get("settle_steps", 50))
+    max_force = float(gpu_cfg.get("max_pull_force_n", 20.0))
+    names = list(adapter.joint_names())
+    name_set = set(names)
+    entries = list(candidate.get("joints") or [])
+    required_names = [joint_name_from_entry(e) for e in entries if joint_name_from_entry(e) in name_set]
+    starts = adapter.initial_joint_positions(required_names) if required_names else {}
+    drive_joints: list[dict[str, Any]] = []
+    for entry in entries:
+        name = joint_name_from_entry(entry)
+        if name not in name_set:
+            drive_joints.append({"prim_path": entry.get("prim_path"), "joint_name": name,
+                                 "error": "joint not in articulation", "stall": True, "opened_fraction": 0.0,
+                                 "max_penetration_m": 0.0})
+            continue
+        start_pos = float(starts.get(name, 0.0))
+        lower = float(entry.get("lower") or 0.0)
+        upper = float(entry.get("upper") or 0.0)
+        raw_attempts: dict[str, dict[str, Any]] = {}
+        for limit_name, target in (("lower", lower), ("upper", upper)):
+            try:
+                out = adapter.drive_joint(name, start_pos, target, steps, settle)
+            except Exception as exc:  # noqa: BLE001 - per-limit error is recorded, not hidden
+                out = {"error": f"{type(exc).__name__}: {exc}"}
+            raw = dict(out or {})
+            raw.setdefault("start_pos", start_pos)
+            raw.setdefault("max_penetration_m", 0.0)
+            raw_attempts[limit_name] = raw
+        drive_joints.append(evaluate_joint_attempts(entry, raw_attempts, cfg))
+    drive_part = {
+        "attempted": bool(drive_joints),
+        "stall_fraction": float(gpu_cfg.get("stall_fraction", 0.05)),
+        "joints": drive_joints,
+        "opened_fraction": min((j.get("opened_fraction", 0.0) for j in drive_joints), default=0.0),
+        "stall": any(bool(j.get("stall", False)) for j in drive_joints),
+        "max_penetration_m": max((float(j.get("max_penetration_m", 0.0) or 0.0) for j in drive_joints), default=0.0),
+    }
+    contact_part: dict[str, Any] = {
+        "attempted": bool(candidate.get("handle_prim_path")),
+        "force_n": max_force,
+        "opened_fraction": 0.0,
+        "stall": True,
+        "max_penetration_m": 0.0,
+    }
+    return {
+        "schema_version": GPU_RESULT_SCHEMA_VERSION,
+        "object_id": candidate["object_id"],
+        "object_kind": candidate.get("object_kind"),
+        "object_path": candidate.get("object_path"),
+        "source_usd": candidate.get("source_usd"),
+        "load_mode": getattr(adapter, "load_mode", "unknown"),
+        "loaded_usd": getattr(adapter, "loaded_usd", None),
+        "stage": STAGE_GPU,
+        "drive": drive_part,
+        "contact": contact_part,
+        "error": None,
+    }
+
+
+def resolve_object_load_plan(
+    candidate: dict[str, Any], scene_usd_override: str | Path | None = None
+) -> dict[str, Any]:
+    """Decide which USD + prim path to load for an audited candidate (pure).
+
+    Scene-composed audit records carry the interaction scene in ``source_usd`` and the audited object
+    prim in ``object_path``; only that object subtree is referenced into an isolated stage. Model-only
+    records load their own model USD. The optional CLI scene override applies to scene-composed records
+    (box-local path to the same interaction scene), never to model-only records.
+    """
+    source_usd = str(candidate.get("source_usd") or "").strip()
+    object_path = candidate.get("object_path")
+    object_path = str(object_path).strip() if isinstance(object_path, str) and object_path.strip() else None
+    if object_path and object_path.startswith("/"):
+        base = str(scene_usd_override).strip() if scene_usd_override else source_usd
+        if not base:
+            raise ValueError(f"candidate {candidate.get('object_id')!r} has object_path but no source USD")
+        return {"mode": "isolated_scene_object", "source_usd": base, "object_path": object_path,
+                "audit_source_usd": source_usd}
+    base = source_usd or (str(scene_usd_override).strip() if scene_usd_override else "")
+    if not base:
+        raise ValueError(f"candidate {candidate.get('object_id')!r} has no source USD")
+    return {"mode": "isolated_model", "source_usd": base, "object_path": None, "audit_source_usd": source_usd}
+
+
+def _ensure_xform(stage, path) -> None:
+    from pxr import UsdGeom
+
+    prim = stage.GetPrimAtPath(path)
+    if not prim or not prim.IsValid():
+        UsdGeom.Xform.Define(stage, path)
+
+
+def author_isolated_object_usd(
+    plan: dict[str, Any],
+    out_path: str | Path,
+    enable_joint_paths: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Author a small isolated USD stage that references ONLY the audited object subtree (CPU-testable).
+
+    For ``isolated_scene_object`` the stage defines the object path and adds a reference to the same
+    prim path inside ``plan['source_usd']`` (siblings are never referenced). For ``isolated_model`` it
+    references the model USD's default/root prim. ``enable_joint_paths`` authors ``physics:jointEnabled``
+    overrides in the isolated layer when the CPU audit flagged ``needs_enable``. Returns metadata used in
+    the per-object GPU result (``loaded_usd`` = this isolated stage file).
+    """
+    from pxr import Sdf, Usd, UsdGeom
+
+    source = Path(plan["source_usd"])
+    if not source.is_file():
+        raise FileNotFoundError(f"audited object source USD not found: {source}")
+    src_stage = Usd.Stage.Open(str(source))
+    if src_stage is None:
+        raise RuntimeError(f"cannot open audited object source USD: {source}")
+    out = Path(out_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists():
+        out.unlink()
+    stage = Usd.Stage.CreateNew(str(out))
+    try:
+        UsdGeom.SetStageMetersPerUnit(stage, UsdGeom.GetStageMetersPerUnit(src_stage))
+        UsdGeom.SetStageUpAxis(stage, UsdGeom.GetStageUpAxis(src_stage))
+    except Exception:  # noqa: BLE001 - metadata copy best effort
+        pass
+    mode = plan.get("mode")
+    if mode == "isolated_scene_object":
+        object_path = Sdf.Path(str(plan["object_path"]))
+        if not src_stage.GetPrimAtPath(object_path).IsValid():
+            raise ValueError(f"audited object prim {object_path} not found in {source}")
+        root_path = Sdf.Path("/" + str(object_path).strip("/").split("/")[0])
+        prefixes = []
+        p = object_path
+        while str(p) != "/":
+            prefixes.append(p)
+            p = p.GetParentPath()
+        for prefix in reversed(prefixes):
+            _ensure_xform(stage, prefix)
+        target_prim = stage.GetPrimAtPath(object_path)
+        target_prim.GetReferences().AddReference(str(source), object_path)
+        default_prim = root_path
+    else:
+        default_src = src_stage.GetDefaultPrim()
+        if default_src and default_src.IsValid():
+            src_root = default_src.GetPath()
+        else:
+            src_root = next((prim.GetPath() for prim in src_stage.GetPseudoRoot().GetChildren()), None)
+        if src_root is None:
+            raise ValueError(f"cannot determine a root/default prim in {source}")
+        root_path = Sdf.Path("/" + str(src_root).strip("/").split("/")[0])
+        _ensure_xform(stage, root_path)
+        target_prim = stage.GetPrimAtPath(root_path)
+        target_prim.GetReferences().AddReference(str(source), src_root)
+        default_prim = root_path
+    stage.SetDefaultPrim(stage.GetPrimAtPath(default_prim))
+    enabled: list[str] = []
+    missing: list[str] = []
+    for joint_path in enable_joint_paths:
+        prim = stage.GetPrimAtPath(joint_path)
+        if not prim or not prim.IsValid():
+            missing.append(str(joint_path))
+            continue
+        attr = prim.GetAttribute("physics:jointEnabled")
+        if attr and attr.IsValid():
+            attr.Set(True)
+        else:
+            prim.CreateAttribute("physics:jointEnabled", Sdf.ValueTypeNames.Bool).Set(True)
+        enabled.append(str(joint_path))
+    stage.GetRootLayer().Save()
+    meta = {
+        "loaded_usd": str(out),
+        "load_mode": mode,
+        "source_usd": str(source),
+        "object_path": plan.get("object_path"),
+        "default_prim": str(default_prim),
+        "enabled_joints": enabled,
+        "missing_enable_joints": missing,
+    }
+    del stage, src_stage
+    return meta
 
 
 def _result_max_penetration(part: dict[str, Any]) -> float:
@@ -199,11 +531,77 @@ def merge_gpu_results(
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Isaac Lab-touching part (UNRUN on CPU; imports are lazy)
+# Isaac Lab-touching part (thin, UNTESTED IN SIMULATOR; imports are lazy)
 # ---------------------------------------------------------------------------------------------------------
+class _IsaacLabAuditAdapter:
+    """Thin Isaac Lab 3.0 adapter around one isolated audited object (UNTESTED IN SIMULATOR).
+
+    The API calls are shaped like the pinned Lab 3.0 Articulation methods
+    (``write_joint_position_to_sim_index`` / ``write_joint_velocity_to_sim_index`` /
+    ``actuators.target_command.set_position_index`` / ``as_tensor`` for ProxyArray). This class was
+    never executed in a simulator on this CPU-only laptop; the pure driver above is what CPU tests
+    exercise through a stub adapter.
+    """
+
+    def __init__(self, asset, app, device: str, loaded_usd: str, load_mode: str):
+        self._asset = asset
+        self._app = app
+        self._device = device
+        self.loaded_usd = loaded_usd
+        self.load_mode = load_mode
+
+    def joint_names(self) -> list[str]:
+        return list(self._asset.joint_names)
+
+    def initial_joint_positions(self, joint_names: list[str]) -> dict[str, float]:
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        names = list(self._asset.joint_names)
+        positions = as_tensor(self._asset.data.joint_pos)
+        out: dict[str, float] = {}
+        for name in joint_names:
+            if name in names:
+                jid = names.index(name)
+                out[name] = float(positions[0, jid].detach().cpu().item())
+        return out
+
+    def _reset_joint(self, joint_name: str, initial_position: float) -> int:
+        import torch
+
+        names = list(self._asset.joint_names)
+        jid = names.index(joint_name)
+        pos = torch.tensor([[float(initial_position)]], device=self._device)
+        vel = torch.tensor([[0.0]], device=self._device)
+        self._asset.write_joint_position_to_sim_index(position=pos, joint_ids=[jid])
+        self._asset.write_joint_velocity_to_sim_index(velocity=vel, joint_ids=[jid])
+        return jid
+
+    def drive_joint(
+        self, joint_name: str, initial_position: float, target: float, steps: int, settle_steps: int
+    ) -> dict[str, Any]:
+        import torch
+
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        jid = self._reset_joint(joint_name, initial_position)
+        for _ in range(max(1, steps) + max(0, settle_steps)):
+            cmd = torch.tensor([[float(target)]], device=self._device)
+            self._asset.actuators.target_command.set_position_index(value=cmd, joint_ids=[jid])
+            self._app.update()
+        positions = as_tensor(self._asset.data.joint_pos)
+        end_pos = float(positions[0, jid].detach().cpu().item())
+        # Penetration is not instrumented yet on the box; honest zero until measured there.
+        return {"end_pos": end_pos, "max_penetration_m": 0.0}
+
+
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--usd", required=True, help="interaction/model USD to open in Isaac Sim")
+    p.add_argument(
+        "--usd",
+        default=None,
+        help="optional interaction-scene USD override for scene-composed audit candidates; "
+        "model-only candidates load their audit-record source_usd",
+    )
     p.add_argument("--audit", required=True, help="articulation_audit.json (CPU audit with candidate_openable objects)")
     p.add_argument("--out-dir", required=True, help="directory for per-object GPU result JSONs")
     p.add_argument("--config", default=None, help="articulation_audit/config.yaml override")
@@ -214,102 +612,38 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def _run_candidate_in_sim(app, candidate: dict[str, Any], cfg: dict[str, Any], args) -> dict[str, Any]:
-    """UNRUN: drive joints to limits, then pull at the handle with bounded force.
-
-    The calls below are shaped like the pinned Isaac Lab 3.0 API (ArticulationCfg + ImplicitActuatorCfg +
-    SimulationContext). They were NOT executed in this CPU-only session; see docs/articulation_audit_runbook.md for
-    the GPU box procedure and honesty label.
-    """
+    """UNTESTED IN SIMULATOR: load ONLY the audited object, then run the pure adapter driver."""
     import isaaclab.sim as sim_utils  # lazy
-    import torch  # lazy
     from isaaclab.actuators import ImplicitActuatorCfg  # lazy
     from isaaclab.assets import Articulation, ArticulationCfg  # lazy
 
-    gpu_cfg = dict(cfg.get("gpu") or {})
+    safe = str(candidate["object_id"]).strip("/").replace("/", "__")
+    plan = resolve_object_load_plan(candidate, scene_usd_override=getattr(args, "usd", None))
+    isolated_dir = Path(args.out_dir) / "_isolated"
+    enable_paths = []
     if candidate.get("needs_enable"):
-        # UNRUN: enable disabled joints in the in-memory staged asset before testing, as the CPU audit flagged.
-        import omni.usd  # lazy
-
-        stage = omni.usd.get_context().get_stage()
-        for entry in candidate.get("joints") or []:
-            prim = stage.GetPrimAtPath(entry["prim_path"]) if stage is not None else None
-            if prim is not None:
-                attr = prim.GetAttribute("physics:jointEnabled")
-                if attr is not None and attr.IsValid():
-                    attr.Set(True)
-    steps = int(gpu_cfg.get("drive_steps", 200))
-    settle = int(gpu_cfg.get("settle_steps", 50))
-    max_force = float(gpu_cfg.get("max_pull_force_n", 20.0))
-    articular_cfg = ArticulationCfg(
-        prim_path=f"/World/Audit/{candidate['object_id'].strip('/').replace('/', '_')}",
-        spawn=sim_utils.UsdFileCfg(usd_path=args.usd, articulation_props=sim_utils.ArticulationRootPropertiesCfg(
-            enabled=True, fix_root_link=True)),
+        enable_paths = [j["prim_path"] for j in candidate.get("joints") or [] if j.get("prim_path")]
+    isolated = author_isolated_object_usd(plan, isolated_dir / f"{safe}.usda", enable_paths)
+    articulation_cfg = ArticulationCfg(
+        prim_path=f"/World/Audit/{safe}",
+        spawn=sim_utils.UsdFileCfg(
+            usd_path=isolated["loaded_usd"],
+            articulation_props=sim_utils.ArticulationRootPropertiesCfg(enabled=True, fix_root_link=True),
+        ),
         actuators={"all": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=20.0, damping=1.0)},
     )
-    asset = Articulation(articular_cfg)
+    asset = Articulation(articulation_cfg)
     asset.reset()
-    joint_names = [j["prim_path"].rsplit("/", 1)[-1] for j in candidate.get("joints") or []]
-    joint_ids = [asset.joint_names.index(name) for name in joint_names if name in asset.joint_names]
-    drive_joints: list[dict[str, Any]] = []
-    for entry in candidate.get("joints") or []:
-        name = entry["prim_path"].rsplit("/", 1)[-1]
-        if name not in asset.joint_names:
-            drive_joints.append({"prim_path": entry["prim_path"], "error": "joint not in articulation"})
-            continue
-        jid = asset.joint_names.index(name)
-        lower = float(entry.get("lower") or 0.0)
-        upper = float(entry.get("upper") or 0.0)
-        span = max(abs(upper - lower), 1e-9)
-        best_fraction = 0.0
-        stall = False
-        penetration = 0.0
-        for target in (lower, upper):
-            asset.set_joint_position_target(torch.tensor([[target] * len(joint_ids)], device=args.device),
-                                            joint_ids=joint_ids)
-            for _ in range(steps + settle):
-                app.update()
-            pos = asset.data.joint_pos[0, jid].detach().cpu().item()
-            fraction = min(max(abs(pos - lower) / span, 0.0), 1.0)
-            best_fraction = max(best_fraction, fraction)
-            if fraction < 0.05:
-                stall = True
-        drive_joints.append({
-            "prim_path": entry["prim_path"],
-            "opened_fraction": round(best_fraction, 6),
-            "reached_fraction": round(best_fraction, 6),
-            "stall": stall,
-            "max_penetration_m": penetration,
-        })
-    drive_part = {
-        "attempted": bool(drive_joints),
-        "joints": drive_joints,
-        "opened_fraction": min((j.get("opened_fraction", 0.0) for j in drive_joints), default=0.0),
-        "stall": any(j.get("stall") for j in drive_joints),
-        "max_penetration_m": max((j.get("max_penetration_m", 0.0) for j in drive_joints), default=0.0),
-    }
-    contact_part: dict[str, Any] = {
-        "attempted": bool(candidate.get("handle_prim_path")),
-        "force_n": max_force,
-        "opened_fraction": 0.0,
-        "stall": True,
-        "max_penetration_m": 0.0,
-    }
-    # Contact pull is intentionally left to the GPU owner when the handle prim/overlay is present: a bounded force
-    # (max_force N) is applied along the joint axis at the handle and the same opened-fraction read is taken. The
-    # skeleton records an honest zero until that pass is implemented/measured on Box A.
-    return {
-        "object_id": candidate["object_id"],
-        "object_kind": candidate.get("object_kind"),
-        "source_usd": args.usd,
-        "stage": STAGE_GPU,
-        "drive": drive_part,
-        "contact": contact_part,
-        "error": None,
-    }
+    adapter = _IsaacLabAuditAdapter(
+        asset, app, args.device, loaded_usd=isolated["loaded_usd"], load_mode=isolated["load_mode"]
+    )
+    result = run_candidate_with_adapter(adapter, candidate, cfg)
+    result["isolated_load"] = isolated
+    return result
 
 
 def run_gpu_stage(args: argparse.Namespace, cfg: dict[str, Any] | None = None) -> int:
-    """Open the Isaac app and write one JSON per candidate. UNRUN on CPU."""
+    """Open the Isaac app and write one per-object JSON per CPU candidate (UNTESTED IN SIMULATOR)."""
     cfg = cfg or load_config(getattr(args, "config", None))
     audit_path = Path(args.audit)
     doc = AuditDocument.from_dict(json.loads(audit_path.read_text(encoding="utf-8")))
@@ -321,12 +655,9 @@ def run_gpu_stage(args: argparse.Namespace, cfg: dict[str, Any] | None = None) -
     app_launcher = AppLauncher(args)
     app = app_launcher.app
     try:
-        import omni.usd  # lazy
-
-        omni.usd.get_context().open_stage(args.usd)
         for candidate in candidates:
             result = _run_candidate_in_sim(app, candidate, cfg, args)
-            safe = candidate["object_id"].strip("/").replace("/", "__") + ".json"
+            safe = str(candidate["object_id"]).strip("/").replace("/", "__") + ".json"
             (out_dir / safe).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     finally:
         app.close()

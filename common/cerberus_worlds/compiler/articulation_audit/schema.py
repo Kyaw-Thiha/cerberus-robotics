@@ -429,4 +429,7 @@ def validate_document(data: dict[str, Any]) -> list[str]:
                 None, "degrees", "stage_units"
             ):
                 errors.append(f"objects[{i}].joints[{j}].raw_units invalid")
+            direction = joint.get("opening_direction")
+            if direction not in (None, "lower", "upper"):
+                errors.append(f"objects[{i}].joints[{j}].opening_direction {direction!r} not in lower/upper/null")
     return errors

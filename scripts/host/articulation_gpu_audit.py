@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Launch the Box A articulation GPU audit from inside the Isaac Lab container.
 
-UNRUN on the CPU laptop: this wrapper only puts the repo root on ``sys.path`` and calls the lazy-import
-``common.cerberus_worlds.compiler.articulation_audit.gpu_stage.main``. Exact commands and honesty labels are in
-``docs/articulation_audit_runbook.md``.
+UNRUN on the CPU laptop (UNTESTED IN SIMULATOR): this wrapper only puts the repo root on ``sys.path`` and calls
+the lazy-import ``common.cerberus_worlds.compiler.articulation_audit.gpu_stage.main``. Each candidate is loaded as
+the AUDITED OBJECT from the audit record (isolated scene-object reference or model USD, never the whole
+interaction scene as one articulation). ``--usd`` is an optional box-local interaction-scene override. Exact
+commands and honesty labels are in ``docs/articulation_audit_runbook.md``.
 
 Usage (same launcher pattern as ``scripts/host/compiler_smoke.py``)::
 

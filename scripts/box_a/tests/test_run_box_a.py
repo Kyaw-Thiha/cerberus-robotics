@@ -91,7 +91,7 @@ def test_steps_3b_3c_wired_static():
     assert "--env-overhead-json" in text
 
 
-_MARKER = "# Phase 0 baseline JSON BEFORE"
+_MARKER = "declare -a STEPS"
 
 
 def _load_orchestrator(tmp_path):
@@ -173,3 +173,43 @@ def test_step3b_per_task_timeboxes_sum_and_failure_does_not_skip_others(tmp_path
     assert "--num-envs 256" in joined
     log = (tmp_path / "outputs/s18_status/box_a/step3b_env_smoke.log").read_text(encoding="utf-8")
     assert "continuing with remaining tasks" in log
+
+
+def test_sf4_stack_probe_and_phase0_baseline_recorded_in_steps():
+    proc = subprocess.run(["bash", str(_SCRIPT), "--dry-run"], cwd=_REPO, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0
+    assert "env_report.py" in proc.stdout and "stack_probe.json" in proc.stdout
+    text = _SCRIPT.read_text(encoding="utf-8")
+    assert 'write_result 1 stack_probe' in text
+    step7 = text.split("step7()", 1)[1]
+    assert "make_phase0_baseline.py" in step7
+    assert "phase0_baseline.json" in step7
+
+
+def test_step7_fails_when_phase0_baseline_generation_fails(tmp_path):
+    script = _load_orchestrator(tmp_path)
+    cmd = f'''
+source "{script}"
+upload_as() {{ return 0; }}
+container_exec() {{
+  local logfile="$1"; : > "$logfile"
+  printf '{{"loads": true}}\\n' > "$OUT_DIR/step7_warm_start_check.json"
+  return 0
+}}
+python3() {{
+  case "$*" in
+    *make_phase0_baseline.py*) echo "baseline boom" >&2; return 1 ;;
+    *box_b_projection.py*) printf '{{"decision": {{"route": "warm_start"}}}}\\n' > "$OUT_DIR/step7_box_b_projection.json"; printf '# md\\n' > "$OUT_DIR/step7_box_b_projection.md"; return 0 ;;
+    *) command python3 "$@" ;;
+  esac
+}}
+step7; echo RC=$?
+'''
+    proc = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert "RC=1" in proc.stdout, proc.stdout + proc.stderr
+    import json
+
+    result = json.loads((tmp_path / "outputs/s18_status/box_a/step7_projection_result.json").read_text())
+    assert result["status"] == "failed" and result["ok"] is False
+    log = (tmp_path / "outputs/s18_status/box_a/step7_projection.log").read_text(encoding="utf-8")
+    assert "phase0 baseline generation/upload failed" in log

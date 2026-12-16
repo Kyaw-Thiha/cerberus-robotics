@@ -48,7 +48,7 @@ CONTAINER_ENV="cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/work
 if [[ $DRY -eq 1 ]]; then
   cat <<PLAN
 [dry-run] Box A orchestrator (no commands executed; no R2 config created; wrapper=vm_container.sh + kit_retry.sh/isaaclab.sh -p)
-[dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + container python3 scripts/host/launch_probe.py --window ${STARTUP_WINDOW} --max-launches 10 -> step1_r2_launch.json
+[dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + container python3 scripts/host/launch_probe.py --window ${STARTUP_WINDOW} --max-launches 10 -> step1_r2_launch.json; container python3 scripts/env_report.py -> stack_probe.json (recorded result)
 [dry-run] step 2: use/fetch packaged s12/b/jeplo/adapted_onnx; container isaaclab.sh -p deploy/v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
 [dry-run] step 3: container isaaclab.sh -p train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --throughput-json ... ; then isaaclab.sh -p repro_compare.py -> step3_repro_compare.json
 [dry-run] step 6: container isaaclab.sh -p gpu_contact_check.py -> outputs/arm_aware_v2/reachable_pose_set (+ upload required npz)
@@ -56,7 +56,7 @@ if [[ $DRY -eq 1 ]]; then
 [dry-run] step 3c: host check_env_sanity.py over the 3b reports (joint-stiffness/contact-slot/delta_mass sanity prints) -> step3c_env_sanity.json + step3b_env_overhead.json
 [dry-run] step 4: container isaaclab.sh -p export_untrained_v2.py --output-dir outputs/s18_status/box_a/untrained_v2_onnx (no kit_retry); frozen_policy_in_skill_env.py with marker [frozen-skill] stage=register_and_cfg -> step4_frozen_policy.json
 [dry-run] step 5: articulation audit CPU stage + GPU stage (scene ${SCENE_ID}; docs/articulation_audit_runbook.md) -> articulation_gpu_results
-[dry-run] step 7: container isaaclab.sh -p check_warm_start.py + host box_b_projection.py -> step7_box_b_projection.json/.md + outputs/s18_status/box_a_box_b_projection.json/.md (scratch route stops for approval)
+[dry-run] step 7: container isaaclab.sh -p check_warm_start.py + host make_phase0_baseline.py (recorded, uploaded) + host box_b_projection.py -> step7_box_b_projection.json/.md + outputs/s18_status/box_a_box_b_projection.json/.md (scratch route stops for approval)
 [dry-run] wall-clock cap ${CAP_MINUTES} min; stop new steps at 80% (${STOP_AT_MINUTES} min) from BOX_A_START_EPOCH
 [dry-run] every executed step writes a result JSON under outputs/s18_status/box_a/ and calls r2_transfer.py upload
 PLAN
@@ -140,16 +140,22 @@ require_file() {  # require_file LOG PATH -> 0 if non-empty
 
 # --- step 1: R2 smoke + launch wrapper ---------------------------------------------------------
 step1() {
-  local logf="$OUT_DIR/step1_launch.log" r2_rc=0 c_rc=0
-  : > "$logf"
+  local logf="$OUT_DIR/step1_launch.log" r2_rc=0 c_rc=0 stack_rc=0
+  local stack_log="$OUT_DIR/stack_probe.log"
+  : > "$logf"; : > "$stack_log"
   python3 "$R2_HELPER" smoke --track leg >"$OUT_DIR/step1_r2_smoke.json" 2>"$OUT_DIR/step1_r2_smoke.err" || r2_rc=$?
   # launch_probe.py is the launch wrapper itself (it invokes kit_retry + isaaclab -p); run it plainly
   # inside the container, never wrap it in a second kit_retry/isaaclab layer.
   container_exec "$logf" 1500 "python3 scripts/host/launch_probe.py --window $STARTUP_WINDOW --max-launches 10" || c_rc=$?
   grep -q "LAUNCH PROBE: OK" "$logf" || c_rc=1
-  local rc=0; [[ $r2_rc -eq 0 && $c_rc -eq 0 ]] || rc=1
+  # Stack probe (runbook §1 item 8): recorded as its own result JSON so a failure is visible.
+  container_exec "$stack_log" 120 "python3 scripts/env_report.py --output outputs/s18_status/box_a/stack_probe.json" || stack_rc=$?
+  require_file "$stack_log" "$OUT_DIR/stack_probe.json" || stack_rc=1
+  write_result 1 stack_probe "$([[ $stack_rc -eq 0 ]] && echo ok || echo failed)" "$stack_rc" 0 "$stack_log" \
+    "$OUT_DIR/stack_probe.json" "$stack_log"
+  local rc=0; [[ $r2_rc -eq 0 && $c_rc -eq 0 && $stack_rc -eq 0 ]] || rc=1
   write_result 1 step1_r2_launch "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
-    "$OUT_DIR/step1_r2_smoke.json" "$logf"
+    "$OUT_DIR/step1_r2_smoke.json" "$OUT_DIR/stack_probe.json" "$logf"
   return $rc
 }
 
@@ -372,23 +378,27 @@ except Exception: print("")
 PY
 )"
   fi
+  local base_rc=0 base_log="$OUT_DIR/phase0_baseline.log"
+  : > "$base_log"
+  python3 "$REPO_ROOT/scripts/box_a/make_phase0_baseline.py" --out "$OUT_DIR/phase0_baseline.json" >>"$base_log" 2>&1 || base_rc=$?
+  require_file "$base_log" "$OUT_DIR/phase0_baseline.json" || base_rc=1
+  if [[ $base_rc -eq 0 ]]; then
+    upload_as "$OUT_DIR/phase0_baseline.json" "s18/leg/box_a/phase0_baseline.json" || base_rc=1
+  fi
   if [[ $chk_rc -ne 0 ]]; then
     status="failed"; rc=1
     log "warm-start check failed (rc=$chk_rc): this is an ERROR, not a silent scratch decision; STOP and inspect" | tee -a "$logf"
-  elif [[ $proj_rc -ne 0 || -z "$route" ]]; then
+  elif [[ $proj_rc -ne 0 || -z "$route" || $base_rc -ne 0 ]]; then
     status="failed"; rc=1
+    [[ $base_rc -ne 0 ]] && log "phase0 baseline generation/upload failed (rc=$base_rc)" | tee -a "$logf"
   elif [[ "$route" == "scratch" ]]; then
     status="needs_approval"; rc=1
     log "projection route=scratch: STOP and request a coordinator top-up row before creating Box B" | tee -a "$logf"
   fi
   write_result 7 step7_projection_result "$status" "$rc" 0 "$logf" \
-    "$OUT_DIR/step7_box_b_projection.json" "$OUT_DIR/step7_box_b_projection.md" "$OUT_DIR/step7_warm_start_check.json" "$logf"
+    "$OUT_DIR/step7_box_b_projection.json" "$OUT_DIR/step7_box_b_projection.md" "$OUT_DIR/step7_warm_start_check.json" "$OUT_DIR/phase0_baseline.json" "$logf"
   return $rc
 }
-
-# Phase 0 baseline JSON BEFORE any Box B eval (recorded earlier-version numbers; schema checked).
-python3 "$REPO_ROOT/scripts/box_a/make_phase0_baseline.py" --out "$OUT_DIR/phase0_baseline.json" >>"$OUT_DIR/phase0_baseline.log" 2>&1 \
-  && upload_as "$OUT_DIR/phase0_baseline.json" "s18/leg/box_a/phase0_baseline.json" || true
 
 declare -a STEPS=(1 2 3 6 3b 3c 4 5 7)
 FAILS=0

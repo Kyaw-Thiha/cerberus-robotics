@@ -193,7 +193,8 @@ systemctl list-timers 's18-poweroff*' --no-pager      # must list NEXT time
 # (scripts/host/hyperstack_heartbeat.sh, deadman_setup.sh, deadman_vm.sh); the laptop kill timer only fires
 # while the laptop is up.
 
-# 8. Also verify the container stack once before Box A (existing pattern; no training):
+# 8. Also verify the container stack once before Box A (existing pattern; no training). The orchestrator
+#    runs this as a recorded result JSON (stack_probe.json) inside step 1:
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
   'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && /workspace/isaaclab/isaaclab.sh -p scripts/env_report.py --output outputs/s18_status/box_a/stack_probe.json'
 # expected: JSON written, pinned Sim 6.2 / Lab 3.0 / rsl-rl 5.5.1 / torch with CUDA; read the file, do not print secrets.
@@ -504,8 +505,9 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step7_box_b
   `steps_that_fit`, `updates_that_fit`, and the MD mirrors it. A missing/false warm-start check is an **ERROR**
   in step 7 (not a silent `scratch`): STOP and inspect. If `decision.route == scratch`,
   `decision.stop_and_report` is true: STOP and request a coordinator top-up row before creating Box B.
-- **Pass/fail:** pass = both files written and uploaded, the warm-start check exits 0, and the decision rule is
-  fixed: warm start **iff** `check_warm_start.json.loads == true` **and**
+- **Pass/fail:** pass = both files written and uploaded, `phase0_baseline.json` generated and uploaded inside
+  step 7 (the orchestrator records it; a non-zero generator/upload fails step 7), the warm-start check exits 0,
+  and the decision rule is fixed: warm start **iff** `check_warm_start.json.loads == true` **and**
   `step3_repro_compare.json.sanity.pass == true`.
 
 ## 4. Box B — train/eval the arm-aware v2 candidate

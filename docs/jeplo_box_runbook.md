@@ -21,25 +21,25 @@ and `policy/locomotion/plugins/jeplo_lab3/deploy/tests/test_v1_inference_check.p
   stop (INFERRED); the Hyperstack `--hours` kill timer is the deleter and the laptop must stay up for it.
 - Cloud flow: same provider as the last GPU sessions; flavour **`n3-L40x1-bigroot`**; **H100 refused**; SSH
   ingress from the operator's current IPv4 `/32` only; dedicated keypair **`s18q-key`**.
-- Ledger: **ONE `budget` row per wave is appended by the coordinator** (wave 1: **16.4 USD, 15 h = Box A 3 +
-  Box B 10 + Box C 2**). The agent **READS** that row and **never appends per-box or budget rows**. Before EVERY
-  create derive the wrapper caps from the ledger (refuses if the requested box would overshoot the wave's USD or
-  hour ceiling):
+- Ledger: the coordinator runs this ONE-TIME command before Box A (the agent never appends ledger rows):
 
   ```bash
-  cd "$HOME/cerberus-robotics"      # laptop checkout (same script in the worktree)
-  eval "$(python3 scripts/box_a/budget_guard.py plan \
-      --ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours <BOX_HOURS> --track s18)"
-  # exports the three guard env vars read by scripts/host/hyperstack_lib.sh:
-  #   HYPERSTACK_MAX_HOURS=<BOX_HOURS>        per-VM cap
-  #   HYPERSTACK_TOTAL_HOURS=<wave ceiling>   absolute ledger hours ceiling (baseline + wave hours)
-  #   HYPERSTACK_TOTAL_SPEND=<wave ceiling>   absolute ledger USD ceiling (baseline + wave USD)
+  printf '%s\n' '{"ts":"<UTC_TS>","action":"budget","name":"cerberus-s18-wave1","track":"s18","cap_usd":16.4,"hours_cap":15.0}' >> ~/cerberus-results/hyperstack/ledger.jsonl
   ```
 
-  If `budget_guard.py` exits non-zero it has REFUSED: **STOP and write the request in the status file**; do not
-  create a box and do not append any ledger row. `box_b_projection.py` marks `route == scratch` with
-  `requires_coordinator_approval: true` / `stop_and_report: true`: **STOP** and request an explicit top-up row
-  from the coordinator (do not auto-provision the 16 h box on the wave-1 row, which only covers 15 h total).
+  Wave 1 is 16.4 USD / 15 h (Box A 3 + Box B 10 + Box C 2). `budget_guard.py plan` prints exactly three export
+  lines on success (rc 0):
+  `export HYPERSTACK_MAX_HOURS=<BOX_HOURS>`,
+  `export HYPERSTACK_TOTAL_HOURS=<baseline_hours+15.0>`,
+  `export HYPERSTACK_TOTAL_SPEND=<baseline_usd+16.40>`
+  (on the 2026-12-16 ledger with `--box-hours 3`: `export HYPERSTACK_MAX_HOURS=3`,
+  `export HYPERSTACK_TOTAL_HOURS=80.346667`, `export HYPERSTACK_TOTAL_SPEND=89.13`). Without that row it exits 3
+  and prints to stderr exactly:
+  `[budget-guard] REFUSED: no budget row in the ledger (track='s18', wave=None); STOP and ask the coordinator to append ONE wave budget row (do not append per-box rows)`.
+  The agent only reads the row; before every create: `eval "$(python3 scripts/box_a/budget_guard.py plan --ledger ~/cerberus-results/hyperstack/ledger.jsonl --box-hours <BOX_HOURS> --track s18)"`; non-zero => STOP.
+- `box_b_projection.py` marks `route == scratch` with `requires_coordinator_approval: true` /
+  `stop_and_report: true`: **STOP** and request an explicit top-up row from the coordinator (do not
+  auto-provision the 16 h box on the wave-1 row, which only covers 15 h total).
 - Deploy-side occlusion parity (CPU-tested, **UNTESTED IN SIMULATOR**): training blanks arm-occluded depth pixels
   to the JEPLO no-hit value (1.0); deployment now applies the same optional `arm_occlusion_mask_fn` in
   `LegPolicyRunner` (`policy/locomotion/plugins/jeplo_lab3/deploy/jepa_encoder_infer.py`), built from

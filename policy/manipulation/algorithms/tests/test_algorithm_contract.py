@@ -182,3 +182,33 @@ def test_dagger_distillation_cfg_builder_matches_rsl_rl_schema():
     assert cfg["obs_groups"] == {"student": ["policy"], "teacher": ["policy"]}
     for key in ("num_learning_epochs", "learning_rate", "gradient_length"):
         assert key in cfg["algorithm"]
+    # isaaclab_rl 3.0 RslRlMLPModelCfg defaults + rsl_rl 5.5.1 resolve_class: model and
+    # distribution class_name strings are rsl_rl class names, not configclass names.
+    assert cfg["student"]["class_name"] == "MLPModel"
+    assert cfg["teacher"]["class_name"] == "MLPModel"
+    assert cfg["student"]["distribution_cfg"]["class_name"] == "GaussianDistribution"
+    assert cfg["teacher"]["distribution_cfg"]["class_name"] == "GaussianDistribution"
+    ref = ROOT.parent / "cerberus-robotics" / "data" / "ref" / "rsl_rl_5.5.1" / "rsl_rl"
+    if ref.is_dir():
+        assert "class MLPModel" in (ref / "models" / "mlp_model.py").read_text()
+        assert "class GaussianDistribution" in (ref / "modules" / "distribution.py").read_text()
+
+
+def test_teacher_and_student_configs_target_registered_rsl_rl_task():
+    import yaml
+
+    from policy.manipulation.algorithms.ppo_teacher import PpoTeacherAlgorithm
+    from policy.manipulation.skills.articulated_open import register
+
+    tasks = {
+        task_id: {"env_cfg_entry_point": cfg_entry, "rsl_rl_cfg_entry_point": agent_entry}
+        for task_id, _entry, cfg_entry, agent_entry in register.TASKS
+    }
+    cfg = PpoTeacherAlgorithm()._default_cfg
+    assert cfg["task"] in tasks
+    assert "rsl_rl_cfg_entry_point" in tasks[cfg["task"]]
+    dagger_cfg = yaml.safe_load(
+        (ROOT / "policy/manipulation/algorithms/dagger_student/config.yaml").read_text()
+    )
+    assert dagger_cfg["task"] == register.TASK_ID_DRAWER
+    assert "rsl_rl_cfg_entry_point" in tasks[dagger_cfg["task"]]

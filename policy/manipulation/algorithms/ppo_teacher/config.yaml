@@ -7,7 +7,7 @@ status: UNVERIFIED
 description: "RSL-RL PPO teacher wrapper around the skill's Isaac Lab train.py (config only)."
 python: python
 entrypoint: third_party/IsaacLab-Arena/submodules/IsaacLab/scripts/reinforcement_learning/train.py
-task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+task: Cerberus-Go2Arx5-ArticulatedOpen-v0
 dataset_flag: --dataset
 output_flag: --experiment_name
 flags:

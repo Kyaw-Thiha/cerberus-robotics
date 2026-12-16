@@ -85,7 +85,7 @@ def test_item3_wiring_static():
 def test_steps_3b_3c_wired_static():
     text = _SCRIPT.read_text(encoding="utf-8")
     assert "smoke_arm_aware.py" in text
-    assert "ArmAware-v2-JointTargets" in text and "--num-envs 256" in text
+    assert "ArmAware-v2-JointTargets" in text and "--num-envs $nenv" in text and "|256|" in text
     assert "check_env_sanity.py" in text
     assert "step3b_env_overhead.json" in text
     assert "--env-overhead-json" in text
@@ -139,3 +139,37 @@ def test_step3b_preflight_fails_before_kit_when_npz_missing(tmp_path):
 
     result = json.loads((tmp_path / "outputs/s18_status/box_a/step3b_env_smoke.json").read_text())
     assert result["status"] == "failed" and result["ok"] is False
+
+
+def test_step3b_per_task_timeboxes_sum_and_failure_does_not_skip_others(tmp_path):
+    script = _load_orchestrator(tmp_path)
+    smoke = tmp_path / "policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py"
+    smoke.parent.mkdir(parents=True, exist_ok=True)
+    smoke.write_text("# stub\n", encoding="utf-8")
+    npz = tmp_path / "outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz"
+    npz.parent.mkdir(parents=True, exist_ok=True)
+    npz.write_bytes(b"npz")
+    calls = tmp_path / "calls.txt"
+    cmd = (
+        f'source "{script}"; '
+        'container_run() { echo "$2 :: $4" >> "' + str(calls) + '"; '
+        '  case "$4" in *JointTargets*) return 7 ;; esac; return 0; }; '
+        'step3b; echo RC=$?'
+    )
+    proc = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert "RC=1" in proc.stdout, proc.stdout + proc.stderr
+    lines = calls.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4, lines
+    timeouts = [int(line.split(" :: ")[0]) for line in lines]
+    assert timeouts == [300, 300, 300, 900]
+    assert sum(timeouts) <= 1800
+    joined = "\n".join(lines)
+    for task in (
+        "Isaac-Go2-Arx5-JeploLab3-v1",
+        "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2",
+        "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets",
+    ):
+        assert task in joined
+    assert "--num-envs 256" in joined
+    log = (tmp_path / "outputs/s18_status/box_a/step3b_env_smoke.log").read_text(encoding="utf-8")
+    assert "continuing with remaining tasks" in log

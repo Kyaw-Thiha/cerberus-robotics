@@ -208,18 +208,25 @@ step3b() {
   local arm_json="$OUT_DIR/step3b_arm_aware_v2.json"
   local jt_json="$OUT_DIR/step3b_joint_targets.json"
   local arm256_json="$OUT_DIR/step3b_arm_aware_v2_256.json"
-  local one_rc=0
-  container_run "$logf" 900 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-v1 --num-envs 16 --steps 200 --out outputs/s18_status/box_a/step3b_flat_v1.json" || one_rc=$?
-  [[ $one_rc -eq 0 ]] || rc=1
-  one_rc=0
-  container_run "$logf" 900 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 16 --steps 200 --out outputs/s18_status/box_a/step3b_arm_aware_v2.json" || one_rc=$?
-  [[ $one_rc -eq 0 ]] || rc=1
-  one_rc=0
-  container_run "$logf" 900 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets --num-envs 16 --steps 200 --out outputs/s18_status/box_a/step3b_joint_targets.json" || one_rc=$?
-  [[ $one_rc -eq 0 ]] || rc=1
-  one_rc=0
-  container_run "$logf" 1200 "" "$smoke --headless --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 256 --steps 200 --out outputs/s18_status/box_a/step3b_arm_aware_v2_256.json" || one_rc=$?
-  [[ $one_rc -eq 0 ]] || rc=1
+  # Per-task time boxes sum to 30 min (300+300+300+900 s); a Kit failure in one task records rc=1
+  # and continues with the remaining tasks so one bad task never skips the others.
+  local specs=(
+    "Isaac-Go2-Arx5-JeploLab3-v1|16|step3b_flat_v1.json|300"
+    "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2|16|step3b_arm_aware_v2.json|300"
+    "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets|16|step3b_joint_targets.json|300"
+    "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2|256|step3b_arm_aware_v2_256.json|900"
+  )
+  local spec task nenv outname tbox one_rc
+  for spec in "${specs[@]}"; do
+    IFS='|' read -r task nenv outname tbox <<< "$spec"
+    one_rc=0
+    echo "[box_a] step3b task=$task num_envs=$nenv time_box_s=$tbox out=$outname" >>"$logf"
+    container_run "$logf" "$tbox" "" "$smoke --headless --task $task --num-envs $nenv --steps 200 --out outputs/s18_status/box_a/$outname" || one_rc=$?
+    if [[ $one_rc -ne 0 ]]; then
+      echo "[box_a] step3b task=$task num_envs=$nenv failed rc=$one_rc; continuing with remaining tasks" >>"$logf"
+      rc=1
+    fi
+  done
   for f in "$flat_json" "$arm_json" "$jt_json" "$arm256_json"; do
     if [[ -s "$f" ]]; then
       python3 - "$f" <<'PY3B' || rc=1

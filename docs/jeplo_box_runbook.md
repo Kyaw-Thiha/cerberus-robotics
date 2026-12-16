@@ -350,7 +350,7 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 b
   `PYTHONPATH=. python3 policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py --out-dir outputs/arm_aware_v2/reachable_pose_set`
   (label `contact_check: NOT RUN`; the npz is still produced and required).
 
-### Step 3b — build the arm-aware JEPLO envs + step-time smoke (time box 20 min)
+### Step 3b — build the arm-aware JEPLO envs + step-time smoke (time box 30 min total; per-task 5/5/5/15 min)
 
 Preflight: step 6 must have produced `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz`
 (`test -f ...`; `ArmAwareEnvCfg` raises `FileNotFoundError` at construction without it). Runs the env track's
@@ -361,7 +361,8 @@ random-action steps, then `...-ArmAware-v2` at 256 envs. It logs construct OK, o
 flat 845), first reset OK, finite checks and per-step wall time (warm-up excluded), and writes a JSON
 (`cerberus.jeplo_lab3_env_smoke/1`) even on failure, written + flushed/fsynced **before** `simulation_app.close()`
 (a clean run reports the JSON with `"ok": true`). The orchestrator runs all four under
-`kit_retry.sh -- isaaclab.sh -p`.
+`kit_retry.sh -- isaaclab.sh -p`. Per-task time boxes sum to 30 min (300/300/300/900 s = 5/5/5/15 min, <= 30 min
+total in the orchestrator), and a Kit failure in one task is recorded and does not skip the remaining tasks.
 
 ```bash
 cd "$HOME/cerberus-robotics"

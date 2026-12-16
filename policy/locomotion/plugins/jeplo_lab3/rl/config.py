@@ -114,6 +114,13 @@ def validate_config(cfg: dict) -> None:
         raise ValueError("training.logger must be one of tensorboard/wandb/neptune")
     if not isinstance(training.get("empirical_normalization"), bool):
         raise ValueError("training.empirical_normalization must be a bool")
+    if training["empirical_normalization"]:
+        raise ValueError(
+            "training.empirical_normalization=True is not supported: JEPLO forces empirical_normalization=False "
+            "(no observation-normalizer state exists in v1 checkpoints and the expanded layout cannot remap it)"
+        )
+    if not isinstance(training.get("export_onnx_on_save", True), bool):
+        raise ValueError("training.export_onnx_on_save must be a bool")
     _positive_int("training.onnx_opset", training.get("onnx_opset", 20))
 
     alg = cfg["algorithm"]
@@ -224,7 +231,7 @@ def runner_config(cfg: dict) -> dict:
         "run_name": str(training.get("run_name", "")),
         "experiment_name": str(training.get("experiment_name", "jeplo_lab3")),
         "check_for_nan": bool(training.get("check_for_nan", True)),
-        "export_onnx_on_save": bool(training.get("export_onnx_on_save", False)),
+        "export_onnx_on_save": bool(training.get("export_onnx_on_save", True)),
         "onnx_opset": int(training.get("onnx_opset", 20)),
         "max_minutes": None if run.get("max_minutes") is None else float(run["max_minutes"]),
         "algorithm": copy.deepcopy(cfg["algorithm"]),

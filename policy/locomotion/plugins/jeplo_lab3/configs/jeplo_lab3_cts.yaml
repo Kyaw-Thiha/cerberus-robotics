@@ -35,7 +35,7 @@ training:
   logger: tensorboard
   empirical_normalization: false
   check_for_nan: true
-  export_onnx_on_save: false
+  export_onnx_on_save: true
   onnx_opset: 20
 
 algorithm:

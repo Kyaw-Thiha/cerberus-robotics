@@ -66,7 +66,7 @@ def test_yaml_matches_adapted_v1_by_original_command_and_jepo_values():
     assert t["save_interval"] == 250
     assert t["empirical_normalization"] is False
     assert t["logger"] == "tensorboard"
-    assert t["export_onnx_on_save"] is False
+    assert t["export_onnx_on_save"] is True
     a = cfg["algorithm"]
     assert a["student_env_ratio"] == 0.25
     assert a["warmup_iters"] == [0, 0]
@@ -323,3 +323,46 @@ def test_plan_layout_warm_start_rejects_bad_shapes():
     assert plan["estimator_mode"] == "absent"
     assert plan["mode"] == "expand"
     assert plan["expanded_estimator_keys"] == []
+
+
+class _StubTrainRunner:
+    def __init__(self):
+        self.learn_calls = []
+        self.export_calls = []
+
+    def learn(self, iterations):
+        self.learn_calls.append(int(iterations))
+        return {"last_loss_dict": {"surrogate": 0.1}, "stopped_by_time": False}
+
+    def export_policy_onnx(self, export_dir):
+        self.export_calls.append(str(export_dir))
+
+
+def test_final_step_exports_onnx_by_default_via_stub_runner(tmp_path):
+    cfg = cfg_mod.load_config()
+    assert cfg["training"]["export_onnx_on_save"] is True
+    assert cfg_mod.runner_config(cfg)["export_onnx_on_save"] is True
+
+    stub = _StubTrainRunner()
+    result = train.run_training_and_final_export(stub, 5, str(tmp_path), cfg)
+    assert stub.learn_calls == [5]
+    expected_dir = str(tmp_path / "exported")
+    assert stub.export_calls == [expected_dir]
+    assert result["exported_onnx_dir"] == expected_dir
+    assert result["last_loss_dict"] == {"surrogate": 0.1}
+
+    # even with 0 remaining iterations the final deploy pair is exported
+    stub_zero = _StubTrainRunner()
+    result_zero = train.run_training_and_final_export(stub_zero, 0, str(tmp_path), cfg)
+    assert stub_zero.learn_calls == []
+    assert stub_zero.export_calls == [expected_dir]
+    assert result_zero["exported_onnx_dir"] == expected_dir
+
+    # disabled explicitly -> no export call
+    cfg_off = cfg_mod.apply_cli_overrides(cfg)
+    cfg_off["training"]["export_onnx_on_save"] = False
+    stub_off = _StubTrainRunner()
+    result_off = train.run_training_and_final_export(stub_off, 2, str(tmp_path), cfg_off)
+    assert stub_off.learn_calls == [2]
+    assert stub_off.export_calls == []
+    assert result_off["exported_onnx_dir"] is None

@@ -145,6 +145,29 @@ def compute_remaining_iterations(max_total_iterations: int, current_learning_ite
     return max(int(max_total_iterations) - int(current_learning_iteration), 0)
 
 
+def run_training_and_final_export(
+    runner, remaining_iterations: int, log_dir: str, cfg: dict
+) -> dict:
+    """Run the requested iterations and ALWAYS export the deploy ONNX pair as the final step.
+
+    The default config has ``export_onnx_on_save: true``, so the runner's final checkpoint save
+    also exports; this explicit final call guarantees ``policy.onnx`` + ``sensor_estimator.onnx``
+    exist even when 0 iterations run or the run stops early on ``--max-minutes``.
+    """
+    train_result: dict = {}
+    if int(remaining_iterations) > 0:
+        train_result.update(runner.learn(int(remaining_iterations)) or {})
+    else:
+        print("[train_jeplo_lab3] nothing to run (remaining iterations = 0)")
+    export_dir = None
+    if bool(cfg["training"].get("export_onnx_on_save", True)):
+        export_dir = str(Path(log_dir) / "exported")
+        runner.export_policy_onnx(export_dir)
+        print(f"[train_jeplo_lab3] final ONNX export -> {export_dir}")
+    train_result["exported_onnx_dir"] = export_dir
+    return train_result
+
+
 def apply_args_to_config(cfg: dict, args: argparse.Namespace) -> dict:
     """Apply CLI overrides (including --reproduction-mode) to a deep copy of the config."""
     reproduction = bool(
@@ -472,15 +495,8 @@ def _run_after_launch(args: argparse.Namespace, cfg: dict) -> dict:
     )
     result = {"remaining_iterations": remaining, "resume": resume_report, "last_loss_dict": None}
     try:
-        if remaining > 0:
-            learn_result = runner.learn(remaining)
-            result.update(learn_result or {})
-        else:
-            print("[train_jeplo_lab3] total target already reached; nothing to run")
-        if resume_report is not None and "mode" in resume_report:
-            result["resume"] = resume_report
-        else:
-            result["resume"] = resume_report
+        result.update(run_training_and_final_export(runner, remaining, log_dir, cfg))
+        result["resume"] = resume_report
         return result
     finally:
         try:

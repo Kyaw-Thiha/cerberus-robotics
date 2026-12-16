@@ -39,6 +39,7 @@ from ..joint_names import (
     POLICY_JOINT_NAMES,
     select_indices_or_zero_pad,
 )
+from ..sensor.arm_occlusion import ArmOcclusionMasker
 from ..sensor.spherical_depth_generator import SphericalDepthGenerator
 from .command_curriculum import (
     direct_command_curriculum_moves,
@@ -92,6 +93,7 @@ class Go2LocoEnv(DirectRLEnv):
         if list(arm_names) != list(ARM_JOINT_NAMES):
             raise RuntimeError(f"arm joints by name mismatch: {list(arm_names)}")
         self._arm_joint_ids = list(arm_ids)
+        self._arm_joint_names = list(arm_names)
         self._arm_joint_ids_t = torch.tensor(self._arm_joint_ids, device=self.device, dtype=torch.long)
 
         self._reset_buf = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
@@ -242,6 +244,14 @@ class Go2LocoEnv(DirectRLEnv):
             bottom_dropout_fraction=self.cfg.lidar_bottom_dropout_fraction,
             occlusion_level=self._occlusion_level,
         )
+        self._arm_occlusion_masker = ArmOcclusionMasker.from_pattern_cfg(
+            enabled=bool(getattr(self.cfg, "arm_occlusion_mask", False)),
+            pattern_cfg=self.cfg.scene.mid360.pattern_cfg,
+            offset_pos=self.cfg.scene.mid360.offset.pos,
+            offset_rot_xyzw=self.cfg.scene.mid360.offset.rot,
+            max_range_m=float(self.cfg.scene.mid360.max_distance),
+        )
+        print(f"[jenv] arm_occlusion_mask={self._arm_occlusion_masker.enabled}")
         self._depth_buffer = torch.zeros(
             self.num_envs,
             self.cfg.num_depth_stack + self.cfg.depth_delay,
@@ -474,6 +484,17 @@ class Go2LocoEnv(DirectRLEnv):
             noise = torch.cat([noise, extra.to(device=self.device, dtype=like.dtype)], dim=0)
         return noise
 
+    def _apply_arm_occlusion_mask(self, depth_image: torch.Tensor) -> torch.Tensor:
+        """Mask arm-occluded depth pixels to the JEPLO no-hit value (1.0); no-op when flag is false."""
+        if not self._arm_occlusion_masker.enabled:
+            return depth_image
+        arm_pos = _to_torch(self._robot.data.joint_pos)[:, self._arm_joint_ids_t]
+        if arm_pos.shape[1] != len(self._arm_joint_names):
+            raise RuntimeError("arm joint id order mismatch for arm occlusion mask")
+        # Map BY NAME (joint order from the articulation is interleaved).
+        arm_by_name = {name: arm_pos[:, i] for i, name in enumerate(self._arm_joint_names)}
+        return self._arm_occlusion_masker.apply(depth_image, arm_by_name)
+
     def _get_observations(self, pure: bool = False) -> dict:
         feet_contact = torch.norm(
             _to_torch(self._contact_sensor.data.net_forces_w)[:, self._feet_ids_cs, :], dim=-1
@@ -497,6 +518,7 @@ class Go2LocoEnv(DirectRLEnv):
         self._spherical_depth_gen.update(self.common_step_counter)
         if self.common_step_counter % self.cfg.depth_update_freq == 0:
             depth_image = self._spherical_depth_gen.get_depth_image()
+            depth_image = self._apply_arm_occlusion_mask(depth_image)
             self._depth_buffer = torch.cat([self._depth_buffer[:, 1:, :, :], depth_image[:, None, :, :]], dim=1)
 
         flat_terrain = self._flat_terrain_mask.to(device=self.device)

@@ -48,6 +48,7 @@ class ArmAwareEnvCfg(Go2LocoEnvCfg):
     """Arm-aware v2 task config (62-D frame, 1049-D policy obs, arm IK goal events)."""
 
     arm_aware: bool = True
+    arm_occlusion_mask: bool = True
     arm_config: dict | None = None
 
     def __post_init__(self):

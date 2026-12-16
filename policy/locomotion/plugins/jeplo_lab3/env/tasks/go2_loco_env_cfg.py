@@ -284,6 +284,9 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
     state_space = 0
 
     arm_aware: bool = False
+    # Dynamic per-step arm occlusion mask in the depth image (INFERRED geometry). False for the flat
+    # stowed reproduction; True for the arm-aware task. Logged in params/env.yaml via dump_yaml.
+    arm_occlusion_mask: bool = False
     action_space = 12
     action_scale = 0.25
     action_target_clip = (-100.0, 100.0)

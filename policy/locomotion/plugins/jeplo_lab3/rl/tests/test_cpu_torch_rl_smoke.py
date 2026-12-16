@@ -512,9 +512,15 @@ def test_synthetic_v1_checkpoint_warm_start_preserves_actor_output(tmp_path):
     assert report["expanded_estimator_keys"] == ["prop_hist_encoder.0.weight"]
     assert report["optimizer_state_loaded"] is False
     assert report["iteration"] == 6
-    assert runner.current_learning_iteration == 6
-    assert runner._step_counter() == 36
-    assert runner.tot_timesteps == 36 * 8
+    assert report["completed_iterations_from_checkpoint"] == 6
+    assert report["iteration_is_absolute"] is True
+    assert report["reset_iteration_counters_on_warm_start"] is True
+    assert report["curriculum_counters_reset"] is True
+    assert report["checkpoint_common_step_counter"] == 36
+    assert report["env_common_step_counter_after_warm_start"] == 0
+    assert runner.current_learning_iteration == 6  # absolute iteration/logging/LR-schedule counter kept
+    assert runner._step_counter() == 0  # NEW arm-aware phase curriculum/schedule counter reset
+    assert runner.tot_timesteps == 0
 
     # new arm columns of expanded first layers are exactly zero
     actor_w = runner.alg.policy.actor[0].weight.detach()
@@ -553,6 +559,25 @@ def test_synthetic_v1_checkpoint_warm_start_preserves_actor_output(tmp_path):
         f"estimator feature changed: max diff {(old_feature - new_feature).abs().max().item()}"
     )
     assert torch.allclose(old_hidden_out, new_hidden_out, atol=1e-5, rtol=1e-5)
+
+    # explicit flag false keeps the checkpoint curriculum counters (old behavior)
+    runner_noreset, _, _, _ = _make_runner(
+        tmp_path / "v2_noreset", layout=new_layout, num_steps_per_env=6
+    )
+    report_noreset = train_mod.load_or_warm_start_checkpoint(
+        runner_noreset,
+        str(ckpt_path),
+        new_layout,
+        cfg,
+        "cpu",
+        reset_iteration_counters_on_warm_start=False,
+    )
+    assert report_noreset["reset_iteration_counters_on_warm_start"] is False
+    assert report_noreset["curriculum_counters_reset"] is False
+    assert report_noreset["iteration"] == 6
+    assert runner_noreset.current_learning_iteration == 6
+    assert runner_noreset._step_counter() == 36
+    assert runner_noreset.tot_timesteps == 36 * 8
 
 
 def test_onnx_export_and_onnxruntime_equality(tmp_path):

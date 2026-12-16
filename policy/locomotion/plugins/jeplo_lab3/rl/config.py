@@ -104,6 +104,8 @@ def validate_config(cfg: dict) -> None:
     _positive_int("training.num_envs", training["num_envs"])
     _positive_int("training.num_steps_per_env", training["num_steps_per_env"])
     _nonnegative_int("training.max_total_iterations", training["max_total_iterations"])
+    if training.get("iterations") is not None:
+        _nonnegative_int("training.iterations", training["iterations"])
     _positive_int("training.save_interval", training["save_interval"])
     _nonnegative_int("training.seed", training["seed"])
     if not isinstance(training.get("logger"), str) or training["logger"] not in (
@@ -114,6 +116,13 @@ def validate_config(cfg: dict) -> None:
         raise ValueError("training.logger must be one of tensorboard/wandb/neptune")
     if not isinstance(training.get("empirical_normalization"), bool):
         raise ValueError("training.empirical_normalization must be a bool")
+    if training["empirical_normalization"]:
+        raise ValueError(
+            "training.empirical_normalization=True is not supported: JEPLO forces empirical_normalization=False "
+            "(no observation-normalizer state exists in v1 checkpoints and the expanded layout cannot remap it)"
+        )
+    if not isinstance(training.get("export_onnx_on_save", True), bool):
+        raise ValueError("training.export_onnx_on_save must be a bool")
     _positive_int("training.onnx_opset", training.get("onnx_opset", 20))
 
     alg = cfg["algorithm"]
@@ -208,6 +217,8 @@ def validate_config(cfg: dict) -> None:
         raise ValueError("run.max_minutes must be null or > 0")
     if run.get("resume_checkpoint") is not None and not isinstance(run["resume_checkpoint"], str):
         raise ValueError("run.resume_checkpoint must be null or a path string")
+    if not isinstance(run.get("reset_iteration_counters_on_warm_start", True), bool):
+        raise ValueError("run.reset_iteration_counters_on_warm_start must be a bool")
 
 
 def runner_config(cfg: dict) -> dict:
@@ -224,7 +235,7 @@ def runner_config(cfg: dict) -> dict:
         "run_name": str(training.get("run_name", "")),
         "experiment_name": str(training.get("experiment_name", "jeplo_lab3")),
         "check_for_nan": bool(training.get("check_for_nan", True)),
-        "export_onnx_on_save": bool(training.get("export_onnx_on_save", False)),
+        "export_onnx_on_save": bool(training.get("export_onnx_on_save", True)),
         "onnx_opset": int(training.get("onnx_opset", 20)),
         "max_minutes": None if run.get("max_minutes") is None else float(run["max_minutes"]),
         "algorithm": copy.deepcopy(cfg["algorithm"]),
@@ -242,6 +253,7 @@ def apply_cli_overrides(
     *,
     num_envs: int | None = None,
     max_iterations: int | None = None,
+    iterations: int | None = None,
     seed: int | None = None,
     run_name: str | None = None,
     logger: str | None = None,
@@ -249,13 +261,22 @@ def apply_cli_overrides(
     throughput_json: str | Path | None = None,
     reproduction_mode: bool = False,
     resume_checkpoint: str | None = None,
+    reset_iteration_counters_on_warm_start: bool | None = None,
 ) -> dict:
     """Return a deep-copied config with runtime flags applied (does not mutate input)."""
     out = copy.deepcopy(cfg)
     if num_envs is not None:
         out["training"]["num_envs"] = int(num_envs)
+    if iterations is not None and max_iterations is not None:
+        raise ValueError(
+            "--iterations (NEW iterations this run) and --max-iterations/--max-total-iterations "
+            "(ABSOLUTE total target) are mutually exclusive; pass only one"
+        )
+    if iterations is not None:
+        out["training"]["iterations"] = int(iterations)
     if max_iterations is not None:
         out["training"]["max_total_iterations"] = int(max_iterations)
+        out["training"]["iterations"] = None
     if seed is not None:
         out["training"]["seed"] = int(seed)
     if run_name is not None:
@@ -268,6 +289,8 @@ def apply_cli_overrides(
         out["run"]["throughput_json"] = str(throughput_json)
     if resume_checkpoint is not None:
         out["run"]["resume_checkpoint"] = str(resume_checkpoint)
+    if reset_iteration_counters_on_warm_start is not None:
+        out["run"]["reset_iteration_counters_on_warm_start"] = bool(reset_iteration_counters_on_warm_start)
     if reproduction_mode:
         # Reproduction run mode: flat arm-stowed task, JEPLO v1 layout (45-D frames, 845 obs),
         # no arm payload events. Same script/config; this flag is the only switch.

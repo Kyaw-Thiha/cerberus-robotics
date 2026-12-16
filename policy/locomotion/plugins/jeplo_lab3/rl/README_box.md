@@ -1,21 +1,21 @@
 # JEPLO CTS Lab 3.0 port — what to check first on the GPU box
 
-**Updated after item 7:** the port has now been executed on **CPU torch 2.11.0+cpu / Python 3.12.16** in the
-venv `data/ref/venv_cpu` (versions/sizes in `docs/jeplo_lab3_port/cpu_torch_env.md`): fake-VecEnv construction,
+**Updated after round 4 (items 13-16):** the port has been executed on **CPU torch 2.11.0+cpu / Python 3.12.16** in
+the venv `data/ref/venv_cpu` (versions/sizes in `docs/jeplo_lab3_port/cpu_torch_env.md`): fake-VecEnv construction,
 3-iteration `OnPolicyRunnerTeacherCTS.learn`, checkpoint save/load roundtrip, synthetic v1->arm-aware warm-start
-expansion, and `policy.onnx`/`sensor_estimator.onnx` opset-20 export + onnxruntime equality all pass on CPU.
-**Simulator-facing behaviour is still UNTESTED IN SIMULATOR** (Isaac Sim 6.2 / Isaac Lab 3.0.0 / real tasks /
-CUDA / multi-GPU were not available). The checks below start from the source analysis in
-`docs/jeplo_lab3_port/breakage_rl.md` and `docs/jeplo_lab3_port/observation_layout.md`; each step is cheap and
-fails loud before the multi-minute Kit boot where possible.
+expansion, ONNX export + onnxruntime equality, the acceptance-eval/capability-sweep pure logic, and the untrained
+v2 export through the deploy-compat contract. **Simulator-facing behaviour is still UNTESTED IN SIMULATOR**
+(Isaac Sim 6.2 / Isaac Lab 3.0.0 / real tasks / CUDA / multi-GPU were not available). The checks below start from
+the source analysis in `docs/jeplo_lab3_port/breakage_rl.md` and `docs/jeplo_lab3_port/observation_layout.md`; each
+step is cheap and fails loud before the multi-minute Kit boot where possible.
 
 ## 0a. Already verified on CPU torch — do not repeat as "unknown"
 
 ```bash
 # CPU torch venv (torch 2.11.0+cpu, Python 3.12.16, pytest 9.2.0):
 VP=/home/kevin/Documents/Projects/cerberus-robotics/data/ref/venv_cpu/bin/python
-$VP -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests -q
-# -> 35 passed (laptop default env, no torch: 28 passed, 2 skipped)
+$VP -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests policy/locomotion/plugins/jeplo_lab3/rl/eval/tests -q
+# -> 61 passed, 0 skipped (laptop default env, no torch: 52 passed, 3 skipped)
 ```
 
 Verified on CPU torch (see `test_cpu_torch_rl_smoke.py`, `test_torch_port_smoke.py`): `ActorCriticTeacherCTS` and
@@ -26,8 +26,15 @@ synthetic JEPLO-style v1 checkpoint (845-D obs, JEPLO key names) expanded into t
 via `load_or_warm_start_checkpoint`/`expand_first_layer` with actor output unchanged on old-layout inputs and
 new arm columns zero; ONNX export (policy + sensor estimator, opset 20) matched by onnxruntime. `import lejepa`,
 `torch.distributed.nn.ReduceOp`, `torch.distributed._functional_collectives.all_reduce` and `import rsl_rl`
-5.5.1 all work on torch 2.11.0+cpu. One bug was fixed here (`runner.record_estimator_data` now clones live
-estimator buffers before they are mutated in the learn loop).
+5.5.1 all work on torch 2.11.0+cpu. Bugs/contract checks added on CPU: `runner.record_estimator_data` clones
+live estimator buffers before they are mutated in the learn loop; ONNX export is ON by default
+(`export_onnx_on_save: true`) and the train entry also calls `export_policy_onnx(<log_dir>/exported)` as an
+explicit final step (`run_training_and_final_export`); payload failures are re-raised unless disabled/reproduction;
+`empirical_normalization=true` is rejected with a clear error; warm-start counter reset and iteration semantics
+(item 15) are CPU-tested. Also CPU-tested: `rl/eval/eval_jeplo_lab3.py` pure parts (12 tests),
+`rl/eval/measure_capability.py` (7 tests), `rl/export_untrained_v2.py` (2 venv_cpu tests; untrained v2 checkpoint
++ ONNX pair with v2 620-D widths; deploy `LegPolicyRunner` compatibility exercised with a test-local monkeypatch
+of the deploy v1 hardcoded widths — see REQUESTS in the status file).
 
 `conftest.py` at the repo root is a guarded CPU-test harness: only when torch is installed and `isaaclab_tasks`
 is absent it exposes `locomotion`/`policy.locomotion` directories without running `policy/locomotion/__init__.py`
@@ -227,22 +234,36 @@ Check, in order:
   ```
   Then smoke warm start with 16 envs / 1-2 iterations and `--resume-checkpoint <v1.pt>`. Expected log:
   `[warm-start] ... expanded_policy_keys ... expanded_estimator_keys ['prop_hist_encoder.0.weight']`,
-  `optimizer_state_loaded: False`, `iteration` inherited from checkpoint (`completed_iterations`, else `iter+1`),
-  fresh optimizers, iteration/curriculum/`common_step_counter` restored. Verify expanded weights have zero columns
-  for new arm inputs:
+  `optimizer_state_loaded: False`, `iteration` (absolute logging/learning-rate-schedule counter) inherited from
+  checkpoint (`completed_iterations`, else `iter+1`), fresh optimizers. By default
+  `run.reset_iteration_counters_on_warm_start: true` resets the env curriculum/schedule counters
+  (`common_step_counter` -> 0, checkpoint terrain progress not restored; `tot_timesteps` -> 0) for the NEW
+  arm-aware phase; with the flag false the checkpoint curriculum state is restored instead. Verify expanded weights
+  have zero columns for new arm inputs:
   `actor.0.weight[:, 45:62]` zeros (positions 45..61 are the new arm block of the current frame); history/writer
   otherwise behave as normal. This is an **INFERRED** trick (not proven on a GPU).
 - Same-layout resume: `--resume-checkpoint <our model_*.pt>` should call `runner.load(...)` restoring
   optimizer/student-encoder optimiser/estimator optimiser/iteration/curriculum and print
-  `[resume] same-layout checkpoint ...`. JEPLO's resume semantics: `max_total_iterations` is a TOTAL target, so a
-  checkpoint at `completed_iterations=16200` runs `17000-16200=800` more iterations.
+  `[resume] same-layout checkpoint ...`. **Iteration target semantics (round-4 item 15):**
+  `--iterations N` = N NEW iterations after the warm start/resume (no subtraction); the absolute JEPLO
+  target option `--max-iterations`/`--max-total-iterations` means remaining = `max_total - completed`.
+  The two are mutually exclusive. The train entry prints a loud `ITERATION PLAN` banner.
+  **Real v1 checkpoint fact (MEASURED):** `ckpt_model_16199.pt` has `completed_iterations=16200`
+  (`iter=16199`) and a `curriculum_state`; with the default absolute target 17000 the remaining count
+  is only **800**, so pass `--iterations N` (e.g. `--iterations 17000`) for a full new arm-aware phase.
+  **Warm-start counters:** `run.reset_iteration_counters_on_warm_start: true` (default) resets the
+  env-facing schedule counters (`common_step_counter`, terrain progress) to 0 for the new arm-aware
+  phase (reward schedules, gain curriculum from 5000, in-place-rotation threshold 1000 restart),
+  while the absolute iteration/logging counter and the learning-rate schedule are kept; use
+  `--no-reset-iteration-counters-on-warm-start` to restore the checkpoint's counters instead.
 - If a checkpoint was saved on GPU and loaded on CPU (or vice versa), `runner.load` passes `map_location=device`;
   `torch.load(weights_only=False)` is required (checkpoint contains non-tensor curriculum/infos).
 
 ## 5. ONNX export / parity checks (verified on CPU torch; still check on the box)
 
-`export_onnx_on_save` is **false** by default in the YAML to keep training robust; enable it in the YAML or call
-`runner.export_policy_onnx("<dir>")` after a smoke.
+`export_onnx_on_save` is **true** by default in the YAML (round-4 item 13); the runner exports on every save and
+the train entry also calls `runner.export_policy_onnx(<log_dir>/exported)` as an explicit final step (even when 0
+iterations run or the run stops early). `runner.export_policy_onnx("<dir>")` can still be called manually.
 
 - **Already verified on CPU torch 2.11.0+cpu** (opset 20, `onnxscript==0.7.2`, `onnx==1.23.2`,
   `onnxruntime==1.32.0`): `policy.onnx` and `sensor_estimator.onnx` export, pass `onnx.checker`, and match torch
@@ -277,6 +298,9 @@ Check, in order:
 - No keys/tokens are required for training; do not print or commit `.env`/credentials. Checkpoints and logs go to
   the gitignored `policy/locomotion/checkpoints/jeplo_lab3/` and `outputs/`; ONNX/checkpoint artefacts derived from
   JEPLO remain GPL-3.0 obligations.
-- CPU torch 2.11.0+cpu / Python 3.12.16 tests are MEASURED (35 passed in `venv_cpu`; 28 passed + 2 skipped in
-  laptop default env). All torch/simulator files in this port remain **UNTESTED IN SIMULATOR**; if one of the
-  checks above fails, fix the cheapest first (env layout/task id/dependency import) before attempting a long run.
+- CPU torch 2.11.0+cpu / Python 3.12.16 tests are MEASURED (**61 passed, 0 skipped** in `venv_cpu`; **52 passed,
+  3 skipped** in laptop default env; layout-only 11 passed both). All torch/simulator files in this port remain
+  **UNTESTED IN SIMULATOR** (the real env path is additionally gated by reviewer B1-B3 in env/, fixed by the env
+  track, do not touch env/**); if one of the checks above fails, fix the cheapest first (env layout/task
+  id/dependency import) before attempting a long run. `empirical_normalization` must stay false
+  (`training.empirical_normalization: true` is rejected with a clear error).

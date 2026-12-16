@@ -194,17 +194,13 @@ class OnPolicyRunnerTeacherCTS:
         self._init_estimator_storage()
 
         self.cfg.setdefault("empirical_normalization", False)
-        self.empirical_normalization = bool(self.cfg["empirical_normalization"])
-        if self.empirical_normalization:
-            from rsl_rl.modules import EmpiricalNormalization
-
-            self.obs_normalizer = EmpiricalNormalization(shape=[num_obs], until=1.0e8).to(self.device)
-            print(
-                "[WARNING] empirical_normalization=True: JEPLO v1 checkpoints contain no normalizer state; "
-                "normalizer statistics are not restorable across layout expansion."
+        if bool(self.cfg["empirical_normalization"]):
+            raise ValueError(
+                "empirical_normalization must be false: JEPLO forces empirical_normalization=False "
+                "(v1 checkpoints have no normalizer state and expanded-layout statistics cannot be remapped)"
             )
-        else:
-            self.obs_normalizer = torch.nn.Identity().to(self.device)
+        self.empirical_normalization = False
+        self.obs_normalizer = torch.nn.Identity().to(self.device)
 
         self.logger = Logger(
             log_dir=log_dir,

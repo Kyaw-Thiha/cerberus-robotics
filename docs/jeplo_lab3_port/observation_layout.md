@@ -1,13 +1,17 @@
 # Observation layout, arm additions and first-layer expansion (JEPLO Lab 3.0 port)
 
-Status: **CPU-only analysis + pure-numpy code/tests**. No simulator or torch execution on the laptop.
+Status: source analysis + pure-numpy CPU tests **MEASURED**; CPU-torch 2.11.0+cpu execution **MEASURED** in
+`data/ref/venv_cpu` (synthetic warm start, plus the independent reviewer's real-v1-checkpoint CPU load/expansion);
+**GPU / simulator / real training NOT RUN** (everything simulator-facing is UNTESTED IN SIMULATOR).
 Citations are to `third_party/jeplo/training/go2_parkour/...` (local checkout), `third_party/jeplo/training/rsl_rl/...`
 (local checkout), and our worktree files. Every number is traced to the source line that produces it.
 
-Single-source layout code: `policy/locomotion/jeplo_layout/layout_spec.py` (pure stdlib). Weight expansion:
-`policy/locomotion/jeplo_layout/weight_expansion.py` (pure numpy). Neither is GPL-derived. The env port's
-`plugins/jeplo_lab3/env/layout.py` should use the same offsets/dims; a **REQUEST** is in the status file for the
-coordinator to point the env at `layout_spec.py` (until `env/layout.py` exists, `layout_spec.py` is the single source).
+Layout code: `policy/locomotion/jeplo_layout/layout_spec.py` (pure stdlib). Weight expansion:
+`policy/locomotion/jeplo_layout/weight_expansion.py` (pure numpy). Neither is GPL-derived. The env port has its
+own parallel copy `plugins/jeplo_lab3/env/layout.py` (env track, not edited here); the independent reviewer
+compared both on CPU and found identical dims/slices/term order (flat 845 / arm-aware 1049; reviewer S9), and the
+train entry compares dims via `ObservationLayout.from_env_cfg`. Making the env import this module or adding a
+shared cross-test remains a REQUEST to the env track (status file).
 
 ## (a) What the privileged teacher and the JEPA student see in JEPLO (v1)
 
@@ -172,37 +176,47 @@ attributes match.
   the same v1/v2 widths and validate checkpoint state dicts before/after expansion (tested against synthetic JEPLO
   key names; key names were also checked against the real v1 checkpoint pickle strings).
 
-## (d) CPU tests: bit-identical outputs on old-layout inputs
+## (d) CPU tests: exact weights, numpy ordered-accumulation bit-identical, torch float-tolerance
 
 Tests in `policy/locomotion/jeplo_layout/tests/test_layout_and_expansion.py`:
 
 - `test_numpy_mlp_forward_bit_identical_on_old_layout_inputs` builds a two-layer numpy MLP (float32) for four
   cases — actor (237->254), critic (845->1049), proprio history encoder (450->620), priv encoder (50->67) — with
-  explicit left-to-right column accumulation (`_numpy_linear_ordered`) so IEEE-754 addition of exact-zero new terms
-  cannot change partial sums. The new input is the old input embedded at its new tag positions with all new arm
-  columns zero; the first-layer weight is expanded with `expand_first_layer`; the second layer is unchanged.
-  `np.array_equal` asserts **bit-identical** outputs, and a separate perturbation self-check confirms the comparison
-  detects a real change.
-- `test_new_arm_columns_are_inert_at_init_but_wired_after_update`: arm values fed into the new input produce the
-  same output with zero new weight columns (inert at init), and modifying a new-column weight changes the output
-  (columns are correctly wired).
-- Other tests cover v1/v2 dims/ranges, frame tag movement (`f*45+j -> f*62+j`), critic/priv/history/height mappings,
-  validation errors (non-2D, wrong column count, missing old tag, duplicate tags), `arm_aware_expansion_specs`/
-  `remap_state_dict_arrays`, and that the pure modules never import torch.
+  explicit left-to-right column accumulation (`_numpy_linear_ordered`). With the new arm columns exactly zero,
+  IEEE-754 addition of the zero terms leaves the partial sums unchanged, so `np.array_equal` asserts
+  **bit-identical** outputs **in this ordered numpy accumulation test only** (not a property of arbitrary
+  GEMM/parallel reduction order). A perturbation self-check confirms the comparison detects a real change.
+- **Weight expansion is exact:** old first-layer columns are copied bit-exact to their moved positions in the new
+  layout and every genuinely new arm column is exactly `0.0` (asserted with equality in the tests and in
+  `test_cpu_torch_rl_smoke.py` for torch weights).
+- **Torch real weights are NOT bit-identical in forward outputs** (reduction order changes with the widened
+  matrix). The independent reviewer MEASURED on the real v1 checkpoint (`ckpt_model_16199.pt`) expanded to
+  arm-aware v2 with random garbage in every new input column: actor max|diff| `4.8e-6`, critic `3.3e-6`, teacher
+  latent `7.5e-6`, student latent `1.75e-4`, `torch.equal` False for all four. So the accurate statement is:
+  **weights exact; torch outputs equal to float tolerance (~1e-5 for actor/teacher/critic, ~2e-4 for the student
+  latent on the real checkpoint).** The repo's torch smoke test `test_synthetic_v1_checkpoint_warm_start_preserves_actor_output`
+  uses `allclose(atol=1e-5, rtol=1e-5)` for its random-init actor/estimator feature and tests both zero and
+  arbitrary nonzero new arm input columns (`fill_new_arm=0.37`); for a real-checkpoint student-latent comparison
+  use ~2e-4.
+- `test_new_arm_columns_are_inert_at_init_but_wired_after_update`: nonzero arm values fed into the new input
+  produce the same output while the new weight columns are exactly zero (inert at init, even with garbage in the
+  new inputs), and modifying a new-column weight changes the output (columns are correctly wired).
+- Other tests cover v1/v2 dims/ranges, frame tag movement (`f*45+j -> f*62+j`), critic/priv/history/height
+  mappings, validation errors (non-2D, wrong column count, missing old tag, duplicate tags),
+  `arm_aware_expansion_specs`/`remap_state_dict_arrays`, and that the pure modules never import torch.
 
-Exact result after last edit: `$PY -m pytest policy/locomotion/jeplo_layout/tests -q` -> **11 passed** (run together
-with the `rl/tests` suite: `$PY -m pytest policy/locomotion/jeplo_layout/tests policy/locomotion/plugins/jeplo_lab3/rl/tests -q`
--> **20 passed, 1 skipped** — 9 passed in `rl/tests` plus 11 here; the skip is the torch-dependent smoke test on the
-CPU-only laptop).
+Exact current results (round-4 final): see the status file / test counts in `rl/README_box.md`; the layout suite
+alone is **11 passed** in both the default env and `venv_cpu`; the full rl+layout+eval suites are **52 passed,
+3 skipped** (default env) and **61 passed, 0 skipped** (`venv_cpu`).
 
 ## (e) Does the architecture permit the warm start? What is NOT preservable?
 
-**INFERRED (not run on a GPU/with torch): yes, the architecture permits the warm start.** It is an inference from
-the module definitions, not a measured training result: every affected input is a plain `nn.Linear` first layer
-(`actor.0`, `critic.0`, encoders' `0`, student proprio `0`, estimator `prop_hist_encoder.0`), and the rest of the
-network is unchanged. With new input columns zero-weighted, the new network computes the identical function of the
-old inputs at initialization (tests (d) verify bit-identical forward in numpy). The trick is framed in COMMON as an
-INFERRED trick; we also label it INFERRED in the status file.
+**CPU torch: synthetic and real-checkpoint state-dict loading/expansion MEASURED; GPU/training result still
+INFERRED.** The independent reviewer loaded the real v1 checkpoint (`ckpt_model_16199.pt`) into the v1
+`ActorCriticTeacherCTS` + `JepaEstimatorSensorSS` with strict `load_state_dict` (`<All keys matched successfully>`)
+and expanded it into arm-aware v2: shapes match, new columns are exactly zero, and the old-input function is
+reproduced to float tolerance (numbers in (d)). This is still not a training result; COMMON labels the trick
+INFERRED and we keep that label for GPU training.
 
 Preserved by warm start (weights copied/expanded):
 - all unchanged tensors (biases, later layers, height/high-feat encoders, fusion/heads, depth ViT, action-history
@@ -222,12 +236,27 @@ Preserved by warm start (weights copied/expanded):
    it false, `on_policy_runner_teacher_cts.py:129-138`; real v1 checkpoint `ckpt_model_16199.pt` has no
    `obs_norm_state_dict` key — inspected from the pickle key list). So there is nothing to preserve for v1->v2. If a
    future config enables empirical normalization, old statistics cover only old observation dims and are not
-   mapping-compatible with the widened layout; decision: do not attempt to map them — reset/drop normalizer state on
-   expansion (checkpoint_io flags `obs_normalizer.*` keys as unexpected under strict shape validation, and the runner
-   warns).
-3. **Iteration/curriculum counters**: not part of the weights; inherited from the v1 checkpoint on warm start
-   (iteration counter and `curriculum_state`/`common_step_counter` restored so iteration-based reward schedules do
-   not restart). Logged as a decision in the train entry.
+   mapping-compatible with the widened layout; decision: do not attempt to map them — `empirical_normalization:
+   true` is now rejected with a clear error by config validation and the runner (round-4 nit 8), and
+   `checkpoint_io` flags `obs_normalizer.*` keys as unexpected under strict shape validation.
+3. **Iteration/curriculum counters**: not part of the weights. JEPLO's checkpoint stores
+   `curriculum_state` from `env.get_curriculum_state()` (`common_step_counter` + `terrain_levels`). The env reads
+   `common_step_counter` for the iteration-based schedules: reward schedules `lin_vel_z_l2` (0..1500) and
+   `base_height_l2` (0..5000) via `_update_reward_weights` (`common_step_counter // 24`), gain curriculum
+   (starts at iteration 5000, `(it-5000)/5000`), in-place-rotation command resets (`>=1000`), plus the estimator
+   and depth cadence (`% 5`). **Coordinator decision (round-4 item 15):** on a layout-expansion warm start the
+   env-facing curriculum/schedule counters are RESET to 0 for the NEW arm-aware phase, implemented by
+   `run.reset_iteration_counters_on_warm_start: true` (default; explicit flag/CLI
+   `--reset-iteration-counters-on-warm-start/--no-...`): `common_step_counter` is set to 0 and the saved
+   `terrain_levels` are not restored (fresh env terrain starts at 0), so the gain curriculum/reward schedules start
+   from the beginning of the new phase. **Except the learning-rate schedule:** the absolute iteration/logging
+   counter (`completed_iterations` -> `current_learning_iteration`) is kept (in this port the LR schedule is
+   JEPLO's KL-adaptive schedule, not an iteration counter; on a layout change optimizers are fresh at the configured
+   lr). Same-layout resume (`--resume-checkpoint` shapes match) is NOT a warm start and restores everything via
+   `runner.load`. **Real v1 checkpoint fact (MEASURED):** `ckpt_model_16199.pt` has `completed_iterations=16200`,
+   `iter=16199`, and a `curriculum_state`; with the default ABSOLUTE `max_total_iterations=17000` that leaves only
+   800 iterations, so the train entry prints an `ITERATION PLAN` banner loudly and offers `--iterations N` = NEW
+   iterations after the warm start (mutually exclusive with the absolute `--max-iterations`/`--max-total-iterations`).
 4. **Behavioural caveat**: zero columns make the new inputs inert only at initialization; after training the policy
    can depend on arm inputs. The warm start therefore preserves the initial policy function on old-layout inputs
    (arm columns zero-weight) — it does not claim that the trained v1 policy's sensor estimator latent matches v2

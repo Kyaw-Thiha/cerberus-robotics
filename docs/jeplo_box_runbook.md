@@ -157,7 +157,10 @@ test -f data/assets/go2_arx5/go2_arx5.usd
 test -f third_party/jeplo/training/go2_parkour/go2_parkour/sensor/scan_mode/mid360.npy
 test -d "$HOME/cerberus-data/pydeps/scipy"
 
-# 4. Scene assets on the box (CC BY-NC-SA, never committed; scoped R2 token needs worlds/grscenes/home read):
+# 4. Scene assets on the box (CC BY-NC-SA, never committed; scoped R2 token needs worlds/grscenes/home read).
+#    Scene env.sh from fetch_grscenes_from_r2.py contains the HOST path; inside the container the material
+#    path is /workspace/cerberus-data/scenes/grscenes/home/Materials -> every container command exports
+#    MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials (do NOT source the host env.sh).
 set -a; . ~/.r2env; set +a
 CERBERUS_ON_POD=1 python3 scripts/fetch_grscenes_from_r2.py \
   --scene-id MV7J6NIKTKJZ2AABAAAAADQ8_usd --dest "$HOME/cerberus-data/scenes/grscenes/home"
@@ -171,7 +174,7 @@ set +a
 # 5. Scene asset check (needs pxr => container's Isaac interpreter, never the host python3):
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_HOST_REPO="$HOME/cerberus-robotics" \
   CERBERUS_HOST_DATA="$HOME/cerberus-data" bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps && /workspace/isaaclab/isaaclab.sh -p scripts/check_scene_assets.py --scene grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd --scenes-root /workspace/cerberus-data/scenes --out outputs/s18_status/box_a/scene_assets.json'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps && /workspace/isaaclab/isaaclab.sh -p scripts/check_scene_assets.py --scene grscenes:MV7J6NIKTKJZ2AABAAAAADQ8_usd --scenes-root /workspace/cerberus-data/scenes --out outputs/s18_status/box_a/scene_assets.json'
 # expected exit 0, JSON {"passed": true, "problems": []}. If models/Materials are empty, re-fetch the scene
 # before spending GPU minutes (docs/scene_catalogue.md / docs/scene_compiler.md).
 
@@ -192,7 +195,7 @@ systemctl list-timers 's18-poweroff*' --no-pager      # must list NEXT time
 
 # 8. Also verify the container stack once before Box A (existing pattern; no training):
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && /workspace/isaaclab/isaaclab.sh -p scripts/env_report.py --output outputs/s18_status/box_a/stack_probe.json'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && /workspace/isaaclab/isaaclab.sh -p scripts/env_report.py --output outputs/s18_status/box_a/stack_probe.json'
 # expected: JSON written, pinned Sim 6.2 / Lab 3.0 / rsl-rl 5.5.1 / torch with CUDA; read the file, do not print secrets.
 ```
 
@@ -229,7 +232,8 @@ python3 scripts/box_a/r2_transfer.py fetch s12/b/jeplo/ckpt_model_16199.pt "$HOM
 Run all commands from `$HOME/cerberus-robotics` on the VM unless marked host/container. In container commands
 use the repo mount `/workspace/cerberus` and data mount `/workspace/cerberus-data`; export
 `PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps`
-(lejepa source + persistent scipy). **Interpreter rule:** every simulator-side Python command goes through
+(lejepa source + persistent scipy) and `MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials`
+(container path, not the host path written into scene `env.sh`). **Interpreter rule:** every simulator-side Python command goes through
 `/workspace/isaaclab/isaaclab.sh -p` inside the container (`scripts/host/vm_container.sh`), wrapped in
 `scripts/host/kit_retry.sh --` only for Kit-launching steps (1–3, frozen skill in 4, GPU audit in 5, 6, 3b);
 CPU-only helpers (untrained export, `repro_compare.py`, `check_warm_start.py`, CPU audit CLI) still run with
@@ -254,7 +258,7 @@ export CERBERUS_STARTUP_WINDOW_S=1500
 mkdir -p outputs/s18_status/box_a
 python3 scripts/box_a/r2_transfer.py smoke --track leg
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 && python3 scripts/host/launch_probe.py --window 1500 --max-launches 10'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_ALLOW_BAD_DRIVER_RENDER=1 && python3 scripts/host/launch_probe.py --window 1500 --max-launches 10'
 ```
 
 - **Expected:** R2 JSON has `"ok": true, "check": true`; log prints `LAUNCH PROBE: OK ...` and a timeline
@@ -273,7 +277,7 @@ cd "$HOME/cerberus-robotics"
 # If missing, fallback fetch (documented flat key; scoped tokens may 403 -> use the package):
 python3 scripts/box_a/r2_transfer.py fetch s12/b/jeplo/adapted_onnx "$HOME/cerberus-data/s12b/jeplo/adapted_onnx"
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6'
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step2_v1_check.json s18/leg/box_a/step2_v1_check.json
 ```
 
@@ -302,7 +306,7 @@ boot + env creation, so the outer timeout is 2400 s (not 1800 s) and `--max-minu
 cd "$HOME/cerberus-robotics"
 mkdir -p outputs/s18_status/box_a
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER="[train_jeplo_lab3]" PYTHONUNBUFFERED=1 && timeout --kill-after=30s 2400 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --seed 42 --run-name box_a_repro --throughput-json outputs/s18_status/box_a/step3_repro_throughput.json --headless' 2>&1 | tee outputs/s18_status/box_a/step3_train.log
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER="[train_jeplo_lab3]" PYTHONUNBUFFERED=1 && timeout --kill-after=30s 2400 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --seed 42 --run-name box_a_repro --throughput-json outputs/s18_status/box_a/step3_repro_throughput.json --headless' 2>&1 | tee outputs/s18_status/box_a/step3_train.log
 ```
 
 Then compare the training curve with any reference tfevents present (a fresh box's code package contains no
@@ -311,7 +315,7 @@ whether a reference was found):
 
 ```bash
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && CUR=$(ls -t policy/locomotion/checkpoints/jeplo_lab3/*/*/events.out.tfevents* 2>/dev/null | head -1); [[ -n "$CUR" ]] || { echo "no tfevents found under checkpoints/jeplo_lab3"; exit 1; }; REF=$(find outputs/scratch docs/reports -name "events.out.tfevents*" 2>/dev/null | head -1 || true); ARGS=(--current "$CUR" --out outputs/s18_status/box_a/step3_repro_compare.json); [[ -n "$REF" ]] && ARGS+=(--reference "$REF" --iteration 50); /workspace/isaaclab/isaaclab.sh -p scripts/box_a/repro_compare.py "${ARGS[@]}"'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && CUR=$(ls -t policy/locomotion/checkpoints/jeplo_lab3/*/*/events.out.tfevents* 2>/dev/null | head -1); [[ -n "$CUR" ]] || { echo "no tfevents found under checkpoints/jeplo_lab3"; exit 1; }; REF=$(find outputs/scratch docs/reports -name "events.out.tfevents*" 2>/dev/null | head -1 || true); ARGS=(--current "$CUR" --out outputs/s18_status/box_a/step3_repro_compare.json); [[ -n "$REF" ]] && ARGS+=(--reference "$REF" --iteration 50); /workspace/isaaclab/isaaclab.sh -p scripts/box_a/repro_compare.py "${ARGS[@]}"'
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3_repro_compare.json s18/leg/box_a/step3_repro_compare.json
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3_repro_throughput.json s18/leg/box_a/step3_repro_throughput.json
 ```
@@ -334,7 +338,7 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step3_repro
 ```bash
 cd "$HOME/cerberus-robotics"
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set'
 ```
 
 - **Expected:** `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz` and manifest JSON with
@@ -369,7 +373,7 @@ for spec in \
   "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2|256|step3b_arm_aware_v2_256.json"; do
   IFS='|' read -r TASK NENV OUTNAME <<< "$spec"
   CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-    "cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $SMOKE --headless --task $TASK --num-envs $NENV --steps 200 --out outputs/s18_status/box_a/$OUTNAME"
+    "cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $SMOKE --headless --task $TASK --num-envs $NENV --steps 200 --out outputs/s18_status/box_a/$OUTNAME"
 done
 ```
 
@@ -414,7 +418,7 @@ Run it as ONE plain `/workspace/isaaclab/isaaclab.sh -p` invocation (CPU/torch o
 ```bash
 cd "$HOME/cerberus-robotics"
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && timeout --kill-after=30s 1200 /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/rl/export_untrained_v2.py --output-dir outputs/s18_status/box_a/untrained_v2_onnx'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && timeout --kill-after=30s 1200 /workspace/isaaclab/isaaclab.sh -p policy/locomotion/plugins/jeplo_lab3/rl/export_untrained_v2.py --output-dir outputs/s18_status/box_a/untrained_v2_onnx'
 ```
 
 The skill env is `Cerberus-Go2Arx5-ArticulatedOpen-v0` in `policy/manipulation/skills/articulated_open/env_cfg.py`
@@ -425,7 +429,7 @@ retry marker is `[frozen-skill] stage=register_and_cfg` (printed after `AppLaunc
 
 ```bash
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER="[frozen-skill] stage=register_and_cfg" PYTHONUNBUFFERED=1 && timeout 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/box_a/frozen_policy_in_skill_env.py --headless --models outputs/s18_status/box_a/untrained_v2_onnx --steps 100 --timeout-s 600 --out outputs/s18_status/box_a/step4_frozen_policy.json'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER="[frozen-skill] stage=register_and_cfg" PYTHONUNBUFFERED=1 && timeout 1200 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/box_a/frozen_policy_in_skill_env.py --headless --models outputs/s18_status/box_a/untrained_v2_onnx --steps 100 --timeout-s 600 --out outputs/s18_status/box_a/step4_frozen_policy.json'
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step4_frozen_policy.json s18/leg/box_a/step4_frozen_policy.json
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/untrained_v2_onnx/policy.onnx s18/leg/box_a/untrained_v2_onnx/policy.onnx
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/untrained_v2_onnx/sensor_estimator.onnx s18/leg/box_a/untrained_v2_onnx/sensor_estimator.onnx
@@ -451,7 +455,7 @@ wrapper. The scene path is `.../scenes/${SCENE_ID}/start_result_interaction.usd`
 SCENE_ID=${BOX_A_SCENE_ID:-MV7J6NIKTKJZ2AABAAAAADQ8_usd}
 SCENE_USD="/workspace/cerberus-data/scenes/grscenes/home/scenes/${SCENE_ID}/start_result_interaction.usd"
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  "cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && timeout --kill-after=30s 600 /workspace/isaaclab/isaaclab.sh -p -m common.cerberus_worlds.compiler.articulation_audit.cli --usd '$SCENE_USD' --set-label 'GRScenes interaction $SCENE_ID' --out outputs/s18_status/box_a/step5_audit.json --overlay-out outputs/s18_status/box_a/step5_overlay_plan.json && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/host/articulation_gpu_audit.py --usd '$SCENE_USD' --audit outputs/s18_status/box_a/step5_audit.json --out-dir outputs/s18_status/box_a/articulation_gpu_results --headless"
+  "cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && timeout --kill-after=30s 600 /workspace/isaaclab/isaaclab.sh -p -m common.cerberus_worlds.compiler.articulation_audit.cli --usd '$SCENE_USD' --set-label 'GRScenes interaction $SCENE_ID' --out outputs/s18_status/box_a/step5_audit.json --overlay-out outputs/s18_status/box_a/step5_overlay_plan.json && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/host/articulation_gpu_audit.py --usd '$SCENE_USD' --audit outputs/s18_status/box_a/step5_audit.json --out-dir outputs/s18_status/box_a/articulation_gpu_results --headless"
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step5_audit.json s18/leg/box_a/step5_audit.json
 ```
 
@@ -479,7 +483,7 @@ if [[ ! -s "$WARM" ]]; then
 fi
 # Shape/load check: CPU torch through the container's Isaac python (no Kit launch, no policy.locomotion import):
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
-  'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && timeout --kill-after=30s 300 /workspace/isaaclab/isaaclab.sh -p scripts/box_a/check_warm_start.py --checkpoint /workspace/cerberus-data/s12b/jeplo/ckpt_model_16199.pt --out outputs/s18_status/box_a/step7_warm_start_check.json'
+  'cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab && timeout --kill-after=30s 300 /workspace/isaaclab/isaaclab.sh -p scripts/box_a/check_warm_start.py --checkpoint /workspace/cerberus-data/s12b/jeplo/ckpt_model_16199.pt --out outputs/s18_status/box_a/step7_warm_start_check.json'
 # projection (host pure python; reads the throughput JSON written by step 3):
 python3 scripts/box_a/box_b_projection.py \
   --throughput-json outputs/s18_status/box_a/step3_repro_throughput.json \
@@ -638,7 +642,7 @@ never rewritten) - container-wrapped with all placeholders defined:
 ```bash
 cd "$HOME/cerberus-robotics"
 V1_CKPT="/workspace/cerberus-data/s12b/jeplo/ckpt_model_16199.pt"       # packaged v1 arm-stowed checkpoint
-CTR="cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER='[push_recovery_eval]' PYTHONUNBUFFERED=1"
+CTR="cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER='[push_recovery_eval]' PYTHONUNBUFFERED=1"
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \
   "$CTR && timeout --kill-after=30s 3600 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy/locomotion/eval/push_recovery_eval.py --task 'Isaac-Go2-Arx5-JeploLab3-Play-v1' --checkpoint '$V1_CKPT' --headless --magnitudes 0,40,80,120,160,200 --terrain_levels 0,4,8 --trials_per_cell 100 --output outputs/s18_status/box_b/phase0_push_recovery.csv"
 python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_b/phase0_push_recovery.csv s18/leg/box_b/phase0_push_recovery.csv
@@ -659,7 +663,7 @@ Kit-launching -> wrap with `scripts/host/kit_retry.sh --`). `--num-episodes` (th
 
 ```bash
 P="/workspace/isaaclab/isaaclab.sh -p"
-CTR="cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER='[eval_jeplo_lab3]' PYTHONUNBUFFERED=1"
+CTR="cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 CERBERUS_STARTED_MARKER='[eval_jeplo_lab3]' PYTHONUNBUFFERED=1"
 
 # 1) v2 main acceptance eval (default arm interface ee_ik; 4096 env-episodes, capabilities envelope)
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a bash scripts/host/vm_container.sh \

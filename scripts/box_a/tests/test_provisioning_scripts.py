@@ -97,3 +97,15 @@ def test_box_b_train_launcher_resolves_projection_and_refuses_scratch(tmp_path):
                       cwd=REPO, capture_output=True, text=True, check=False)
     assert approved.returncode == 0
     assert "--resume-checkpoint" not in approved.stdout
+
+
+def test_container_env_exports_container_mdl_system_path_not_host_env_sh():
+    wanted = "MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials"
+    for script in (BOX_A / "run_box_a.sh", BOX_A / "run_box_b_train.sh"):
+        text = script.read_text(encoding="utf-8")
+        env_lines = [ln for ln in text.splitlines() if "export TERM=xterm" in ln]
+        assert env_lines and all(wanted in ln for ln in env_lines), (script, env_lines)
+    runbook = (REPO / "docs/jeplo_box_runbook.md").read_text(encoding="utf-8")
+    env_lines = [ln for ln in runbook.splitlines() if "export TERM=xterm" in ln]
+    assert env_lines and all(wanted in ln for ln in env_lines)
+    assert "do NOT source the host env.sh" in runbook

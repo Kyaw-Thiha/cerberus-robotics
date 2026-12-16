@@ -43,7 +43,7 @@ case "$WARM_CKPT_HOST" in
   *) WARM_CKPT_CONTAINER="/workspace/cerberus-data/${WARM_CKPT_HOST#"$HOST_DATA"/}" ;;
 esac
 # lejepa is pure python on PYTHONPATH; scipy lives in the persistent pydeps dir (bootstrap/runbook).
-CONTAINER_ENV="cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=$STARTUP_WINDOW"
+CONTAINER_ENV="cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=$STARTUP_WINDOW"
 
 if [[ $DRY -eq 1 ]]; then
   cat <<PLAN

@@ -94,6 +94,14 @@ class _NumpyOps:
         return np.reshape(x, shape)
 
     @staticmethod
+    def nan_to_num(x, nan=0.0, posinf=None, neginf=None):
+        return np.nan_to_num(x, nan=nan, posinf=posinf, neginf=neginf)
+
+    @staticmethod
+    def clip(x, min=None, max=None):
+        return np.clip(x, min, max)
+
+    @staticmethod
     def zeros_like(x):
         return np.zeros_like(x)
 
@@ -201,6 +209,14 @@ class _TorchOps:
     @classmethod
     def reshape(cls, x, shape):
         return x.reshape(shape)
+
+    @classmethod
+    def nan_to_num(cls, x, nan=0.0, posinf=None, neginf=None):
+        return cls._torch().nan_to_num(x, nan=nan, posinf=posinf, neginf=neginf)
+
+    @classmethod
+    def clip(cls, x, min=None, max=None):
+        return cls._torch().clamp(x, min=min, max=max)
 
     @classmethod
     def zeros_like(cls, x):

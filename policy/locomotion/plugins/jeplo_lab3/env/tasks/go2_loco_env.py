@@ -57,6 +57,7 @@ from .go2_loco_rewards import (
     track_lin_vel_xy_exp,
     undesired_contacts,
 )
+from .height_scan_math import height_scan_features
 
 DIRECT_COMMAND_TERRAIN_NAMES = (
     "parkour_flat",
@@ -504,9 +505,7 @@ class Go2LocoEnv(DirectRLEnv):
 
         scan_hits_w = _to_torch(self._height_scanner.data.ray_hits_w)
         root_pos_w = _to_torch(self._robot.data.root_pos_w)
-        height_data = scan_hits_w[:, :, 2] - root_pos_w[:, 2:3]
-        height_data = height_data.nan_to_num_(nan=2.0, posinf=2.0, neginf=-2.0)
-        height_data = height_data.clip(min=-2.0, max=2.0) * 0.5
+        height_data = height_scan_features(scan_hits_w, root_pos_w)
 
         foot_pos_w = _to_torch(self._robot.data.body_pos_w)[:, self._feet_ids_bd, :]
         xy_dist = torch.norm(foot_pos_w[:, :, None, :2] - scan_hits_w[:, None, :, :2], dim=-1)

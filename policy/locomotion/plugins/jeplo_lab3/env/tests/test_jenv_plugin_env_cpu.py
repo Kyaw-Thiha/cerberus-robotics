@@ -462,3 +462,88 @@ def test_plugin_gpl_isolation_readme_exists():
         pytest.skip("plugin README owned by another task not present yet")
     text = readme.read_text(encoding="utf-8")
     assert "GPL-3.0" in text and "never" in text.lower()
+
+
+# --------------------------------------------------------------------------- height-scan math
+def test_height_scan_features_numpy_and_torch():
+    hm = _load("tasks.height_scan_math")
+    ray_hits = np.array(
+        [
+            [[0.0, 0.0, 0.4], [0.0, 0.0, -0.1], [0.0, 0.0, 2.0], [0.0, 0.0, np.nan]],
+            [[0.0, 0.0, np.inf], [0.0, 0.0, -np.inf], [0.0, 0.0, 0.5], [0.0, 0.0, -0.5]],
+        ]
+    )
+    root = np.array([[0.0, 0.0, 0.4], [0.0, 0.0, 0.2]])
+    got = hm.height_scan_features(ray_hits, root)
+    assert got.shape == (2, 4)
+    # env0: delta [0, -0.5, 1.6, nan] -> nan->2.0, clamp*0.5 -> [0, -0.25, 0.8, 1.0]
+    np.testing.assert_allclose(got[0], [0.0, -0.25, 0.8, 1.0])
+    # env1: delta [inf, -inf, 0.3, -0.7] -> [inf->2, -inf->-2, .3, -.7] *.5
+    np.testing.assert_allclose(got[1], [1.0, -1.0, 0.15, -0.35])
+
+    torch = pytest.importorskip("torch")
+    got_t = hm.height_scan_features(
+        torch.tensor(ray_hits, dtype=torch.float32), torch.tensor(root, dtype=torch.float32)
+    )
+    assert tuple(got_t.shape) == (2, 4)
+    np.testing.assert_allclose(got_t.numpy(), got, rtol=1e-6)
+
+
+# --------------------------------------------------------------------------- all torch dispatch
+def test_all_rewards_and_curriculum_torch_matches_numpy():
+    torch = pytest.importorskip("torch")
+    rw = _load("tasks.go2_loco_rewards")
+    cc = _load("tasks.command_curriculum")
+
+    def check(fn, *args, **kwargs):
+        np_out = fn(*[a.numpy() if isinstance(a, torch.Tensor) else a for a in args], **kwargs)
+        t_out = fn(*args, **kwargs)
+        np.testing.assert_allclose(t_out.numpy(), np_out, rtol=1e-5, atol=1e-6)
+
+    cmd = torch.tensor([[0.5, 0.0, 0.0], [0.0, 0.5, -1.0]])
+    vel = torch.tensor([[0.5, 0.0, 0.0], [0.0, 0.0, 0.0]])
+    check(rw.track_lin_vel_xy_exp, cmd, vel, std=0.5)
+    cmd_ang = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]])
+    ang = torch.tensor([[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    check(rw.track_ang_vel_z_exp, cmd_ang, ang, std=0.5)
+    a = torch.tensor([[1.0, 1.0], [2.0, 0.0], [3.0, 2.0]])
+    p = torch.tensor([[1.0, 0.0], [1.0, 0.0], [2.0, 1.0]])
+    p2 = torch.tensor([[1.0, 1.0], [0.0, 0.0], [1.0, 1.0]])
+    check(rw.action_smoothness_l2, a, p, p2)
+    root = torch.tensor([[0.0, 0.0, 0.4], [0.0, 0.0, 0.5]])
+    hits = torch.zeros((2, 4, 3))
+    hits[..., 2] = -0.1
+    check(rw.base_height, root, hits, 0.38)
+    hits_bad = hits.clone()
+    hits_bad[0, 0, 2] = float("nan")
+    hits_bad[1, 1, 2] = float("inf")
+    check(rw.base_height, root, hits_bad, 0.38)
+    forces = torch.zeros((2, 3, 4, 3))
+    forces[0, 0, 0, 0] = 10.0
+    forces[0, 1, 1, 0] = 6.0
+    forces[1, 2, 2, 0] = 5.0
+    check(rw.undesired_contacts, forces, 5.0)
+    feet_pos = torch.tensor([[[0.0, 0.0, -0.3], [0.0, 0.0, -0.3]]])
+    base_pos = torch.tensor([[0.0, 0.0, 0.0]])
+    feet_vel = torch.tensor([[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]])
+    measured = torch.tensor([0.3])
+    check(rw.feet_regulation, feet_pos, base_pos, feet_vel, measured, (0.0, 0.0, -9.81), 0.3)
+    jp = torch.tensor([[0.2, -0.1], [0.1, 0.3]])
+    dj = torch.zeros_like(jp)
+    check(rw.hip_pos_penalty_l1, jp, dj, cmd, stand_still_scale=2.0, command_threshold=0.1)
+    body_speed = torch.tensor([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0]])
+    check(rw.joint_pos_penalty_l1, jp, dj, cmd, body_speed, stand_still_scale=3.0)
+
+    max_d = torch.tensor([0.0, 0.0, 1.0])
+    robot_xy = torch.tensor([[1.0, 0.0], [0.0, 2.0], [1.0, 1.0]])
+    spawn_xy = torch.zeros_like(robot_xy)
+    mask = torch.tensor([True, False, True])
+    cc.update_direct_command_max_distance(max_d, robot_xy, spawn_xy, mask)
+    np.testing.assert_allclose(max_d.numpy(), [1.0, 0.0, math.sqrt(2.0)], rtol=1e-6)
+    accum = torch.tensor([[1.0, 0.0]] * 3)
+    max_move = torch.tensor([5.0, 0.1, 1.0])
+    up, down = cc.direct_command_curriculum_moves(
+        max_move, accum, terrain_length=8.0, resampling_time=4.0, command_not_zero_probability=0.9
+    )
+    np.testing.assert_array_equal(up.numpy(), [True, False, False])
+    np.testing.assert_array_equal(down.numpy(), [False, True, True])

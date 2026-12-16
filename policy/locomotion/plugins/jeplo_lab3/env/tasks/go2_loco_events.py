@@ -7,7 +7,7 @@
 UNTESTED IN SIMULATOR.  Imports isaaclab/torch lazily inside functions so CPU tests can import the
 module.  Changes vs JEPLO:
 - root writers use the Lab 3.0 ``*_index`` methods (old names are deprecated aliases),
-- root state / quaternion fields are read through ``as_tensor(...).torch`` (ProxyArray in 3.0),
+- root state / quaternion fields are read through ``as_tensor(...)`` (ProxyArray -> .torch in 3.0),
 - orientations stay xyzw throughout (default root_state is xyzw in Lab 3.0; math_utils is xyzw).
 """
 
@@ -55,7 +55,7 @@ def reset_root_state_uniform(env, env_ids, pose_range: dict, velocity_range: dic
     if ids.numel() == 0:
         return
     robot = env._robot
-    default_root_state = as_tensor(robot.data.default_root_state).torch
+    default_root_state = as_tensor(robot.data.default_root_state)
     root_states = default_root_state[ids].clone()
 
     root_states[:, :2] = env._env_goals[ids, 0, :2]

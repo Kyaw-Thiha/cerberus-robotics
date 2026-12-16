@@ -217,6 +217,10 @@ def _run(
         "models": str(args.models),
         "timeout_s": float(args.timeout_s),
         "seed": int(args.seed),
+        "dcpc_channels_note": (
+            "zero-goal by construction (goal == current EE): the 3 displacement channels are always 0; "
+            "do not read action quality from them"
+        ),
     }
     simulation_app = None
     env = None
@@ -265,6 +269,9 @@ def _run(
         dt = float(getattr(env_cfg.sim, "dt", 0.01))
         decimation = int(getattr(env_cfg, "decimation", 1) or 1)
         lidar_cfg = _make_lidar_cfg(dt * decimation)
+        # SF-8(a): the skill cfg's ArticulatedOpenSceneCfg is owned by the manipulation track; a declared
+        # `mid360` scene field is requested there (status file REQUESTS). Meanwhile this setattr + __dict__
+        # fallback is what Lab 3.0 InteractiveScene reads via vars(cfg) (interactive_scene.py:153,184).
         try:
             env_cfg.scene.mid360 = lidar_cfg
         except Exception:  # noqa: BLE001 - configclass instances without dynamic attrs
@@ -349,7 +356,9 @@ def _run(
             q_arm = [arm_pos[name] for name in je.ARM_JOINT_NAMES]
             pos_cur, _ = kin.forward_kinematics(q_arm)
             jac = kin.geometric_jacobian(q_arm)
-            dcpc = dcpc_message(pos_cur, pos_cur, jac)  # zero goal delta, manipulability from FK/Jacobian
+            # SF-8(b): goal == current EE -> zero-goal by construction; the 3 displacement channels are
+            # always 0 (manipulability still comes from FK/Jacobian). Smoke-only; do not judge actions from it.
+            dcpc = dcpc_message(pos_cur, pos_cur, jac)
             observation = {
                 "base_ang_vel": base_ang_vel,
                 "projected_gravity": projected_gravity,

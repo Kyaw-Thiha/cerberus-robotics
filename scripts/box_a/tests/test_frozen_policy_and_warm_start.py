@@ -147,3 +147,11 @@ def test_main_failure_writes_json_and_preserves_rc_before_close(tmp_path, monkey
     assert events == [("exit", 1)]
     payload = json.loads(out.read_text())
     assert payload["status"] == "failed" and payload["ok"] is False
+
+
+def test_frozen_sf8_labels_and_mid360_request_comment():
+    source = _PATH.read_text(encoding="utf-8")
+    assert "zero-goal by construction" in source
+    assert "dcpc_channels_note" in source
+    assert "SF-8(a)" in source and "env_cfg.scene.__dict__[\"mid360\"]" in source
+    assert "goals == current EE" not in source

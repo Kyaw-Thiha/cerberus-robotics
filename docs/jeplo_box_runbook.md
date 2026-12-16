@@ -446,7 +446,11 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/untrained_v
   (`imports` → `launch_app` → `register_and_cfg` → `augment_env_cfg` → `load_models` → `make_env` → `reset` →
   `run_steps`). The wrapper inserts `policy/locomotion/plugins/jeplo_lab3` on `sys.path` so `from deploy import ...`
   works, and imports `policy.*` only after `AppLauncher`. The watchdog writes JSON with `status: timeout` and the
-  last reached stage.
+  last reached stage. The result JSON is written + flushed/fsynced **before** `simulation_app.close()` (close is
+  last; a clean run reports `"status": "ok"`). `dcpc_channels_note` labels the frozen smoke's DCPC channels
+  **zero-goal by construction** (goal == current EE): the 3 displacement channels are 0; do not read action
+  quality from them. The wrapper attaches `mid360` via `env_cfg.scene.mid360` with a `__dict__` fallback
+  (SF-8(a): declaring it on the skill env's scene cfg is a request to that track; see status REQUESTS).
 - **Pass/fail:** pass = JSON ok and >= 100 steps completed (not just env construction). If failed/timeout, read
   `last_stage_reached`/`stages` in the uploaded JSON and the container log; do not retry blindly. Time box 20 min.
 

@@ -244,7 +244,7 @@ def test_scan_mode_loading_when_checkout_present():
 
     # cycling: sampling again wraps the cursor
     ray_out2, new_cursor2 = scan.sample_ray_angles_numpy(angles, new_cursor, n_samples)
-    assert np.array_equal(new_cursor2, (2 * n_samples) % angles.shape[0])
+    np.testing.assert_array_equal(new_cursor2, np.full(2, (2 * n_samples) % angles.shape[0]))
     assert ray_out2.shape == ray_out.shape
     # small custom table: exact wrap/indexing
     table = np.array([[0.0, 0.0], [0.5, 0.1], [1.0, 0.2], [-0.5, -0.1]], dtype=np.float32)

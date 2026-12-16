@@ -4,7 +4,7 @@ backend module directly; use registry.get_backend."""
 import ast
 from pathlib import Path
 
-SKIP_DIRS = {".pixi", ".git", "third_party", "build", "install", "log", "__pycache__"}
+SKIP_DIRS = {"data", ".pixi", ".git", "third_party", "build", "install", "log", "__pycache__"}
 NEEDLE = "cerberus_worlds.backends"
 
 

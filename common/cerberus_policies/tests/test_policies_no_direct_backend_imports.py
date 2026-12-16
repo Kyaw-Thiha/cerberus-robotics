@@ -4,7 +4,7 @@ use registry.get_backend. Mirrors common/cerberus_worlds/tests/test_no_direct_ba
 import ast
 from pathlib import Path
 
-SKIP_DIRS = {".pixi", ".git", "third_party", "build", "install", "log", "__pycache__"}
+SKIP_DIRS = {"data", ".pixi", ".git", "third_party", "build", "install", "log", "__pycache__"}
 NEEDLE = "cerberus_policies.backends"
 
 

@@ -1,21 +1,39 @@
 # Copyright (c) 2026 Cerberus (glue; plugin GPL-3.0, see README.md).
-"""Single source of truth for the JEPLO Lab 3.0 observation layout (pure python, CPU-import-safe).
+"""Env-facing adapter over the single-source layout contract (non-GPL).
 
-Two layouts are defined:
-- ``FLAT_V1_LAYOUT`` — exact reproduction of JEPLO `go2_parkour` (45-D frame x 10 history,
-  300-D height scan, 50-D privileged, 45-D noise-free critic proprio = 845-D policy obs);
-- ``ARM_AWARE_V2_LAYOUT`` — the arm-aware extension (62-D frame = 45-D JEPLO + arm joint pos (6,
-  by joint name) + arm joint vel (6) + DCPC 5-D; same history 10; 300-D height scan; privileged 50
-  + 17-D arm block = 67; critic proprio 62 = 1049-D policy obs).
+The authoritative layout is ``policy/locomotion/jeplo_layout/layout_spec.py`` (pure python,
+not JEPLO-derived; the plugin imports it, never the reverse).  This module ONLY adds the
+rich per-term/per-column naming the env uses:
 
-The rl/ package and the weight-expansion helper import this module for names and contiguous slices.
-No torch / isaaclab imports here.
+- ``FLAT_V1_LAYOUT`` — JEPLO ``go2_parkour`` (45-D frame x 10, 300 height, 50 privileged,
+  45 critic proprio = 845);
+- ``ARM_AWARE_V2_LAYOUT`` — arm-aware v2 (62-D frame = 45 + 6 arm pos + 6 arm vel + 5 DCPC,
+  history 10, privileged 67, critic proprio 62 = 1049).
+
+Every offset/dim/range/term width comes from ``layout_spec.ObservationLayout``; term names are
+the spec's ``BASE_PROPRIO_TERMS`` / ``PRIV_TERMS`` / ``ARM_EXTRA_TERMS`` names.  No torch /
+isaaclab imports here.
 """
 
 from __future__ import annotations
 
+import importlib.util
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
+
+try:  # normal package import (GPU box, venv with root conftest stubs)
+    from policy.locomotion.jeplo_layout import layout_spec as _spec
+except ModuleNotFoundError as _exc:  # CPU laptop: policy.locomotion.__init__ needs isaaclab_tasks
+    if _exc.name not in ("isaaclab_tasks", "gymnasium", "isaaclab", "isaaclab.envs", "torch"):
+        raise
+    _SPEC_PATH = Path(__file__).resolve().parents[3] / "jeplo_layout" / "layout_spec.py"
+    import sys as _sys
+
+    _spec_obj = importlib.util.spec_from_file_location("_jeplo_layout_spec_for_env", _SPEC_PATH)
+    _spec = importlib.util.module_from_spec(_spec_obj)
+    _sys.modules[_spec_obj.name] = _spec
+    _spec_obj.loader.exec_module(_spec)
 
 POLICY_JOINT_NAMES: tuple[str, ...] = (
     "FL_hip_joint",
@@ -62,6 +80,45 @@ DCPC_COLUMN_NAMES: tuple[str, ...] = (
     "dcpc.yoshikawa_manipulability",
 )
 
+_SPEC_MODULE = _spec
+
+# Column-name generators per spec term name (dimension must equal spec's width).
+_FRAME_COLUMNS: dict[str, tuple[str, ...]] = {
+    "base_ang_vel": ("base_ang_vel.x", "base_ang_vel.y", "base_ang_vel.z"),
+    "projected_gravity": (
+        "projected_gravity.x",
+        "projected_gravity.y",
+        "projected_gravity.z",
+    ),
+    "cmd_lin_vel": ("velocity_command.vx", "velocity_command.vy"),
+    "cmd_ang_vel": ("velocity_command.wz",),
+    "leg_joint_pos": tuple(f"leg_joint_pos.{n}" for n in POLICY_JOINT_NAMES),
+    "leg_joint_vel": tuple(f"leg_joint_vel.{n}" for n in POLICY_JOINT_NAMES),
+    "prev_actions": tuple(f"previous_action.{n}" for n in POLICY_JOINT_NAMES),
+    "arm_joint_pos": tuple(f"arm_joint_pos.{n}" for n in ARM_JOINT_NAMES),
+    "arm_joint_vel": tuple(f"arm_joint_vel.{n}" for n in ARM_JOINT_NAMES),
+    "dcpc": DCPC_COLUMN_NAMES,
+}
+_PRIV_COLUMNS: dict[str, tuple[str, ...]] = {
+    "base_lin_vel": ("base_lin_vel.x", "base_lin_vel.y", "base_lin_vel.z"),
+    "foot_clearance": tuple(f"foot_clearance.{n}" for n in FOOT_NAMES),
+    "feet_contact": tuple(f"feet_contact.{n}" for n in FOOT_NAMES),
+    "terrain_flat_one_hot": ("terrain_flat.flat", "terrain_flat.non_flat"),
+    "contact_forces": tuple(f"contact_force.{n}" for n in CONTACT_BODY_NAMES),
+    "applied_torque": tuple(f"applied_torque.{n}" for n in POLICY_JOINT_NAMES),
+    "stiffness": ("leg_stiffness",),
+    "damping": ("leg_damping",),
+    "physics_parameters": (
+        "physics_parameters.0",
+        "physics_parameters.1",
+        "physics_parameters.2",
+    ),
+    "delta_masses": ("delta_mass",),
+    "arm_joint_pos": tuple(f"priv_arm_joint_pos.{n}" for n in ARM_JOINT_NAMES),
+    "arm_joint_vel": tuple(f"priv_arm_joint_vel.{n}" for n in ARM_JOINT_NAMES),
+    "dcpc": tuple(f"priv_{c}" for c in DCPC_COLUMN_NAMES),
+}
+
 
 @dataclass(frozen=True)
 class FrameTerm:
@@ -106,9 +163,7 @@ class FrameLayout:
             seen_terms.add(term.name)
             cursor = term.stop
         if len(self.column_names) != cursor:
-            raise ValueError(
-                f"column_names length {len(self.column_names)} != frame dim {cursor}"
-            )
+            raise ValueError(f"column_names length {len(self.column_names)} != frame dim {cursor}")
         if len(set(self.column_names)) != len(self.column_names):
             raise ValueError("column_names must be unique")
 
@@ -139,7 +194,7 @@ class FrameLayout:
 
 @dataclass(frozen=True)
 class ObservationLayout:
-    """Full observation contract: per-frame layout, history, height scan, privileged, critic."""
+    """Adapter around ``layout_spec.ObservationLayout`` with named frame/block terms."""
 
     name: str
     arm_aware: bool
@@ -148,13 +203,15 @@ class ObservationLayout:
     height_scan_dim: int
     privileged: FrameLayout
     critic_proprio: FrameLayout
+    spec: object = None
 
     def __post_init__(self):
         if self.history_length <= 0:
             raise ValueError("history_length must be > 0")
         if self.height_scan_dim <= 0:
             raise ValueError("height_scan_dim must be > 0")
-        # top-level slices must be contiguous starting at 0
+        if self.spec is None:
+            raise ValueError("ObservationLayout requires a layout_spec instance")
         if self.proprio_history_slice.start != 0:
             raise ValueError("proprio history must start at 0")
         if self.height_scan_slice.start != self.proprio_history_dim:
@@ -163,45 +220,50 @@ class ObservationLayout:
             raise ValueError("privileged block not contiguous after height scan")
         if self.critic_proprio_slice.start != self.privileged_slice.stop:
             raise ValueError("critic proprio block not contiguous after privileged")
+        if self.observation_space != self.spec.total_obs_dim:
+            raise ValueError(
+                f"adapted observation_space {self.observation_space} != layout_spec {self.spec.total_obs_dim}"
+            )
 
-    # ---- top-level block slices
+    # ---- top-level block slices (all from layout_spec ranges) -----------------------------
     @property
     def frame_dim(self) -> int:
         return self.frame.dim
 
     @property
     def proprio_history_dim(self) -> int:
-        return self.frame_dim * self.history_length
+        return self.spec.obs_proprio_hist_range[1]
 
     @property
     def proprio_history_slice(self) -> slice:
-        return slice(0, self.proprio_history_dim)
+        start, stop = self.spec.obs_proprio_hist_range
+        return slice(start, stop)
 
     @property
     def height_scan_slice(self) -> slice:
-        start = self.proprio_history_dim
-        return slice(start, start + self.height_scan_dim)
+        start, stop = self.spec.obs_height_scan_range
+        return slice(start, stop)
 
     @property
     def privileged_slice(self) -> slice:
-        start = self.height_scan_slice.stop
-        return slice(start, start + self.privileged.dim)
+        start, stop = self.spec.obs_priv_range
+        return slice(start, stop)
 
     @property
     def critic_proprio_slice(self) -> slice:
-        start = self.privileged_slice.stop
-        return slice(start, start + self.critic_proprio.dim)
+        start, stop = self.spec.obs_critic_proprio_range
+        return slice(start, stop)
 
     @property
     def observation_space(self) -> int:
-        return self.critic_proprio_slice.stop
+        return self.spec.observation_space
 
     def top_level_terms(self) -> tuple[FrameTerm, ...]:
         return (
-            FrameTerm("proprio_history", *self.proprio_history_slice.indices(self.observation_space)[:2]),
-            FrameTerm("height_scan", *self.height_scan_slice.indices(self.observation_space)[:2]),
-            FrameTerm("privileged", *self.privileged_slice.indices(self.observation_space)[:2]),
-            FrameTerm("critic_proprio", *self.critic_proprio_slice.indices(self.observation_space)[:2]),
+            FrameTerm("proprio_history", self.proprio_history_slice.start, self.proprio_history_slice.stop),
+            FrameTerm("height_scan", self.height_scan_slice.start, self.height_scan_slice.stop),
+            FrameTerm("privileged", self.privileged_slice.start, self.privileged_slice.stop),
+            FrameTerm("critic_proprio", self.critic_proprio_slice.start, self.critic_proprio_slice.stop),
         )
 
     def block(self, name: str) -> FrameLayout:
@@ -216,92 +278,60 @@ class ObservationLayout:
     def legacy_ranges(self) -> Mapping[str, tuple[int, int]]:
         """Top-level slices in the JEPLO cfg naming style (start, stop) pairs."""
         return {
-            "obs_proprio_hist_range": (self.proprio_history_slice.start, self.proprio_history_slice.stop),
-            "obs_height_scan_range": (self.height_scan_slice.start, self.height_scan_slice.stop),
-            "obs_priv_range": (self.privileged_slice.start, self.privileged_slice.stop),
-            "obs_critic_proprio_range": (self.critic_proprio_slice.start, self.critic_proprio_slice.stop),
+            "obs_proprio_hist_range": self.spec.obs_proprio_hist_range,
+            "obs_height_scan_range": self.spec.obs_height_scan_range,
+            "obs_priv_range": self.spec.obs_priv_range,
+            "obs_critic_proprio_range": self.spec.obs_critic_proprio_range,
         }
 
     @classmethod
     def flat_v1(cls) -> ObservationLayout:
+        spec_layout = _spec.jeplo_v1_layout()
+        frame = _frame_from_spec(_spec.BASE_PROPRIO_TERMS, _FRAME_COLUMNS)
         return cls(
             name="flat_v1_jeplo_lab3",
             arm_aware=False,
-            frame=_base_frame(arm_aware=False),
-            history_length=10,
-            height_scan_dim=300,
-            privileged=_privileged(arm_aware=False),
-            critic_proprio=_base_frame(arm_aware=False),
+            frame=frame,
+            history_length=spec_layout.history_length,
+            height_scan_dim=spec_layout.height_scan_dim,
+            privileged=_frame_from_spec(_spec.PRIV_TERMS, _PRIV_COLUMNS),
+            critic_proprio=frame,
+            spec=spec_layout,
         )
 
     @classmethod
     def arm_aware_v2(cls) -> ObservationLayout:
-        frame = _base_frame(arm_aware=True)
+        spec_layout = _spec.arm_aware_layout()
+        frame = _frame_from_spec(_spec.BASE_PROPRIO_TERMS + _spec.ARM_EXTRA_TERMS, _FRAME_COLUMNS)
         return cls(
             name="arm_aware_v2_jeplo_lab3",
             arm_aware=True,
             frame=frame,
-            history_length=10,
-            height_scan_dim=300,
-            privileged=_privileged(arm_aware=True),
+            history_length=spec_layout.history_length,
+            height_scan_dim=spec_layout.height_scan_dim,
+            privileged=_frame_from_spec(_spec.PRIV_TERMS + _spec.ARM_EXTRA_TERMS, _PRIV_COLUMNS),
             critic_proprio=frame,
+            spec=spec_layout,
         )
 
 
-def _base_frame(arm_aware: bool) -> FrameLayout:
-    terms: list[tuple[str, tuple[str, ...]]] = [
-        ("base_ang_vel", ("base_ang_vel.x", "base_ang_vel.y", "base_ang_vel.z")),
-        ("projected_gravity", ("projected_gravity.x", "projected_gravity.y", "projected_gravity.z")),
-        ("velocity_commands", ("velocity_command.vx", "velocity_command.vy", "velocity_command.wz")),
-        ("leg_joint_pos", tuple(f"leg_joint_pos.{n}" for n in POLICY_JOINT_NAMES)),
-        ("leg_joint_vel", tuple(f"leg_joint_vel.{n}" for n in POLICY_JOINT_NAMES)),
-        ("previous_actions", tuple(f"previous_action.{n}" for n in POLICY_JOINT_NAMES)),
-    ]
-    if arm_aware:
-        terms.extend(
-            [
-                ("arm_joint_pos", tuple(f"arm_joint_pos.{n}" for n in ARM_JOINT_NAMES)),
-                ("arm_joint_vel", tuple(f"arm_joint_vel.{n}" for n in ARM_JOINT_NAMES)),
-                ("dcpc", DCPC_COLUMN_NAMES),
-            ]
-        )
-    return _frame_from_blocks(terms)
-
-
-def _privileged(arm_aware: bool) -> FrameLayout:
-    terms: list[tuple[str, tuple[str, ...]]] = [
-        ("base_lin_vel", ("base_lin_vel.x", "base_lin_vel.y", "base_lin_vel.z")),
-        ("foot_clearance", tuple(f"foot_clearance.{n}" for n in FOOT_NAMES)),
-        ("feet_contact", tuple(f"feet_contact.{n}" for n in FOOT_NAMES)),
-        ("terrain_flat_one_hot", ("terrain_flat.flat", "terrain_flat.non_flat")),
-        ("contact_forces", tuple(f"contact_force.{n}" for n in CONTACT_BODY_NAMES)),
-        ("applied_torque", tuple(f"applied_torque.{n}" for n in POLICY_JOINT_NAMES)),
-        ("leg_stiffness", ("leg_stiffness",)),
-        ("leg_damping", ("leg_damping",)),
-        ("physics_parameters", ("physics_parameters.0", "physics_parameters.1", "physics_parameters.2")),
-        ("delta_mass", ("delta_mass",)),
-    ]
-    if arm_aware:
-        terms.extend(
-            [
-                ("arm_joint_pos", tuple(f"priv_arm_joint_pos.{n}" for n in ARM_JOINT_NAMES)),
-                ("arm_joint_vel", tuple(f"priv_arm_joint_vel.{n}" for n in ARM_JOINT_NAMES)),
-                ("dcpc", tuple(f"priv_{c}" for c in DCPC_COLUMN_NAMES)),
-            ]
-        )
-    return _frame_from_blocks(terms)
-
-
-def _frame_from_blocks(blocks: list[tuple[str, tuple[str, ...]]]) -> FrameLayout:
-    terms: list[FrameTerm] = []
+def _frame_from_spec(terms, columns_by_term: Mapping[str, tuple[str, ...]]) -> FrameLayout:
+    frame_terms: list[FrameTerm] = []
     columns: list[str] = []
     start = 0
-    for name, cols in blocks:
+    for name, dim in terms:
+        if name not in columns_by_term:
+            raise KeyError(f"no column names for layout_spec term {name!r}")
+        cols = tuple(columns_by_term[name])
+        if len(cols) != int(dim):
+            raise ValueError(
+                f"term {name!r}: {len(cols)} column names for spec width {dim}"
+            )
         stop = start + len(cols)
-        terms.append(FrameTerm(name, start, stop))
+        frame_terms.append(FrameTerm(name, start, stop))
         columns.extend(cols)
         start = stop
-    return FrameLayout(tuple(terms), tuple(columns))
+    return FrameLayout(tuple(frame_terms), tuple(columns))
 
 
 FLAT_V1_LAYOUT: ObservationLayout = ObservationLayout.flat_v1()

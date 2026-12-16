@@ -344,12 +344,13 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
         for attr, span in layout.legacy_ranges().items():
             setattr(self, attr, span)
         self.obs_curr_proprio_range = (0, layout.frame_dim)
-        actions = layout.frame.term_slice("previous_actions")
+        actions = layout.frame.term_slice("prev_actions")
         self.obs_curr_proprio_actions_range = (actions.start, actions.stop)
         self.obs_curr_proprio_feet_contact_range = (actions.stop, actions.stop + 4)
         self.obs_curr_proprio_terrain_flat_one_hot_range = (actions.stop + 4, actions.stop + 6)
-        cmd = layout.frame.term_slice("velocity_commands")
-        self.obs_curr_proprio_cmd_range = (cmd.start, cmd.stop)
+        cmd_lin = layout.frame.term_slice("cmd_lin_vel")
+        cmd_ang = layout.frame.term_slice("cmd_ang_vel")
+        self.obs_curr_proprio_cmd_range = (cmd_lin.start, cmd_ang.stop)
         priv_start = layout.privileged_slice.start
         self.obs_base_lin_vel_dim = 3
         self.obs_base_lin_vel_range = (priv_start, priv_start + 3)

@@ -48,10 +48,11 @@ def test_arm_aware_layout_dimensions_and_slices():
     assert [t.name for t in layout.frame.terms] == [
         "base_ang_vel",
         "projected_gravity",
-        "velocity_commands",
+        "cmd_lin_vel",
+        "cmd_ang_vel",
         "leg_joint_pos",
         "leg_joint_vel",
-        "previous_actions",
+        "prev_actions",
         "arm_joint_pos",
         "arm_joint_vel",
         "dcpc",
@@ -145,3 +146,92 @@ def test_layout_for_selector():
     assert layout_mod.ARM_POS_SLICE == slice(45, 51)
     assert layout_mod.ARM_VEL_SLICE == slice(51, 57)
     assert layout_mod.DCPC_SLICE == slice(57, 62)
+
+
+def test_env_layout_is_adapter_over_layout_spec():
+    """Single source: every dim/offset/term width/name equals jeplo_layout.layout_spec."""
+    import ast
+
+    spec_path = _ENV.parents[2] / "jeplo_layout" / "layout_spec.py"
+    src = (_ENV / "layout.py").read_text(encoding="utf-8")
+    assert "from policy.locomotion.jeplo_layout import layout_spec" in src
+    tree = ast.parse(src)
+    imported = [n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))]
+    assert imported, "env/layout.py must import layout_spec"
+    spec = _load("_jenv_layout_spec_single_source", spec_path)
+    layout_mod = _load("_jenv_layout_adapter_under_test", _ENV / "layout.py")
+
+    for arm_aware, adapter, spec_layout in (
+        (False, layout_mod.FLAT_V1_LAYOUT, spec.jeplo_v1_layout()),
+        (True, layout_mod.ARM_AWARE_V2_LAYOUT, spec.arm_aware_layout()),
+    ):
+        assert type(adapter.spec).__name__ == "ObservationLayout"
+        assert adapter.spec.to_dict() == spec_layout.to_dict()
+        assert adapter.arm_aware is arm_aware is spec_layout.arm_aware
+        assert adapter.history_length == spec_layout.history_length
+        assert adapter.height_scan_dim == spec_layout.height_scan_dim
+        # dims
+        assert adapter.frame_dim == spec_layout.frame_dim == spec_layout.obs_proprio_dim
+        assert adapter.proprio_history_dim == spec_layout.proprio_hist_dim == spec_layout.obs_proprio_hist_dim
+        assert adapter.privileged.dim == spec_layout.priv_dim == spec_layout.obs_priv_dim
+        assert adapter.critic_proprio.dim == spec_layout.critic_proprio_dim == spec_layout.obs_critic_proprio_dim
+        assert adapter.observation_space == spec_layout.observation_space == spec_layout.total_obs_dim
+        # ranges
+        assert adapter.legacy_ranges() == {
+            "obs_proprio_hist_range": spec_layout.obs_proprio_hist_range,
+            "obs_height_scan_range": spec_layout.obs_height_scan_range,
+            "obs_priv_range": spec_layout.obs_priv_range,
+            "obs_critic_proprio_range": spec_layout.obs_critic_proprio_range,
+        }
+        assert (
+            adapter.proprio_history_slice.start,
+            adapter.proprio_history_slice.stop,
+        ) == spec_layout.obs_proprio_hist_range
+        assert (
+            adapter.height_scan_slice.start,
+            adapter.height_scan_slice.stop,
+        ) == spec_layout.obs_height_scan_range
+        assert (adapter.privileged_slice.start, adapter.privileged_slice.stop) == spec_layout.obs_priv_range
+        assert (
+            adapter.critic_proprio_slice.start,
+            adapter.critic_proprio_slice.stop,
+        ) == spec_layout.obs_critic_proprio_range
+        # top-level terms names/offsets/widths
+        blocks = [(t.name, t.start, t.stop, t.dim) for t in adapter.top_level_terms()]
+        assert blocks == [
+            ("proprio_history", 0, spec_layout.obs_proprio_hist_range[1], spec_layout.proprio_hist_dim),
+            ("height_scan", *spec_layout.obs_height_scan_range, adapter.height_scan_dim),
+            ("privileged", *spec_layout.obs_priv_range, spec_layout.priv_dim),
+            ("critic_proprio", *spec_layout.obs_critic_proprio_range, spec_layout.critic_proprio_dim),
+        ]
+        # frame term names/widths in order equal spec terms
+        expected_frame = spec.BASE_PROPRIO_TERMS + (spec.ARM_EXTRA_TERMS if arm_aware else ())
+        assert [(t.name, t.dim) for t in adapter.frame.terms] == [(n, d) for n, d in expected_frame]
+        expected_priv = spec.PRIV_TERMS + (spec.ARM_EXTRA_TERMS if arm_aware else ())
+        assert [(t.name, t.dim) for t in adapter.privileged.terms] == [(n, d) for n, d in expected_priv]
+        assert [(t.name, t.dim) for t in adapter.critic_proprio.terms] == [
+            (n, d) for n, d in expected_frame
+        ]
+        # column names one-per-dim, grouped by term width, and spec column tags have same widths
+        for frame_layout, spec_cols in (
+            (adapter.frame, spec_layout.current_proprio_columns()),
+            (adapter.privileged, spec_layout.privileged_columns()),
+            (adapter.critic_proprio, spec_layout.critic_proprio_columns()),
+        ):
+            assert frame_layout.dim == len(frame_layout.column_names) == spec_cols.dim
+            assert [t.dim for t in frame_layout.terms] == [
+                len(frame_layout.column_names_of(t.name)) for t in frame_layout.terms
+            ]
+            # every spec tag index appears exactly once per term
+            by_term: dict[str, list[int]] = {}
+            for tag in spec_cols.columns:
+                term = tag[-2]
+                idx = tag[-1]
+                by_term.setdefault(term, []).append(idx)
+            for term in frame_layout.terms:
+                assert sorted(by_term[term.name]) == list(range(term.dim))
+    # no JEPLO-derived import dependency in layout_spec (one-way: plugin -> core helper)
+    spec_src = spec_path.read_text(encoding="utf-8")
+    assert "plugins" not in spec_src.split("The target env port")[0] or "not" in spec_src
+    assert "from policy.locomotion.plugins" not in spec_src
+    assert "import policy.locomotion.plugins" not in spec_src

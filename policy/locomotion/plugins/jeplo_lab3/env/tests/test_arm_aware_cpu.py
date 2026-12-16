@@ -102,7 +102,16 @@ def test_base_env_cfg_and_env_use_layout_as_single_source():
             top_imports += [a.name.split(".")[0] for a in node.names]
         elif isinstance(node, ast.ImportFrom) and node.module:
             top_imports.append(node.module.split(".")[0])
-    assert set(top_imports) <= {"__future__", "collections", "dataclasses"}
+    # pure stdlib + the non-GPL layout_spec import only (no torch/isaaclab/numpy top imports)
+    assert set(top_imports) <= {
+        "__future__",
+        "collections",
+        "dataclasses",
+        "importlib",
+        "pathlib",
+        "policy",
+    }
+    assert not (set(top_imports) & {"torch", "isaaclab", "numpy"})
 
 
 def test_arm_aware_hooks_dimensions():

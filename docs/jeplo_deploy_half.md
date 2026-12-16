@@ -312,11 +312,13 @@ run here. The script's top-level imports are stdlib + numpy + `deploy/*`; every 
 
 What it does:
 
-- Builds the fused Go2+ARX5 **locomotion** Play task via `policy.locomotion.eval.scene_env`:
-  `build_flat_env(task=scene_env.task_for_embodiment("go2_arx5"), ...)` by default, or `build_loco_env(scene,
-  [(x, y, yaw, floor_z)], ...)` with `--env scene --scene <id> --start x,y[,yaw]`. It reuses the existing eval
-  harness (same task id `Isaac-Velocity-Rough-Unitree-Go2-Arx5-Cerberus-Play-v0`, deterministic command hook
-  `VelocityCommandHook`, same telemetry helpers as the tour/speed-sweep).
+- Builds the fused Go2+ARX5 **locomotion** Play task via `policy.locomotion.eval.scene_env`: by default
+  `build_flat_env(task=go2_arx5.flat_play_task_id, ...)` with the genuinely flat Play task
+  `Isaac-Velocity-Flat-Unitree-Go2-Arx5-Cerberus-Play-v0` (terrain_type `plane`, LiDAR mesh `/World/ground`), or
+  `build_loco_env(scene, [(x, y, yaw, floor_z)], ...)` with `--env scene --scene <id> --start x,y[,yaw]`. It reuses
+  the existing eval harness (rough Play task only for `--env scene`, deterministic command hook
+  `VelocityCommandHook`, same telemetry helpers). The script records the terrain type/row/column, detected
+  quaternion convention (`common.cerberus_compat.quat.isaac_quat_convention`) and Lab/Sim versions, and marks `run_label` MEASURED only after >=1 simulator step.
   - Decision/log: the task card names `policy/manipulation/go2_arx5_stack/env_cfg.py`, but that cfg is the
     fixed-base tabletop manipulation task (`Go2Arx5StackEnvCfg`: `fix_base=True`, no leg action term, no velocity
     command;     `policy/manipulation/go2_arx5_stack/env_cfg.py:319-426`), so it cannot stand/walk or fall. The
@@ -348,7 +350,7 @@ Diagnosis diff arguments (card list):
 | diff item | argument(s) | default |
 |---|---|---|
 | quaternion order | `--quat-order {xyzw,wxyz}` | `xyzw` (Lab 3.0) |
-| LiDAR pattern | `--lidar-pattern {authors,fov_endpoints,bin_centres}`, `--lidar-offset-quat {x180,legacy}`, `--lidar-projection {ray_order,spherical}` | `authors`, `x180`, `ray_order` |
+| LiDAR pattern | `--lidar-pattern {authors,fov_endpoints,bin_centres}`, `--lidar-offset-quat {x180,legacy}`, `--lidar-projection {ray_order,spherical}` (`spherical` is unreliable with `authors`: half-bin ties; use `ray_order` or `bin_centres`) | `authors`, `x180`, `ray_order` |
 | normalisation | `--normalisation {jeplo,none}` (obs scales + depth /2.0 vs raw) | `jeplo` |
 | joint order | `--joint-order {contract,runtime_slice}` | `contract` (by name) |
 | action scale/offset | `--action-scale <float>`, `--action-offset {default,zero}` | `0.25`, `default` |

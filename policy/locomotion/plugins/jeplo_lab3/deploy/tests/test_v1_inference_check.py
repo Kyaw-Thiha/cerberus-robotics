@@ -184,3 +184,53 @@ def test_simulator_imports_are_lazy_at_module_level():
                 assert not alias.name.startswith(banned), alias.name
         elif isinstance(node, ast.ImportFrom) and node.module:
             assert not node.module.startswith(banned), node.module
+
+
+def test_flat_task_terrain_and_conditional_measured_label(monkeypatch):
+    class _T:
+        def __init__(self, row, col):
+            self._row, self._col = row, col
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def reshape(self, *_):
+            return self
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, _):
+            return self
+
+        def item(self):
+            return self._row
+
+    # terrain config type + runtime row/col (fake tensors)
+    cfg = type("Cfg", (), {"scene": type("Scene", (), {"terrain": type("Terrain", (), {"terrain_type": "plane"})()})()})()
+    raw = type("Raw", (), {"scene": type("S", (), {"terrain": type("RT", (), {"terrain_levels": _T(0, 0), "terrain_types": _T(0, 0)})()})()})()
+    info = jvic.collect_terrain_info(cfg, raw)
+    assert info["terrain_type"] == "plane" and info["is_flat_plane"] is True
+    assert info["terrain_level_row"] == 0 and info["terrain_type_column"] == 0
+
+    # rough/generator type is not flat plane; row/col are still reported
+    cfg_rough = type("Cfg", (), {"scene": type("Scene", (), {"terrain": type("Terrain", (), {"terrain_type": "generator"})()})()})()
+    raw_rough = type("Raw", (), {"scene": type("S", (), {"terrain": type("RT", (), {"terrain_levels": _T(3, 3), "terrain_types": _T(2, 2)})()})()})()
+    rough = jvic.collect_terrain_info(cfg_rough, raw_rough)
+    assert rough["terrain_type"] == "generator" and rough["is_flat_plane"] is False
+    assert rough["terrain_level_row"] == 3 and rough["terrain_type_column"] == 2
+
+    assert jvic.run_label_for(0).startswith("NOT RUN")
+    assert jvic.run_label_for(1).startswith("MEASURED")
+    assert "half-bin" in jvic.build_parser().format_help()
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "flat_play_task_id" in source and '"/World/ground"' in source
+    assert 'run_label_for(completed)' in source
+
+    monkeypatch.setenv("CERBERUS_QUAT_CONVENTION", "xyzw")
+    versions = jvic.runtime_versions_info()
+    assert versions["quaternion_convention_detected"] == "xyzw"
+    assert set(versions["framework_versions"]) == {"isaaclab", "isaacsim"}

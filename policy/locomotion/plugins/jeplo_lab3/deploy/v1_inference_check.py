@@ -8,9 +8,11 @@
 What it does (thin; simulator imports are lazy inside :func:`run` / :func:`main`):
 
 1. Builds the fused Go2+ARX5 (``go2_arx5``) **locomotion** Play task through the existing eval harness
-   ``policy.locomotion.eval.scene_env`` (``build_flat_env`` by default, or ``build_loco_env`` with ``--env scene``),
-   reusing the same task/command hook/telemetry as the tour and speed-sweep scripts. The JEPLO LiDAR ray caster is
-   added as scene sensor ``jeplo_lidar`` with the authors' spherical-slice pattern.
+   ``policy.locomotion.eval.scene_env``: by default the platform's **Flat** Play intrinsics task
+   ``Isaac-Velocity-Flat-Unitree-Go2-Arx5-Cerberus-Play-v0`` (terrain type ``plane``, not the rough generator),
+   or ``build_loco_env`` with ``--env scene``. It reuses the same task/command hook/telemetry as the tour and
+   speed-sweep scripts. The JEPLO LiDAR ray caster is added as scene sensor ``jeplo_lidar`` with the authors'
+   spherical-slice pattern and the flat task's ``/World/ground`` plane (or the scene scan proxy).
    (Note: the task card mentions ``policy/manipulation/go2_arx5_stack/env_cfg.py``; that env is a fixed-base
    tabletop manipulation task with no leg action/velocity command and cannot stand/walk or fall. The walking
    go2_arx5 env is defined in ``policy/locomotion/core/platforms/go2_arx5/env_cfg.py`` and built by
@@ -107,7 +109,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "(or set JEPLO_MODELS; see scripts/host/s12b_jeplo_export.sh:15)")
     p.add_argument("--out", required=True, help="JSON output path")
     p.add_argument("--env", default="flat", choices=("flat", "scene"),
-                   help="flat = generated flat terrain Play task (default); scene = GRScenes scene via build_loco_env")
+                   help="flat = flat Play task of go2_arx5 (terrain_type plane; default); scene = GRScenes scene")
     p.add_argument("--scene", default=None, help="grscenes:<id> when --env scene")
     p.add_argument("--start", default=None, help="x,y[,yaw[,floor_z]] spawn when --env scene")
     p.add_argument("--episode-length-s", type=float, default=180.0)
@@ -128,7 +130,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="x180 = correct Lab 3.0 XYZW 180-deg-x offset (1,0,0,0); legacy = existing scripts' (0,1,0,0)")
     p.add_argument("--lidar-projection", default="ray_order", choices=("ray_order", "spherical"),
                    help="ray_order = per-ray range reshape (exact for the 25x60 grid caster); spherical = JEPLO "
-                        "generator spherical bin projection")
+                        "generator spherical bin projection, UNRELIABLE with the authors half-bin pattern "
+                        "(use ray_order or bin_centres)")
     p.add_argument("--normalisation", default="jeplo", choices=("jeplo", "none"),
                    help="jeplo = fixed obs scales + depth/2.0; none = all obs scales 1 + depth in metres")
     p.add_argument("--joint-order", default="contract", choices=("contract", "runtime_slice"),
@@ -141,6 +144,63 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--lidar-noise-std", type=float, default=l2d.NOISE_STD_M)
     p.add_argument("--lidar-dropout", type=float, default=l2d.BOTTOM_DROPOUT_FRACTION)
     return p
+
+
+def _first_scalar(value):
+    """First scalar of a tensor/list/array (None when unavailable)."""
+    if value is None:
+        return None
+    try:
+        if hasattr(value, "detach"):
+            value = value.detach().cpu()
+        if hasattr(value, "reshape"):
+            value = value.reshape(-1)
+        if len(value) == 0:
+            return None
+        first = value[0]
+        return first.item() if hasattr(first, "item") else first
+    except Exception:  # noqa: BLE001 - diagnostic only
+        return None
+
+
+def collect_terrain_info(cfg, raw_env) -> dict[str, Any]:
+    """Record the terrain type and (if generator-based) row/column of env 0."""
+    terrain_cfg = getattr(getattr(cfg, "scene", None), "terrain", None)
+    terrain_type = getattr(terrain_cfg, "terrain_type", None)
+    runtime_terrain = getattr(getattr(raw_env, "scene", None), "terrain", None)
+    row = _first_scalar(getattr(runtime_terrain, "terrain_levels", None))
+    col = _first_scalar(getattr(runtime_terrain, "terrain_types", None))
+    return {
+        "terrain_type": str(terrain_type) if terrain_type is not None else None,
+        "terrain_level_row": int(row) if row is not None else None,
+        "terrain_type_column": int(col) if col is not None else None,
+        "is_flat_plane": terrain_type == "plane",
+    }
+
+
+def run_label_for(completed_steps: int) -> str:
+    """MEASURED only when at least one simulator step actually completed."""
+    if int(completed_steps) > 0:
+        return "MEASURED (simulator run of this script; check the log for the app/run)"
+    return "NOT RUN (no simulator step completed)"
+
+
+def runtime_versions_info(torch_module=None) -> dict[str, Any]:
+    """Lab/Sim distribution versions, Python/torch versions and the detected quaternion convention."""
+    from common.cerberus_compat.quat import isaac_quat_convention
+    from common.cerberus_compat.urdf_converter import framework_versions
+
+    versions = framework_versions()
+    out = {
+        "framework_versions": versions,
+        "isaaclab_version": versions.get("isaaclab"),
+        "isaacsim_version": versions.get("isaacsim"),
+        "quaternion_convention_detected": isaac_quat_convention(),
+        "python_version": sys.version.split()[0],
+    }
+    if torch_module is not None:
+        out["torch_version"] = getattr(torch_module, "__version__", None)
+    return out
 
 
 def raw_quat_to_xyzw(raw_quat, quat_order: str) -> np.ndarray:
@@ -410,8 +470,15 @@ def run(args) -> int:
 
     encoder, actor = je.open_onnx_sessions(args.models)
     offset_quat = _offset_quat_for_args(args)
-    task = se.task_for_embodiment("go2_arx5")
-    lidar_cfg = _build_lidar_cfg(args, "/World/scan_proxy" if args.env == "scene" else "/World/ground")
+    from policy.locomotion.core.platforms.registry import get_platform
+
+    platform_cfg = get_platform("go2_arx5")
+    if args.env == "flat":
+        task = platform_cfg.flat_play_task_id
+    else:
+        task = se.task_for_embodiment("go2_arx5")
+    lidar_mesh_path = "/World/scan_proxy" if args.env == "scene" else "/World/ground"
+    lidar_cfg = _build_lidar_cfg(args, lidar_mesh_path)
     extra_sensors = {"jeplo_lidar": lidar_cfg}
     if args.env == "flat":
         env, _scene = se.build_flat_env(
@@ -430,6 +497,13 @@ def run(args) -> int:
         )
 
     raw_env = env.unwrapped
+    terrain_info = collect_terrain_info(getattr(raw_env, "cfg", None), raw_env)
+    if args.env == "flat" and not terrain_info["is_flat_plane"]:
+        raise RuntimeError(
+            f"--env flat task {task} resolved to terrain_type={terrain_info['terrain_type']!r}, expected 'plane' "
+            "(refusing to report a rough/random-terrain check as flat)"
+        )
+    runtime_info = runtime_versions_info(torch)
     robot = raw_env.scene["robot"]
     sensor = raw_env.scene["jeplo_lidar"]
     runtime_joint_names = _runtime_joint_names(robot)
@@ -555,8 +629,8 @@ def run(args) -> int:
         measured_walk["mean_speed_from_displacement_m_s"] = round(d_xy / duration, 4) if duration > 0 else None
     summary = {
         "script": "policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py",
-        "script_label": "UNTESTED IN SIMULATOR before a pod run; this JSON is written by a simulator run",
-        "run_label": "MEASURED (simulator run of this script; check the log for the app/run)",
+        "script_label": "UNTESTED IN SIMULATOR before a pod run; this JSON is written only after simulator steps",
+        "run_label": run_label_for(completed),
         "models_dir": str(args.models),
         "model_files": {
             "sensor_estimator": str(Path(args.models) / "sensor_estimator.onnx"),
@@ -576,9 +650,12 @@ def run(args) -> int:
             "dt": args.dt, "lidar_seed": args.lidar_seed,
             "lidar_noise_std": args.lidar_noise_std, "lidar_dropout": args.lidar_dropout,
         },
+        "runtime": runtime_info,
+        "terrain": terrain_info,
         "env": {
             "task": task,
             "env_kind": args.env,
+            "lidar_mesh_prim_path": lidar_mesh_path,
             "num_envs": int(raw_env.num_envs),
             "runtime_joint_names": runtime_joint_names,
             "leg_runtime_indices": je.runtime_leg_indices(runtime_joint_names).tolist(),

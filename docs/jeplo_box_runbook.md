@@ -163,7 +163,8 @@ python3 scripts/box_a/r2_transfer.py upload outputs/s18_status/box_a/step2_v1_ch
 - **If it fails, <= 30 min diagnosis:** run the diff switches one at a time against the Phase 0 pipeline:
   `--quat-order wxyz` (wrong-order detector), `--lidar-pattern fov_endpoints|bin_centres`,
   `--lidar-offset-quat legacy` (the old wrong WXYZ `(0,1,0,0)` vs the Lab 3.0 XYZW `(1,0,0,0)` fixed by
-  `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py`; default `x180` is correct), `--lidar-projection spherical|ray_order`,
+  `policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py`; default `x180` is correct),
+  `--lidar-projection spherical|ray_order` (spherical is unreliable with the `authors` half-bin pattern; use default `ray_order` or `--lidar-pattern bin_centres`),
   `--normalisation none`, `--joint-order runtime_slice` (wrong-order detector), `--action-scale 1.0`,
   `--action-offset zero`, `--dt 0.01`. Stop at 30 min, record findings, continue.
 

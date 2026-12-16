@@ -535,8 +535,9 @@ withdrawn blind-PPO fallback) for this route.
   for warm start, `hyperstack_up.sh --name cerberus-s18-box-b --flavor n3-L40x1-bigroot --hours 10 --key-name
   s18q-key --ssh-key "$HYPERSTACK_SSH_KEY"`, same driver recipe/reboot/gate/poweroff). Box B gets its own
   driver + reboot + `bootstrap_box.sh --box b` (fetches the same `s18/code/<commit>/` package + the required
-  `reachable_pose_set.npz` from `s18/leg/box_a/step6_reachable_pose_set.npz`; `--box b` fails loudly if the npz
-  is missing), plus the scene fetch + pydeps step from section 1. Do NOT reuse Box A's box for training (its
+  `reachable_pose_set.npz` from `s18/leg/box_a/step6_reachable_pose_set.npz` + the step-7 projection
+  `step7_box_b_projection.json` from `s18/leg/box_a/step7_box_b_projection.json`; `--box b` fails loudly if
+  either is missing), plus the scene fetch + pydeps step from section 1. Do NOT reuse Box A's box for training (its
   3 h kill timer would delete it 1 h into Box B).
 - At the end of each box: upload final artifacts; delete via `scripts/host/hyperstack_down.sh <name>`; verify
   with `scripts/host/hyperstack_kill.sh --check <name>` (expect "already gone"), `scripts/host/hyperstack_status.sh
@@ -549,7 +550,9 @@ withdrawn blind-PPO fallback) for this route.
 ### 4.2 Train command (`scripts/box_a/run_box_b_train.sh` -> `rl/train_jeplo_lab3.py`)
 
 Use the route from step 7. `scripts/box_a/run_box_b_train.sh` resolves every placeholder from
-`outputs/s18_status/box_a/step7_box_b_projection.json`:
+`outputs/s18_status/box_a/step7_box_b_projection.json` (uploaded by Box A step 7 to
+`s18/leg/box_a/step7_box_b_projection.json`; a fresh Box B fetches it via `bootstrap_box.sh --box b`, and the
+launcher's missing-file error names that R2 key and the fallback `r2_transfer.py fetch ... --file`):
 - `--iterations <box_b.updates_that_fit>` uses the **NEW-iteration semantics** of `train_jeplo_lab3.py`
   (`--iterations N` = N iterations this run after a warm start; it ignores the completed counter). Do **not**
   pass `--max-iterations 17000`: with the real v1 warm start (`completed_iterations=16200`) that runs only 800

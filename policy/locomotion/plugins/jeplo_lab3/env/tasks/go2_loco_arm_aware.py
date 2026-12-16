@@ -32,11 +32,10 @@ from typing import Any
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.utils import configclass
 
-from common.cerberus_compat.isaac_data import as_tensor
 from common.cerberus_description.go2_arx5_spec import ARX5_ARM_JOINTS, TCP_BODY_NAME
 
 from ..layout import ARM_AWARE_V2_LAYOUT, layout_for
-from .go2_loco_env import Go2LocoEnv
+from .go2_loco_env import Go2LocoEnv, _to_torch
 from .go2_loco_env_cfg import Go2LocoEnvCfg, _make_play
 
 
@@ -170,7 +169,7 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
     def _arm_q(self):
         import torch
 
-        return as_tensor(self._robot.data.joint_pos).torch[:, self._arm_joint_ids_t].to(torch.float32)
+        return _to_torch(self._robot.data.joint_pos)[:, self._arm_joint_ids_t].to(torch.float32)
 
     def _extra_reward_rates(self) -> dict:
         import torch
@@ -191,7 +190,7 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         )
         tilt_cfg = self._tilt_cfg
         if bool(tilt_cfg.get("enabled", False)):
-            root_quat_w = as_tensor(self._robot.data.root_quat_w).torch.to(torch.float32)
+            root_quat_w = _to_torch(self._robot.data.root_quat_w).to(torch.float32)
             roll, pitch, _ = torch_ops.euler_xyz_from_quat_xyzw(root_quat_w)
             tilt = torch.maximum(roll.abs(), pitch.abs())
             tilt_pen = torch.clamp(tilt - float(tilt_cfg["tolerance_rad"]), min=0.0)
@@ -209,8 +208,8 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
 
         torch_ops = self._torch_ops
         q = self._arm_q()
-        default_q = as_tensor(self._robot.data.default_joint_pos).torch[:, self._arm_joint_ids_t].to(torch.float32)
-        qd = as_tensor(self._robot.data.joint_vel).torch[:, self._arm_joint_ids_t].to(torch.float32)
+        default_q = _to_torch(self._robot.data.default_joint_pos)[:, self._arm_joint_ids_t].to(torch.float32)
+        qd = _to_torch(self._robot.data.joint_vel)[:, self._arm_joint_ids_t].to(torch.float32)
         pos = (q - default_q) * self._arm_pos_scale
         vel = qd * self._arm_vel_scale
         pos_cur, _ = torch_ops.forward_kinematics(q)
@@ -251,10 +250,10 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
 
         torch_ops = self._torch_ops
         robot = self._robot
-        root_pos_w = as_tensor(robot.data.root_pos_w).torch.to(torch.float32)
-        root_quat_w = as_tensor(robot.data.root_quat_w).torch.to(torch.float32)
-        eef_pos_w = as_tensor(robot.data.body_pos_w).torch[:, self._eef_body_idx].to(torch.float32)
-        eef_quat_w = as_tensor(robot.data.body_quat_w).torch[:, self._eef_body_idx].to(torch.float32)
+        root_pos_w = _to_torch(robot.data.root_pos_w).to(torch.float32)
+        root_quat_w = _to_torch(robot.data.root_quat_w).to(torch.float32)
+        eef_pos_w = _to_torch(robot.data.body_pos_w)[:, self._eef_body_idx].to(torch.float32)
+        eef_quat_w = _to_torch(robot.data.body_quat_w)[:, self._eef_body_idx].to(torch.float32)
         cur_pos_b = torch_ops.quat_rotate_inverse(root_quat_w, eef_pos_w - root_pos_w)
         root_rot = torch_ops.quat_to_matrix(root_quat_w)
         eef_rot = torch_ops.quat_to_matrix(eef_quat_w)

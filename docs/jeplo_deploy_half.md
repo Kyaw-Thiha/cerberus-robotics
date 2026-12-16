@@ -180,42 +180,81 @@ Sites where a leg-policy observation (or its inputs) is built from a quaternion:
 | `common/cerberus_compat/contact_geometry.py:1-20,25-55` | explicitly XYZW (manipulation pad geometry, not leg obs) | OK |
 | `planning/interfaces/conversions.py:30-45` | `yaw_from_quat(x,y,z,w)` / `quat_from_yaw` = `(0,0,sin,cos)` ROS XYZW (planner pose, not leg obs) | OK |
 
-### RISKS (do not edit outside own paths; flagged for review)
+### RISKS — item 6 verification verdicts (CONFIRMED BUG / NOT A BUG + evidence)
 
-1. **Existing JEPLO LiDAR offset quaternion is authored in WXYZ but handed to a Lab 3.0 XYZW field.**
-   `RayCasterCfg.OffsetCfg.rot` is documented XYZW in the Lab 3.0 ref (`ray_caster_cfg.py:34-35`), but
-   `scripts/jeplo_nav.py:39,61,282`, `scripts/jeplo_nav_eval.py:82`, `scripts/host/course_eval.py:72` and
-   `scripts/house_tour.py:695` pass `OFFSET_QUAT_WXYZ = (0.0, 1.0, 0.0, 0.0)` (WXYZ = 180 deg about x) directly.
-   Under XYZW that tuple is 180 deg about **y** (`x -> -x, z -> -z`), not 180 deg about x (`x -> x, y -> -y,
-   z -> -z`); the corrected Lab 3.0 tuple is `(1.0, 0.0, 0.0, 0.0)`. The existing adapter's `project_rays` uses
-   only the distance from the origin so its depth values are unaffected by ray direction, but the ray pattern
-   points the other way in the horizontal/vertical plane. Our `scripts/jeplo_v1_inference_check.py` uses
-   `(1.0, 0.0, 0.0, 0.0)` and `deploy/quat.py`.
-2. **Yaw formulas that assume WXYZ on Lab 3.0 `root_quat_w`.** `scripts/scene_stills.py:186-190`,
-   `scripts/scene_arm_grasp.py:118-121`, and `scripts/scene_pick_place.py:427-430` compute
-   `atan2(2*(q0*q3 + q1*q2), 1 - 2*(q2^2+q3^2))`, which is the WXYZ yaw formula, on `data.root_quat_w`
-   (XYZW on Lab 3.0). On a yaw-only XYZW rotation `(0,0,sin,cos)` this evaluates `atan2(0,-1) = pi` instead of
-   the actual yaw. `scripts/scene_stills.py:218-221` later converts `(q3,q0,q1,q2)` for the rig, contradicting
-   its own line 188 comment.
-3. **Stale "w,x,y,z" comment / mislabelled logs.** `scripts/house_tour.py:275` comments `root_quat_w` as
-   `# w,x,y,z` (it is XYZW on Lab 3.0) and writes it raw into `imu_gt` (`:272-278,354-358`);
-   `scripts/scene_clip.py:126-128` stores XYZW under key `root_quat_wxyz` (its own round trip at `:153` is
-   order-agnostic, but external readers of the key are not); `scripts/scene_arm_grasp.py:247-249` and
-   `scripts/scene_pick_place.py:566-569` log raw `root_quat_w` as `base_quat_wxyz` for the camera rig (unlike
-   `scripts/scene_clip.py:538-541`, which converts). None of these feed the leg-policy observation, but they
-   will mislead a phase-0 diff that trusts the names.
-4. **Deployment action post-processing differs from the task-card formula.** `deploy.cpp:678,2001-2021` defaults
-   `use_raw_actions=false`: it smooths `0.8*new + 0.2*previous` and halves hip targets (`i < 4`). Our v1 adapter
-   and `LegPolicyRunner` implement the plain `action*0.25 + default_joint_pos`; if the deployed v1 policy is ever
-   compared on hardware/sim against the C++ node, this difference (and the fact that `plugins/jeplo/backend.py`
-   also omits it) should be checked.
-5. **Spherical projection vs ray order on the authors' exact pattern.** `RaySphericalSlicePatternCfg` places
-   rays at bin edges of `SphericalDepthGenerator`'s half-open rounding bins (`lidar_pattern.py:42-49` puts
-   angles at `low + res/2 + i*res`; the generator bin formula at
-   `spherical_depth_generator.py:217-218` rounds `(theta-low)/res`, so those rays are half-bin ties and
-   round-half-even sends alternating columns to a neighbour). The existing adapter avoids this with
-   `project_rays` (ray-order reshape, `plugins/jeplo/sensor.py:92-103`); arbitrary hits / real scans need the
-   spherical projection. The Box A check exposes both (`--lidar-projection spherical|ray_order`).
+Verified against the pinned Isaac Lab 3.0.0 reference (`data/ref/IsaacLab-v3.0.0`, VERSION `3.0.0`, commit
+`e3f7d9f`), the Lab 2.3.2 reference, `common/cerberus_compat/quat.py`, git history and the measured reports.
+
+1. **RISK 1 (JEPLO LiDAR offset quaternion handed to `RayCasterCfg.OffsetCfg.rot`) — CONFIRMED BUG.**
+   - H1 (Lab 3.0 data is XYZW, so the raw WXYZ tuple is wrong): **supported**. `root_quat_w` is documented and
+     decorated XYZW: `source/isaaclab/isaaclab/assets/articulation/base_articulation_data.py:1094`
+     ("Root link orientation (x, y, z, w)"), `:1369-1372` (`QUAT_XYZW_ELEMENT_NAMES`), and
+     `source/isaaclab/isaaclab/utils/leapp/leapp_semantics.py:51` (`["qx","qy","qz","qw"]`).
+     `source/isaaclab/isaaclab/sensors/ray_caster/ray_caster_cfg.py:34-35` documents
+     `OffsetCfg.rot` as "(x, y, z, w)"; `base_ray_caster.py:225-229` applies it with
+     `math_utils.quat_apply(offset_quat, ray_directions)`, whose ref docs say "(x, y, z, w)"
+     (`utils/math.py:623-637`). The Lab 2.3.2 ref contrasts: `ray_caster_cfg.py:30-31` "(w, x, y, z)" and
+     `utils/math.py:628-637` WXYZ. `common/cerberus_compat/quat.py:39-50` returns `xyzw` for installed major
+     >= 3, and the measured probe reports `docs/reports/phase0_ga_parity.md:49` and
+     `docs/reports/ga_retrain_and_gate_report.md:13,36` record `root_quat_w` as `xyzw`.
+   - H2 (a conversion/shim elsewhere made the older runs use it correctly): **refuted**. The four call sites
+     (`scripts/jeplo_nav.py:61,282`, `scripts/jeplo_nav_eval.py:82`, `scripts/host/course_eval.py:72`,
+     `scripts/house_tour.py:695`) pass `OFFSET_QUAT_WXYZ` raw; no `to_isaac`/`to_xyzw` is applied at or before
+     the RayCasterCfg construction (grep `to_isaac|to_xyzw|OffsetCfg`), and `common/cerberus_compat/quat.py`
+     contains no monkeypatch/shim for ray casters. `scripts/jeplo_nav.py` with `OFFSET_QUAT_WXYZ` was added in
+     `cf9786f` (2026-11-24 02:37), after `f56617a` (2026-11-23 22:21) already stated "root_quat_w is XYZW on
+     Lab 3.0"; `OFFSET_QUAT_WXYZ` was carried through `C2a1ebf` and the other scripts import it.
+   - Geometry check (pure arithmetic, MEASURED on CPU): the sensor pattern midpoint ray at elevation 20.5 deg,
+     azimuth 0 is `(0.9367, 0, 0.3502)`. Lab 3.0 `quat_apply` with the corrected XYZW 180-deg-x tuple
+     `(1,0,0,0)` gives `(0.9367, 0, -0.3502)` (forward/down, as the authors' Lab 2.3.2 `(0,1,0,0)` was meant to);
+     with the raw tuple `(0,1,0,0)` interpreted as XYZW it gives `(-0.9367, 0, -0.3502)` (backward/down = 180 deg
+     about y). The measured JEPLO tour/nav results in `docs/reports/jeplo_spike.md:48-64` (11.33 m walk, 5/5
+     success) therefore ran with the wrong ray orientation; see "RESULT IMPACT" in the status file.
+2. **RISK 2 (yaw formula that assumes WXYZ applied to Lab 3.0 `root_quat_w`) — CONFIRMED BUG.**
+   - H1 (formula is WXYZ; input is XYZW): **supported** by the same ref (`root_quat_w` XYZW,
+     `base_articulation_data.py:1094,1369-1372`; `utils/math.py:623-637` XYZW) and by arithmetic: for a yaw-only
+     XYZW quaternion `(0, 0, sin(a/2), cos(a/2))` with `a=30 deg` or 90 deg, the formula
+     `atan2(2*(q0*q3 + q1*q2), 1 - 2*(q2^2 + q3^2))` evaluates to `atan2(0, -1) = 180 deg` (MEASURED with
+     numpy); reading the same data as WXYZ gives the true yaw (30/90 deg).
+   - H2 (the scripts were written for an older WXYZ stack / a shim): **partially explains creation but does not
+     excuse current code**. `scene_stills.py`/`scene_arm_grasp.py` were created 2026-11-23 03:14/04:17
+     (`218adc0`/`c87c6d7`), before the 22:21 commit `f56617a` that fixed the camera rig calls with the message
+     "root_quat_w is XYZW on Lab 3.0"; that commit patched `scene_stills.py:218-221` and `scene_clip.py:538-541`
+     but left the yaw formulas untouched. `scene_pick_place.py` copied the same formula on 2026-11-29
+     (`fdda9c1`) after the convention was already documented/measured. `scene_clip.py:334-335` has the same
+     formula (missed in the first audit list, added here). No `from_isaac`/`to_isaac` is applied at any of these
+     sites. Sites: `scripts/scene_stills.py:186-190`, `scripts/scene_arm_grasp.py:118-121`,
+     `scripts/scene_pick_place.py:427-430`, `scripts/scene_clip.py:333-335`.
+3. **RISK 3 (mislabelled quaternion logs/comments) — CONFIRMED BUG (metadata/stream/log contract).**
+   - `scripts/house_tour.py:272-278` `gt()` appends raw `root_quat_w` (XYZW on Lab 3.0) into positions 3..6,
+     while every stream consumer reads those positions as WXYZ: `scripts/host/streams_to_rosbag.py:89-92,102`
+     (`_yaw_pitch_roll` unpacks `w,x,y,z`),      `:118` (`quat_wxyz_to_matrix(gt[3:7])`), `:102` (`imu_message`
+     sets `w=gt[3], x=gt[4],...`), `scripts/host/lidar_validity.py:156` ("quat wxyz(4)"), and the existing
+     audit `docs/arena_spike/q3/quat_audit.md` rows 15-16 already flags old-stack stream wxyz vs new data.
+     Confirmed bug: every `house_tour.py` stream ground-truth orientation written on Lab 3.0 is component-rotated
+     before consumers interpret it.
+   - `scripts/scene_clip.py:126-128` stores raw `root_quat_w` under key `root_quat_wxyz`; `apply_state`
+     (`:153`) writes the same raw values back into Lab's XYZW API, so its own round trip is order-agnostic but
+     the field name and any external reader are wrong. Confirmed semantic bug.
+   - `scripts/scene_arm_grasp.py:247-249` and `scripts/scene_pick_place.py:566-569` pass raw `root_quat_w` as
+     `base_quat_wxyz` to `PoseLog.append`, which converts `base_quat_wxyz -> base_quat_xyzw` (`camera_rig.py:807-816`);
+     the logged `base_quat_xyzw` is therefore re-ordered a second time and wrong. Confirmed bug.
+   - Stale comments: `scripts/house_tour.py:275` (`# w,x,y,z`), `scripts/scene_clip.py:184` (`# (w, x, y, z)`,
+     while `:201` unpacks `x, y, z, w`), and `scripts/scene_stills.py:188` comment (`(w,x,y,z)`); confirmed
+     metadata defects.
+4. **RISK 4 (deployment action post-processing differs from task-card formula) — NOT A BUG in this deployment
+   half.** `third_party/jeplo/deployment/go2_deploy/deploy/src/deploy.cpp:678,2001-2021` (local checkout) really
+   defaults to `use_raw_actions=false` (0.8/0.2 action smoothing and 0.5x hip indices 0-3), while the task card
+   specifies `action*0.25 + default_joint_pos`; our adapter/runner implement the specified formula and the
+   difference is a documented behaviour option of the authors' C++ node, not a wrong-order bug. Kept as a
+   deployment note (no script fix).
+5. **RISK 5 (spherical projection vs ray order on the authors' exact pattern) — NOT A BUG in existing code.**
+   Re-checked `third_party/jeplo/training/go2_parkour/go2_parkour/sensor/lidar_pattern.py:42-49` (ray angles at
+   `low + res/2 + i*res`) against `spherical_depth_generator.py:217-218` (`round((angle-low)/res)`): those rays
+   sit on half-bin ties and round-half-even sends alternating columns/rows to a neighbour, but the existing
+   adapter deliberately uses `project_rays` (ray-order reshape, `plugins/jeplo/sensor.py:92-103`) and every
+   cited script uses that adapter; no code is wrong today. Our new deploy pipeline defaults to ray-order and
+   exposes `bin_centres` + `spherical` for diagnosis (see item 5).
 
 ## Deployment module API (items 2-4)
 

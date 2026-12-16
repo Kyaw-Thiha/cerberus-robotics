@@ -91,24 +91,43 @@ Relocating the sensor forward (e.g. 0.40–0.50 m) or lower (0.05 m) reduces mea
 in this model (extreme poses still reach the sensor because the sampled workspace is not self-collision
 filtered; a self-motion/contact filter would remove those as well).
 
-## DECISION
+## Decision (final)
 
-**Relocate the sensor for the arm-aware v2 stack; do not rely on a fixed pixel mask** (INFERRED from the
-geometry above). Reasoning: the arm blocks different parts of the 60×25 image in different poses (every
-pixel can be hit; up to 100 % of rays in some poses), so any threshold that clears meaningful pixels also
-blinds most of the image and still misses transient full-view occlusion. Moving the mount clear of the
-arm's forward sweep (model shows forward ≥0.40 m or lower z≈0.05 m cuts mean/p95 by an order of magnitude)
-removes the cause. Cost/decision notes: the JEPLO zero-shot navigation checkpoint assumes the stock
-Go2 mount `(0.275, 0, 0.148)`; changing the mount affects the v2 JEPLO-based training config and requires
-the sensor contract (`plugins/jeplo/sensor.py`, `scripts/jeplo_nav.py`) to be updated together — owner
-request logged in the status file if this is adopted. The masking path remains available as
-`blocked_pixel_mask(frequency, threshold)` with `mask.threshold: 0.05` in `config.yaml` should the mount
-stay fixed; it is documented here as the rejected alternative. Physical bracket placement is NOT RUN
-(hardware/design check), and the GPU contact/self-collision stage is NOT RUN.
+**Coordinator decision (logged, reversible): keep the v2 training sensor at the v1 mount
+`(0.275, 0, 0.148)`, and MASK the arm-occluded pixels dynamically per step; do not relocate the sensor.**
+Rationale: keeping the v1 mount keeps the v1 warm start and the stowed-arm reproduction run comparable,
+and a Lab `RayCaster` in training only hits the terrain mesh, so the arm never occludes training rays
+there; a deployed physical-LiDAR sim does see the arm. Relocation stays a documented alternative only
+(numbers above; its physical feasibility is NOT RUN).
+
+The dynamic implementation is:
+
+- `policy/locomotion/analysis/arm_lidar_blocking/dynamic_mask.py` (NOT JEPLO-derived, pure numpy):
+  `arm_occlusion_pixel_mask(arm_joint_pos_by_name, ray_dirs_sensor, capsules_cfg, sensor_pose_in_base)`
+  → boolean `(..., 25, 60)` mask (leading dims = environments) from the arm FK in
+  `arm_aware_v2/arm_kinematics.py` and the capsule list in `config.yaml`; range is `pattern.max_range_m`.
+- `torch_mask.py`: optional torch twin (imports torch lazily inside the function), same contract and same
+  boolean answer, for the policy device.
+- **What an occluded pixel takes:** the JEPLO no-hit value — `max_distance` (2.0 m from the config),
+  normalised to **1.0** in the depth image. JEPLO fills unfilled bins with `self.max_distance`
+  (`third_party/jeplo/.../sensor/spherical_depth_generator.py:231`, docstring `:199`) and normalises
+  `clamp(0, max_distance) / max_distance` (`:302`); the bottom-row dropout also writes `1.0` (`:314`).
+  Our `plugins/jeplo/sensor.py` publishes `range / MAX_RANGE_M` with `MAX_RANGE_M = 2.0`, so the dynamic
+  mask marks pixels to overwrite with the no-hit value (2.0/2.0 = 1.0 after normalisation).
+- **Per-step cost estimate (INFERRED, not measured on GPU):** `rays x capsules x envs` =
+  `1500 x 10 x N_env` ray-capsule segment-distance tests per control step (15,000 per env;
+  61,440,000 per step at 4096 envs), plus one arm FK + 10 capsule transforms per env. The numpy version
+  loops envs/capsules on CPU; the torch twin vectorises the same maths on the device.
+- The static-pixel-mask analysis (`blocked_pixel_mask(frequency, threshold)` with `mask.threshold: 0.05`)
+  above is kept only as the rejected static alternative; the dynamic mask replaces it because static
+  pixels cannot cover pose-dependent occlusion.
 
 ## Verification (CPU)
 
-- `$PY -m pytest policy/locomotion/analysis/arm_lidar_blocking/tests/test_blocking.py -q` → **7 passed**
-  (ray-capsule hand-computed cases, zero-length capsule, mask function/threshold validation, ray pattern
-  shape/orientation, FK link-transform consistency, capsule segments at base frame, summary).
+- `$PY -m pytest policy/locomotion/analysis/arm_lidar_blocking/tests/ -q` → **13 passed, 1 skipped**
+  (the skipped test is the torch twin, `pytest.importorskip("torch")`; torch is not on this laptop).
+  Covers `test_blocking.py` (7) and `test_dynamic_mask.py` (6 + torch skipped): known single-capsule
+  geometry, stowed arm ≤5 blocked pixels (measured 0), mask shape/batch shape, batch vs individual
+  consistency, input validation, torch module import without torch, torch-vs-numpy parity when torch is
+  present.
 - `ruff check policy/locomotion/analysis/arm_lidar_blocking/` → all checks passed.

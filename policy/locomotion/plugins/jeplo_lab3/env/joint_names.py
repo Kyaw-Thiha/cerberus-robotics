@@ -1,0 +1,76 @@
+# Copyright (c) 2026 Cerberus (glue only; plugin GPL-3.0, see README.md).
+"""Joint/body name contracts for the JEPLO Lab 3.0 env port (pure python, CPU-import-safe).
+
+Names only — runtime order on the fused GO2_ARX5 robot interleaves arm joints between the leg
+groups, so every tensor slice is selected by these names via ``find_joints``/``find_sensors``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+# JEPLO's policy joint order (go2_parkour/tasks/go2_loco_env.py:62-75): all hips, all thighs, all calves.
+POLICY_JOINT_NAMES: tuple[str, ...] = (
+    "FL_hip_joint",
+    "FR_hip_joint",
+    "RL_hip_joint",
+    "RR_hip_joint",
+    "FL_thigh_joint",
+    "FR_thigh_joint",
+    "RL_thigh_joint",
+    "RR_thigh_joint",
+    "FL_calf_joint",
+    "FR_calf_joint",
+    "RL_calf_joint",
+    "RR_calf_joint",
+)
+POLICY_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(POLICY_JOINT_NAMES)}
+
+ARM_JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
+ARM_JOINT_INDEX: dict[str, int] = {name: i for i, name in enumerate(ARM_JOINT_NAMES)}
+
+# 19 contact-force channels for the JEPLO 50-D privileged block (JEPLO comment: contact_forces 19,
+# its 2.3.2 Go2 asset had 19 contact bodies). Our fused body has 27 rigid bodies: the 17 Go2 bodies
+# plus the arm link chain. We keep the width 19 by taking all 17 Go2 bodies + arm base_link + eef_link
+# (documented INFERRED choice; missing body names are zero-filled by select_indices_or_zero_pad).
+JEPLO_CONTACT_BODY_NAMES: tuple[str, ...] = (
+    "base",
+    "FL_hip",
+    "FR_hip",
+    "RL_hip",
+    "RR_hip",
+    "FL_thigh",
+    "FR_thigh",
+    "RL_thigh",
+    "RR_thigh",
+    "FL_calf",
+    "FR_calf",
+    "RL_calf",
+    "RR_calf",
+    "FL_foot",
+    "FR_foot",
+    "RL_foot",
+    "RR_foot",
+    "base_link",
+    "eef_link",
+)
+
+
+def select_indices_or_zero_pad(available_names: Sequence[str], desired_names: Sequence[str]) -> list[int]:
+    """Indices into ``available_names`` for each desired name; ``-1`` when the body is absent.
+
+    Pure python so the mapping rule is CPU-testable. Callers gather available rows at the
+    non-negative entries and leave zero rows at ``-1`` entries (preserves output width).
+    """
+    lookup = {name: i for i, name in enumerate(available_names)}
+    return [lookup.get(name, -1) for name in desired_names]
+
+
+__all__ = [
+    "ARM_JOINT_INDEX",
+    "ARM_JOINT_NAMES",
+    "JEPLO_CONTACT_BODY_NAMES",
+    "POLICY_JOINT_INDEX",
+    "POLICY_JOINT_NAMES",
+    "select_indices_or_zero_pad",
+]

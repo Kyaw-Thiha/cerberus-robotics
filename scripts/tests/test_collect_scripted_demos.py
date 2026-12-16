@@ -192,6 +192,47 @@ def test_strict_score_rejects_short_lift_and_missing_contact():
     assert "contact unavailable" in missing["reason"]
 
 
+def test_evaluate_shard_reads_real_recorder_progress_attempts_schema():
+    """Real arena_mimic/q4 reports store attempts under report['progress']['attempts']."""
+    cfg = tiny_cfg()
+    report = {
+        "passed": True,
+        "progress": {
+            "recorded": 1,
+            "attempts": [
+                {"index": 0, "status": "script_failed"},
+                {"index": 1, "status": "success", "plate": [0.10, 0.0, 0.30]},
+            ],
+        },
+        "metrics": {"attempt_status_counts": {"script_failed": 1, "success": 1}},
+    }
+    out = csd.evaluate_shard_report(report, strict_trace(1), cfg)
+    assert out["success_attempts"] == [1]
+    assert out["accepted_positions"] == [0]
+    assert out["scores"][0]["strict_success"] is True
+
+
+def test_score_shard_cli_scores_real_progress_report(tmp_path, capsys):
+    shard = tmp_path / "shard_000"
+    shard.mkdir()
+    report = {
+        "progress": {
+            "attempts": [
+                {"index": 0, "status": "success", "plate": [0.10, 0.0, 0.30]},
+                {"index": 1, "status": "max_episode_steps"},
+            ]
+        }
+    }
+    (shard / "report.json").write_text(json.dumps(report))
+    (shard / "trace.jsonl").write_text("\n".join(json.dumps(r) for r in strict_trace(0)) + "\n")
+    rc = csd.main(["--config", str(CONFIG), "--score-shard", str(shard)])
+    assert rc == 0
+    scored = json.loads(capsys.readouterr().out)
+    assert scored["strict_success"] == 1
+    assert scored["attempts_reported"] == 2
+    assert scored["success_attempts"] == [0]
+
+
 def test_evaluate_shard_accepts_only_strict_success_attempts():
     cfg = tiny_cfg()
     report = report_for(

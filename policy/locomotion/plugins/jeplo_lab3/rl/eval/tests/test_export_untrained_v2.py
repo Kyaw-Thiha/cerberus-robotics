@@ -211,3 +211,9 @@ def test_exported_pair_through_deploy_LegPolicyRunner_with_v2_62d_history(tmp_pa
     assert runner.step_count == 0
     assert np.allclose(runner.proprio_history, 0.0)
     assert runner.act(_obs())["actions"].shape == (12,)
+
+
+def test_cli_accepts_both_output_dir_and_out_dir_spellings():
+    parser = export_mod.build_parser()
+    assert parser.parse_args(["--output-dir", "/tmp/a"]).output_dir == "/tmp/a"
+    assert parser.parse_args(["--out-dir", "/tmp/b"]).output_dir == "/tmp/b"

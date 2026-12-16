@@ -24,20 +24,36 @@ DEFAULT_CONFIG = "policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.ya
 DEFAULT_OUT = "outputs/s18_status/box_a/step7_warm_start_check.json"
 
 
+def _load_file_module(relative_path: str, name: str):
+    """Import a pure module by file path (avoids ``policy.locomotion.__init__`` before AppLauncher)."""
+    import importlib.util
+
+    path = _REPO / relative_path
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
 def check_checkpoint(checkpoint: str | Path, config_path: str | Path = DEFAULT_CONFIG) -> dict[str, Any]:
     """Torch-facing CPU check (UNTESTED ON GPU/CUDA; uses CPU map_location)."""
     import numpy as np
     import torch
 
-    from policy.locomotion.jeplo_layout.layout_spec import (
-        arm_aware_layout,
-        jeplo_v1_layout,
+    layout_spec = _load_file_module(
+        "policy/locomotion/jeplo_layout/layout_spec.py", "_jeplo_warm_layout_spec"
     )
-    from policy.locomotion.jeplo_layout.weight_expansion import (
-        arm_aware_expansion_specs,
-        expand_first_layer,
+    weight_expansion = _load_file_module(
+        "policy/locomotion/jeplo_layout/weight_expansion.py", "_jeplo_warm_weight_expansion"
     )
-    from policy.locomotion.plugins.jeplo_lab3.rl import checkpoint_io
+    checkpoint_io = _load_file_module(
+        "policy/locomotion/plugins/jeplo_lab3/rl/checkpoint_io.py", "_jeplo_warm_checkpoint_io"
+    )
+    arm_aware_layout = layout_spec.arm_aware_layout
+    jeplo_v1_layout = layout_spec.jeplo_v1_layout
+    arm_aware_expansion_specs = weight_expansion.arm_aware_expansion_specs
+    expand_first_layer = weight_expansion.expand_first_layer
 
     cfg_file = Path(config_path)
     if not cfg_file.is_absolute():

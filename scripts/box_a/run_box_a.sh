@@ -1,8 +1,18 @@
 #!/usr/bin/env bash
-# Thin Box A orchestrator for the JEPLO / Lab 3.0 route (R2). Runs steps (1)-(7) in order with the
-# kit_retry launch wrapper, writes each step's result JSON under outputs/s18_status/box_a/, and
-# uploads small result files after each step via scripts/box_a/r2_transfer.py (env R2_* only;
-# never echoes values). --dry-run prints the plan without executing anything or requiring R2 vars.
+# Thin Box A orchestrator for the JEPLO / Lab 3.0 route (R2). Runs steps (1)-(7) (plus 3b/3c when
+# present) with the interpreter/launch rules below, writes each step's result JSON under
+# outputs/s18_status/box_a/, and uploads small result files after each step via
+# scripts/box_a/r2_transfer.py (env R2_* only; never echoes values).
+#
+# Interpreter rule: every simulator-side Python command runs inside
+#   scripts/host/vm_container.sh -> /workspace/isaaclab/isaaclab.sh -p
+# wrapped in scripts/host/kit_retry.sh for Kit-launching steps. Pure helper Python runs with the
+# container's isaaclab python (it has numpy/torch/yaml/pxr) too. Host-side pure Python (this
+# orchestrator, box_b_projection.py, r2_transfer.py) runs with the VM's python3 (stdlib only for
+# these two helpers; repro_compare runs in the container because it needs numpy).
+#
+# --dry-run prints the plan without executing anything or requiring R2 vars. Exits non-zero if
+# any step failed, including a scratch route that needs coordinator approval.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -11,7 +21,7 @@ DRY=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "run_box_a: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
@@ -22,20 +32,30 @@ STATUS_DIR="$REPO_ROOT/outputs/s18_status"
 R2_HELPER="$REPO_ROOT/scripts/box_a/r2_transfer.py"
 STARTUP_WINDOW="${CERBERUS_STARTUP_WINDOW_S:-1500}"
 SCENE_ID="${BOX_A_SCENE_ID:-MV7J6NIKTKJZ2AABAAAAADQ8_usd}"
-# The caller may override the adapted checkpoint filename; missing file is recorded as a failed
-# warm-start check (steps 1-6 still run).
-WARM_CKPT="${BOX_A_WARM_CKPT:-/workspace/cerberus-data/s12b/jeplo/checkpoints/ckpt_model_16199.pt}"
+CAP_MINUTES="${BOX_A_CAP_MINUTES:-180}"
+STOP_AT_MINUTES="${BOX_A_STOP_AT_MINUTES:-$((CAP_MINUTES * 80 / 100))}"
+BOX_START_EPOCH="${BOX_A_START_EPOCH:-$(date +%s)}"
+# Warm-start checkpoint shipped in the code package (box_data/s12b/jeplo -> $HOST_DATA/s12b/jeplo).
+WARM_CKPT_HOST="${BOX_A_WARM_CKPT:-$HOST_DATA/s12b/jeplo/ckpt_model_16199.pt}"
+case "$WARM_CKPT_HOST" in
+  /workspace/cerberus-data/*) WARM_CKPT_CONTAINER="$WARM_CKPT_HOST"
+    WARM_CKPT_HOST="$HOST_DATA/${WARM_CKPT_HOST#/workspace/cerberus-data/}" ;;
+  *) WARM_CKPT_CONTAINER="/workspace/cerberus-data/${WARM_CKPT_HOST#"$HOST_DATA"/}" ;;
+esac
+# lejepa is pure python on PYTHONPATH; scipy lives in the persistent pydeps dir (bootstrap/runbook).
+CONTAINER_ENV="cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=$STARTUP_WINDOW"
 
 if [[ $DRY -eq 1 ]]; then
   cat <<PLAN
-[dry-run] Box A orchestrator (no commands executed; no R2 config created)
-[dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + vm_container/kit_retry launch_probe --window ${STARTUP_WINDOW} -> step1_r2_launch.json
-[dry-run] step 2: fetch s12/b/jeplo/adapted_onnx; vm_container/kit_retry policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
-[dry-run] step 3: vm_container/kit_retry train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 25 --throughput-json ... -> step3_repro_compare.json
-[dry-run] step 4: vm_container/kit_retry export_untrained_v2.py -> untrained_v2_onnx; frozen_policy_in_skill_env.py --steps 100 --timeout-s 600 -> step4_frozen_policy.json
-[dry-run] step 5: articulation audit GPU stage (docs/articulation_audit_runbook.md; scene ${SCENE_ID}) -> articulation_gpu_results
-[dry-run] step 6: vm_container/kit_retry gpu_contact_check.py -> outputs/arm_aware_v2/reachable_pose_set
-[dry-run] step 7: check_warm_start.py + box_b_projection.py -> step7_box_b_projection.json/.md + outputs/s18_status/box_a_box_b_projection.json/.md
+[dry-run] Box A orchestrator (no commands executed; no R2 config created; wrapper=vm_container.sh + kit_retry.sh/isaaclab.sh -p)
+[dry-run] step 1: R2 smoke upload (s18/leg/box_a/smoke) + container python3 scripts/host/launch_probe.py --window ${STARTUP_WINDOW} --max-launches 10 -> step1_r2_launch.json
+[dry-run] step 2: use/fetch packaged s12/b/jeplo/adapted_onnx; container isaaclab.sh -p deploy/v1_inference_check.py --stand-steps 50 --walk-steps 150 -> step2_v1_check.json
+[dry-run] step 3: container isaaclab.sh -p train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --throughput-json ... ; then isaaclab.sh -p repro_compare.py -> step3_repro_compare.json
+[dry-run] step 4: container isaaclab.sh -p export_untrained_v2.py --output-dir outputs/s18_status/box_a/untrained_v2_onnx (no kit_retry); frozen_policy_in_skill_env.py with marker [frozen-skill] stage=register_and_cfg -> step4_frozen_policy.json
+[dry-run] step 5: articulation audit CPU stage + GPU stage (scene ${SCENE_ID}; docs/articulation_audit_runbook.md) -> articulation_gpu_results
+[dry-run] step 6: container isaaclab.sh -p gpu_contact_check.py -> outputs/arm_aware_v2/reachable_pose_set (+ upload required npz)
+[dry-run] step 7: container isaaclab.sh -p check_warm_start.py + host box_b_projection.py -> step7_box_b_projection.json/.md + outputs/s18_status/box_a_box_b_projection.json/.md (scratch route stops for approval)
+[dry-run] wall-clock cap ${CAP_MINUTES} min; stop new steps at 80% (${STOP_AT_MINUTES} min) from BOX_A_START_EPOCH
 [dry-run] every executed step writes a result JSON under outputs/s18_status/box_a/ and calls r2_transfer.py upload
 PLAN
   exit 0
@@ -79,25 +99,30 @@ upload_small() {
     log "WARNING: R2 upload failed for $(basename "$f") (see outputs/s18_status/box_a/r2_upload.err; no secret printed)"
   fi
 }
-container_run() {  # container_run LOG TIMEOUT_S MODE COMMAND
-  local logfile="$1" timeout_s="$2" marker="$3" command="$4"
-  local inner="cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=$STARTUP_WINDOW"
-  if [[ -n "$marker" ]]; then inner="$inner CERBERUS_STARTED_MARKER=\"$marker\""; fi
-  timeout --kill-after=30s "${timeout_s}s" bash "$REPO_ROOT/scripts/host/vm_container.sh" \
-    "$inner && bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $command" >>"$logfile" 2>&1
+container_exec() {  # container_exec LOG TIMEOUT_S INNER_SHELL_CMD
+  # Timeout lives INSIDE the container (PID 1 exit tears down the container); outer timeout is a host guard.
+  local logfile="$1" timeout_s="$2" cmd="$3"
+  local inner="$CONTAINER_ENV && export CERBERUS_ALLOW_BAD_DRIVER_RENDER=${CERBERUS_ALLOW_BAD_DRIVER_RENDER:-1} && timeout --kill-after=30s ${timeout_s}s bash -lc $(printf '%q' "$cmd")"
+  timeout --kill-after=30s $((timeout_s + 120))s bash "$REPO_ROOT/scripts/host/vm_container.sh" "$inner" >>"$logfile" 2>&1
+  local rc=$?
+  if [[ $rc -eq 124 || $rc -eq 137 ]]; then
+    echo "[box_a] inner timeout after ${timeout_s}s" >>"$logfile"
+  fi
+  if [[ $rc -eq 0 ]] && grep -q "Traceback (most recent call last)" "$logfile"; then
+    echo "[box_a] traceback detected in log despite rc=0; treating as failure" >>"$logfile"
+    rc=1
+  fi
+  return $rc
 }
-run_step() {  # run_step STEP NAME FUNCTION...
-  local step="$1" name="$2" func="$3"; shift 3
-  local start end dur rc status
-  start="$(date +%s)"
-  log "step $step ($name) starting"
-  "$func" "$@"
-  rc=$?
-  end="$(date +%s)"; dur=$((end - start))
-  if [[ $rc -eq 0 ]]; then status="ok"; else status="failed"; fi
-  RESULT_MSG="step $step $status rc=$rc duration=${dur}s"
-  log "$RESULT_MSG"
-  last_rc=$rc; last_status=$status; last_duration=$dur; last_name="$name"
+container_run() {  # container_run LOG TIMEOUT_S MARKER COMMAND (Kit-launching: kit_retry + isaaclab -p)
+  local logfile="$1" timeout_s="$2" marker="$3" command="$4"
+  local envpart=""
+  if [[ -n "$marker" ]]; then envpart="export CERBERUS_STARTED_MARKER=$(printf '%q' "$marker") PYTHONUNBUFFERED=1 && "; fi
+  container_exec "$logfile" "$timeout_s" "${envpart}bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $command"
+}
+require_file() {  # require_file LOG PATH -> 0 if non-empty
+  local logfile="$1" path="$2"
+  if [[ ! -s "$path" ]]; then echo "[box_a] expected artifact missing/empty: $path" >>"$logfile"; return 1; fi
   return 0
 }
 
@@ -106,19 +131,27 @@ step1() {
   local logf="$OUT_DIR/step1_launch.log" r2_rc=0 c_rc=0
   : > "$logf"
   python3 "$R2_HELPER" smoke --track leg >"$OUT_DIR/step1_r2_smoke.json" 2>"$OUT_DIR/step1_r2_smoke.err" || r2_rc=$?
-  container_run "$logf" 1500 "" "scripts/host/launch_probe.py --window $STARTUP_WINDOW --max-launches 10" || c_rc=$?
-  write_result 1 step1_r2_launch "$([[ $r2_rc -eq 0 && $c_rc -eq 0 ]] && echo ok || echo failed)" \
-    "$([[ $r2_rc -eq 0 && $c_rc -eq 0 ]] && echo 0 || echo 1)" 0 "$logf" \
+  # launch_probe.py is the launch wrapper itself (it invokes kit_retry + isaaclab -p); run it plainly
+  # inside the container, never wrap it in a second kit_retry/isaaclab layer.
+  container_exec "$logf" 1500 "python3 scripts/host/launch_probe.py --window $STARTUP_WINDOW --max-launches 10" || c_rc=$?
+  grep -q "LAUNCH PROBE: OK" "$logf" || c_rc=1
+  local rc=0; [[ $r2_rc -eq 0 && $c_rc -eq 0 ]] || rc=1
+  write_result 1 step1_r2_launch "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
     "$OUT_DIR/step1_r2_smoke.json" "$logf"
-  [[ $r2_rc -eq 0 && $c_rc -eq 0 ]]
+  return $rc
 }
 
 # --- step 2: adapted v1 inference check --------------------------------------------------------
 step2() {
   local logf="$OUT_DIR/step2_v1_check.log" fetch_rc=0 c_rc=0
   : > "$logf"
-  python3 "$R2_HELPER" fetch s12/b/jeplo/adapted_onnx "$HOST_DATA/s12b/jeplo/adapted_onnx" >/dev/null 2>>"$logf" || fetch_rc=$?
+  local models_host="$HOST_DATA/s12b/jeplo/adapted_onnx"
+  if [[ ! -f "$models_host/policy.onnx" || ! -f "$models_host/sensor_estimator.onnx" ]]; then
+    mkdir -p "$models_host"
+    python3 "$R2_HELPER" fetch s12/b/jeplo/adapted_onnx "$models_host" >/dev/null 2>>"$logf" || fetch_rc=$?
+  fi
   container_run "$logf" 1200 "" "policy/locomotion/plugins/jeplo_lab3/deploy/v1_inference_check.py --headless --models /workspace/cerberus-data/s12b/jeplo/adapted_onnx --out outputs/s18_status/box_a/step2_v1_check.json --stand-steps 50 --walk-steps 150 --vx 0.6" || c_rc=$?
+  require_file "$logf" "$OUT_DIR/step2_v1_check.json" || c_rc=1
   # Information, not a gate: record failure but let Box A continue.
   write_result 2 step2_result "$([[ $fetch_rc -eq 0 && $c_rc -eq 0 ]] && echo ok || echo failed)" \
     "$c_rc" 0 "$logf" "$OUT_DIR/step2_v1_check.json" "$logf"
@@ -129,23 +162,16 @@ step2() {
 step3() {
   local logf="$OUT_DIR/step3_repro.log" run_rc=0 cmp_rc=0
   : > "$logf"
-  container_run "$logf" 1800 "[train_jeplo_lab3]" "policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 25 --seed 42 --run-name box_a_repro --throughput-json outputs/s18_status/box_a/step3_repro_throughput.json --headless" || run_rc=$?
-  # Compare + sanity in the container (tensorboard/torch present there); never fail Box A on reference absence.
-  timeout 300 bash "$REPO_ROOT/scripts/host/vm_container.sh" \
-    'cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && python - <<'"'"'PY'"'"'
-import glob, os, subprocess
-ev = sorted(glob.glob("policy/locomotion/checkpoints/jeplo_lab3/**/events.out.tfevents*", recursive=True), key=os.path.getmtime)
-if not ev:
-    raise SystemExit("no tfevents found")
-refs = sorted(glob.glob("outputs/scratch/s12/b/jeplo/**/events.out.tfevents*", recursive=True) + glob.glob("docs/reports/**/events.out.tfevents*", recursive=True), key=os.path.getmtime)
-cmd = ["python", "scripts/box_a/repro_compare.py", "--current", ev[-1], "--out", "outputs/s18_status/box_a/step3_repro_compare.json"]
-if refs:
-    cmd += ["--reference", refs[-1], "--iteration", "50"]
-raise SystemExit(subprocess.call(cmd))
-PY' >>"$logf" 2>&1 || cmp_rc=$?
-  write_result 3 step3_repro_result "$([[ $run_rc -eq 0 && $cmp_rc -eq 0 ]] && echo ok || echo failed)" \
-    "$cmp_rc" 0 "$logf" "$OUT_DIR/step3_repro_compare.json" "$OUT_DIR/step3_repro_throughput.json" "$logf"
-  return 0
+  container_run "$logf" 2400 "[train_jeplo_lab3]" "policy/locomotion/plugins/jeplo_lab3/rl/train_jeplo_lab3.py --task Isaac-Go2-Arx5-JeploLab3-v1 --reproduction-mode --num-envs 4096 --max-minutes 20 --seed 42 --run-name box_a_repro --throughput-json outputs/s18_status/box_a/step3_repro_throughput.json --headless" || run_rc=$?
+  grep -q "layout_arm_aware=False" "$logf" || run_rc=1
+  # Compare/sanity in the container with the Isaac python (needs numpy); reference logs are optional
+  # (none ship in the code package -> sanity-only on a fresh box; reference = any tfevents found).
+  container_exec "$logf" 300 'set -uo pipefail; CUR=$(ls -t policy/locomotion/checkpoints/jeplo_lab3/*/*/events.out.tfevents* 2>/dev/null | head -1); [[ -n "$CUR" ]] || { echo "no tfevents found under checkpoints/jeplo_lab3"; exit 1; }; REF=$(find outputs/scratch docs/reports -name "events.out.tfevents*" 2>/dev/null | head -1 || true); ARGS=(--current "$CUR" --out outputs/s18_status/box_a/step3_repro_compare.json); [[ -n "$REF" ]] && ARGS+=(--reference "$REF" --iteration 50); /workspace/isaaclab/isaaclab.sh -p scripts/box_a/repro_compare.py "${ARGS[@]}"' || cmp_rc=$?
+  require_file "$logf" "$OUT_DIR/step3_repro_compare.json" || cmp_rc=1
+  local rc=0; [[ $run_rc -eq 0 && $cmp_rc -eq 0 ]] || rc=1
+  write_result 3 step3_repro_result "$([[ $rc -eq 0 ]] && echo ok || echo failed)" \
+    "$rc" 0 "$logf" "$OUT_DIR/step3_repro_compare.json" "$OUT_DIR/step3_repro_throughput.json" "$logf"
+  return $rc
 }
 
 # --- step 4: untrained v2 export + frozen policy skill-env smoke ------------------------------
@@ -153,42 +179,76 @@ step4() {
   local logf="$OUT_DIR/step4_frozen.log" exp_log="$OUT_DIR/step4_export.log" exp_rc=0 c_rc=0
   local export_script="policy/locomotion/plugins/jeplo_lab3/rl/export_untrained_v2.py"
   : > "$logf"; : > "$exp_log"
-  container_run "$exp_log" 1200 "" "$export_script --out-dir outputs/s18_status/box_a/untrained_v2_onnx" || exp_rc=$?
-  container_run "$logf" 1200 "[frozen-skill] stage=imports" "scripts/box_a/frozen_policy_in_skill_env.py --headless --models outputs/s18_status/box_a/untrained_v2_onnx --steps 100 --timeout-s 600 --out outputs/s18_status/box_a/step4_frozen_policy.json" || c_rc=$?
-  write_result 4 step4_frozen_result "$([[ $exp_rc -eq 0 && $c_rc -eq 0 ]] && echo ok || echo failed)" \
-    "$c_rc" 0 "$logf" "$OUT_DIR/step4_frozen_policy.json" "$OUT_DIR/untrained_v2_onnx/policy.onnx" "$OUT_DIR/untrained_v2_onnx/sensor_estimator.onnx" "$logf" "$exp_log"
-  return 0
+  # CPU/torch-only export helper: a single plain isaaclab python invocation, NO kit_retry (a Kit launch
+  # wrapper would treat an argparse/shape error as a launch failure and relaunch up to 10 times).
+  container_exec "$exp_log" 1200 "/workspace/isaaclab/isaaclab.sh -p $export_script --output-dir outputs/s18_status/box_a/untrained_v2_onnx" || exp_rc=$?
+  require_file "$exp_log" "$OUT_DIR/untrained_v2_onnx/policy.onnx" || exp_rc=1
+  require_file "$exp_log" "$OUT_DIR/untrained_v2_onnx/sensor_estimator.onnx" || exp_rc=1
+  container_run "$logf" 1200 "[frozen-skill] stage=register_and_cfg" "scripts/box_a/frozen_policy_in_skill_env.py --headless --models outputs/s18_status/box_a/untrained_v2_onnx --steps 100 --timeout-s 600 --out outputs/s18_status/box_a/step4_frozen_policy.json" || c_rc=$?
+  if [[ -s "$OUT_DIR/step4_frozen_policy.json" ]]; then
+    python3 - "$OUT_DIR/step4_frozen_policy.json" <<'PY' || c_rc=1
+import json, sys
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8"))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if d.get("ok") is True and int(d.get("steps_completed", 0)) >= 100 else 1)
+PY
+  else c_rc=1; fi
+  local rc=0; [[ $exp_rc -eq 0 && $c_rc -eq 0 ]] || rc=1
+  write_result 4 step4_frozen_result "$([[ $rc -eq 0 ]] && echo ok || echo failed)" \
+    "$rc" 0 "$logf" "$OUT_DIR/step4_frozen_policy.json" "$OUT_DIR/untrained_v2_onnx/policy.onnx" "$OUT_DIR/untrained_v2_onnx/sensor_estimator.onnx" "$logf" "$exp_log"
+  return $rc
 }
 
 # --- step 5: articulation audit GPU stage (reference: docs/articulation_audit_runbook.md) ------
 step5() {
   local logf="$OUT_DIR/step5_articulation.log" rc=0
   : > "$logf"
-  local scene_usd="/workspace/cerberus-data/scenes/grscenes/home/scenes/${SCENE_ID}_usd/start_result_interaction.usd"
-  timeout --kill-after=30s 1200s bash "$REPO_ROOT/scripts/host/vm_container.sh" \
-    "cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && python3 -m common.cerberus_worlds.compiler.articulation_audit.cli --usd $scene_usd --set-label 'GRScenes interaction $SCENE_ID' --out outputs/s18_status/box_a/step5_audit.json --overlay-out outputs/s18_status/box_a/step5_overlay_plan.json && timeout 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/host/articulation_gpu_audit.py --usd $scene_usd --audit outputs/s18_status/box_a/step5_audit.json --out-dir outputs/s18_status/box_a/articulation_gpu_results --headless" >"$logf" 2>&1 || rc=$?
+  # SCENE_ID already ends in _usd: .../scenes/<id>_usd/start_result_interaction.usd (no extra _usd).
+  local scene_usd="/workspace/cerberus-data/scenes/grscenes/home/scenes/${SCENE_ID}/start_result_interaction.usd"
+  local cmd="/workspace/isaaclab/isaaclab.sh -p -m common.cerberus_worlds.compiler.articulation_audit.cli --usd '$scene_usd' --set-label 'GRScenes interaction $SCENE_ID' --out outputs/s18_status/box_a/step5_audit.json --overlay-out outputs/s18_status/box_a/step5_overlay_plan.json && timeout 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/host/articulation_gpu_audit.py --usd '$scene_usd' --audit outputs/s18_status/box_a/step5_audit.json --out-dir outputs/s18_status/box_a/articulation_gpu_results --headless"
+  container_exec "$logf" 1500 "$cmd" || rc=$?
+  require_file "$logf" "$OUT_DIR/step5_audit.json" || rc=1
   write_result 5 step5_articulation_result "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
     "$OUT_DIR/step5_audit.json" "$logf"
-  return 0
+  return $rc
 }
 
 # --- step 6: reachable pose set on GPU ---------------------------------------------------------
 step6() {
   local logf="$OUT_DIR/step6_reachable.log" rc=0
   : > "$logf"
-  container_run "$logf" 900 "" "policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set" || rc=$?
+  container_run "$logf" 1200 "" "policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py --headless --config policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml --out-dir outputs/arm_aware_v2/reachable_pose_set" || rc=$?
+  require_file "$logf" "$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz" || rc=1
+  require_file "$logf" "$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.json" || rc=1
   write_result 6 step6_reachable_result "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" 0 "$logf" \
     "$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.json" "$logf"
-  return 0
+  return $rc
 }
 
 # --- step 7: warm-start check + Box B projection -----------------------------------------------
 step7() {
   local logf="$OUT_DIR/step7_projection.log" chk_rc=0 proj_rc=0
   : > "$logf"
-  python3 "$R2_HELPER" fetch s12/b/jeplo/checkpoints "$HOST_DATA/s12b/jeplo/checkpoints" >>"$logf" 2>&1 || true
-  timeout 300 bash "$REPO_ROOT/scripts/host/vm_container.sh" \
-    "cd /workspace/cerberus && export TERM=xterm PYTHONPATH=/workspace/cerberus && python3 scripts/box_a/check_warm_start.py --checkpoint $WARM_CKPT --out outputs/s18_status/box_a/step7_warm_start_check.json" >>"$logf" 2>&1 || chk_rc=$?
+  # The checkpoint ships in the code package (bootstrap unpacks box_data -> $HOST_DATA/s12b/jeplo).
+  # If absent, try the documented R2 keys in order and fail loudly listing what was tried.
+  if [[ ! -s "$WARM_CKPT_HOST" ]]; then
+    mkdir -p "$(dirname "$WARM_CKPT_HOST")"
+    local tried=("$WARM_CKPT_HOST (packaged, absent)")
+    for key in s12/b/jeplo/ckpt_model_16199.pt s12/b/jeplo/checkpoints/ckpt_model_16199.pt; do
+      tried+=("$key")
+      if python3 "$R2_HELPER" fetch "$key" "$WARM_CKPT_HOST" --file >>"$logf" 2>&1 && [[ -s "$WARM_CKPT_HOST" ]]; then
+        break
+      fi
+    done
+    if [[ ! -s "$WARM_CKPT_HOST" ]]; then
+      log "ERROR: v1 checkpoint missing; tried: ${tried[*]}" | tee -a "$logf"
+    fi
+  fi
+  # CPU torch check: runs with the container's isaaclab python (no Kit launch, no policy import).
+  container_exec "$logf" 300 "/workspace/isaaclab/isaaclab.sh -p scripts/box_a/check_warm_start.py --checkpoint $WARM_CKPT_CONTAINER --out outputs/s18_status/box_a/step7_warm_start_check.json" || chk_rc=$?
+  [[ -s "$OUT_DIR/step7_warm_start_check.json" ]] || chk_rc=1
   python3 "$REPO_ROOT/scripts/box_a/box_b_projection.py" \
     --throughput-json "$OUT_DIR/step3_repro_throughput.json" \
     --warm-start-json "$OUT_DIR/step7_warm_start_check.json" \
@@ -199,25 +259,50 @@ step7() {
     cp "$OUT_DIR/step7_box_b_projection.json" "$STATUS_DIR/box_a_box_b_projection.json"
     cp "$OUT_DIR/step7_box_b_projection.md" "$STATUS_DIR/box_a_box_b_projection.md"
   fi
-  write_result 7 step7_projection_result "$([[ $proj_rc -eq 0 ]] && echo ok || echo failed)" "$proj_rc" 0 "$logf" \
+  local route="" status="ok" rc=0
+  if [[ -s "$OUT_DIR/step7_box_b_projection.json" ]]; then
+    route="$(python3 - "$OUT_DIR/step7_box_b_projection.json" <<'PY'
+import json, sys
+try: print(json.load(open(sys.argv[1], encoding="utf-8"))["decision"]["route"])
+except Exception: print("")
+PY
+)"
+  fi
+  if [[ $chk_rc -ne 0 ]]; then
+    status="failed"; rc=1
+    log "warm-start check failed (rc=$chk_rc): this is an ERROR, not a silent scratch decision; STOP and inspect" | tee -a "$logf"
+  elif [[ $proj_rc -ne 0 || -z "$route" ]]; then
+    status="failed"; rc=1
+  elif [[ "$route" == "scratch" ]]; then
+    status="needs_approval"; rc=1
+    log "projection route=scratch: STOP and request a coordinator top-up row before creating Box B" | tee -a "$logf"
+  fi
+  write_result 7 step7_projection_result "$status" "$rc" 0 "$logf" \
     "$OUT_DIR/step7_box_b_projection.json" "$OUT_DIR/step7_box_b_projection.md" "$OUT_DIR/step7_warm_start_check.json" "$logf"
-  return 0
+  return $rc
 }
 
 declare -a STEPS=(1 2 3 4 5 6 7)
 FAILS=0
 for s in "${STEPS[@]}"; do
+  ELAPSED_MIN=$(( ( $(date +%s) - BOX_START_EPOCH ) / 60 ))
+  if (( ELAPSED_MIN >= STOP_AT_MINUTES )); then
+    log "STOP: elapsed ${ELAPSED_MIN} min >= 80% of cap (${STOP_AT_MINUTES} min); not starting step $s"
+    FAILS=$((FAILS + 1))
+    break
+  fi
   STEP_START="$(date +%s)"
   case "$s" in
-    1) step1; rc=$?; name="step1_r2_launch" ;;
-    2) step2; rc=$?; name="step2_result" ;;
-    3) step3; rc=$?; name="step3_repro_result" ;;
-    4) step4; rc=$?; name="step4_frozen_result" ;;
-    5) step5; rc=$?; name="step5_articulation_result" ;;
-    6) step6; rc=$?; name="step6_reachable_result" ;;
-    7) step7; rc=$?; name="step7_projection_result" ;;
+    1) step1; rc=$? ;;
+    2) step2; rc=$? ;;
+    3) step3; rc=$? ;;
+    4) step4; rc=$? ;;
+    5) step5; rc=$? ;;
+    6) step6; rc=$? ;;
+    7) step7; rc=$? ;;
   esac
+  log "step $s finished rc=$rc"
   if [[ $rc -ne 0 ]]; then FAILS=$((FAILS + 1)); fi
 done
 log "done: $FAILS failed step(s); results under $OUT_DIR; uploaded small files to s18/leg/box_a/"
-exit "$FAILS"
+exit "$(( FAILS > 0 ? 1 : 0 ))"

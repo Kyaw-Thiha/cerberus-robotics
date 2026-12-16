@@ -53,3 +53,23 @@ def test_script_uses_retry_wrapper_and_env_only_r2_helper():
     for secret_name in ("R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_ACCOUNT_ID"):
         assert f"echo ${secret_name}" not in text
         assert f"echo \"${secret_name}\"" not in text
+
+
+def test_orchestrator_fixes_static():
+    text = _SCRIPT.read_text(encoding="utf-8")
+    # B5/B7/B8: interpreter + marker + export flag
+    assert '/workspace/isaaclab/isaaclab.sh -p' in text
+    assert '[frozen-skill] stage=register_and_cfg' in text
+    assert '--output-dir outputs/s18_status/box_a/untrained_v2_onnx' in text
+    # B9: no doubled _usd scene suffix
+    assert '${SCENE_ID}_usd' not in text
+    # B10/S8: flat/documented warm-start checkpoint keys and iteration semantics
+    assert 'ckpt_model_16199.pt' in text and 's12/b/jeplo/ckpt_model_16199.pt' in text
+    assert 's12/b/jeplo/checkpoints' in text  # only as a second documented key in the tried list
+    # S4/S5/S6: nested timeout, exit status from step rc, launch_probe not double-wrapped
+    assert 'timeout --kill-after=30s ${timeout_s}s' in text
+    assert 'exit "$(( FAILS > 0 ? 1 : 0 ))"' in text
+    assert 'container_exec "$logf" 1500 "python3 scripts/host/launch_probe.py' in text
+    assert 'launch_probe.py' in text and 'kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p policy' not in text.split('step1()')[1].split('step2()')[0]
+    # step7 treats a failed warm-start check / scratch route as non-passing
+    assert 'requires approval' in text or 'needs_approval' in text

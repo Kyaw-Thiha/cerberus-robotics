@@ -122,6 +122,9 @@ class Go2LocoEnv(DirectRLEnv):
         self._num_actions = self._actions.shape[1]
         self._motor_zero_offset = torch.zeros_like(self._actions)
 
+        from ..layout import layout_for
+
+        self._layout = layout_for(bool(getattr(self.cfg, "arm_aware", False)))
         self._frame_dim = int(self.cfg.obs_proprio_dim)
         self._obs_buffer = torch.zeros(
             self.num_envs, self.cfg.num_obs_hist, self._frame_dim, device=self.device
@@ -163,6 +166,7 @@ class Go2LocoEnv(DirectRLEnv):
             "hip_pos_penalty_l1": self.cfg.rewards.hip_pos_penalty_l1,
             "joint_pos_penalty_l1": self.cfg.rewards.joint_pos_penalty_l1,
         }
+        self._reward_weights.update(self._extra_reward_weights())
         self._episode_sums = {
             name: torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
             for name in self._reward_weights
@@ -278,6 +282,9 @@ class Go2LocoEnv(DirectRLEnv):
 
     def _arm_reset(self, env_ids: torch.Tensor) -> None:
         return
+
+    def _extra_reward_weights(self) -> dict:
+        return {}
 
     def _extra_reward_rates(self) -> dict:
         return {}

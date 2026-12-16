@@ -35,6 +35,7 @@ from common.cerberus_compat.physics import pin_physx
 from common.cerberus_description.go2_arx5_spec import GO2_ARX5_BASE_PRIM_REL_PATH
 
 from ..assets.go2_arx5 import make_go2_arx5_robot_cfg
+from ..layout import layout_for
 from ..sensor.lidar_pattern import RaySphericalSlicePatternCfg
 from ..sensor.mid360_raycaster import Mid360RayCaster
 from ..tasks.go2_loco_events import (
@@ -282,6 +283,7 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
 
     state_space = 0
 
+    arm_aware: bool = False
     action_space = 12
     action_scale = 0.25
     action_target_clip = (-100.0, 100.0)
@@ -331,6 +333,29 @@ class Go2LocoEnvCfg(DirectRLEnvCfg):
     obs_foot_clearance_range = (obs_base_lin_vel_range[1], obs_base_lin_vel_range[1] + obs_foot_clearance_dim)
 
     def __post_init__(self):
+        # ONE layout source: JEPLO flat v1 (45-D frame) or arm-aware v2 (62-D frame, 17-D arm extras)
+        layout = layout_for(bool(self.arm_aware))
+        self.obs_proprio_dim = layout.frame_dim
+        self.obs_proprio_hist_dim = layout.proprio_history_dim
+        self.obs_height_scan_dim = layout.height_scan_dim
+        self.obs_priv_dim = layout.privileged.dim
+        self.obs_critic_proprio_dim = layout.critic_proprio.dim
+        self.observation_space = layout.observation_space
+        for attr, span in layout.legacy_ranges().items():
+            setattr(self, attr, span)
+        self.obs_curr_proprio_range = (0, layout.frame_dim)
+        actions = layout.frame.term_slice("previous_actions")
+        self.obs_curr_proprio_actions_range = (actions.start, actions.stop)
+        self.obs_curr_proprio_feet_contact_range = (actions.stop, actions.stop + 4)
+        self.obs_curr_proprio_terrain_flat_one_hot_range = (actions.stop + 4, actions.stop + 6)
+        cmd = layout.frame.term_slice("velocity_commands")
+        self.obs_curr_proprio_cmd_range = (cmd.start, cmd.stop)
+        priv_start = layout.privileged_slice.start
+        self.obs_base_lin_vel_dim = 3
+        self.obs_base_lin_vel_range = (priv_start, priv_start + 3)
+        self.obs_foot_clearance_dim = 4
+        self.obs_foot_clearance_range = (priv_start + 3, priv_start + 7)
+
         self.sim.render_interval = self.decimation
         # Pin PhysX + legacy (non-Newton-native) actuator execution like every Cerberus run.
         pin_physx(self.sim)

@@ -17,6 +17,12 @@ sys.modules[_spec.name] = fs
 _spec.loader.exec_module(fs)
 
 
+def test_action_dim_reads_last_axis_of_batched_action_space():
+    source = _PATH.read_text(encoding="utf-8")
+    assert "env.action_space.shape[-1]" in source
+    assert "env.action_space.shape[0]" not in source
+
+
 def test_parser_defaults_and_step_floor():
     args = fs.build_parser().parse_args(["--models", "onnx_dir", "--out", "out.json"])
     assert args.task == fs.DEFAULT_TASK_ID == "Cerberus-Go2Arx5-ArticulatedOpen-v0"

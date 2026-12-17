@@ -300,6 +300,17 @@ def test_throughput_logger_window_and_atomic_json(tmp_path):
         throughput_logging.ThroughputLogger(path, window_s=1.0, num_envs=0)
 
 
+def test_gpu_contact_check_disables_cameras_by_default():
+    source = (_V2 / "gpu_contact_check.py").read_text(encoding="utf-8")
+    values = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "set_defaults":
+            for kw in node.keywords:
+                if kw.arg == "enable_cameras":
+                    values.append(ast.literal_eval(kw.value))
+    assert values == [False]
+
+
 def test_gpu_contact_hook_pure_reject_mask():
     contact_hook = _load_file("_gpu_contact_hook_for_test", _V2 / "gpu_contact_check.py")
     import numpy as np

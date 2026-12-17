@@ -47,7 +47,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--chunk", type=int, default=64)
     add_launcher_args(parser)
-    parser.set_defaults(enable_cameras=True)
+    parser.set_defaults(enable_cameras=False)
     return parser
 
 

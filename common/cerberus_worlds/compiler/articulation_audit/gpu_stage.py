@@ -332,7 +332,7 @@ def author_isolated_object_usd(
     overrides in the isolated layer when the CPU audit flagged ``needs_enable``. Returns metadata used in
     the per-object GPU result (``loaded_usd`` = this isolated stage file).
     """
-    from pxr import Sdf, Usd, UsdGeom
+    from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
     source = Path(plan["source_usd"])
     if not source.is_file():
@@ -366,6 +366,7 @@ def author_isolated_object_usd(
         target_prim = stage.GetPrimAtPath(object_path)
         target_prim.GetReferences().AddReference(str(source), object_path)
         default_prim = root_path
+        src_target = src_stage.GetPrimAtPath(object_path)
     else:
         default_src = src_stage.GetDefaultPrim()
         if default_src and default_src.IsValid():
@@ -379,7 +380,17 @@ def author_isolated_object_usd(
         target_prim = stage.GetPrimAtPath(root_path)
         target_prim.GetReferences().AddReference(str(source), src_root)
         default_prim = root_path
+        src_target = src_stage.GetPrimAtPath(src_root)
     stage.SetDefaultPrim(stage.GetPrimAtPath(default_prim))
+    # GRScenes object subtrees carry joints but no ArticulationRootAPI; Lab 3.0's UsdFileCfg only
+    # modifies an existing articulation root (it warns "Could not perform modify_articulation_root_properties"
+    # when none exists, then sim.reset fails with "Expected 1 prims ... found 0"). Author the root here.
+    root_present = any(
+        prim.HasAPI(UsdPhysics.ArticulationRootAPI) for prim in Usd.PrimRange(src_target)
+    ) if src_target and src_target.IsValid() else False
+    if not root_present:
+        UsdPhysics.ArticulationRootAPI.Apply(target_prim)
+    articulation_root_authored = not root_present
     enabled: list[str] = []
     missing: list[str] = []
     for joint_path in enable_joint_paths:
@@ -402,6 +413,8 @@ def author_isolated_object_usd(
         "default_prim": str(default_prim),
         "enabled_joints": enabled,
         "missing_enable_joints": missing,
+        "articulation_root_present": root_present,
+        "articulation_root_authored": articulation_root_authored,
     }
     del stage, src_stage
     return meta
@@ -698,14 +711,20 @@ def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], a
         if candidate.get("needs_enable"):
             enable_paths = [j["prim_path"] for j in candidate.get("joints") or [] if j.get("prim_path")]
         isolated = author_isolated_object_usd(plan, isolated_dir / f"{safe}.usda", enable_paths)
+    spawn_usd = str(isolated["loaded_usd"])
+    if not spawn_usd.startswith(("http://", "https://")):
+        spawn_usd = str(Path(spawn_usd).resolve())
+    articulation_props = None
+    if not (isolated.get("articulation_root_authored") or isolated.get("articulation_root_present")):
+        articulation_props = sim_utils.ArticulationRootPropertiesCfg(
+            articulation_enabled=True, fix_root_link=True
+        )
     articulation_cfg = ArticulationCfg(
         prim_path=prim_path,
-        spawn=sim_utils.UsdFileCfg(
-            usd_path=isolated["loaded_usd"],
-            articulation_props=sim_utils.ArticulationRootPropertiesCfg(enabled=True, fix_root_link=True),
-        ),
+        spawn=sim_utils.UsdFileCfg(usd_path=spawn_usd, articulation_props=articulation_props),
         actuators={"all": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=20.0, damping=1.0)},
     )
+    asset = None
     try:
         # Lab 3.0 requires a SimulationContext before any asset is constructed; asset callbacks
         # register on its physics manager and are initialized by the reset after spawn.
@@ -733,6 +752,10 @@ def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], a
         result["isolated_load"] = isolated
         return result
     finally:
+        # A failed candidate never sets _is_initialized, so its callback would re-fire on the next
+        # sim.reset() against the removed prim path; deregister before removing the prim.
+        if asset is not None and hasattr(asset, "_clear_callbacks"):
+            asset._clear_callbacks()
         stage = getattr(sim, "stage", None)
         if stage is not None and stage.GetPrimAtPath(prim_path).IsValid():
             stage.RemovePrim(prim_path)

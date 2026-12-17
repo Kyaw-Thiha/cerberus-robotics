@@ -735,6 +735,72 @@ def test_resolve_object_load_plan_model_only_uses_model_usd(tmp_path):
     assert stage.GetPrimAtPath(obj.joints[0].prim_path).IsValid()
 
 
+def test_isolated_scene_object_authors_articulation_root_at_deep_object_prim(tmp_path):
+    from pxr import UsdPhysics
+
+    objects = _make_composed_scene(tmp_path / "rootfix", scene_name="SYNTH_rootfix", enabled=True)
+    scene = tmp_path / "rootfix" / "home" / "scenes" / "SYNTH_rootfix" / "start_result_interaction.usd"
+    resolved, _missing = objects
+    doc = AuditDocument(source_usd=str(scene), objects=[resolved])
+    candidate = build_candidates(doc)[0]
+    plan = resolve_object_load_plan(candidate)
+    out = tmp_path / "isolated" / "door_root.usda"
+    meta = author_isolated_object_usd(plan, out)
+    assert meta["articulation_root_present"] is False
+    assert meta["articulation_root_authored"] is True
+
+    stage = Usd.Stage.Open(str(out))
+    obj_prim = stage.GetPrimAtPath(resolved.object_path)
+    assert obj_prim.HasAPI(UsdPhysics.ArticulationRootAPI)
+    assert sum(1 for p in Usd.PrimRange(obj_prim) if p.HasAPI(UsdPhysics.ArticulationRootAPI)) == 1
+
+    # Imitate Lab 3.0 UsdFileCfg.spawn: AddReference(isolated_usd) onto /World/Audit/<safe>.
+    spawn_path = "/World/Audit/safe_object"
+    composed = Usd.Stage.CreateInMemory()
+    spawned = UsdGeom.Xform.Define(composed, spawn_path).GetPrim()
+    assert spawned.GetReferences().AddReference(str(out))
+    assert composed.GetPrimAtPath(spawn_path).IsValid()
+    roots = [p.GetPath().pathString for p in Usd.PrimRange(spawned)
+             if p.HasAPI(UsdPhysics.ArticulationRootAPI)]
+    assert len(roots) == 1
+    assert roots[0] == spawn_path + resolved.object_path[len("/Root"):]
+
+
+def test_isolated_model_keeps_existing_articulation_root_without_duplicate(tmp_path):
+    from pxr import UsdPhysics
+
+    model = make_stage(tmp_path / "model_with_root.usda", joint_kind="prismatic", lower=0.0, upper=0.4)
+    src = Usd.Stage.Open(str(model))
+    UsdPhysics.ArticulationRootAPI.Apply(src.GetPrimAtPath("/Root"))
+    src.GetRootLayer().Save()
+    del src
+    obj, _ = inspect_model_file(model, cfg=load_config())
+    candidate = build_candidates(AuditDocument(source_usd=str(model), objects=[obj]))[0]
+    out = tmp_path / "isolated" / "model_with_root.usda"
+    meta = author_isolated_object_usd(resolve_object_load_plan(candidate), out)
+    assert meta["articulation_root_present"] is True
+    assert meta["articulation_root_authored"] is False
+    stage = Usd.Stage.Open(str(out))
+    assert sum(1 for p in Usd.PrimRange(stage.GetPseudoRoot())
+               if p.HasAPI(UsdPhysics.ArticulationRootAPI)) == 1
+
+
+def test_gpu_stage_source_uses_lab30_articulation_props_and_absolute_usd():
+    import ast
+
+    source = Path(__file__).resolve().parents[1].joinpath("gpu_stage.py").read_text(encoding="utf-8")
+    kwarg_sets = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+            if name == "ArticulationRootPropertiesCfg":
+                kwarg_sets.append({kw.arg for kw in node.keywords})
+    assert kwarg_sets and all("articulation_enabled" in k and "enabled" not in k for k in kwarg_sets)
+    assert "Path(spawn_usd).resolve()" in source
+    assert 'isolated.get("articulation_root_authored")' in source
+    assert 'isolated.get("articulation_root_present")' in source
+
+
 # ---------------------------------------------------------------------------------------------------------
 # GPU stage driver (stub Isaac app/sim; no Isaac import)
 # ---------------------------------------------------------------------------------------------------------

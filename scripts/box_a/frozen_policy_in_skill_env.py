@@ -316,7 +316,7 @@ def _run(
         depth_accumulator = l2d.SphericalDepthAccumulator(seed=int(args.seed))
         depth_latest = depth_accumulator.depth_image.astype("float32")
         cmd_term = raw.command_manager.get_term("base_velocity") if hasattr(raw, "command_manager") else None
-        total_action_dim = int(env.action_space.shape[0]) if hasattr(env, "action_space") else 0
+        total_action_dim = int(env.action_space.shape[-1]) if hasattr(env, "action_space") else 0
 
         stages.enter("reset", f"action_dim={total_action_dim}")
         reset_result = env.reset()

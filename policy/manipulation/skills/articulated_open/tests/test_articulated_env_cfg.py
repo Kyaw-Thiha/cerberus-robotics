@@ -1,3 +1,4 @@
+import ast
 import json
 import sys
 
@@ -30,9 +31,105 @@ def test_interface_action_spec_comes_from_policy_interfaces():
 def test_base_velocity_ranges_are_read_from_arm_aware_v2_yaml():
     commands = env_cfg.load_base_velocity_commands()
     raw = yaml.safe_load(env_cfg.ARM_AWARE_V2_CONFIG.read_text())
-    for key in ("lin_vel_x", "lin_vel_y", "ang_vel_z", "heading"):
+    for key in ("lin_vel_x", "lin_vel_y", "ang_vel_z", "heading", "resampling_time_s"):
         assert commands[key] == raw["commands"][key]
     assert commands["heading_command"] == raw["commands"]["heading_command"]
+
+
+def _class_nodes(tree):
+    return {node.name: node for node in ast.walk(tree) if isinstance(node, ast.ClassDef)}
+
+
+def _declared_fields(cls_node):
+    names = set()
+    for stmt in cls_node.body:
+        if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            names.add(stmt.target.id)
+        elif isinstance(stmt, ast.Assign):
+            names.update(t.id for t in stmt.targets if isinstance(t, ast.Name))
+    return names
+
+
+def _missing_fields(cls_node):
+    out = set()
+    for stmt in cls_node.body:
+        if (
+            isinstance(stmt, ast.AnnAssign)
+            and isinstance(stmt.target, ast.Name)
+            and isinstance(stmt.value, ast.Name)
+            and stmt.value.id == "MISSING"
+        ):
+            out.add(stmt.target.id)
+    return out
+
+
+def _post_init_self_paths(cls_node):
+    paths = set()
+    for item in cls_node.body:
+        if not isinstance(item, ast.FunctionDef) or item.name != "__post_init__":
+            continue
+        for node in ast.walk(item):
+            if isinstance(node, ast.Assign):
+                targets = node.targets
+            elif isinstance(node, ast.AnnAssign) and node.value is not None:
+                targets = [node.target]
+            else:
+                continue
+            for target in targets:
+                parts = []
+                cur = target
+                while isinstance(cur, ast.Attribute):
+                    parts.append(cur.attr)
+                    cur = cur.value
+                if isinstance(cur, ast.Name) and cur.id == "self":
+                    paths.add(".".join(reversed(parts)))
+    return paths
+
+
+def test_env_cfg_has_no_lab3_missing_fields_and_declares_mid360():
+    # Lab is not importable on the CPU laptop: AST-check every MISSING field we own plus the Lab 3.0
+    # ManagerBasedEnvCfg/ManagerBasedRLEnvCfg and CabinetSceneCfg fields this cfg must fill. When Lab
+    # is importable (GPU box), also instantiate both tasks and run Lab's own validate().
+    tree = ast.parse(open(env_cfg.__file__, encoding="utf-8").read())
+    classes = _class_nodes(tree)
+    env_node = classes["ArticulatedOpenEnvCfg"]
+    assigned = _post_init_self_paths(env_node)
+
+    prefixes = {
+        "ActionsCfg": "actions",
+        "CommandsCfg": "commands",
+        "TerminationsCfg": "terminations",
+        "ArticulatedOpenSceneCfg": "scene",
+    }
+    for cls_name, prefix in prefixes.items():
+        for field in _missing_fields(classes[cls_name]):
+            assert f"{prefix}.{field}" in assigned, f"{prefix}.{field} left MISSING"
+    for inherited in ("scene.robot", "scene.ee_frame"):
+        assert inherited in assigned
+    assert {"decimation", "episode_length_s"} <= assigned
+    required = {"scene", "observations", "actions", "commands", "events", "rewards", "terminations"}
+    assert required <= _declared_fields(env_node)
+    assert "mid360" in _declared_fields(classes["ArticulatedOpenSceneCfg"])
+
+    calls = [
+        node
+        for node in ast.walk(env_node)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "UniformVelocityCommandCfg"
+    ]
+    assert calls
+    keywords = {kw.arg for call in calls for kw in call.keywords}
+    assert {"asset_name", "ranges", "resampling_time_range"} <= keywords
+    assert "resampling_time_s" in ast.unparse(calls[0])
+
+    if env_cfg._HAS_ISAACLAB:
+        from isaaclab.utils.configclass import validate
+
+        for task in ("drawer", "door"):
+            cfg = env_cfg.make_env_cfg(task)
+            assert validate(cfg) == []
+            assert hasattr(cfg.scene, "mid360")
 
 
 def test_success_helpers_match_predicate():

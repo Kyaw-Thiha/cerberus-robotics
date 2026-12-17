@@ -135,7 +135,7 @@ def load_base_velocity_commands() -> dict[str, Any]:
     if not isinstance(data, Mapping) or not isinstance(data.get("commands"), Mapping):
         raise ValueError(f"{ARM_AWARE_V2_CONFIG}: missing commands mapping")
     commands = dict(data["commands"])
-    for key in ("lin_vel_x", "lin_vel_y", "ang_vel_z"):
+    for key in ("lin_vel_x", "lin_vel_y", "ang_vel_z", "resampling_time_s"):
         value = commands.get(key)
         if not isinstance(value, Sequence) or len(value) != 2:
             raise ValueError(f"{ARM_AWARE_V2_CONFIG}: commands.{key} must be a 2-element range")
@@ -316,7 +316,7 @@ if _HAS_ISAACLAB:
     from isaaclab.managers import (
         TerminationTermCfg as DoneTerm,
     )
-    from isaaclab.sensors import FrameTransformerCfg
+    from isaaclab.sensors import FrameTransformerCfg, RayCasterCfg
     from isaaclab.sensors.frame_transformer import OffsetCfg
     from isaaclab.utils import configclass
     from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR  # noqa: F401
@@ -389,6 +389,10 @@ if _HAS_ISAACLAB:
     @configclass
     class ArticulatedOpenSceneCfg(CabinetSceneCfg):
         """Cabinet env scene with GO2_ARX5_CFG and the ARX5 TCP/finger frames."""
+
+        # Declared so callers (frozen-policy smoke) can attach the JEPLO mid360 lidar as a scene entity;
+        # default None keeps the plain cabinet env free of the ray caster.
+        mid360: RayCasterCfg | None = None
 
     @configclass
     class ActionsCfg:
@@ -580,6 +584,7 @@ if _HAS_ISAACLAB:
                 ranges_kwargs["heading"] = tuple(float(v) for v in cv["heading"])
             self.commands.base_velocity = UniformVelocityCommandCfg(
                 asset_name="robot",
+                resampling_time_range=tuple(float(v) for v in cv["resampling_time_s"]),
                 heading_command=bool(cv.get("heading_command", False)),
                 heading_control_stiffness=float(cv.get("heading_control_stiffness", 1.0)),
                 rel_standing_envs=float(cv.get("rel_standing_envs", 0.0)),

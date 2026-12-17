@@ -7,7 +7,7 @@ isaaclab / policy imports happen inside :func:`_run_after_launch` after ``AppLau
 
     python policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py \\
         --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 4 --steps 50 \\
-        --out outputs/s18_status/box_a/step3b_smoke_arm_aware.json --headless
+        --out outputs/s18_status/box_a/step3b_smoke_arm_aware.json
 
 Launches the Kit app headless, registers the plugin tasks, builds the task with ``num_envs``, resets,
 logs observation shapes and finite checks, steps with small random leg actions and records per-step wall

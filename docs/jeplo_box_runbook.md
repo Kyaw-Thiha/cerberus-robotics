@@ -360,7 +360,7 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 b
 Preflight: step 6 must have produced `outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz`
 (`test -f ...`; `ArmAwareEnvCfg` raises `FileNotFoundError` at construction without it). Runs the env track's
 `policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py` (CLI `--task --num-envs
---steps --out --headless`; imported after `AppLauncher`, UNTESTED IN SIMULATOR) for flat v1 (step-time baseline),
+--steps --out`; imported after `AppLauncher`, UNTESTED IN SIMULATOR) for flat v1 (step-time baseline),
 `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`, `Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets` at 16 envs x 200
 random-action steps, then `...-ArmAware-v2` at 256 envs. It logs construct OK, obs shapes (1051 / `(2,25,60)`;
 flat 845), first reset OK, finite checks and per-step wall time (warm-up excluded), and writes a JSON
@@ -379,7 +379,7 @@ for spec in \
   "Isaac-Go2-Arx5-JeploLab3-ArmAware-v2|256|step3b_arm_aware_v2_256.json"; do
   IFS='|' read -r TASK NENV OUTNAME <<< "$spec"
   CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-a CERBERUS_STARTUP_WINDOW_S=1500 bash scripts/host/vm_container.sh \
-    "cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $SMOKE --headless --task $TASK --num-envs $NENV --steps 200 --out outputs/s18_status/box_a/$OUTNAME"
+    "cd /workspace/cerberus && export TERM=xterm MDL_SYSTEM_PATH=/workspace/cerberus-data/scenes/grscenes/home/Materials PYTHONPATH=/workspace/cerberus:/workspace/cerberus/third_party/jeplo/training/lejepa:/workspace/cerberus-data/pydeps ISAACLAB_PATH=/workspace/isaaclab CERBERUS_STARTUP_WINDOW_S=1500 && timeout --kill-after=30s 900 bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p $SMOKE --task $TASK --num-envs $NENV --steps 200 --out outputs/s18_status/box_a/$OUTNAME"
 done
 ```
 

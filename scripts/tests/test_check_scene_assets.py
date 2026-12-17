@@ -146,6 +146,29 @@ def test_light_scene_is_not_flagged(monkeypatch, tmp_path):
     assert chk.check(_args(monkeypatch, tmp_path))["passed"] is True
 
 
+def test_unresolved_reports_accepts_plain_list_and_tuple_dependency_result(monkeypatch):
+    import sys
+    import types
+
+    out = chk.unresolved_reports([_Asset("k/tex_a.png")])
+    assert out == {"count": 1, "by_extension": {".png": 1}, "sample": ["k/tex_a.png"]}
+
+    class _FakeUsdUtils:
+        @staticmethod
+        def ComputeAllDependencies(path):
+            assert path == "scene.usd"
+            return ([_Asset("layer.usd")], [_Asset("a.png"), _Asset("b.mdl")], [])
+
+    fake_pxr = types.ModuleType("pxr")
+    fake_pxr.UsdUtils = _FakeUsdUtils
+    monkeypatch.setitem(sys.modules, "pxr", fake_pxr)
+    monkeypatch.setattr(chk, "geometry_weight", lambda p: {"mesh_prims": 7, "triangles": 42})
+    report = chk.usd_closure(Path("scene.usd"))
+    assert report["layers"] == 1 and report["assets"] == 2
+    assert report["mesh_prims"] == 7 and report["triangles"] == 42
+    assert report["unresolved"] == {"count": 0, "by_extension": {}, "sample": []}
+
+
 def test_geometry_weight_and_proxy_faces_are_reported_not_crashing(tmp_path):
     # real pxr on a trivial USD when available; otherwise the empty-file path must still answer zeros
     usd = tmp_path / "empty.usd"

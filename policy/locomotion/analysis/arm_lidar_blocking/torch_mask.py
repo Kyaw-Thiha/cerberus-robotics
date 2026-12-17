@@ -30,9 +30,12 @@ def _torch_config(config_path, capsules_cfg, max_range_m):
     return config, caps, max_range
 
 
-def _torch_origin_quat(sensor_pose_in_base, torch):
+def _torch_origin_quat(sensor_pose_in_base, torch, device=None):
     origin, quat = _dm._parse_sensor_pose(sensor_pose_in_base)
-    return torch.as_tensor(origin, dtype=torch.float64), torch.as_tensor(quat, dtype=torch.float64)
+    return (
+        torch.as_tensor(origin, dtype=torch.float64, device=device),
+        torch.as_tensor(quat, dtype=torch.float64, device=device),
+    )
 
 
 def _quat_matrix_torch(quat, torch):
@@ -184,6 +187,7 @@ def arm_occlusion_pixel_mask(
             raise ValueError(f"joint {name} shape {tuple(arr.shape)} != {batch_shape}")
     n_envs = int(np.prod(batch_shape)) if batch_shape else 1
     q = torch.stack(arrays, dim=-1).reshape(n_envs, kin.N_DOF)
+    device = q.device
 
     defaults = {
         "joint7": float(config["gripper"]["joint7_m"]),
@@ -198,9 +202,7 @@ def arm_occlusion_pixel_mask(
             val = torch.full((n_envs,), default, dtype=torch.float64, device=device)
         gripper_q[name] = val
 
-    origin, quat = _torch_origin_quat(sensor_pose_in_base, torch)
-    origin = origin.to(q.device)
-    quat = quat.to(q.device)
+    origin, quat = _torch_origin_quat(sensor_pose_in_base, torch, device=device)
     rot = _quat_matrix_torch(quat, torch)
     dirs = torch.as_tensor(ray_dirs_sensor, dtype=torch.float64, device=q.device)
     n_v = int(config["pattern"]["vertical_rays"])
@@ -213,7 +215,7 @@ def arm_occlusion_pixel_mask(
         raise ValueError(f"ray_dirs_sensor must have shape ({n_v}, {n_h}, 3) or ({n_v * n_h}, 3)")
     dirs_base = dirs_flat @ rot.T
     norms = torch.linalg.norm(dirs_base, dim=1)
-    if bool((norms < 1e-12).any()):
+    if not norms.is_meta and bool((norms < 1e-12).any()):
         raise ValueError("ray_dirs_sensor contains a zero-length direction")
     unit = dirs_base / norms.unsqueeze(-1)
     ray_ends = origin.unsqueeze(0) + float(max_range) * unit

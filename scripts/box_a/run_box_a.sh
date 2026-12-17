@@ -229,7 +229,7 @@ step3b() {
     IFS='|' read -r task nenv outname tbox <<< "$spec"
     one_rc=0
     echo "[box_a] step3b task=$task num_envs=$nenv time_box_s=$tbox out=$outname" >>"$logf"
-    container_run "$logf" "$tbox" "" "$smoke --headless --task $task --num-envs $nenv --steps 200 --out outputs/s18_status/box_a/$outname" || one_rc=$?
+    container_run "$logf" "$tbox" "" "$smoke --task $task --num-envs $nenv --steps 200 --out outputs/s18_status/box_a/$outname" || one_rc=$?
     if [[ $one_rc -ne 0 ]]; then
       echo "[box_a] step3b task=$task num_envs=$nenv failed rc=$one_rc; continuing with remaining tasks" >>"$logf"
       rc=1

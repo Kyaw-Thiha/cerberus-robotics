@@ -53,9 +53,15 @@ def unresolved_reports(deps: Any) -> dict[str, Any]:
     """Summarise ``UsdUtils.ComputeAllDependencies``' unresolved asset paths.
 
     Unresolved entries are ``Sdf.AssetPath`` objects; only their authored path is reported (never the resolved
-    search-path expansion), so the output stays readable and hash-stable.
+    search-path expansion), so the output stays readable and hash-stable. Accepts the Sim 6.2/usd-core
+    3-tuple (layers, assets, unresolved), a plain unresolved list, or an object exposing ``.unresolvedAssets``.
     """
-    paths = [getattr(a, "path", str(a)) for a in deps.unresolvedAssets]
+    raw = getattr(deps, "unresolvedAssets", None)
+    if raw is None and isinstance(deps, (tuple, list)) and len(deps) == 3:
+        raw = deps[2]
+    if raw is None:
+        raw = deps
+    paths = [getattr(a, "path", str(a)) for a in raw]
     kinds: dict[str, int] = {}
     for p in paths:
         ext = Path(p).suffix.lower() or "<none>"
@@ -67,7 +73,11 @@ def usd_closure(usd_path: Path) -> dict[str, Any]:
     """Layer and asset counts, unresolved paths, and the geometry weight of one USD."""
     from pxr import UsdUtils
 
-    layers, assets, deps = UsdUtils.ComputeAllDependencies(str(usd_path))
+    deps = UsdUtils.ComputeAllDependencies(str(usd_path))
+    if hasattr(deps, "layers") and hasattr(deps, "assets"):
+        layers, assets = deps.layers, deps.assets
+    else:
+        layers, assets = deps[0], deps[1]
     report = unresolved_reports(deps)
     weight = geometry_weight(usd_path)
     return {

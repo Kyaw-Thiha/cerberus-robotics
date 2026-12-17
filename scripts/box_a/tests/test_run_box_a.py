@@ -85,6 +85,8 @@ def test_item3_wiring_static():
 def test_steps_3b_3c_wired_static():
     text = _SCRIPT.read_text(encoding="utf-8")
     assert "smoke_arm_aware.py" in text
+    assert "$smoke --task $task --num-envs $nenv" in text
+    assert "$smoke --headless" not in text
     assert "ArmAware-v2-JointTargets" in text and "--num-envs $nenv" in text and "|256|" in text
     assert "check_env_sanity.py" in text
     assert "step3b_env_overhead.json" in text

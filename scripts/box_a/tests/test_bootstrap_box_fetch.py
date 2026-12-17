@@ -9,6 +9,8 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+import pytest
+
 _BOX_A = Path(__file__).resolve().parents[1]
 _REPO = _BOX_A.parents[1]
 _COMMIT = "a" * 40
@@ -44,13 +46,16 @@ sys.exit(2)
 '''
 
 
-def _make_fixture(tmp_path: Path, *, with_projection: bool = True) -> Path:
+def _make_fixture(
+    tmp_path: Path, *, with_projection: bool = True, extra_files: tuple[tuple[str, bytes], ...] = ()
+) -> Path:
     fixture = tmp_path / "fixture"
     fixture.mkdir()
     manifest = json.dumps({"commit": _COMMIT}).encode()
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for name, data in (("manifest.json", manifest), ("repo/README.txt", b"marker\n")):
+        entries = (("manifest.json", manifest), ("repo/README.txt", b"marker\n")) + extra_files
+        for name, data in entries:
             info = tarfile.TarInfo(name)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
@@ -102,6 +107,52 @@ def test_bootstrap_box_b_fetches_step7_projection_json_with_real_script(tmp_path
     assert json.loads(proj.read_text())["decision"]["route"] == "warm_start"
     assert (repo / "outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz").read_bytes() == b"npz-bytes"
     assert "secret" not in proc.stdout + proc.stderr
+
+
+def test_bootstrap_box_allows_env_example_in_package(tmp_path):
+    fixture = _make_fixture(
+        tmp_path,
+        extra_files=(
+            ("repo/.env.example", b"EXAMPLE_ONLY=1\n"),
+            ("repo/config/.env.example", b"EXAMPLE_ONLY=2\n"),
+        ),
+    )
+    repo = tmp_path / "repo"
+    proc = subprocess.run(
+        [
+            "bash", str(_BOX_A / "bootstrap_box.sh"), "--commit", _COMMIT, "--box", "a",
+            "--repo-dir", str(repo), "--data-dir", str(tmp_path / "data"),
+            "--helper", str(_fake_helper(tmp_path)),
+        ],
+        env=_env(fixture),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (repo / ".env.example").read_text() == "EXAMPLE_ONLY=1\n"
+    assert (repo / "config/.env.example").read_text() == "EXAMPLE_ONLY=2\n"
+
+
+@pytest.mark.parametrize("name", ["repo/.env", "repo/.env.local", "repo/config/.env"])
+def test_bootstrap_box_refuses_real_env_files_in_package(tmp_path, name):
+    fixture = _make_fixture(tmp_path, extra_files=((name, b"SECRET=never-ship\n"),))
+    repo = tmp_path / "repo"
+    proc = subprocess.run(
+        [
+            "bash", str(_BOX_A / "bootstrap_box.sh"), "--commit", _COMMIT, "--box", "a",
+            "--repo-dir", str(repo), "--data-dir", str(tmp_path / "data"),
+            "--helper", str(_fake_helper(tmp_path)),
+        ],
+        env=_env(fixture),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 4
+    assert "refusing: .env found in package" in proc.stderr
+    assert not repo.exists()
+    assert "never-ship" not in proc.stdout + proc.stderr
 
 
 def test_bootstrap_box_b_fails_loudly_when_projection_missing(tmp_path):

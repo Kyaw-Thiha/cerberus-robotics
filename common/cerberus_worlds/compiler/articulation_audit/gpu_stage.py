@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -530,6 +532,56 @@ def merge_gpu_results(
     return doc
 
 
+DEFAULT_CABINET_USD = (
+    "https://omniverse-content-production.s3-us-west-2.amazonaws.com/Assets/Isaac/6.0"
+    "/Props/Sektion_Cabinet/sektion_cabinet_instanceable.usd"
+)
+
+
+def reference_cabinet_candidate(cabinet_usd: str | None = None) -> dict[str, Any]:
+    """Isaac Lab's Sektion cabinet as the first reference object (known-good articulation)."""
+    source = str(cabinet_usd or os.environ.get("CERBERUS_CABINET_USD") or "").strip()
+    if not source:
+        try:
+            from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR  # lazy, GPU-box only
+
+            source = f"{ISAAC_NUCLEUS_DIR}/Props/Sektion_Cabinet/sektion_cabinet_instanceable.usd"
+        except Exception:
+            source = DEFAULT_CABINET_USD
+    joints = [
+        {
+            "prim_path": f"/{name}",
+            "joint_type": joint_type,
+            "lower": None,
+            "upper": None,
+            "normalized_units": "rad" if joint_type == "revolute" else "m",
+            "range": None,
+            "moving_link": None,
+            "handle": None,
+            "handle_prim_path": None,
+            "opening_direction": None,
+            "opening_direction_source": "reference_cabinet",
+        }
+        for name, joint_type in (
+            ("door_left_joint", "revolute"),
+            ("door_right_joint", "revolute"),
+            ("drawer_top_joint", "prismatic"),
+            ("drawer_bottom_joint", "prismatic"),
+        )
+    ]
+    return {
+        "object_id": "_reference_cabinet",
+        "object_kind": "cabinet",
+        "object_path": None,
+        "source_usd": source,
+        "source_asset": "Isaac Lab cabinet",
+        "joints": joints,
+        "handle_prim_path": None,
+        "needs_enable": False,
+        "reference": True,
+    }
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Isaac Lab-touching part (thin, UNTESTED IN SIMULATOR; imports are lazy)
 # ---------------------------------------------------------------------------------------------------------
@@ -538,17 +590,18 @@ class _IsaacLabAuditAdapter:
 
     The API calls are shaped like the pinned Lab 3.0 Articulation methods
     (``write_joint_position_to_sim_index`` / ``write_joint_velocity_to_sim_index`` /
-    ``actuators.target_command.set_position_index`` / ``as_tensor`` for ProxyArray). This class was
-    never executed in a simulator on this CPU-only laptop; the pure driver above is what CPU tests
-    exercise through a stub adapter.
+    ``actuators.target_command.set_position_index`` / ``write_data_to_sim`` / ``as_tensor``
+    for ProxyArray). This class was never executed in a simulator on this CPU-only laptop; the
+    pure driver above is what CPU tests exercise through a stub adapter.
     """
 
-    def __init__(self, asset, app, device: str, loaded_usd: str, load_mode: str):
+    def __init__(self, asset, sim, device: str, loaded_usd: str, load_mode: str):
         self._asset = asset
-        self._app = app
+        self._sim = sim
         self._device = device
         self.loaded_usd = loaded_usd
         self.load_mode = load_mode
+        self._dt = float(sim.get_physics_dt()) if hasattr(sim, "get_physics_dt") else 1.0 / 60.0
 
     def joint_names(self) -> list[str]:
         return list(self._asset.joint_names)
@@ -584,10 +637,13 @@ class _IsaacLabAuditAdapter:
         from common.cerberus_compat.isaac_data import as_tensor
 
         jid = self._reset_joint(joint_name, initial_position)
+        # Lab 3.0: stage actuator command -> write to sim -> step -> refresh data buffers
         for _ in range(max(1, steps) + max(0, settle_steps)):
             cmd = torch.tensor([[float(target)]], device=self._device)
             self._asset.actuators.target_command.set_position_index(value=cmd, joint_ids=[jid])
-            self._app.update()
+            self._asset.write_data_to_sim()
+            self._sim.step()
+            self._asset.update(self._dt)
         positions = as_tensor(self._asset.data.joint_pos)
         end_pos = float(positions[0, jid].detach().cpu().item())
         # Penetration is not instrumented yet on the box; honest zero until measured there.
@@ -608,60 +664,167 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--headless", action="store_true", default=True)
     p.add_argument("--device", default="cuda:0")
     p.add_argument("--enable_cameras", action="store_true", default=False)
+    p.add_argument(
+        "--reference-cabinet",
+        action="store_true",
+        default=False,
+        help="run Isaac Lab's Sektion cabinet first as a known-good reference object",
+    )
+    p.add_argument("--reference-cabinet-usd", default=None, help="override USD for the reference cabinet")
     return p.parse_args(argv)
 
 
-def _run_candidate_in_sim(app, candidate: dict[str, Any], cfg: dict[str, Any], args) -> dict[str, Any]:
+def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], args) -> dict[str, Any]:
     """UNTESTED IN SIMULATOR: load ONLY the audited object, then run the pure adapter driver."""
     import isaaclab.sim as sim_utils  # lazy
     from isaaclab.actuators import ImplicitActuatorCfg  # lazy
     from isaaclab.assets import Articulation, ArticulationCfg  # lazy
 
     safe = str(candidate["object_id"]).strip("/").replace("/", "__")
-    plan = resolve_object_load_plan(candidate, scene_usd_override=getattr(args, "usd", None))
-    isolated_dir = Path(args.out_dir) / "_isolated"
-    enable_paths = []
-    if candidate.get("needs_enable"):
-        enable_paths = [j["prim_path"] for j in candidate.get("joints") or [] if j.get("prim_path")]
-    isolated = author_isolated_object_usd(plan, isolated_dir / f"{safe}.usda", enable_paths)
+    prim_path = f"/World/Audit/{safe}"
+    if candidate.get("reference"):
+        isolated = {
+            "loaded_usd": candidate["source_usd"],
+            "load_mode": "reference_cabinet",
+            "source_usd": candidate["source_usd"],
+            "object_path": None,
+            "enabled_joints": [],
+            "missing_enable_joints": [],
+        }
+    else:
+        plan = resolve_object_load_plan(candidate, scene_usd_override=getattr(args, "usd", None))
+        isolated_dir = Path(args.out_dir) / "_isolated"
+        enable_paths = []
+        if candidate.get("needs_enable"):
+            enable_paths = [j["prim_path"] for j in candidate.get("joints") or [] if j.get("prim_path")]
+        isolated = author_isolated_object_usd(plan, isolated_dir / f"{safe}.usda", enable_paths)
     articulation_cfg = ArticulationCfg(
-        prim_path=f"/World/Audit/{safe}",
+        prim_path=prim_path,
         spawn=sim_utils.UsdFileCfg(
             usd_path=isolated["loaded_usd"],
             articulation_props=sim_utils.ArticulationRootPropertiesCfg(enabled=True, fix_root_link=True),
         ),
         actuators={"all": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=20.0, damping=1.0)},
     )
-    asset = Articulation(articulation_cfg)
-    asset.reset()
-    adapter = _IsaacLabAuditAdapter(
-        asset, app, args.device, loaded_usd=isolated["loaded_usd"], load_mode=isolated["load_mode"]
-    )
-    result = run_candidate_with_adapter(adapter, candidate, cfg)
-    result["isolated_load"] = isolated
-    return result
+    try:
+        # Lab 3.0 requires a SimulationContext before any asset is constructed; asset callbacks
+        # register on its physics manager and are initialized by the reset after spawn.
+        asset = Articulation(articulation_cfg)
+        sim.reset()
+        asset.reset()
+        candidate = dict(candidate)
+        candidate["joints"] = [dict(j) for j in candidate.get("joints") or []]
+        if candidate.get("reference"):
+            from common.cerberus_compat.isaac_data import as_tensor
+
+            names = list(asset.joint_names)
+            limits = as_tensor(asset.data.joint_pos_limits)
+            for entry in candidate["joints"]:
+                name = joint_name_from_entry(entry)
+                if name in names:
+                    jid = names.index(name)
+                    entry["lower"] = float(limits[0, jid, 0].detach().cpu().item())
+                    entry["upper"] = float(limits[0, jid, 1].detach().cpu().item())
+                    entry["range"] = entry["upper"] - entry["lower"]
+        adapter = _IsaacLabAuditAdapter(
+            asset, sim, args.device, loaded_usd=isolated["loaded_usd"], load_mode=isolated["load_mode"]
+        )
+        result = run_candidate_with_adapter(adapter, candidate, cfg)
+        result["isolated_load"] = isolated
+        return result
+    finally:
+        stage = getattr(sim, "stage", None)
+        if stage is not None and stage.GetPrimAtPath(prim_path).IsValid():
+            stage.RemovePrim(prim_path)
 
 
-def run_gpu_stage(args: argparse.Namespace, cfg: dict[str, Any] | None = None) -> int:
-    """Open the Isaac app and write one per-object JSON per CPU candidate (UNTESTED IN SIMULATOR)."""
+def run_gpu_stage(
+    args: argparse.Namespace,
+    cfg: dict[str, Any] | None = None,
+    *,
+    app_launcher_factory=None,
+    sim_factory=None,
+    candidate_runner=None,
+) -> int:
+    """Open the Isaac app and write one per-object JSON per CPU candidate (UNTESTED IN SIMULATOR).
+
+    Each result/error JSON is written immediately after its object; any per-object failure is recorded
+    in that object's JSON and makes the stage return a non-zero exit code.
+    """
     cfg = cfg or load_config(getattr(args, "config", None))
     audit_path = Path(args.audit)
     doc = AuditDocument.from_dict(json.loads(audit_path.read_text(encoding="utf-8")))
     candidates = build_candidates(doc)
+    if getattr(args, "reference_cabinet", False):
+        candidates.insert(0, reference_cabinet_candidate(getattr(args, "reference_cabinet_usd", None)))
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    from isaaclab.app import AppLauncher  # lazy
+    if not candidates:
+        print("articulation GPU stage: no candidate_openable objects in audit", file=sys.stderr, flush=True)
+        return 2
+    if app_launcher_factory is None or sim_factory is None:
+        from isaaclab.app import AppLauncher  # lazy
+        from isaaclab.sim import SimulationCfg, SimulationContext  # lazy
 
-    app_launcher = AppLauncher(args)
-    app = app_launcher.app
+        app_launcher_factory = app_launcher_factory or AppLauncher
+        if sim_factory is None:
+            def sim_factory(args):  # noqa: F811 - lazy default for the GPU box
+                return SimulationContext(SimulationCfg(device=getattr(args, "device", "cuda:0")))
+    app = app_launcher_factory(args).app
+    runner = candidate_runner or _run_candidate_in_sim
+    failures: list[str] = []
+    rc = 0
     try:
+        sim = sim_factory(args)
         for candidate in candidates:
-            result = _run_candidate_in_sim(app, candidate, cfg, args)
             safe = str(candidate["object_id"]).strip("/").replace("/", "__") + ".json"
-            (out_dir / safe).write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            out_file = out_dir / safe
+            try:
+                result = runner(sim, candidate, cfg, args)
+                if not isinstance(result, dict) or result.get("object_id") != candidate.get("object_id"):
+                    raise RuntimeError("candidate runner returned a malformed result")
+                if result.get("error"):
+                    failures.append(str(candidate["object_id"]))
+            except Exception as exc:  # noqa: BLE001 - per-object error recorded in its JSON
+                failures.append(str(candidate["object_id"]))
+                print(
+                    f"[articulation_gpu_stage] ERROR {candidate['object_id']}: {type(exc).__name__}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                traceback.print_exc()
+                result = {
+                    "schema_version": GPU_RESULT_SCHEMA_VERSION,
+                    "object_id": candidate["object_id"],
+                    "object_kind": candidate.get("object_kind"),
+                    "object_path": candidate.get("object_path"),
+                    "source_usd": candidate.get("source_usd"),
+                    "load_mode": "unknown",
+                    "loaded_usd": None,
+                    "stage": STAGE_GPU,
+                    "drive": {"attempted": False, "joints": [], "stall": True,
+                              "opened_fraction": 0.0, "max_penetration_m": 0.0},
+                    "contact": {"attempted": False, "stall": True,
+                                "opened_fraction": 0.0, "max_penetration_m": 0.0},
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            tmp = out_file.with_name(out_file.name + ".tmp")
+            tmp.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(out_file)
+            print(f"[articulation_gpu_stage] wrote {out_file}", file=sys.stderr, flush=True)
+        rc = 1 if failures else 0
+    except BaseException:
+        traceback.print_exc()
+        rc = 1
+        raise
     finally:
-        app.close()
-    return 0
+        # Lab 3.0's AppLauncher.close(exit_code=...) exits Kit with that code; passing 0 there
+        # would swallow failures and force a zero exit status.
+        try:
+            app.close(exit_code=rc)
+        except TypeError:
+            app.close()
+    return rc
 
 
 def main(argv: list[str] | None = None) -> int:

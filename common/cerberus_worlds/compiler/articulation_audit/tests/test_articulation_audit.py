@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from pxr import Sdf, Usd, UsdGeom, UsdPhysics
@@ -25,8 +26,10 @@ from common.cerberus_worlds.compiler.articulation_audit.gpu_stage import (
     build_candidates,
     evaluate_limit_attempt,
     merge_gpu_results,
+    reference_cabinet_candidate,
     resolve_object_load_plan,
     run_candidate_with_adapter,
+    run_gpu_stage,
 )
 from common.cerberus_worlds.compiler.articulation_audit.opening_direction import (
     count_openable_joints_opening_to_lower,
@@ -730,6 +733,183 @@ def test_resolve_object_load_plan_model_only_uses_model_usd(tmp_path):
     stage = Usd.Stage.Open(str(out))
     assert stage.GetPrimAtPath("/Root").IsValid()
     assert stage.GetPrimAtPath(obj.joints[0].prim_path).IsValid()
+
+
+# ---------------------------------------------------------------------------------------------------------
+# GPU stage driver (stub Isaac app/sim; no Isaac import)
+# ---------------------------------------------------------------------------------------------------------
+class _StubApp:
+    def __init__(self):
+        self.close_codes = []
+
+    def close(self, exit_code=0):
+        self.close_codes.append(exit_code)
+
+
+class _StubLauncher:
+    def __init__(self, app):
+        self.app = app
+
+
+def _gpu_stage_args(tmp_path, *, reference=False, reference_usd=None):
+    audit = tmp_path / "audit.json"
+    audit.write_text(json.dumps(_candidate_doc().to_dict()), encoding="utf-8")
+    return SimpleNamespace(
+        audit=str(audit),
+        out_dir=str(tmp_path / "out"),
+        usd=None,
+        config=None,
+        device="cuda:0",
+        reference_cabinet=reference,
+        reference_cabinet_usd=reference_usd,
+    )
+
+
+def _ok_result(candidate):
+    return {
+        "schema_version": GPU_RESULT_SCHEMA_VERSION,
+        "object_id": candidate["object_id"],
+        "stage": STAGE_GPU,
+        "error": None,
+    }
+
+
+def test_run_gpu_stage_writes_per_object_json_immediately_and_fails_loudly(tmp_path):
+    args = _gpu_stage_args(tmp_path)
+    app = _StubApp()
+    sim_stub = object()
+    seen = []
+    out_dir = Path(args.out_dir)
+
+    def runner(sim, candidate, cfg, stage_args):
+        assert sim is sim_stub
+        seen.append(candidate["object_id"])
+        # o1.json must already be on disk before o2 starts (written right after each object)
+        if candidate["object_id"] == "o1":
+            assert not (out_dir / "o1.json").exists()
+        if candidate["object_id"] == "o2":
+            assert (out_dir / "o1.json").is_file()
+            raise RuntimeError("sim boom")
+        return _ok_result(candidate)
+
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: sim_stub,
+        candidate_runner=runner,
+    )
+    assert rc == 1
+    assert app.close_codes == [1]
+    assert seen == ["o1", "o2"]
+    o1 = json.loads((out_dir / "o1.json").read_text(encoding="utf-8"))
+    o2 = json.loads((out_dir / "o2.json").read_text(encoding="utf-8"))
+    assert o1["error"] is None
+    assert o2["object_id"] == "o2"
+    assert "RuntimeError: sim boom" in o2["error"]
+    assert o2["stage"] == STAGE_GPU
+    assert o2["drive"]["attempted"] is False
+    assert not list(out_dir.glob("*.tmp"))
+    merged = merge_gpu_results(_candidate_doc(), out_dir, load_config())
+    by_id = {o.object_id: o for o in merged.objects}
+    assert by_id["o2"].verdict == VERDICT_NOT_OPENABLE
+    assert by_id["o2"].reason == "gpu_error"
+
+
+def test_run_gpu_stage_reports_runner_error_field_as_failure(tmp_path):
+    args = _gpu_stage_args(tmp_path)
+    app = _StubApp()
+    out_dir = Path(args.out_dir)
+
+    def runner(sim, candidate, cfg, stage_args):
+        result = _ok_result(candidate)
+        if candidate["object_id"] == "o2":
+            result["error"] = "load failed"
+        return result
+
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: object(),
+        candidate_runner=runner,
+    )
+    assert rc == 1
+    assert app.close_codes == [1]
+    o2 = json.loads((out_dir / "o2.json").read_text(encoding="utf-8"))
+    assert o2["error"] == "load failed"
+    assert (out_dir / "o1.json").is_file()
+
+
+def test_run_gpu_stage_all_success_returns_zero_and_closes_app_zero(tmp_path):
+    args = _gpu_stage_args(tmp_path)
+    app = _StubApp()
+
+    def runner(sim, candidate, cfg, stage_args):
+        return _ok_result(candidate)
+
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: object(),
+        candidate_runner=runner,
+    )
+    assert rc == 0
+    assert app.close_codes == [0]
+    assert sorted(p.name for p in Path(args.out_dir).glob("*.json")) == ["o1.json", "o2.json"]
+
+
+def test_run_gpu_stage_no_candidates_fails_nonzero(tmp_path):
+    doc = AuditDocument(source_usd="synthetic", objects=[
+        ObjectAudit(object_id="o3", object_kind="door", verdict=VERDICT_NOT_OPENABLE, reason="locked_limits",
+                    stage=STAGE_CPU),
+    ])
+    audit = tmp_path / "audit.json"
+    audit.write_text(json.dumps(doc.to_dict()), encoding="utf-8")
+    args = SimpleNamespace(audit=str(audit), out_dir=str(tmp_path / "out"), usd=None, config=None,
+                           device="cuda:0", reference_cabinet=False, reference_cabinet_usd=None)
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(_StubApp()),
+        sim_factory=lambda a: object(),
+        candidate_runner=lambda *a: pytest.fail("runner must not be called"),
+    )
+    assert rc == 2
+
+
+def test_reference_cabinet_candidate_runs_first_when_enabled(tmp_path, monkeypatch):
+    monkeypatch.setenv("CERBERUS_CABINET_USD", "/local/sektion_cabinet_instanceable.usd")
+    candidate = reference_cabinet_candidate()
+    assert candidate["reference"] is True
+    assert candidate["object_id"] == "_reference_cabinet"
+    assert candidate["source_usd"] == "/local/sektion_cabinet_instanceable.usd"
+    assert [j["prim_path"].rsplit("/", 1)[-1] for j in candidate["joints"]] == [
+        "door_left_joint", "door_right_joint", "drawer_top_joint", "drawer_bottom_joint",
+    ]
+
+    args = _gpu_stage_args(tmp_path, reference=True, reference_usd="/override/cabinet.usd")
+    app = _StubApp()
+    calls = []
+
+    def runner(sim, cand, cfg, stage_args):
+        calls.append((cand["object_id"], cand.get("reference")))
+        return _ok_result(cand)
+
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: object(),
+        candidate_runner=runner,
+    )
+    assert rc == 0
+    assert calls[0] == ("_reference_cabinet", True)
+    assert [name for name, _ in calls[1:]] == ["o1", "o2"]
+    ref = json.loads((Path(args.out_dir) / "_reference_cabinet.json").read_text(encoding="utf-8"))
+    assert ref["object_id"] == "_reference_cabinet"
+    assert ref["error"] is None
 
 
 # ---------------------------------------------------------------------------------------------------------

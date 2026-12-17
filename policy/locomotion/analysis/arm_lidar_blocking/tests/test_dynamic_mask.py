@@ -180,3 +180,17 @@ def test_torch_twin_batched_multi_env_regression():
         )
         assert tuple(single_pt.shape) == (25, 60)
         np.testing.assert_array_equal(single_pt.cpu().numpy(), mask_np[i])
+
+
+def test_torch_twin_follows_non_default_input_device():
+    """Regression for the env step-3b bug: default gripper tensors stay on the joint input device."""
+    torch = pytest.importorskip("torch")
+    tm = _load("_torch_mask_meta_device_regression", "torch_mask.py")
+    dirs = _rays_sensor()
+    meta = torch.device("meta")
+    joints = {name: torch.zeros(2, device=meta) for name in _NAMES}
+    mask = tm.arm_occlusion_pixel_mask(
+        joints, dirs, _CONFIG["capsules"], _sensor_pose_from_config()
+    )
+    assert mask.device.type == "meta"
+    assert tuple(mask.shape) == (2, 25, 60)

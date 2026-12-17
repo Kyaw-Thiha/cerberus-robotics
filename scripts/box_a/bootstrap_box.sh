@@ -69,7 +69,7 @@ PY
 )"
 [[ "$found" == "$COMMIT" ]] || {
     echo "bootstrap_box: manifest commit '$found' != requested '$COMMIT'" >&2; exit 4; }
-if find "$WORK/unpack" -name '.env' -o -name '.env.*' | grep -q .; then
+if find "$WORK/unpack" \( -name '.env' -o -name '.env.*' \) ! -name '.env.example' | grep -q .; then
     echo "bootstrap_box: refusing: .env found in package" >&2; exit 4
 fi
 

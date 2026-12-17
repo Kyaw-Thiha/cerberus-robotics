@@ -11,6 +11,8 @@ a claim of physical deployment.
 
 ## Status (2026-11-24)
 
+> Superseded: ray directions were wrong in Lab 3.0 (quaternion order); not comparable to current runs; re-run pending.
+
 The released **JEPLO** checkpoint runs inside this pipeline: our LiDAR simulation (the authors' 25x60 spherical
 pattern, 2 m range, 10 Hz) feeds their unchanged ONNX pair, and the policy walks the scene-1 tour. It reached the
 first seeded goal in 25.8 s (0.30 m error, net 11.33 m, no fall, path efficiency 0.955). The PPO Go2 height-scan
@@ -122,7 +124,10 @@ four creations and one live instance, and they only touch instances they created
 
 ## Showcase
 
+> Superseded: ray directions were wrong in Lab 3.0 (quaternion order); not comparable to current runs; re-run pending.
+
 What the stack can show today, what each clip is (physics or kinematic, policy or scripted) and what is still
+
 missing: `docs/showcase.md`. Kit launch reliability on the current host class, with numbers and the relaunch rule:
 `docs/reports/kit_reliability.md`.
 

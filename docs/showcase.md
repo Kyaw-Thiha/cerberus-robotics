@@ -1,5 +1,8 @@
 # Showcase clips (2026-11-24)
 
+> Superseded: ray directions were wrong in Lab 3.0 (quaternion order); not comparable to current runs; re-run pending.
+
+
 Everything the owner watches is in one flat folder, `outputs/videos/2026-11-24/`, mirrored to R2 under
 `showcase/2026-11-24/`. `00_cerberus_showcase.mp4` (79 s, 1920x1080, H.264, silent) is the film; the teaser and GIF
 are 60 s / 10 s cuts.

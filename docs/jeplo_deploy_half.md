@@ -210,6 +210,7 @@ Verified against the pinned Isaac Lab 3.0.0 reference (`data/ref/IsaacLab-v3.0.0
      with the raw tuple `(0,1,0,0)` interpreted as XYZW it gives `(-0.9367, 0, -0.3502)` (backward/down = 180 deg
      about y). The measured JEPLO tour/nav results in `docs/reports/jeplo_spike.md:48-64` (11.33 m walk, 5/5
      success) therefore ran with the wrong ray orientation; see "RESULT IMPACT" in the status file.
+     > Superseded: ray directions were wrong in Lab 3.0 (quaternion order); not comparable to current runs; re-run pending.
 2. **RISK 2 (yaw formula that assumes WXYZ applied to Lab 3.0 `root_quat_w`) — CONFIRMED BUG.**
    - H1 (formula is WXYZ; input is XYZW): **supported** by the same ref (`root_quat_w` XYZW,
      `base_articulation_data.py:1094,1369-1372`; `utils/math.py:623-637` XYZW) and by arithmetic: for a yaw-only

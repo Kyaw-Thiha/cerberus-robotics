@@ -1,3 +1,5 @@
+> Superseded: ray directions were wrong in Lab 3.0 (quaternion order); not comparable to current runs; re-run pending.
+
 # JEPLO spike — results
 
 JEPLO (Yuan et al., arXiv:2609.15770) is the authors' released LiDAR locomotion policy for the Unitree Go2.

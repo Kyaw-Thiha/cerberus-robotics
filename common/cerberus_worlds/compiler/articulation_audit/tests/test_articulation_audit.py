@@ -748,11 +748,27 @@ def test_isolated_scene_object_authors_articulation_root_at_deep_object_prim(tmp
     meta = author_isolated_object_usd(plan, out)
     assert meta["articulation_root_present"] is False
     assert meta["articulation_root_authored"] is True
+    static_path = resolved.object_path + "/Instance/Group_static"
+    assert meta["promoted_joint_body_targets"] == [static_path]
+    assert meta["assigned_mass_bodies"] == [static_path]
+    assert meta["mass_assignment"]["label"] == "assigned"
+    assert meta["mass_assignment"]["method"] == "density"
+    assert meta["world_fixed_joints"] == [resolved.object_path + "/__audit_world_fixed_joint_0"]
 
     stage = Usd.Stage.Open(str(out))
     obj_prim = stage.GetPrimAtPath(resolved.object_path)
     assert obj_prim.HasAPI(UsdPhysics.ArticulationRootAPI)
     assert sum(1 for p in Usd.PrimRange(obj_prim) if p.HasAPI(UsdPhysics.ArticulationRootAPI)) == 1
+    bodies = [p for p in Usd.PrimRange(obj_prim) if p.HasAPI(UsdPhysics.RigidBodyAPI)]
+    assert bodies and all(p.HasAPI(UsdPhysics.MassAPI) for p in bodies)
+    assert stage.GetPrimAtPath(static_path).HasAPI(UsdPhysics.RigidBodyAPI)
+    for jp in [p for p in Usd.PrimRange(obj_prim) if p.IsA("PhysicsJoint")]:
+        joint = UsdPhysics.Joint(jp)
+        targets = list(joint.GetBody0Rel().GetTargets()) + list(joint.GetBody1Rel().GetTargets())
+        assert all(stage.GetPrimAtPath(t).HasAPI(UsdPhysics.RigidBodyAPI) for t in targets)
+    fixed = UsdPhysics.FixedJoint(stage.GetPrimAtPath(meta["world_fixed_joints"][0]))
+    assert list(fixed.GetBody0Rel().GetTargets()) == []
+    assert list(fixed.GetBody1Rel().GetTargets()) == [static_path]
 
     # Imitate Lab 3.0 UsdFileCfg.spawn: AddReference(isolated_usd) onto /World/Audit/<safe>.
     spawn_path = "/World/Audit/safe_object"
@@ -799,6 +815,8 @@ def test_gpu_stage_source_uses_lab30_articulation_props_and_absolute_usd():
     assert "Path(spawn_usd).resolve()" in source
     assert 'isolated.get("articulation_root_authored")' in source
     assert 'isolated.get("articulation_root_present")' in source
+    assert "stage.RemovePrim(" not in source
+    assert "_clear_callbacks" in source
 
 
 # ---------------------------------------------------------------------------------------------------------

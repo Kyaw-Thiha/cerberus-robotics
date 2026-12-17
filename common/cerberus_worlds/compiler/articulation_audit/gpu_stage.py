@@ -319,6 +319,84 @@ def _ensure_xform(stage, path) -> None:
         UsdGeom.Xform.Define(stage, path)
 
 
+_AUDIT_MASS_DENSITY = 1000.0
+
+
+def _normalize_isolated_articulation(stage, target_prim) -> dict[str, Any]:
+    """Author a fixed-base rigid-body tree for scene objects lacking an articulation root."""
+    from pxr import Gf, Usd, UsdGeom, UsdPhysics
+
+    target_path = target_prim.GetPath()
+    promoted: list[str] = []
+    body_set = {p.GetPath() for p in Usd.PrimRange(target_prim) if p.HasAPI(UsdPhysics.RigidBodyAPI)}
+    for p in Usd.PrimRange(target_prim):
+        if not p.IsA("PhysicsJoint"):
+            continue
+        joint = UsdPhysics.Joint(p)
+        for rel in (joint.GetBody0Rel(), joint.GetBody1Rel()):
+            for target in rel.GetTargets():
+                tp = stage.GetPrimAtPath(target)
+                if (
+                    tp
+                    and tp.IsValid()
+                    and not tp.HasAPI(UsdPhysics.RigidBodyAPI)
+                    and str(target).startswith(str(target_path) + "/")
+                ):
+                    UsdPhysics.RigidBodyAPI.Apply(tp)
+                    body_set.add(target)
+                    promoted.append(str(target))
+    assigned_mass: list[str] = []
+    for p in Usd.PrimRange(target_prim):
+        if p.HasAPI(UsdPhysics.RigidBodyAPI) and not p.HasAPI(UsdPhysics.MassAPI):
+            UsdPhysics.MassAPI.Apply(p).CreateDensityAttr().Set(_AUDIT_MASS_DENSITY)
+            assigned_mass.append(str(p.GetPath()))
+    children: set = set()
+    world_fixed: set = set()
+    for p in Usd.PrimRange(target_prim):
+        if not p.IsA("PhysicsJoint"):
+            continue
+        joint = UsdPhysics.Joint(p)
+        b0 = list(joint.GetBody0Rel().GetTargets())
+        b1 = list(joint.GetBody1Rel().GetTargets())
+        for target in b1:
+            if target in body_set:
+                children.add(target)
+        if not b0:
+            world_fixed.update(t for t in b1 if t in body_set)
+        elif not b1:
+            world_fixed.update(t for t in b0 if t in body_set)
+    roots = sorted(b for b in body_set if b not in children)
+    world_joints: list[str] = []
+    cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+    for index, root_path in enumerate(roots):
+        if root_path in world_fixed:
+            continue
+        joint_path = target_path.AppendChild(f"__audit_world_fixed_joint_{index}")
+        fixed = UsdPhysics.FixedJoint.Define(stage, joint_path)
+        fixed.CreateBody0Rel().SetTargets([])
+        fixed.CreateBody1Rel().SetTargets([root_path])
+        xf = cache.GetLocalToWorldTransform(stage.GetPrimAtPath(root_path))
+        tr = xf.ExtractTranslation()
+        rot = xf.ExtractRotationQuat()
+        fixed.CreateLocalPos0Attr().Set(Gf.Vec3f(float(tr[0]), float(tr[1]), float(tr[2])))
+        fixed.CreateLocalRot0Attr().Set(Gf.Quatf(float(rot.GetReal()), Gf.Vec3f(rot.GetImaginary())))
+        fixed.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
+        fixed.CreateLocalRot1Attr().Set(Gf.Quatf(1.0, 0.0, 0.0, 0.0))
+        fixed.CreateJointEnabledAttr().Set(True)
+        fixed.CreateCollisionEnabledAttr().Set(False)
+        world_joints.append(str(joint_path))
+    return {
+        "promoted_joint_body_targets": promoted,
+        "assigned_mass_bodies": assigned_mass,
+        "mass_assignment": {
+            "label": "assigned",
+            "method": "density",
+            "density_kg_per_m3": _AUDIT_MASS_DENSITY,
+        } if assigned_mass else None,
+        "world_fixed_joints": world_joints,
+    }
+
+
 def author_isolated_object_usd(
     plan: dict[str, Any],
     out_path: str | Path,
@@ -388,8 +466,15 @@ def author_isolated_object_usd(
     root_present = any(
         prim.HasAPI(UsdPhysics.ArticulationRootAPI) for prim in Usd.PrimRange(src_target)
     ) if src_target and src_target.IsValid() else False
+    normalization = {
+        "promoted_joint_body_targets": [],
+        "assigned_mass_bodies": [],
+        "mass_assignment": None,
+        "world_fixed_joints": [],
+    }
     if not root_present:
         UsdPhysics.ArticulationRootAPI.Apply(target_prim)
+        normalization = _normalize_isolated_articulation(stage, target_prim)
     articulation_root_authored = not root_present
     enabled: list[str] = []
     missing: list[str] = []
@@ -415,6 +500,7 @@ def author_isolated_object_usd(
         "missing_enable_joints": missing,
         "articulation_root_present": root_present,
         "articulation_root_authored": articulation_root_authored,
+        **normalization,
     }
     del stage, src_stage
     return meta
@@ -752,13 +838,11 @@ def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], a
         result["isolated_load"] = isolated
         return result
     finally:
-        # A failed candidate never sets _is_initialized, so its callback would re-fire on the next
-        # sim.reset() against the removed prim path; deregister before removing the prim.
+        # Clearing callbacks prevents a failed candidate from re-firing on the next sim.reset().
+        # Never RemovePrim here: deleting shapes used by physics.tensors invalidates the global
+        # simulationView, so every later createArticulationView fails (Box B: 0/41, 1/17).
         if asset is not None and hasattr(asset, "_clear_callbacks"):
             asset._clear_callbacks()
-        stage = getattr(sim, "stage", None)
-        if stage is not None and stage.GetPrimAtPath(prim_path).IsValid():
-            stage.RemovePrim(prim_path)
 
 
 def run_gpu_stage(

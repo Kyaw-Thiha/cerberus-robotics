@@ -173,15 +173,24 @@ def build_lerobot_train_command(
     dataset_path: str | Path,
     out_dir: str | Path,
 ) -> list[str]:
-    """Deterministic ``lerobot-train`` argv for act/diffusion adapters (flag set UNVERIFIED on CPU)."""
+    """Deterministic LeRobot training argv for act/diffusion adapters (flag set UNVERIFIED on CPU).
+
+    LeRobot 0.7.1 ships no ``lerobot-train`` console script, so configs use
+    ``executable: python`` plus ``module: lerobot.scripts.lerobot_train``.
+    """
     executable = str(cfg.get("executable", "lerobot-train"))
-    argv = [
-        executable,
-        f"--dataset.root={dataset_path}",
-        f"--output_dir={out_dir}",
-        f"--dataset.repo_id={cfg.get('dataset_repo_id', 'local/go2_arx5')}",
-        f"--policy.type={cfg['policy_type']}",
-    ]
+    argv = [executable]
+    module = cfg.get("module")
+    if module:
+        argv.extend(["-m", str(module)])
+    argv.extend(
+        [
+            f"--dataset.root={dataset_path}",
+            f"--output_dir={out_dir}",
+            f"--dataset.repo_id={cfg.get('dataset_repo_id', 'local/go2_arx5')}",
+            f"--policy.type={cfg['policy_type']}",
+        ]
+    )
     argv.extend(format_flag_args(cfg.get("flags")))
     return argv
 
@@ -209,10 +218,30 @@ def load_lerobot_policy(checkpoint: str | Path) -> Callable[[Any], Any]:
     else:
         policy = make_policy_from_pretrained(checkpoint)
     policy.eval()
+    # LeRobot 0.7.1 keeps normalization in the checkpoint's saved pre/post-processor pipelines, not in
+    # the policy module; load them and apply around select_action (older checkpoints fall back to raw).
+    preprocessor = postprocessor = None
+    try:
+        from lerobot.processor import (
+            load_pretrained_policy_processors,
+            policy_output_to_transition,
+            transition_to_policy_action,
+        )
+
+        preprocessor, postprocessor = load_pretrained_policy_processors(checkpoint)
+    except Exception:  # noqa: BLE001 - old checkpoints without saved processors keep raw select_action
+        preprocessor = postprocessor = None
 
     def act(observation: Any) -> Any:
-        return policy.select_action(observation)
+        batch = preprocessor(observation) if preprocessor is not None else observation
+        out = policy.select_action(batch)
+        if postprocessor is not None:
+            out = postprocessor(transition_to_policy_action(policy_output_to_transition(out)))
+        return out
 
+    reset = getattr(policy, "reset", None)
+    if callable(reset):
+        act.reset = reset  # type: ignore[attr-defined]
     return act
 
 

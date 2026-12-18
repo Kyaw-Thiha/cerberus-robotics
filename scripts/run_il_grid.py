@@ -5,8 +5,8 @@ For every planned cell:
 1. creates/reuses a subset of the first N demos of the converted LeRobot dataset;
 2. builds the training command through policy/manipulation/algorithms (no homemade training loop);
 3. trains unless the checkpoint already exists (resumable);
-4. evaluates closed-loop through policy/manipulation/eval/harness.py with the thin sim-side runner
-   policy/manipulation/eval/sim_runner.py (lazy imports, UNTESTED IN SIMULATOR);
+4. evaluates closed-loop through policy/manipulation/eval/harness.py with the kitchen env runner
+   policy/manipulation/eval/sim_runner.py (lazy imports; measured closed-loop on Box D);
 5. writes one JSON per cell (harness filename, resumable) and uploads nothing (the coordinator does).
 
 Budget planning is pure and unit-tested with a fake cell-cost model: `--budget-hours` + `--drop-order`
@@ -85,6 +85,9 @@ def validate_grid_config(cfg: Mapping[str, Any]) -> None:
         raise ValueError("grid config is missing the 'cost_model' mapping")
     if not isinstance(cfg.get("checkpoints"), Mapping):
         raise ValueError("grid config is missing the 'checkpoints' mapping")
+    train_overrides = cfg.get("train_overrides")
+    if train_overrides is not None and not isinstance(train_overrides, Mapping):
+        raise ValueError("grid config 'train_overrides' must be a mapping")
 
 
 def parse_drop_order(spec: str | Sequence[Any]) -> list[dict[str, Any]]:

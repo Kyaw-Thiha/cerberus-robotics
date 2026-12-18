@@ -135,7 +135,7 @@ def _make_row(
     fallback_config_hash: str | None,
 ) -> dict[str, Any]:
     if runner_result is None or runner_result.get("label") == "NOT RUN":
-        return {
+        row = {
             "algorithm": algorithm,
             "n_demos": n_demos,
             "n_eval_episodes": n_eval_episodes,
@@ -146,6 +146,9 @@ def _make_row(
             "label": "NOT RUN",
             "config_hash": None,
         }
+        if isinstance(runner_result, Mapping) and runner_result.get("error"):
+            row["error"] = str(runner_result["error"])
+        return row
     if not isinstance(runner_result, Mapping):
         raise CellResultError(f"runner result must be a mapping or None, got {type(runner_result).__name__}")
     successes = runner_result.get("successes")
@@ -239,7 +242,10 @@ def run_grid(
                 "data_source": data_source,
                 "config_hash": fallback_hash,
             }
-            result = runner(cell) if runner is not None else None
+            try:
+                result = runner(cell) if runner is not None else None
+            except Exception as exc:  # noqa: BLE001 - per-cell NOT RUN instead of aborting the grid
+                result = {"label": "NOT RUN", "error": f"{type(exc).__name__}: {exc}"}
             row = _make_row(
                 algorithm=algorithm,
                 data_source=data_source,

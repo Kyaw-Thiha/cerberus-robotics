@@ -113,6 +113,8 @@ def test_shipped_config_defaults_and_place_fix():
     assert cfg["camera"]["resolution"] == 224
     assert cfg["predicate_version"] == "pick_place_strict_v1"
     assert cfg["recorder"]["legacy_stack_script"] == "scripts/record_scripted_demos_go2_arx5.py"
+    assert cfg["recorder"]["attempts_per_demo"] == 1
+    assert cfg["launch"]["startup_window_s"] == 1500
 
 
 @pytest.mark.parametrize(
@@ -159,7 +161,7 @@ def test_dry_run_plan_resume_and_attempt_budget():
     cfg = tiny_cfg()
     plan = csd.dry_run_plan(cfg, 25, "/tmp/out", existing=0)
     assert plan["remaining"] == 25
-    assert plan["attempts_next_shard"] == 25 * 3 + 5
+    assert plan["attempts_next_shard"] == 25 * 1 + 5
     assert plan["dataset_path"].endswith("pick_place_scripted.hdf5")
     assert plan["camera_spec_shapes"]["wrist_cam_rgb"] == [224, 224, 3]
     assert plan["camera_recorder_keys"] == ["wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"]

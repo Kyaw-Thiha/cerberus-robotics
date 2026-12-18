@@ -147,12 +147,23 @@ def test_train_executes_through_injected_runner(name, tmp_path):
     assert calls[0][1] is True
 
 
-def test_le_robot_adapters_use_lerobot_train_with_policy_types(tmp_path):
+def test_le_robot_adapters_use_module_command_with_policy_types(tmp_path):
     manifest = {"manifest": tiny_manifest()}
     act_cmd = get_algorithm("act").build_train_command(tmp_path / "d", tmp_path / "o", manifest)
     diff_cmd = get_algorithm("diffusion_policy").build_train_command(tmp_path / "d", tmp_path / "o", manifest)
-    assert act_cmd[0] == "lerobot-train" and "--policy.type=act" in act_cmd
-    assert diff_cmd[0] == "lerobot-train" and "--policy.type=diffusion" in diff_cmd
+    assert act_cmd[:3] == ["python", "-m", "lerobot.scripts.lerobot_train"]
+    assert "--policy.type=act" in act_cmd
+    assert diff_cmd[:3] == ["python", "-m", "lerobot.scripts.lerobot_train"]
+    assert "--policy.type=diffusion" in diff_cmd
+
+
+def test_lerobot_configs_use_071_trackio_flag(tmp_path):
+    manifest = {"manifest": tiny_manifest()}
+    for name in ("act", "diffusion_policy"):
+        cmd = get_algorithm(name).build_train_command(tmp_path / "d", tmp_path / "o", manifest)
+        assert "--trackio.enable=false" in cmd
+        assert "--wandb.enable=false" not in cmd
+        assert "--steps=100000" in cmd  # reduced schedule is a grid-config train_overrides option
 
 
 def test_bc_uses_robomimic_workflow(tmp_path):
@@ -280,3 +291,81 @@ def test_lerobot_policy_loader_supports_clone_without_make_policy_from_pretraine
     act = load_lerobot_policy("/ckpt/pretrained_model")
     assert act({"observation.state": [0.0]}) == ("action", {"observation.state": [0.0]})
     assert calls == {"cfg_path": "/ckpt/pretrained_model", "policy_path": "/ckpt/pretrained_model", "eval": True}
+
+
+def test_lerobot_policy_loader_wraps_processors_and_reset(monkeypatch):
+    import types
+
+    from policy.manipulation.algorithms.base import load_lerobot_policy
+
+    events = []
+
+    class FakeConfig:
+        type = "act"
+
+        @classmethod
+        def from_pretrained(cls, path):
+            return cls()
+
+    class FakePolicy:
+        @classmethod
+        def from_pretrained(cls, path, config=None):
+            return cls()
+
+        def eval(self):
+            return self
+
+        def select_action(self, observation):
+            events.append(("select", observation))
+            return "raw"
+
+        def reset(self):
+            events.append(("reset",))
+
+    def module(name, **attrs):
+        m = types.ModuleType(name)
+        for k, v in attrs.items():
+            setattr(m, k, v)
+        monkeypatch.setitem(sys.modules, name, m)
+        return m
+
+    def load_processors(path):
+        assert path == "/ckpt/p"
+        return (lambda obs: {**obs, "pre": True}), lambda out: f"post({out})"
+
+    module("lerobot")
+    module("lerobot.configs")
+    module("lerobot.configs.policies", PreTrainedConfig=FakeConfig)
+    module("lerobot.policies")
+    module("lerobot.policies.factory", get_policy_class=lambda name: FakePolicy)
+    module(
+        "lerobot.processor",
+        load_pretrained_policy_processors=load_processors,
+        policy_output_to_transition=lambda out: f"transition({out})",
+        transition_to_policy_action=lambda tr: f"action({tr})",
+    )
+    act = load_lerobot_policy("/ckpt/p")
+    assert act({"observation.state": [1.0]}) == "post(action(transition(raw)))"
+    assert events[0] == ("select", {"observation.state": [1.0], "pre": True})
+    act.reset()
+    assert events[-1] == ("reset",)
+
+
+def test_lazy_eval_policy_forwards_reset_only_after_load():
+    from policy.manipulation.algorithms._lazy import LazyEvalPolicy
+
+    calls = []
+
+    class Loaded:
+        def __call__(self, obs):
+            return obs
+
+        def reset(self):
+            calls.append("reset")
+
+    lazy = LazyEvalPolicy("ckpt", lambda path: Loaded())
+    lazy.reset()  # nothing loaded yet -> no-op
+    assert calls == []
+    lazy({"x": 1})
+    lazy.reset()
+    assert calls == ["reset"]

@@ -19,3 +19,8 @@ class LazyEvalPolicy:
         if self._loaded is None:
             self._loaded = self._loader(self.checkpoint)
         return self._loaded(observation)
+
+    def reset(self) -> None:
+        loaded = self._loaded
+        if loaded is not None and hasattr(loaded, "reset"):
+            loaded.reset()

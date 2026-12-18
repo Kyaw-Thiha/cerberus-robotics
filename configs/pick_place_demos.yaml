@@ -41,7 +41,7 @@ recorder:
   variant: pick_place_demos
   pick_kind: arena
   pick_object: dex_cube
-  attempts_per_demo: 3
+  attempts_per_demo: 1
   attempts_pad: 5
   max_episode_steps: 600
   seed: 1
@@ -68,7 +68,7 @@ recorder:
 launch:
   # Reuse scripts/host/kit_retry.py (same launch-retry pattern as docs/arena_spike/kit_launch.py).
   retry_script: scripts/host/kit_retry.py
-  startup_window_s: 300
+  startup_window_s: 1500
   max_startup_launches: 10
   max_collection_launches: 6
 

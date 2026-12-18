@@ -170,6 +170,33 @@ def test_count_successes_injects_bool_predicate():
         harness.count_successes(lambda traj: 1, [{"v": 1}])
 
 
+def test_run_grid_runner_exception_becomes_per_cell_not_run(tmp_path):
+    def runner(cell):
+        if cell["n_demos"] == 1:
+            raise RuntimeError("kit crashed")
+        return {"successes": 2, "config_hash": "ok"}
+
+    rows = harness.run_grid(["act"], [1, 5], 5, "scripted", runner, results_dir=tmp_path, config={"x": 1})
+    assert rows[0]["label"] == "NOT RUN"
+    assert rows[0]["successes"] is None
+    assert "RuntimeError: kit crashed" in rows[0]["error"]
+    assert rows[1]["label"] == "MEASURED" and rows[1]["successes"] == 2
+    saved = json.loads((tmp_path / "act__scripted__n1__e5.json").read_text())
+    assert saved["error"] == rows[0]["error"]
+
+
+def test_make_row_carries_error_for_not_run_mapping():
+    row = harness._make_row(
+        algorithm="act",
+        data_source="scripted",
+        n_demos=1,
+        n_eval_episodes=5,
+        runner_result={"label": "NOT RUN", "error": "SimulatorUnavailable: no sim"},
+        fallback_config_hash="h",
+    )
+    assert row["label"] == "NOT RUN" and row["error"] == "SimulatorUnavailable: no sim"
+
+
 def test_skill_predicate_conforms_to_injected_bool_protocol():
     # s18-pipe merged: pick_place exposes pick_place_strict(traj) -> bool, usable as the injected predicate.
     from policy.manipulation.skills.pick_place.success import pick_place_strict

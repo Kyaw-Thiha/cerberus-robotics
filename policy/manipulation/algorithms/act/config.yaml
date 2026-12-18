@@ -1,8 +1,9 @@
 # ACT adapter. FLAG SET UNVERIFIED: lerobot is not installed in the CPU env ($PY) and cannot be
 # downloaded here; flags are best-knowledge LeRobot `lerobot-train` CLI flags and must be checked on the box.
 status: UNVERIFIED
-description: "LeRobot ACT training wrapper (policy.type=act), built as `lerobot-train ...`."
-executable: lerobot-train
+description: "LeRobot ACT training wrapper (policy.type=act), built as `python -m lerobot.scripts.lerobot_train ...`."
+executable: python
+module: lerobot.scripts.lerobot_train
 policy_type: act
 dataset_repo_id: local/go2_arx5
 flags:
@@ -17,4 +18,4 @@ flags:
   save_checkpoint: true
   save_freq: 5000
   log_freq: 200
-  wandb.enable: false
+  trackio.enable: false

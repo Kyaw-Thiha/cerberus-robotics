@@ -15,11 +15,12 @@ eval:
   episodes: 30
   min_episodes: 20
   parallel_envs: 8
-  task: Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0
+  # The eval env is the same Lightwheel kitchen pick_place env used to collect the scripted demos.
+  task: go2_arx5_kitchen_pick_and_place
   max_episode_steps: 600
-  # Stratified eval needs these env facts; fill on the box before running closed-loop eval (UNTESTED).
-  plate_center: null
-  plate_half_extents: null
+  # Live plate pose comes from the env; footprint/thickness override the scoring config defaults.
+  plate_half_extents: [0.05, 0.05]
+  plate_thickness_m: 0.01
   object_height_m: 0.04
   dt: 0.05
 
@@ -53,3 +54,12 @@ checkpoints:
   bc: "**/model_epoch_200.pth"
   act: checkpoints/last/pretrained_model
   diffusion_policy: checkpoints/last/pretrained_model
+
+# Reduced training schedule used for the Box D grid (config option; remove to use adapter defaults).
+train_overrides:
+  act:
+    flags:
+      steps: 20000
+  diffusion_policy:
+    flags:
+      steps: 20000

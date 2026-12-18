@@ -55,6 +55,10 @@ def test_shipped_grid_config_defaults():
     assert c["checkpoints"]["act"] == "checkpoints/last/pretrained_model"
     assert c["checkpoints"]["diffusion_policy"] == "checkpoints/last/pretrained_model"
     assert c["checkpoints"]["bc"] == "**/model_epoch_200.pth"
+    assert c["train_overrides"] == {
+        "act": {"flags": {"steps": 20000}},
+        "diffusion_policy": {"flags": {"steps": 20000}},
+    }
     assert rig.parse_drop_order(c["drop_order"]) == [
         {"kind": "demo_count", "value": 200},
         {"kind": "algorithm", "value": "bc"},
@@ -332,7 +336,7 @@ def test_grid_runner_builds_algorithm_command_and_writes_harness_json(tmp_path):
     assert bc_row["config_hash"]
     assert act_row["algorithm"] == "act"
     assert "robomimic" in " ".join(commands[0]) or "robomimic" in " ".join(commands[1])
-    assert any("lerobot-train" in cmd[0] for cmd in commands)
+    assert any("lerobot.scripts.lerobot_train" in " ".join(cmd) for cmd in commands)
     plan_doc = json.loads((results / "plan.json").read_text())
     assert plan_doc["upload"].startswith("none")
     # sleep-free resume check: second execute with a runner that raises must reuse JSONs
@@ -484,7 +488,98 @@ def test_sim_runner_simulator_unavailable_becomes_not_run():
         raise sr.SimulatorUnavailable("no sim here")
 
     result = sr.sim_runner({"algorithm": "bc", "n_demos": 25, "checkpoint_path": "x"}, policy_loader=policy_loader)
-    assert result == {"label": "NOT RUN"}
+    assert result == {"label": "NOT RUN", "error": "SimulatorUnavailable: no sim here"}
+
+
+def test_sim_runner_defaults_point_at_lightwheel_kitchen_env():
+    assert sr._DEFAULT_EVAL_CONFIG["eval_task"] == "go2_arx5_kitchen_pick_and_place"
+    assert sr._DEFAULT_EVAL_CONFIG["parallel_envs"] == 8
+    assert sr._DEFAULT_EVAL_CONFIG["max_episode_steps"] == 600
+    assert sr._STATE_KEYS == ("joint_pos", "joint_vel", "eef_pos", "eef_quat", "gripper_pos")
+
+
+def test_pad_cube_contacts_sums_normal_forces_per_view():
+    class FakeQ3:
+        @staticmethod
+        def _to_list(v):
+            return v
+
+        @staticmethod
+        def _normal_force_value(force, normal):
+            return sum(abs(a * b) for a, b in zip(force, normal))
+
+    class FakeView:
+        def __init__(self, forces):
+            self.forces = forces
+
+        def get_contact_data(self, dt):
+            # two contact pairs: pair 0 has one contact, pair 1 has none
+            return self.forces, None, [[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], None, [[1, 0]], [[0, 1]]
+
+    probe = sr._PadCubeContacts.__new__(sr._PadCubeContacts)
+    probe.q3 = FakeQ3
+    probe.dt = 0.05
+    probe.views = [FakeView([[2.0, 0.0, 0.0], [0.0, 0.0, 0.0]])]
+    assert probe.contact(0) is True
+    probe.views = [FakeView([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]])]
+    assert probe.contact(0) is False
+
+
+def test_offline_floorplan_fallback_returns_cached_scene(tmp_path, monkeypatch):
+    import types
+
+    cache = tmp_path / ".cache" / "lightwheel_sdk" / "floorplan" / "robocasa-robocasakitchen-1-1"
+    cache.mkdir(parents=True)
+    (cache / "scene.usd").write_text("cached")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    calls = []
+
+    def original(*args, **kwargs):
+        calls.append((args, kwargs))
+        return ("remote", {})
+
+    loader = types.ModuleType("floorplan_loader")
+    loader.get_usd = original
+    pkg = types.ModuleType("lightwheel_sdk")
+    loader_pkg = types.ModuleType("lightwheel_sdk.loader")
+    loader_pkg.floorplan_loader = loader
+    monkeypatch.setitem(__import__("sys").modules, "lightwheel_sdk", pkg)
+    monkeypatch.setitem(__import__("sys").modules, "lightwheel_sdk.loader", loader_pkg)
+    sr._install_offline_floorplan_fallback()
+    path, info = loader.get_usd(scene="robocasakitchen", layout_id=1, style_id=1, backend="robocasa")
+    assert str(path).endswith("scene.usd") and info["layout_id"] == 1
+    assert calls == []
+    path2, _ = loader.get_usd(scene="robocasakitchen", layout_id=2, style_id=1, backend="robocasa")
+    assert path2 == "remote" and len(calls) == 1
+
+
+def test_grid_train_overrides_feed_reduced_schedule_into_command(tmp_path):
+    c = cfg()
+    c["manifest_path"] = str(tmp_path / "manifest.yaml")
+    write_manifest(Path(c["manifest_path"]), 25)
+    commands = []
+
+    def fake_cmd(argv):
+        commands.append(argv)
+        (tmp_path / "work" / "train" / "act" / "n25" / "checkpoints" / "last" / "pretrained_model").mkdir(
+            parents=True, exist_ok=True
+        )
+
+    runner = rig.make_grid_runner(
+        c,
+        work_dir=tmp_path / "work",
+        converted_dataset_dir=tmp_path / "converted",
+        run_command=fake_cmd,
+        eval_runner=lambda cell: {"successes": 1, "n_eval_episodes": cell["n_eval_episodes"]},
+        subset_writer=lambda src, n, dest: (
+            dest.mkdir(parents=True, exist_ok=True),
+            (dest / "meta").mkdir(exist_ok=True),
+            (dest / "meta" / "info.json").write_text(json.dumps({"total_episodes": n})),
+        ),
+    )
+    runner({"algorithm": "act", "n_demos": 25, "n_eval_episodes": 20})
+    assert "--steps=20000" in commands[0]
+    assert commands[0][:3] == ["python", "-m", "lerobot.scripts.lerobot_train"]
 
 
 def test_sim_runner_default_policy_loader_uses_algorithm_adapter(monkeypatch):
@@ -574,6 +669,25 @@ def test_run_il_grid_cli_dry_run(tmp_path):
     assert plan["budget_hours"] == 10.0
     assert plan["planned_cells"] >= 1
     assert all(c["n_eval_episodes"] >= 20 for c in plan["cells"])
+
+
+@pytest.mark.parametrize(
+    "needle",
+    [
+        "trackio.enable",
+        "lerobot.scripts.lerobot_train",
+        "train_overrides",
+        "RigidContactView",
+        "HTTP 504",
+        "455 s",
+        "one Kit eval process at a time",
+        "observation.environment_state",
+    ],
+)
+def test_runbook_documents_measured_gotchas(needle):
+    text = (ROOT / "docs" / "pick_place_il_runbook.md").read_text()
+    assert needle in text
+    assert "/home/kevin/" not in text.split("## 8.")[0]
 
 
 def test_grid_runner_does_not_precreate_trainer_output_dir(tmp_path):

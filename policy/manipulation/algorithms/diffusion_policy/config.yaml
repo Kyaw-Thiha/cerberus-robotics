@@ -1,7 +1,8 @@
 # Diffusion Policy adapter. FLAG SET UNVERIFIED: lerobot absent in $PY; best-knowledge flags.
 status: UNVERIFIED
-description: "LeRobot Diffusion Policy training wrapper (policy.type=diffusion), built as `lerobot-train ...`."
-executable: lerobot-train
+description: "LeRobot Diffusion Policy training wrapper (policy.type=diffusion), built as `python -m lerobot.scripts.lerobot_train ...`."
+executable: python
+module: lerobot.scripts.lerobot_train
 policy_type: diffusion
 dataset_repo_id: local/go2_arx5
 flags:
@@ -18,4 +19,4 @@ flags:
   save_checkpoint: true
   save_freq: 5000
   log_freq: 200
-  wandb.enable: false
+  trackio.enable: false

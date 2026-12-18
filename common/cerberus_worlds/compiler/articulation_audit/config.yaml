@@ -70,4 +70,5 @@ gpu:
   drive_steps: 200                    # UNRUN physics steps per joint limit target
   settle_steps: 50                    # UNRUN steps after reaching the limit
   stall_fraction: 0.05                # UNRUN: motion toward a commanded limit, relative to START->limit distance, below this = stall
+  batch_size: 8                       # UNRUN: candidates spawned before ONE sim.reset()/PhysX view (Lab 3.0 view is created once per view lifetime; ~8 bounds memory)
   source: "open_success_fraction from OpenHEART (COMMON.md); remaining values ours-INFERRED UNRUN"

@@ -16,16 +16,25 @@ What Box A measures per candidate object (result schema ``GPU_RESULT_SCHEMA_VERS
    ``motion_toward_target_fraction`` (= ``opened_fraction``, measured from START toward that limit),
    ``traversed_range_fraction``, ``stall`` and ``max_penetration_m``. ``stall`` is true only when motion toward
    that limit is below ``config.gpu.stall_fraction`` (never because the joint already sits at the commanded
-   limit). The joint summary keeps ``opened_fraction`` (max of attempts), ``stall`` (any attempt), and the
-   inferred ``opening_direction`` (lower/upper/unknown) from the audit record.
+   limit). The joint summary keeps ``opened_fraction`` = max over attempts that actually required motion (a
+   trivial ``already_at_limit`` attempt is not opening credit; Box C Lightwheel cab_1 reported 1.0 with
+   stall=true because start==lower limit), ``stall`` (any attempt), and the inferred ``opening_direction``
+   (lower/upper/unknown) from the audit record.
 3. ``contact``: if drive does not pass, pull at the identified handle with bounded force (config.gpu.max_pull_force_n),
    record opened fraction, stall and penetration. Pass = opened fraction >= threshold, no stall, no penetration.
 4. ``merge_gpu_results`` folds the per-object JSONs into an audit document, promoting only CPU candidates:
    candidate_openable -> openable_by_drive / openable_by_contact / not_openable(gpu_*). CPU rejections never promote.
 
 The pure functions (stall/start-relative measurement, load plan, result assembly) are CPU-tested with a stub sim
-adapter. The Isaac Lab adapter (``_IsaacLabAuditAdapter`` + ``_run_candidate_in_sim``) is thin and labelled
-UNTESTED IN SIMULATOR.
+adapter. The Isaac Lab adapter (``_IsaacLabAuditAdapter`` + ``_spawn_candidate_asset`` / ``_run_batch_in_sim``)
+is thin and labelled UNTESTED IN SIMULATOR.
+
+Lab 3.0 builds its PhysX tensor simulation view once per view lifetime (``PhysxManager._warmup_and_create_views``
+runs on the first ``sim.reset()`` while ``cls.backend is None``); an articulation spawned after that reset is not
+in the view and its ``create_articulation_view`` fails with "Failed to create articulation" (Box C: reference OK,
+41/41 GRScenes fail, Lightwheel 1/17). So each batch spawns ALL its articulation assets first, calls ONE
+``sim.reset()``, drives every asset independently, then ``sim.stop()`` (timeline STOP invalidates the view and
+re-attaches on the next reset) before removing the batch prims and spawning the next batch.
 """
 
 from __future__ import annotations
@@ -179,8 +188,19 @@ def evaluate_joint_attempts(
         evaluated["max_penetration_m"] = round(float(raw.get("max_penetration_m", 0.0) or 0.0), 6)
         attempts[limit_name] = evaluated
         penetration = max(penetration, evaluated["max_penetration_m"])
-    fractions = [float(a.get("opened_fraction", 0.0) or 0.0) for a in attempts.values()]
-    best_fraction = max(fractions) if fractions else 0.0
+    # Only attempts that actually required motion count as opening evidence: start==lower-limit makes the
+    # lower attempt trivially "already_at_limit" at fraction 1.0, which must not mask a joint that cannot
+    # move toward the other limit (Box C Lightwheel cab_1: opened_fraction 1.0 with stall=true).
+    meaningful = [
+        float(a.get("opened_fraction", 0.0) or 0.0)
+        for a in attempts.values()
+        if not a.get("already_at_limit")
+    ]
+    if meaningful:
+        best_fraction = max(meaningful)
+    else:
+        fractions = [float(a.get("opened_fraction", 0.0) or 0.0) for a in attempts.values()]
+        best_fraction = max(fractions) if fractions else 0.0
     return {
         "prim_path": entry.get("prim_path"),
         "joint_name": joint_name_from_entry(entry),
@@ -264,8 +284,10 @@ def run_candidate_with_adapter(
         "stall": any(bool(j.get("stall", False)) for j in drive_joints),
         "max_penetration_m": max((float(j.get("max_penetration_m", 0.0) or 0.0) for j in drive_joints), default=0.0),
     }
+    # The bounded-force pull is not implemented in the adapter yet; report it as NOT attempted so a passing
+    # drive result is never masked by a placeholder contact failure (runbook: honest zero until implemented).
     contact_part: dict[str, Any] = {
-        "attempted": bool(candidate.get("handle_prim_path")),
+        "attempted": False,
         "force_n": max_force,
         "opened_fraction": 0.0,
         "stall": True,
@@ -770,11 +792,52 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="run Isaac Lab's Sektion cabinet first as a known-good reference object",
     )
     p.add_argument("--reference-cabinet-usd", default=None, help="override USD for the reference cabinet")
+    p.add_argument(
+        "--batch-size",
+        type=int,
+        default=None,
+        help="candidates spawned before ONE sim.reset()/PhysX tensor view (default config gpu.batch_size)",
+    )
+    p.add_argument(
+        "--object-id",
+        action="append",
+        default=None,
+        help="only run this candidate object_id (repeatable); for the crash-isolated one-process-per-object "
+        "fallback pass one id per kit_retry.sh launch",
+    )
     return p.parse_args(argv)
 
 
-def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], args) -> dict[str, Any]:
-    """UNTESTED IN SIMULATOR: load ONLY the audited object, then run the pure adapter driver."""
+def _error_result(candidate: dict[str, Any], error: str) -> dict[str, Any]:
+    """Per-object failure result written to that object's JSON immediately."""
+    return {
+        "schema_version": GPU_RESULT_SCHEMA_VERSION,
+        "object_id": candidate["object_id"],
+        "object_kind": candidate.get("object_kind"),
+        "object_path": candidate.get("object_path"),
+        "source_usd": candidate.get("source_usd"),
+        "load_mode": "unknown",
+        "loaded_usd": None,
+        "stage": STAGE_GPU,
+        "drive": {"attempted": False, "joints": [], "stall": True,
+                  "opened_fraction": 0.0, "max_penetration_m": 0.0},
+        "contact": {"attempted": False, "stall": True,
+                    "opened_fraction": 0.0, "max_penetration_m": 0.0},
+        "error": error,
+    }
+
+
+def _clear_asset_callbacks(asset) -> None:
+    if asset is not None and hasattr(asset, "_clear_callbacks"):
+        asset._clear_callbacks()
+
+
+def _spawn_candidate_asset(sim, candidate: dict[str, Any], args) -> dict[str, Any]:
+    """Author/load ONLY the audited object's isolated USD and spawn it at a unique prim path.
+
+    Does NOT call sim.reset(): the batch runner spawns every asset first so Lab 3.0's one-time
+    physics tensor view (created by the first reset in the process) includes all of them.
+    """
     import isaaclab.sim as sim_utils  # lazy
     from isaaclab.actuators import ImplicitActuatorCfg  # lazy
     from isaaclab.assets import Articulation, ArticulationCfg  # lazy
@@ -810,39 +873,161 @@ def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], a
         spawn=sim_utils.UsdFileCfg(usd_path=spawn_usd, articulation_props=articulation_props),
         actuators={"all": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=20.0, damping=1.0)},
     )
-    asset = None
-    try:
-        # Lab 3.0 requires a SimulationContext before any asset is constructed; asset callbacks
-        # register on its physics manager and are initialized by the reset after spawn.
-        asset = Articulation(articulation_cfg)
-        sim.reset()
-        asset.reset()
-        candidate = dict(candidate)
-        candidate["joints"] = [dict(j) for j in candidate.get("joints") or []]
-        if candidate.get("reference"):
-            from common.cerberus_compat.isaac_data import as_tensor
+    # Lab 3.0 requires a SimulationContext before any asset is constructed; asset callbacks
+    # register on its physics manager and are initialized by the reset after spawn.
+    asset = Articulation(articulation_cfg)
+    return {"asset": asset, "isolated": isolated, "prim_path": prim_path}
 
-            names = list(asset.joint_names)
-            limits = as_tensor(asset.data.joint_pos_limits)
-            for entry in candidate["joints"]:
-                name = joint_name_from_entry(entry)
-                if name in names:
-                    jid = names.index(name)
-                    entry["lower"] = float(limits[0, jid, 0].detach().cpu().item())
-                    entry["upper"] = float(limits[0, jid, 1].detach().cpu().item())
-                    entry["range"] = entry["upper"] - entry["lower"]
-        adapter = _IsaacLabAuditAdapter(
-            asset, sim, args.device, loaded_usd=isolated["loaded_usd"], load_mode=isolated["load_mode"]
-        )
-        result = run_candidate_with_adapter(adapter, candidate, cfg)
-        result["isolated_load"] = isolated
-        return result
+
+def _measure_candidate(sim, spawned: dict[str, Any], candidate: dict[str, Any], cfg: dict[str, Any],
+                       args) -> dict[str, Any]:
+    """UNTESTED IN SIMULATOR: drive an already-initialized asset with the pure adapter driver."""
+    asset = spawned["asset"]
+    isolated = spawned["isolated"]
+    asset.reset()
+    candidate = dict(candidate)
+    candidate["joints"] = [dict(j) for j in candidate.get("joints") or []]
+    if candidate.get("reference"):
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        names = list(asset.joint_names)
+        limits = as_tensor(asset.data.joint_pos_limits)
+        for entry in candidate["joints"]:
+            name = joint_name_from_entry(entry)
+            if name in names:
+                jid = names.index(name)
+                entry["lower"] = float(limits[0, jid, 0].detach().cpu().item())
+                entry["upper"] = float(limits[0, jid, 1].detach().cpu().item())
+                entry["range"] = entry["upper"] - entry["lower"]
+    adapter = _IsaacLabAuditAdapter(
+        asset, sim, args.device, loaded_usd=isolated["loaded_usd"], load_mode=isolated["load_mode"]
+    )
+    result = run_candidate_with_adapter(adapter, candidate, cfg)
+    result["isolated_load"] = isolated
+    return result
+
+
+def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], args) -> dict[str, Any]:
+    """UNTESTED IN SIMULATOR: single-candidate path (spawn, one reset, drive)."""
+    spawned = None
+    try:
+        spawned = _spawn_candidate_asset(sim, candidate, args)
+        sim.reset()
+        return _measure_candidate(sim, spawned, candidate, cfg, args)
     finally:
         # Clearing callbacks prevents a failed candidate from re-firing on the next sim.reset().
         # Never RemovePrim here: deleting shapes used by physics.tensors invalidates the global
         # simulationView, so every later createArticulationView fails (Box B: 0/41, 1/17).
-        if asset is not None and hasattr(asset, "_clear_callbacks"):
-            asset._clear_callbacks()
+        if spawned is not None:
+            _clear_asset_callbacks(spawned["asset"])
+
+
+def _asset_is_initialized(asset) -> bool:
+    flag = getattr(asset, "_is_initialized", None)
+    return True if flag is None else bool(flag)
+
+
+def _release_batch_prims(sim, prim_paths: list[str]) -> None:
+    """Invalidate the PhysX tensor view, then remove the batch prims before the next spawn/reset.
+
+    ``sim.stop()`` runs the PhysX timeline STOP hook (``_invalidate_views`` + detach_stage) so the
+    next ``sim.reset()`` rebuilds views over the prims present at that moment. Removing prims only
+    AFTER the view is released is safe; removing them while a view is live invalidates the global
+    simulationView (Box B failure). Never remove prims from the stage before this call.
+    """
+    stage = getattr(sim, "stage", None)
+    try:
+        if hasattr(sim, "stop"):
+            sim.stop()
+    except Exception:  # noqa: BLE001 - keep removing only if the view was actually released
+        traceback.print_exc()
+    pm = getattr(sim, "physics_manager", None)
+    if pm is not None and getattr(pm, "backend", None) is not None:
+        # A sim.reset() that raised during asset init never started the timeline, so STOP may not
+        # have fired; invoke PhysX's STOP hook directly to invalidate the view and re-arm warmup.
+        hook = getattr(pm, "_on_stop", None)
+        if callable(hook):
+            try:
+                hook(None)
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+    if stage is None or (pm is not None and getattr(pm, "backend", None) is not None):
+        return
+    for prim_path in prim_paths:
+        prim = stage.GetPrimAtPath(prim_path)
+        if prim and prim.IsValid():
+            stage.RemovePrim(prim_path)
+
+
+def _run_batch_in_sim(sim, batch: list[dict[str, Any]], cfg: dict[str, Any], args, emit) -> list[str]:
+    """UNTESTED IN SIMULATOR: spawn ALL batch assets, ONE sim.reset(), measure each, emit per object.
+
+    Per-object errors are recorded in that object's JSON immediately through ``emit``; one failed
+    asset never prevents the other batch members from being measured.
+    """
+    failures: list[str] = []
+    spawned_list: list[dict[str, Any]] = []
+    prim_paths: list[str] = []
+    for candidate in batch:
+        try:
+            spawned = _spawn_candidate_asset(sim, candidate, args)
+        except Exception as exc:  # noqa: BLE001 - per-object error recorded in its JSON
+            failures.append(str(candidate["object_id"]))
+            print(
+                f"[articulation_gpu_stage] ERROR {candidate['object_id']}: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            traceback.print_exc()
+            emit(candidate, _error_result(candidate, f"{type(exc).__name__}: {exc}"))
+            continue
+        spawned_list.append({"candidate": candidate, "spawned": spawned})
+        prim_paths.append(spawned["prim_path"])
+    if not spawned_list:
+        return failures
+    reset_error: Exception | None = None
+    try:
+        # ONE reset per batch: Lab 3.0 creates the PhysX tensor view only on the first reset after
+        # the view is invalidated, so every asset in the batch must already be spawned here.
+        sim.reset()
+    except Exception as exc:  # noqa: BLE001 - initialized assets in the batch are still measured
+        reset_error = exc
+        print(f"[articulation_gpu_stage] batch sim.reset() failed: {type(exc).__name__}: {exc}",
+              file=sys.stderr, flush=True)
+        traceback.print_exc()
+    for item in spawned_list:
+        candidate = item["candidate"]
+        spawned = item["spawned"]
+        asset = spawned["asset"]
+        try:
+            if not _asset_is_initialized(asset):
+                detail = (
+                    f" (batch sim.reset() error: {type(reset_error).__name__}: {reset_error})"
+                    if reset_error is not None else ""
+                )
+                raise RuntimeError(f"asset not initialized after sim.reset(){detail}")
+            result = _measure_candidate(sim, spawned, candidate, cfg, args)
+            if not isinstance(result, dict) or result.get("object_id") != candidate.get("object_id"):
+                raise RuntimeError("candidate runner returned a malformed result")
+            if result.get("error"):
+                failures.append(str(candidate["object_id"]))
+            emit(candidate, result)
+        except Exception as exc:  # noqa: BLE001 - per-object error recorded in its JSON
+            failures.append(str(candidate["object_id"]))
+            print(
+                f"[articulation_gpu_stage] ERROR {candidate['object_id']}: {type(exc).__name__}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            traceback.print_exc()
+            emit(candidate, _error_result(candidate, f"{type(exc).__name__}: {exc}"))
+        finally:
+            _clear_asset_callbacks(asset)
+    try:
+        _release_batch_prims(sim, prim_paths)
+    except Exception:  # noqa: BLE001 - cleanup failure is logged, results already written
+        traceback.print_exc()
+    return failures
 
 
 def run_gpu_stage(
@@ -852,11 +1037,14 @@ def run_gpu_stage(
     app_launcher_factory=None,
     sim_factory=None,
     candidate_runner=None,
+    batch_runner=None,
 ) -> int:
     """Open the Isaac app and write one per-object JSON per CPU candidate (UNTESTED IN SIMULATOR).
 
-    Each result/error JSON is written immediately after its object; any per-object failure is recorded
-    in that object's JSON and makes the stage return a non-zero exit code.
+    Production path uses batches: each batch spawns all its assets, calls ONE sim.reset(), drives
+    each asset independently and writes its JSON immediately. ``candidate_runner`` keeps the legacy
+    per-candidate sequential path (used by stub tests). Any per-object failure is recorded in that
+    object's JSON and makes the stage return a non-zero exit code.
     """
     cfg = cfg or load_config(getattr(args, "config", None))
     audit_path = Path(args.audit)
@@ -864,6 +1052,10 @@ def run_gpu_stage(
     candidates = build_candidates(doc)
     if getattr(args, "reference_cabinet", False):
         candidates.insert(0, reference_cabinet_candidate(getattr(args, "reference_cabinet_usd", None)))
+    only = getattr(args, "object_id", None)
+    if only:
+        wanted = set(only)
+        candidates = [c for c in candidates if str(c.get("object_id")) in wanted]
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     if not candidates:
@@ -875,50 +1067,65 @@ def run_gpu_stage(
 
         app_launcher_factory = app_launcher_factory or AppLauncher
         if sim_factory is None:
-            def sim_factory(args):  # noqa: F811 - lazy default for the GPU box
+            def sim_factory(args):  # lazy default for the GPU box
                 return SimulationContext(SimulationCfg(device=getattr(args, "device", "cuda:0")))
     app = app_launcher_factory(args).app
-    runner = candidate_runner or _run_candidate_in_sim
     failures: list[str] = []
+    emitted: set[str] = set()
     rc = 0
+
+    def emit(candidate: dict[str, Any], result: dict[str, Any]) -> None:
+        object_id = str(candidate["object_id"])
+        emitted.add(object_id)
+        safe = object_id.strip("/").replace("/", "__") + ".json"
+        out_file = out_dir / safe
+        tmp = out_file.with_name(out_file.name + ".tmp")
+        tmp.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(out_file)
+        print(f"[articulation_gpu_stage] wrote {out_file}", file=sys.stderr, flush=True)
+
     try:
         sim = sim_factory(args)
-        for candidate in candidates:
-            safe = str(candidate["object_id"]).strip("/").replace("/", "__") + ".json"
-            out_file = out_dir / safe
-            try:
-                result = runner(sim, candidate, cfg, args)
-                if not isinstance(result, dict) or result.get("object_id") != candidate.get("object_id"):
-                    raise RuntimeError("candidate runner returned a malformed result")
-                if result.get("error"):
+        if candidate_runner is not None:
+            for candidate in candidates:
+                try:
+                    result = candidate_runner(sim, candidate, cfg, args)
+                    if not isinstance(result, dict) or result.get("object_id") != candidate.get("object_id"):
+                        raise RuntimeError("candidate runner returned a malformed result")
+                    if result.get("error"):
+                        failures.append(str(candidate["object_id"]))
+                except Exception as exc:  # noqa: BLE001 - per-object error recorded in its JSON
                     failures.append(str(candidate["object_id"]))
-            except Exception as exc:  # noqa: BLE001 - per-object error recorded in its JSON
-                failures.append(str(candidate["object_id"]))
-                print(
-                    f"[articulation_gpu_stage] ERROR {candidate['object_id']}: {type(exc).__name__}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                traceback.print_exc()
-                result = {
-                    "schema_version": GPU_RESULT_SCHEMA_VERSION,
-                    "object_id": candidate["object_id"],
-                    "object_kind": candidate.get("object_kind"),
-                    "object_path": candidate.get("object_path"),
-                    "source_usd": candidate.get("source_usd"),
-                    "load_mode": "unknown",
-                    "loaded_usd": None,
-                    "stage": STAGE_GPU,
-                    "drive": {"attempted": False, "joints": [], "stall": True,
-                              "opened_fraction": 0.0, "max_penetration_m": 0.0},
-                    "contact": {"attempted": False, "stall": True,
-                                "opened_fraction": 0.0, "max_penetration_m": 0.0},
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
-            tmp = out_file.with_name(out_file.name + ".tmp")
-            tmp.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
-            tmp.replace(out_file)
-            print(f"[articulation_gpu_stage] wrote {out_file}", file=sys.stderr, flush=True)
+                    print(
+                        f"[articulation_gpu_stage] ERROR {candidate['object_id']}: {type(exc).__name__}: {exc}",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    traceback.print_exc()
+                    result = _error_result(candidate, f"{type(exc).__name__}: {exc}")
+                emit(candidate, result)
+        else:
+            runner = batch_runner or _run_batch_in_sim
+            gpu_cfg = dict(cfg.get("gpu") or {})
+            batch_size = int(getattr(args, "batch_size", None) or gpu_cfg.get("batch_size", 8) or 8)
+            batch_size = max(1, batch_size)
+            for start in range(0, len(candidates), batch_size):
+                batch = candidates[start:start + batch_size]
+                try:
+                    failures.extend(runner(sim, batch, cfg, args, emit))
+                except Exception as exc:  # noqa: BLE001 - batch runner should not raise; record leftovers
+                    traceback.print_exc()
+                    for candidate in batch:
+                        if str(candidate["object_id"]) in emitted:
+                            continue
+                        failures.append(str(candidate["object_id"]))
+                        print(
+                            f"[articulation_gpu_stage] ERROR {candidate['object_id']}: "
+                            f"{type(exc).__name__}: {exc}",
+                            file=sys.stderr,
+                            flush=True,
+                        )
+                        emit(candidate, _error_result(candidate, f"{type(exc).__name__}: {exc}"))
         rc = 1 if failures else 0
     except BaseException:
         traceback.print_exc()

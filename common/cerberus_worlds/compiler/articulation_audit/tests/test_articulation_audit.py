@@ -688,6 +688,41 @@ def test_run_candidate_with_stub_adapter_reports_stall_from_start_toward_both_li
     assert merged.objects[0].reason == "gpu_stall"
 
 
+def test_run_candidate_at_limit_start_reports_zero_opened_when_other_limit_stalls():
+    # Box C Lightwheel cab_1_main_group: start at the lower limit, command lower (trivial already-at-limit
+    # 1.0) then upper (no motion). The joint must report opened_fraction 0.0 (no phantom opening credit) and
+    # stall=true, so it can never merge as opened_by_drive.
+    candidate = build_candidates(_candidate_doc())[0]
+    cfg = load_config()
+    adapter = _StubAdapter(["j"], {"j": 0.0}, {("j", 0.0): 0.0, ("j", 0.4): 0.0})
+    result = run_candidate_with_adapter(adapter, candidate, cfg)
+    joint = result["drive"]["joints"][0]
+    assert joint["attempts"]["lower"]["already_at_limit"] is True
+    assert joint["attempts"]["lower"]["stall"] is False
+    assert joint["attempts"]["upper"]["stall"] is True
+    assert joint["attempts"]["upper"]["opened_fraction"] == 0.0
+    assert joint["opened_fraction"] == 0.0
+    assert joint["stall"] is True
+    assert result["drive"]["opened_fraction"] == 0.0
+    assert result["drive"]["stall"] is True
+    merged = merge_gpu_results(_candidate_doc(), {"o1": result}, cfg)
+    assert merged.objects[0].verdict == VERDICT_NOT_OPENABLE
+    assert merged.objects[0].reason == "gpu_stall"
+
+
+def test_run_candidate_with_stub_adapter_leaves_unimplemented_contact_not_attempted():
+    candidate = build_candidates(_candidate_doc())[0]
+    candidate["handle_prim_path"] = "/h"
+    cfg = load_config()
+    adapter = _StubAdapter(["j"], {"j": 0.0}, {("j", 0.0): 0.0, ("j", 0.4): 0.4})
+    result = run_candidate_with_adapter(adapter, candidate, cfg)
+    assert result["contact"]["attempted"] is False
+    assert result["drive"]["stall"] is False
+    merged = merge_gpu_results(_candidate_doc(), {"o1": result}, cfg)
+    assert merged.objects[0].verdict == VERDICT_DRIVE
+    assert merged.objects[0].reason is None
+
+
 def test_resolve_object_load_plan_and_author_isolated_object_only(tmp_path):
     objects = _make_composed_scene(tmp_path / "iso", scene_name="SYNTH_iso", enabled=False)
     scene = tmp_path / "iso" / "home" / "scenes" / "SYNTH_iso" / "start_result_interaction.usd"
@@ -815,8 +850,15 @@ def test_gpu_stage_source_uses_lab30_articulation_props_and_absolute_usd():
     assert "Path(spawn_usd).resolve()" in source
     assert 'isolated.get("articulation_root_authored")' in source
     assert 'isolated.get("articulation_root_present")' in source
-    assert "stage.RemovePrim(" not in source
+    # RemovePrim is only allowed in the batch release helper, and only AFTER sim.stop() invalidated the
+    # PhysX tensor view (Box B: removing prims while a view is live kills every later articulation view).
+    assert "stage.RemovePrim(" in source
+    assert source.index("sim.stop()") < source.index("stage.RemovePrim(")
+    assert source.index("def _release_batch_prims") < source.index("stage.RemovePrim(") < source.index("def _run_batch_in_sim")
     assert "_clear_callbacks" in source
+    # every batch asset is spawned before the single sim.reset() call in the batch runner.
+    batch_fn = source.index("def _run_batch_in_sim")
+    assert source.index("sim.reset()", batch_fn) < source.index("_measure_candidate(sim, spawned", batch_fn)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -961,6 +1003,163 @@ def test_run_gpu_stage_no_candidates_fails_nonzero(tmp_path):
         candidate_runner=lambda *a: pytest.fail("runner must not be called"),
     )
     assert rc == 2
+
+
+class _StubBatchSim:
+    """CPU stub for the Lab 3.0 SimulationContext lifecycle used by the batch runner."""
+
+    def __init__(self, events, fail_reset_paths=()):
+        self.events = events
+        self.fail_reset_paths = list(fail_reset_paths)
+        self.stage = self._Stage(events)
+        self.assets: list = []
+
+    class _Prim:
+        def __init__(self):
+            self.valid = True
+
+        def IsValid(self):
+            return self.valid
+
+    class _Stage:
+        def __init__(self, events):
+            self.events = events
+            self.prims = {}
+
+        def GetPrimAtPath(self, path):
+            return self.prims.get(path)
+
+        def RemovePrim(self, path):
+            self.events.append(("remove", path))
+            if path in self.prims:
+                self.prims[path].valid = False
+
+    class _Asset:
+        def __init__(self, path):
+            self.path = path
+            self._is_initialized = False
+            self.cleared = 0
+
+        def _clear_callbacks(self):
+            self.cleared += 1
+
+    def reset(self):
+        self.events.append(("reset",))
+        for asset in self.assets:
+            if any(asset.path.startswith(p) for p in self.fail_reset_paths):
+                asset._is_initialized = False
+            else:
+                asset._is_initialized = True
+        if self.fail_reset_paths:
+            raise RuntimeError(f"Failed to create articulation at: {self.fail_reset_paths[0]}")
+
+    def stop(self):
+        self.events.append(("stop",))
+
+
+def _install_stub_batch(monkeypatch, events, *, fail_reset_paths=()):
+    from common.cerberus_worlds.compiler.articulation_audit import gpu_stage
+
+    sim = _StubBatchSim(events, fail_reset_paths=fail_reset_paths)
+
+    def fake_spawn(sim_obj, candidate, stage_args):
+        object_id = str(candidate["object_id"])
+        path = f"/World/Audit/{object_id.strip('/').replace('/', '__')}"
+        events.append(("spawn", object_id))
+        asset = _StubBatchSim._Asset(path)
+        sim_obj.assets.append(asset)
+        sim_obj.stage.prims[path] = _StubBatchSim._Prim()
+        return {"asset": asset, "isolated": {"loaded_usd": "stub.usda", "load_mode": "isolated_model"},
+                "prim_path": path}
+
+    def fake_measure(sim_obj, spawned, candidate, cfg, stage_args):
+        events.append(("measure", str(candidate["object_id"])))
+        return _ok_result(candidate)
+
+    monkeypatch.setattr(gpu_stage, "_spawn_candidate_asset", fake_spawn)
+    monkeypatch.setattr(gpu_stage, "_measure_candidate", fake_measure)
+    return sim
+
+
+def test_gpu_stage_batches_spawn_all_then_one_reset_and_release_after_stop(tmp_path, monkeypatch):
+    args = _gpu_stage_args(tmp_path, reference=True, reference_usd="/local/cabinet.usd")
+    args.batch_size = 2
+    app = _StubApp()
+    events: list = []
+    sim = _install_stub_batch(monkeypatch, events)
+
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: sim,
+    )
+    assert rc == 0
+    assert app.close_codes == [0]
+    # batch 1: [_reference_cabinet, o1]; batch 2: [o2]
+    assert events == [
+        ("spawn", "_reference_cabinet"),
+        ("spawn", "o1"),
+        ("reset",),
+        ("measure", "_reference_cabinet"),
+        ("measure", "o1"),
+        ("stop",),
+        ("remove", "/World/Audit/_reference_cabinet"),
+        ("remove", "/World/Audit/o1"),
+        ("spawn", "o2"),
+        ("reset",),
+        ("measure", "o2"),
+        ("stop",),
+        ("remove", "/World/Audit/o2"),
+    ]
+    out = Path(args.out_dir)
+    assert sorted(p.name for p in out.glob("*.json")) == [
+        "_reference_cabinet.json", "o1.json", "o2.json"
+    ]
+    assert all(a.cleared == 1 for a in sim.assets)
+
+
+def test_gpu_stage_batch_reset_failure_isolates_uninitialized_asset(tmp_path, monkeypatch):
+    args = _gpu_stage_args(tmp_path)
+    app = _StubApp()
+    events: list = []
+    sim = _install_stub_batch(monkeypatch, events, fail_reset_paths=("/World/Audit/o2",))
+
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: sim,
+    )
+    assert rc == 1
+    assert app.close_codes == [1]
+    o1 = json.loads((Path(args.out_dir) / "o1.json").read_text(encoding="utf-8"))
+    o2 = json.loads((Path(args.out_dir) / "o2.json").read_text(encoding="utf-8"))
+    assert o1["error"] is None
+    assert "asset not initialized after sim.reset()" in o2["error"]
+    assert "Failed to create articulation" in o2["error"]
+    assert ("measure", "o1") in events and ("measure", "o2") not in events
+    # all spawned before reset; prims released after the failed reset too
+    assert events.index(("reset",)) > events.index(("spawn", "o2"))
+    assert ("stop",) in events
+    assert events.index(("stop",)) < max(i for i, e in enumerate(events) if e[0] == "remove")
+
+
+def test_gpu_stage_object_id_flag_runs_one_candidate(tmp_path, monkeypatch):
+    args = _gpu_stage_args(tmp_path)
+    args.object_id = ["o2"]
+    app = _StubApp()
+    events: list = []
+    sim = _install_stub_batch(monkeypatch, events)
+    rc = run_gpu_stage(
+        args,
+        load_config(),
+        app_launcher_factory=lambda a: _StubLauncher(app),
+        sim_factory=lambda a: sim,
+    )
+    assert rc == 0
+    assert [e for e in events if e[0] == "spawn"] == [("spawn", "o2")]
+    assert sorted(p.name for p in Path(args.out_dir).glob("*.json")) == ["o2.json"]
 
 
 def test_reference_cabinet_candidate_runs_first_when_enabled(tmp_path, monkeypatch):

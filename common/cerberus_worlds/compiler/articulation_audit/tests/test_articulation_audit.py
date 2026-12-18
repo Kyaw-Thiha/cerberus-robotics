@@ -817,6 +817,58 @@ def test_isolated_scene_object_authors_articulation_root_at_deep_object_prim(tmp
     assert roots[0] == spawn_path + resolved.object_path[len("/Root"):]
 
 
+def test_isolated_model_authors_force_drive_api_for_every_movable_joint(tmp_path):
+    cfg = load_config()
+    model = make_stage(tmp_path / "no_drive.usda", joint_kind="revolute", lower=0.0, upper=90.0,
+                       drive=False, handle_size=0.02, handle_translate=(0.15, 0.0, 0.0))
+    obj, _ = inspect_model_file(model, cfg=cfg)
+    candidate = build_candidates(AuditDocument(source_usd=str(model), objects=[obj]))[0]
+    out = tmp_path / "isolated" / "no_drive.usda"
+    meta = author_isolated_object_usd(resolve_object_load_plan(candidate), out)
+    assert meta["drive_assignment"]["label"] == "assigned"
+    assert meta["drive_assignment"]["method"] == "force_drive_api"
+    assert len(meta["authored_drives"]) == 1
+    authored = meta["authored_drives"][0]
+    assert authored["drive"] == "angular"
+    assert authored["stiffness"] == cfg["gpu"]["drive_stiffness"]
+    assert authored["damping"] == cfg["gpu"]["drive_damping"]
+    assert authored["max_force"] == cfg["gpu"]["joint_effort_limit"]
+    stage = Usd.Stage.Open(str(out))
+    joint_prim = stage.GetPrimAtPath(obj.joints[0].prim_path)
+    drive = UsdPhysics.DriveAPI.Get(joint_prim, "angular")
+    assert drive is not None
+    assert drive.GetTypeAttr().Get() == "force"
+    assert drive.GetStiffnessAttr().Get() == pytest.approx(cfg["gpu"]["drive_stiffness"])
+    assert drive.GetDampingAttr().Get() == pytest.approx(cfg["gpu"]["drive_damping"])
+    assert drive.GetMaxForceAttr().Get() == pytest.approx(cfg["gpu"]["joint_effort_limit"])
+
+
+def test_isolated_existing_root_assigns_missing_mass_and_drive(tmp_path):
+    from pxr import UsdPhysics
+
+    model = make_stage(tmp_path / "root_no_mass.usda", joint_kind="prismatic", lower=0.0, upper=0.4,
+                       mass=False, drive=False)
+    src = Usd.Stage.Open(str(model))
+    UsdPhysics.ArticulationRootAPI.Apply(src.GetPrimAtPath("/Root"))
+    src.GetRootLayer().Save()
+    del src
+    obj, _ = inspect_model_file(model, cfg=load_config())
+    candidate = build_candidates(AuditDocument(source_usd=str(model), objects=[obj]))[0]
+    out = tmp_path / "isolated" / "root_no_mass.usda"
+    meta = author_isolated_object_usd(resolve_object_load_plan(candidate), out)
+    assert meta["articulation_root_present"] is True
+    moving = "/Root/Instance/Group_moving"
+    assert moving in meta["assigned_mass_bodies"]
+    assert meta["mass_assignment"]["label"] == "assigned"
+    assert meta["world_fixed_joints"]
+    stage = Usd.Stage.Open(str(out))
+    assert stage.GetPrimAtPath(moving).HasAPI(UsdPhysics.MassAPI)
+    assert UsdPhysics.Joint(stage.GetPrimAtPath(obj.joints[0].prim_path)).GetCollisionEnabledAttr().Get() is False
+    drive = UsdPhysics.DriveAPI.Get(stage.GetPrimAtPath(obj.joints[0].prim_path), "linear")
+    assert drive is not None and drive.GetTypeAttr().Get() == "force"
+    assert drive.GetMaxForceAttr().Get() > 0.0
+
+
 def test_isolated_model_keeps_existing_articulation_root_without_duplicate(tmp_path):
     from pxr import UsdPhysics
 

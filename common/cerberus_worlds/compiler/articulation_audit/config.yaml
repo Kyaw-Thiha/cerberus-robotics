@@ -67,8 +67,12 @@ gpu:
   secondary_fraction: 0.75            # reported as secondary, not a pass gate (COMMON.md)
   max_penetration_m: 0.005            # UNRUN provisional tolerance; tune on Box A
   max_pull_force_n: 20.0              # UNRUN bounded pull force; provisional, tune on Box A
-  drive_steps: 200                    # UNRUN physics steps per joint limit target
-  settle_steps: 50                    # UNRUN steps after reaching the limit
+  drive_steps: 300                    # UNRUN physics steps per joint limit target (longer window for heavy doors)
+  settle_steps: 100                   # UNRUN steps after reaching the limit
   stall_fraction: 0.05                # UNRUN: motion toward a commanded limit, relative to START->limit distance, below this = stall
+  drive_stiffness: 20.0               # UNRUN implicit position-drive stiffness [N/m or N*m/rad]
+  drive_damping: 1.0                  # UNRUN implicit position-drive damping [N*s/m or N*m*s/rad]
+  joint_effort_limit: 100.0           # UNRUN solver max force/torque; 0 in source USDs froze every drive
+  joint_velocity_limit: 20.0          # UNRUN solver velocity clamp; source USDs carry ~1e38
   batch_size: 8                       # UNRUN: candidates spawned before ONE sim.reset()/PhysX view (Lab 3.0 view is created once per view lifetime; ~8 bounds memory)
   source: "open_success_fraction from OpenHEART (COMMON.md); remaining values ours-INFERRED UNRUN"

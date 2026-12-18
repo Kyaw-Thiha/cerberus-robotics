@@ -61,6 +61,59 @@ GPU_RESULT_SCHEMA_VERSION = 2
 MOVABLE_JOINT_TYPES = ("revolute", "prismatic")
 
 
+def _drive_settings(cfg: dict[str, Any] | None = None) -> dict[str, float]:
+    """Drive gains/limits shared by USD authoring and the Isaac Lab adapter."""
+    gpu_cfg = dict((cfg or load_config()).get("gpu") or {})
+    return {
+        "stiffness": float(gpu_cfg.get("drive_stiffness", 20.0)),
+        "damping": float(gpu_cfg.get("drive_damping", 1.0)),
+        "max_force": float(gpu_cfg.get("joint_effort_limit", 100.0)),
+    }
+
+
+def _author_joint_drives(stage, target_prim, settings: dict[str, float]) -> list[dict[str, Any]]:
+    """Author an explicit force DriveAPI on every movable joint (missing drives froze the box drives)."""
+    from pxr import Usd, UsdPhysics
+
+    authored: list[dict[str, Any]] = []
+    for prim in Usd.PrimRange(target_prim):
+        if prim.IsA("PhysicsRevoluteJoint"):
+            drive_kind = "angular"
+        elif prim.IsA("PhysicsPrismaticJoint"):
+            drive_kind = "linear"
+        else:
+            continue
+        # Self-collision between adjacent links (door vs cabinet frame) locks closed doors.
+        UsdPhysics.Joint(prim).CreateCollisionEnabledAttr().Set(False)
+        drive = UsdPhysics.DriveAPI.Apply(prim, drive_kind)
+        drive.CreateTypeAttr().Set("force")
+        drive.CreateStiffnessAttr().Set(settings["stiffness"])
+        drive.CreateDampingAttr().Set(settings["damping"])
+        drive.CreateMaxForceAttr().Set(settings["max_force"])
+        authored.append({
+            "prim_path": str(prim.GetPath()),
+            "drive": drive_kind,
+            "type": "force",
+            "stiffness": settings["stiffness"],
+            "damping": settings["damping"],
+            "max_force": settings["max_force"],
+            "collision_enabled": False,
+        })
+    return authored
+
+
+def _assign_missing_mass(stage, target_prim) -> list[str]:
+    """Assign audit density to rigid bodies lacking MassAPI (labelled assigned in the result)."""
+    from pxr import Usd, UsdPhysics
+
+    assigned: list[str] = []
+    for p in Usd.PrimRange(target_prim):
+        if p.HasAPI(UsdPhysics.RigidBodyAPI) and not p.HasAPI(UsdPhysics.MassAPI):
+            UsdPhysics.MassAPI.Apply(p).CreateDensityAttr().Set(_AUDIT_MASS_DENSITY)
+            assigned.append(str(p.GetPath()))
+    return assigned
+
+
 # ---------------------------------------------------------------------------------------------------------
 # pure helpers (tested on CPU)
 # ---------------------------------------------------------------------------------------------------------
@@ -367,11 +420,7 @@ def _normalize_isolated_articulation(stage, target_prim) -> dict[str, Any]:
                     UsdPhysics.RigidBodyAPI.Apply(tp)
                     body_set.add(target)
                     promoted.append(str(target))
-    assigned_mass: list[str] = []
-    for p in Usd.PrimRange(target_prim):
-        if p.HasAPI(UsdPhysics.RigidBodyAPI) and not p.HasAPI(UsdPhysics.MassAPI):
-            UsdPhysics.MassAPI.Apply(p).CreateDensityAttr().Set(_AUDIT_MASS_DENSITY)
-            assigned_mass.append(str(p.GetPath()))
+    assigned_mass = _assign_missing_mass(stage, target_prim)
     children: set = set()
     world_fixed: set = set()
     for p in Usd.PrimRange(target_prim):
@@ -496,8 +545,10 @@ def author_isolated_object_usd(
     }
     if not root_present:
         UsdPhysics.ArticulationRootAPI.Apply(target_prim)
-        normalization = _normalize_isolated_articulation(stage, target_prim)
+    normalization = _normalize_isolated_articulation(stage, target_prim)
     articulation_root_authored = not root_present
+    drive_settings = _drive_settings(load_config())
+    authored_drives = _author_joint_drives(stage, target_prim, drive_settings)
     enabled: list[str] = []
     missing: list[str] = []
     for joint_path in enable_joint_paths:
@@ -522,6 +573,12 @@ def author_isolated_object_usd(
         "missing_enable_joints": missing,
         "articulation_root_present": root_present,
         "articulation_root_authored": articulation_root_authored,
+        "authored_drives": authored_drives,
+        "drive_assignment": {
+            "label": "assigned",
+            "method": "force_drive_api",
+            **drive_settings,
+        },
         **normalization,
     }
     del stage, src_stage
@@ -868,10 +925,18 @@ def _spawn_candidate_asset(sim, candidate: dict[str, Any], args) -> dict[str, An
         articulation_props = sim_utils.ArticulationRootPropertiesCfg(
             articulation_enabled=True, fix_root_link=True
         )
+    gpu_cfg = dict(load_config(getattr(args, "config", None)).get("gpu") or {})
+    drive_settings = _drive_settings({"gpu": gpu_cfg})
     articulation_cfg = ArticulationCfg(
         prim_path=prim_path,
         spawn=sim_utils.UsdFileCfg(usd_path=spawn_usd, articulation_props=articulation_props),
-        actuators={"all": ImplicitActuatorCfg(joint_names_expr=[".*"], stiffness=20.0, damping=1.0)},
+        actuators={"all": ImplicitActuatorCfg(
+            joint_names_expr=[".*"],
+            stiffness=drive_settings["stiffness"],
+            damping=drive_settings["damping"],
+            joint_effort_limit=drive_settings["max_force"],
+            joint_velocity_limit=float(gpu_cfg.get("joint_velocity_limit", 20.0)),
+        )},
     )
     # Lab 3.0 requires a SimulationContext before any asset is constructed; asset callbacks
     # register on its physics manager and are initialized by the reset after spawn.

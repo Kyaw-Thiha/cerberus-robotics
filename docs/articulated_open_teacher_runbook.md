@@ -1,10 +1,20 @@
 # Articulated-open RL teacher runbook (Box E teacher, Box F student)
 
-Status: **CPU prep only / UNTESTED IN SIMULATOR.** No command below was executed on a GPU by
-this track; all GPU training, rollout and distillation results are **NOT RUN** until a box run
-writes them down. Every number below either comes from a committed config/skill file, or is
-explicitly marked as something to record on the box. Do not call a teacher "validated" or a skill
-"supported" from CPU tests.
+Status: **Box E teacher run executed (2026-12-18) and NOT SOLVED.** The teacher usability gate
+(>=50% deterministic, 33% held 1 s, training objects) was **not met**: deterministic evaluation is
+**0 / 256 (0.0%)** on an **easier labelled curriculum**. The best stochastic training epoch reached
+27.8% of training episodes — exploration noise, not a learned deterministic skill. Do not call a
+teacher "validated", a skill "supported", or lower the 33%/50% gate. Every measured number below is
+marked **MEASURED** (Box E, run report `reports/boxe.md`); CPU tests cover only pure helpers.
+
+**Easier labelled curriculum warning.** The committed `teacher.yaml` `curriculum` block enables
+`arm_only_fixed_base: true` (Go2 base pinned, arm-only teacher), `drawer_init_fraction: 0.25`
+(drawer starts 25% pre-opened) and `push_or_hook_allowed: true` (pushing/hooking counts as
+drawer grasp). Results produced under these options are an **EASIER LABELLED CURRICULUM**, not the
+standard floating-base task. The active label is stamped into dry-run plans, epoch/metrics JSON,
+eval JSON and `train_config.json` (`EASIER_LABELLED_CURRICULUM ...`). The standard task sets
+`arm_only_fixed_base: false`, `drawer_init_fraction: 0.0`, `push_or_hook_allowed: false` and
+`handle_distance_m: 0.10`.
 
 ## 0. Laptop preconditions (CPU, before paying for a box)
 
@@ -33,6 +43,11 @@ Before training, check the first-pass reward wiring (retune on the box; values a
   when the 33%-held-1s predicate holds) and wires `action_rate_l2` globally. A reverted
   `TODO_TUNE` placeholder raises at env construction; the script also refuses a zero active-reward
   weight run unless `--allow_zero_reward` (diagnostic only, never a training result).
+- `curriculum` in `teacher.yaml`: config-driven easier-curriculum options (`arm_only_fixed_base`,
+  `drawer_init_fraction`, `drawer_joint_range_m`, `handle_distance_m`, `push_or_hook_allowed`,
+  `label`). `env_cfg.curriculum_config()` validates them; `drawer_init_fraction` must stay below
+  the 33% `open_threshold` so the success predicate's start condition holds. Setting a curriculum
+  option changes the task difficulty and must be reported with the label (see the warning above).
 - `staged_reset_buffer.capacity_per_stage` is `100` in `teacher.yaml` (DoorMan arXiv 2512.01061).
   Paper fact from the handoff: 100 snapshots/stage reached all stages in ~1,700 iterations; 10 took
   over 4,000; none failed. Keep 100 unless a documented reason changes it.
@@ -113,13 +128,31 @@ Smoke invariants to print/confirm from the env summary:
 
 ### E.1b Teacher training entry point (Box E script, replaces the thin wrapper)
 
-Status: **CPU dry-run tested; GPU paths NOT RUN / UNTESTED IN SIMULATOR.** The skill `env_cfg.py`
-stays thin; `policy/manipulation/skills/articulated_open/teacher_env.py` supplies the teacher box
-wrapper (`ArticulatedOpenTeacherEnv`) and `scripts/train_articulated_open_teacher.py` is the single
-entry point (10-D interface action = 6 arm joint targets + 1 binary gripper + 3 base velocity;
-base velocity is written into the `base_velocity` command term and executed by the frozen
+Status: **Box E ran this entry point (MEASURED, NOT SOLVED); CPU dry-run tested.** The skill
+`env_cfg.py` stays thin; `policy/manipulation/skills/articulated_open/teacher_env.py` supplies the
+teacher box wrapper (`ArticulatedOpenTeacherEnv`) and `scripts/train_articulated_open_teacher.py`
+is the single entry point (10-D interface action = 6 arm joint targets + 1 binary gripper + 3 base
+velocity; base velocity is written into the `base_velocity` command term and executed by the frozen
 arm-aware v2 leg policy ONNX bridge; staged-reset buffer hook; per-stage/success metrics JSON;
 RSL-RL PPO via Lab's `RslRlVecEnvWrapper` + `make_runner`; wandb off = tensorboard logger).
+
+Box E ported fixes now in the repo (MEASURED on Box E; laptop tests are CPU-only):
+- `scripts/train_articulated_open_teacher.py`: preflight before `AppLauncher` reads `teacher.yaml`
+  directly (no `env_cfg`/`teacher_env` import) so pip `pxr`/USD modules are not loaded before Kit
+  (fixed `libusd_*.so undefined symbol` / `make_fcontext` startup conflict).
+- `env_cfg.py`: `hasattr(self.rewards, field)` instead of `hasattr(type(self.rewards), field)`
+  (configclass strips class attrs); base pinning and drawer pre-open come from `curriculum.*`.
+- `teacher_env.py`: plugin root `parents[4]` (was `parents[5]` -> `ModuleNotFoundError: deploy`);
+  CUDA tensors converted with `.detach().cpu().numpy()`; batched leg policy front-end
+  (vectorised ARX5 FK + geometric Jacobian matching `arm_kinematics`, batched spherical depth with
+  sorted `reduceat`, dynamic-batch actor ONNX built in memory, threaded single-env sensor encoder,
+  state/history/hidden resets, optional `TEACHER_PROFILE` timing); base-velocity command zeroed
+  only when `curriculum.arm_only_fixed_base` is true.
+- `leg_bridge.py`: `arm_occlusion=False` (skips per-env 1500-ray mask).
+- `reward_terms.py` + `teacher_env.py`: drawer `grasp_acquired = ee_at_handle` only when
+  `curriculum.push_or_hook_allowed` is true (mirrors the reward gate and env metrics).
+- `teacher.yaml`: `stage_progress` weight 1.0 -> 5.0 (drawer + door pull/swing stage), plus the
+  `curriculum` block.
 
 CPU preflight (laptop, no torch/Isaac Lab; writes `dry_run_plan.json` + synthetic `metrics.json`
 with status `DRY_RUN` / label `NOT RUN`):
@@ -169,16 +202,69 @@ RUN=outputs/s18_teacher/s18_articulated_open_teacher/<timestamp>_drawer_boxE
 rsync -avz --include '*/' --include '*.json' --include 'model_*.pt' --exclude '*' "$RUN/" host:cerberus-runs/box_e/
 ```
 
-Known GPU-only risks and remaining CPU gaps (record on the first pod run, do not assume): the
-shipped ONNX leg policy has a static batch-1 contract, so `FrozenLegBridge` runs one ONNX call per
-env per control step — fine for the 2-env smoke, expected to be too slow at 4096 envs without a
-batched export; the stage-gated reward terms (`reward_terms.py`: shared torch `StageRewardState`
-reading cabinet joint limits, EE/handle/finger frames and gripper joints; drawer target
-`drawer_top_joint`, door `door_left_joint` with unlatch approximated by grasp) are CPU-tested as
-pure math only and UNTESTED IN SIMULATOR — the first pod run must check per-stage reward magnitudes
-and that `success_hold` fires only with the 33%-held-1s predicate; the staged-reset snapshot
-application uses Lab 3.0 `*_to_sim_index` writes and is untested in simulator; the teacher usability
-gate (§E.4, >=50% on training objects) still needs a recorded `N_eval` run.
+Measured GPU findings (Box E, 1024 envs; throughput after the batched front-end: 256 envs
+1509 env-steps/s, 512 2754, 1024 3737; full report `reports/boxe.md`):
+- **Frozen v2 leg policy on the floating base topples/drifts under random arm motion even with zero
+  base command**: root z 0.35 -> 0.167 and xy drift 0.28 m in 100 random steps, EE-to-handle
+  distance 0.27 -> 0.99 m. Cause **not isolated**: suspects the leg-bridge observation mismatch vs
+  the validated eval path; it is not v2 robustness, since the gate eval measured no-fall 0.979.
+  This is why `curriculum.arm_only_fixed_base` pins the base (arm-only labelled curriculum). The
+  base-drift finding is **NOT SOLVED**.
+- **Teacher gate NOT SOLVED** on the easier labelled curriculum: best stochastic training epoch
+  was 27.8% success33 (epochs 10..50: 27.78 / 27.64 / 27.25 / 25.79 / 23.44%), but deterministic
+  evaluation of the best checkpoint (`model_9.pt`) was **0 / 256** at 33%-held-1s (Wilson 95%
+  [0.0%, 1.48%]; approach 1.0, grasp 0.0, pull 0.0, hold_1s 0.0; mean max joint fraction 0.25 =
+  the initial pre-open fraction; 600 steps x 256 envs). Suspect a deterministic-action /
+  observation-normalisation mismatch or a policy relying on exploration noise (stochastic std
+  0.91; the deterministic mean outputs near-default arm targets and never approaches the handle).
+  Do not lower the 33%/50% gate.
+- Staged-reset `hold_1s` snapshots start above the 33% predicate so `start_ok=False` for those
+  resets; consider excluding `hold_1s` from the reset distribution and/or syncing snapshot
+  reset-stage state (`StageRewardState` resets `stage_idx=0` while metrics starts from snapshot).
+- Still GPU-only / UNTESTED: snapshot application via Lab 3.0 `*_to_sim_index` writes; per-stage
+  reward magnitudes and that `success_hold` fires only with the 33%-held-1s predicate.
+
+### E.1c Teacher eval + video scripts (repo scripts)
+
+Deterministic eval (`scripts/eval_articulated_open_teacher.py`; preflight before `AppLauncher`,
+writes status `MEASURED_EVAL`, Wilson 95% intervals, curriculum label):
+
+```bash
+$ISAACLAB_PATH/isaaclab.sh -p scripts/eval_articulated_open_teacher.py \
+  --checkpoint outputs/s18_teacher/s18_articulated_open_teacher/<run>/model_9.pt \
+  --task drawer --num_envs 256 --target_episodes 256 --seed 42 \
+  --leg_models "$JEPLO_V2_MODELS" --out outputs/eval_final.json
+```
+
+Video (`scripts/record_articulated_open_video.py`; adds `VidCam`, captures frames, encodes H.264
+with ffmpeg; `--untrained` records the random/stochastic policy):
+
+```bash
+$ISAACLAB_PATH/isaaclab.sh -p scripts/record_articulated_open_video.py \
+  --checkpoint outputs/s18_teacher/s18_articulated_open_teacher/<run>/model_9.pt \
+  --task drawer --steps 400 --seed 42 --leg_models "$JEPLO_V2_MODELS" \
+  --out_dir outputs/videos/trained_seed42
+```
+
+Box E measured clips: `trained_seed42.mp4` (400 steps, final_dist 0.189, final_frac 0.250),
+`trained_seed7.mp4` (300 steps, same no-motion drawer), `untrained.mp4` (stochastic, 240 steps,
+final_dist 0.193, final_frac 0.250) — all three show no drawer motion; contrast is arm pose only.
+
+### E.1d What to try next (from the NOT SOLVED result)
+
+1. Diagnose the deterministic/stochastic gap first: compare deterministic mean actions against
+   sampled actions and observation normalisation between training and `eval_articulated_open_teacher.py`
+   (same wrapper/obs groups, policy `deterministic` path); consider evaluating with the same
+   stochastic policy to separate mismatch from noise-dependent success, and train with mean-action
+   regularisation or entropy annealing so the deterministic mean approaches the handle.
+2. Do not claim the standard floating-base task until the base topple is diagnosed and fixed (check
+   leg-bridge observation construction vs the validated eval path; re-run the 100-random-step probe).
+3. Physical grasp/pull was never learned (thin handle at 0.03 m gate): reward gripper closing and
+   pulling explicitly or tune weights before the standard `push_or_hook_allowed: false` gate.
+4. Fix the staged-reset `hold_1s` snapshot/start-state sync (item above) and train longer than the
+   ~50 iterations Box E fit after fixes.
+5. Report every run with its `curriculum_label`; any result under the easier options is an easier
+   labelled curriculum and cannot be reported as the standard task.
 
 ### E.2 Staged-reset buffer hook (DoorMan style)
 
@@ -358,8 +444,10 @@ Camera observations on successful episodes remain **UNPROVEN / NOT RUN** until t
 - [ ] Box E smoke artifact path + training log, `num_envs`, iterations, wall-clock
 - [ ] `teacher.yaml` reward weights actually used, buffer capacity/hook commit, audit config
       (enabled path/verdicts or disabled), leg-policy bridge commit/diff
+- [ ] curriculum options/label actually used (`arm_only_fixed_base`, `drawer_init_fraction`,
+      `push_or_hook_allowed`, `handle_distance_m`)
 - [ ] teacher evaluation: `N_eval`, successes, Wilson CI, pass (`>= 50%`) or **NOT SOLVED** with
-      all six diagnostics from §E.4
+      all six diagnostics from §E.4; deterministic vs stochastic clearly separated
 - [ ] Box F rollout recorder command, dataset path/manifest, `data_source=rl_teacher` stamped,
       camera rig/resolution per run (wrist-64 first, then global), `build_distillation_cfg()`
       output/commit, student command, student evaluation numbers and labels

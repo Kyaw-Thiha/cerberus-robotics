@@ -329,6 +329,74 @@ def canonical_task(task: str) -> str:
     return aliases[task]
 
 
+CURRICULUM_DEFAULTS: dict[str, Any] = {
+    "label": "standard",
+    "arm_only_fixed_base": False,
+    "drawer_init_fraction": 0.0,
+    "drawer_joint_range_m": 0.40,
+    "handle_distance_m": HANDLE_DISTANCE_M,
+    "push_or_hook_allowed": False,
+}
+
+
+def curriculum_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Read/validate the ``teacher.yaml`` ``curriculum`` block (easier labelled curriculum options).
+
+    ``arm_only_fixed_base`` pins the Go2 base (arm-only teacher). ``drawer_init_fraction`` spawns the
+    drawer pre-opened as a fraction of its range (must stay below the 33% open threshold so the
+    success predicate's start condition holds). ``push_or_hook_allowed`` treats ee_at_handle as
+    grasp/contact for the drawer (no physical gripper close required). Results produced under
+    non-default options are an easier labelled curriculum, not the standard task.
+    """
+    cfg = dict(teacher_cfg) if teacher_cfg is not None else load_teacher_config()
+    block = cfg.get("curriculum")
+    if block is None:
+        block = {}
+    if not isinstance(block, Mapping):
+        raise ValueError("teacher.yaml 'curriculum' must be a mapping")
+    out = dict(CURRICULUM_DEFAULTS)
+    for key in ("arm_only_fixed_base", "push_or_hook_allowed"):
+        if key in block:
+            value = block[key]
+            if not isinstance(value, bool):
+                raise ValueError(f"curriculum.{key} must be a boolean, got {value!r}")
+            out[key] = value
+    if "label" in block:
+        label = block["label"]
+        if not isinstance(label, str) or not label.strip():
+            raise ValueError(f"curriculum.label must be a non-empty string, got {label!r}")
+        out["label"] = label.strip()
+    for key in ("drawer_init_fraction", "drawer_joint_range_m", "handle_distance_m"):
+        if key in block:
+            value = block[key]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(f"curriculum.{key} must be a finite number, got {value!r}")
+            out[key] = float(value)
+    if not (0.0 <= out["drawer_init_fraction"] < 1.0):
+        raise ValueError(
+            f"curriculum.drawer_init_fraction must be in [0, 1), got {out['drawer_init_fraction']!r}"
+        )
+    open_threshold = float(success_parameters()["open_threshold"])
+    if out["drawer_init_fraction"] >= open_threshold:
+        raise ValueError(
+            "curriculum.drawer_init_fraction must stay below the pre-registered open_threshold "
+            f"({open_threshold}); got {out['drawer_init_fraction']!r}"
+        )
+    if out["drawer_joint_range_m"] <= 0.0:
+        raise ValueError(
+            f"curriculum.drawer_joint_range_m must be > 0, got {out['drawer_joint_range_m']!r}"
+        )
+    if out["handle_distance_m"] <= 0.0:
+        raise ValueError(
+            f"curriculum.handle_distance_m must be > 0, got {out['handle_distance_m']!r}"
+        )
+    return out
+
+
 # --- Isaac Lab classes (loaded only when isaaclab is importable; CPU tests skip these) ---------------------
 try:
     import isaaclab  # noqa: F401
@@ -378,7 +446,7 @@ if _HAS_ISAACLAB:
 
     from common.cerberus_compat.isaac_data import as_tensor
     from common.cerberus_compat.physics import pin_physx
-    from common.cerberus_description.go2_arx5_cfg import GO2_ARX5_CFG
+    from common.cerberus_description.go2_arx5_cfg import GO2_ARX5_CFG, make_go2_arx5_cfg
     from common.cerberus_description.go2_arx5_spec import (
         ARX5_ARM_JOINTS,
         GRIPPER_CLOSED_M,
@@ -397,6 +465,7 @@ if _HAS_ISAACLAB:
         secondary_threshold: float,
         control_dt: float,
         handle_distance_m: float,
+        push_or_hook_allowed: bool = False,
     ):
         """Reward manager term: stage reward value multiplied by the stage gate (UNTESTED IN SIMULATOR)."""
         from policy.manipulation.skills.articulated_open import reward_terms
@@ -410,6 +479,7 @@ if _HAS_ISAACLAB:
                 "secondary_threshold": secondary_threshold,
                 "control_dt": control_dt,
                 "handle_distance_m": handle_distance_m,
+                "push_or_hook_allowed": push_or_hook_allowed,
             },
         )
         state.update(env)
@@ -618,13 +688,26 @@ if _HAS_ISAACLAB:
                 if audited_joint:
                     target_joint = audited_joint
 
-            # Robot: floating-base GO2_ARX5_CFG; legs are driven by the arm-aware v2 leg policy bridge
-            # (UNTESTED IN SIMULATOR) and the arm action terms below follow policy/interfaces/*.
-            self.scene.robot = GO2_ARX5_CFG.replace(
+            curriculum = curriculum_config(teacher_cfg)
+            # teacher.yaml curriculum.arm_only_fixed_base: pin the Go2 base (ARM-ONLY teacher
+            # curriculum; no base navigation/balance). On the floating base the frozen v2 leg policy
+            # toppled/drifted under random arm motion even with zero base command (Box E probe).
+            self.scene.robot = make_go2_arx5_cfg(
+                fix_base=bool(curriculum["arm_only_fixed_base"])
+            ).replace(
                 prim_path="{ENV_REGEX_NS}/Robot",
                 init_state=GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS),
             )
-            cabinet_cfg = CABINET_CFG.replace(prim_path="{ENV_REGEX_NS}/Cabinet")
+            # teacher.yaml curriculum.drawer_init_fraction: easier labelled curriculum spawns the
+            # drawer pre-opened as a fraction of its range (below the 33% open threshold so start_ok holds).
+            init_joint_pos = dict(CABINET_CFG.init_state.joint_pos)
+            init_joint_pos["drawer_top_joint"] = (
+                float(curriculum["drawer_init_fraction"]) * float(curriculum["drawer_joint_range_m"])
+            )
+            cabinet_cfg = CABINET_CFG.replace(
+                prim_path="{ENV_REGEX_NS}/Cabinet",
+                init_state=CABINET_CFG.init_state.replace(joint_pos=init_joint_pos),
+            )
             cabinet_cfg = cabinet_cfg.replace(
                 spawn=cabinet_cfg.spawn.replace(
                     usd_path=cabinet_usd_path(cabinet_cfg.spawn.usd_path)
@@ -720,13 +803,15 @@ if _HAS_ISAACLAB:
             """Build stage-gated RewTerms from teacher.yaml (numeric first-pass values)."""
             stage_weights = stage_reward_weights(teacher_cfg, task)
             penalties = penalty_weights(teacher_cfg)
+            curriculum = curriculum_config(teacher_cfg)
             common = {
                 "task": task,
                 "open_threshold": float(params["open_threshold"]),
                 "hold_time_s": float(params["hold_time_s"]),
                 "secondary_threshold": float(params["secondary_open_threshold"]),
                 "control_dt": float(self.sim.dt) * int(self.decimation),
-                "handle_distance_m": float(HANDLE_DISTANCE_M),
+                "handle_distance_m": float(curriculum["handle_distance_m"]),
+                "push_or_hook_allowed": bool(curriculum["push_or_hook_allowed"]),
             }
             field_for = {"joint_vel_l2": "stage_joint_vel_l2"}
             seen: set[str] = set()
@@ -737,7 +822,7 @@ if _HAS_ISAACLAB:
                         f"term {term_name!r} appears in more than one stage for task {task!r} "
                         f"(stage {stage_name!r}); one stage-gated term per name"
                     )
-                if not hasattr(type(self.rewards), field):
+                if not hasattr(self.rewards, field):
                     raise ValueError(
                         f"teacher.yaml term {term_name!r} has no RewardsCfg field {field!r}"
                     )
@@ -755,6 +840,7 @@ if _HAS_ISAACLAB:
                             "secondary_threshold": common["secondary_threshold"],
                             "control_dt": common["control_dt"],
                             "handle_distance_m": common["handle_distance_m"],
+                            "push_or_hook_allowed": common["push_or_hook_allowed"],
                             "term_name": term_name,
                             "stage_index": int(stage_index),
                         },

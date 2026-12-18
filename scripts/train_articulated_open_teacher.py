@@ -53,8 +53,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--leg_models", default=os.environ.get("JEPLO_V2_MODELS") or None,
                    help="frozen arm-aware v2 ONNX dir (sensor_estimator.onnx + policy.onnx) or JEPLO_V2_MODELS")
     p.add_argument("--num_steps_per_env", type=int, default=None, help="override agent_cfg.num_steps_per_env")
-    p.add_argument("--handle_distance_m", type=float, default=0.10,
-                   help="INFERRED ee-to-handle proximity threshold for ee_at_handle")
+    p.add_argument("--handle_distance_m", type=float, default=None,
+                   help="override teacher.yaml curriculum.handle_distance_m")
     p.add_argument("--allow_zero_reward", action="store_true",
                    help="diagnostic only: allow training while teacher.yaml reward weights are TODO_TUNE")
     p.add_argument("--dry_run", "--dry-run", dest="dry_run", action="store_true",
@@ -123,6 +123,41 @@ def check_gpu_preconditions(args: argparse.Namespace) -> list[str]:
     return warnings
 
 
+def preflight_before_launcher(args: argparse.Namespace) -> None:
+    """Fail fast BEFORE Kit startup without importing isaaclab/pxr.
+
+    Importing env_cfg/teacher_env before AppLauncher loads the pip pxr/USD modules and breaks Kit
+    extension loading (libusd_*.so undefined symbols on omni.usd.libs). Read teacher.yaml directly.
+    """
+    import yaml
+
+    cfg_path = REPO_ROOT / "policy/manipulation/skills/articulated_open/teacher.yaml"
+    teacher_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    placeholders = []
+    for task, entry in (teacher_cfg.get("tasks") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        for stage in entry.get("stages") or []:
+            if not isinstance(stage, dict):
+                continue
+            for term, value in (stage.get("reward_weights") or {}).items():
+                if isinstance(value, str) and value.strip().startswith("TODO_TUNE"):
+                    placeholders.append(f"{task}.{stage.get('name')}.{term}")
+    if placeholders and not args.allow_zero_reward:
+        raise SystemExit(
+            "teacher.yaml reward weights are still TODO_TUNE placeholders "
+            f"({len(placeholders)} terms, e.g. {placeholders[:3]}); fill them with numeric weights "
+            "per docs/articulated_open_teacher_runbook.md §0 before training, or pass "
+            "--allow_zero_reward for a zero-reward diagnostic only"
+        )
+    status = leg_models_status(args.leg_models)
+    if not status["exists"]:
+        raise SystemExit(
+            "--leg_models (or JEPLO_V2_MODELS) must point to the frozen arm-aware v2 ONNX pair "
+            f"(sensor_estimator.onnx + policy.onnx); got {args.leg_models!r}"
+        )
+
+
 def _git_commit() -> str | None:
     try:
         out = subprocess.run(
@@ -185,6 +220,7 @@ def run_dry_run(args: argparse.Namespace) -> int:
     buffer = StagedResetBuffer.from_teacher_yaml(task=task_key)
     teacher_cfg = load_teacher_config()
     placeholders = reward_weights_placeholders(teacher_cfg)
+    curriculum = env_cfg.curriculum_config(teacher_cfg)
     params = success_parameters_for_tracker()
     spec = env_cfg.interface_action_spec()
     split = split_teacher_action(np.zeros((1, TEACHER_ACTION_DIM)))
@@ -242,7 +278,12 @@ def run_dry_run(args: argparse.Namespace) -> int:
         reward_weights_ready=not placeholders,
         leg_models=args.leg_models,
         checkpoint_dir=None,
-        extra={"note": "synthetic CPU dry-run; NOT RUN in simulator", "simulated_envs": num_envs},
+        extra={
+            "note": "synthetic CPU dry-run; NOT RUN in simulator",
+            "simulated_envs": num_envs,
+            "curriculum": curriculum,
+            "curriculum_label": curriculum["label"],
+        },
     )
     plan = {
         "schema": "cerberus.articulated_open_teacher.plan/1",
@@ -266,6 +307,7 @@ def run_dry_run(args: argparse.Namespace) -> int:
         },
         "stages": list(machine.stage_names),
         "staged_reset_buffer_capacity": buffer.capacity_per_stage,
+        "curriculum": curriculum,
         "reward_weights_ready": not placeholders,
         "reward_weights_placeholders": placeholders,
         "leg_models": leg_models_status(args.leg_models),
@@ -314,7 +356,10 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
     from common.cerberus_compat.cfg_registry import load_agent_cfg, load_env_cfg
     from common.cerberus_compat.rsl_rl_compat import make_runner
     from policy.manipulation.skills.articulated_open import register
-    from policy.manipulation.skills.articulated_open.env_cfg import load_teacher_config
+    from policy.manipulation.skills.articulated_open.env_cfg import (
+        curriculum_config,
+        load_teacher_config,
+    )
     from policy.manipulation.skills.articulated_open.teacher_env import (
         ArticulatedOpenTeacherEnv,
         reward_weights_placeholders,
@@ -354,7 +399,7 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
         leg_models=args.leg_models,
         seed=int(args.seed),
         staged_reset=True,
-        handle_distance_m=float(args.handle_distance_m),
+        handle_distance_m=args.handle_distance_m,
         experiment_tag=str(args.run_name),
     )
     from policy.manipulation.skills.articulated_open.teacher_env import (
@@ -389,6 +434,7 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
         "leg_models": args.leg_models,
         "logger": "tensorboard",
         "reward_weights_placeholders": reward_weights_placeholders(load_teacher_config()),
+        "curriculum": curriculum_config(),
         "warnings": warnings,
         "env_cfg": _config_to_jsonable(env_cfg),
         "agent_cfg": _config_to_jsonable(agent_cfg),
@@ -460,7 +506,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     validate_args(args)
     try:
-        check_gpu_preconditions(args)
+        preflight_before_launcher(args)
     except SystemExit as exc:
         print(f"[teacher] REFUSING TO TRAIN: {exc}", file=sys.stderr, flush=True)
         return 2

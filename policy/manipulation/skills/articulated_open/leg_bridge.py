@@ -106,6 +106,7 @@ class FrozenLegBridge:
                 arm_pos_scale=1.0,
                 arm_vel_scale=1.0,
                 dcpc_scale=1.0,
+                arm_occlusion=False,  # Box E: skip per-env 1500-ray mask (~4 ms/env-step)
             )
             for _ in range(self.num_envs)
         ]

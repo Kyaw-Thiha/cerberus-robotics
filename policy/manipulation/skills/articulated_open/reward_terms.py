@@ -56,12 +56,14 @@ if _HAS_ISAACLAB:
             secondary_threshold: float,
             control_dt: float,
             handle_distance_m: float,
+            push_or_hook_allowed: bool = False,
         ):
             self.task = canonical_task(str(task))
             self.machine = load_stage_machine(self.task)
             self.open_threshold = float(open_threshold)
             self.secondary_threshold = float(secondary_threshold)
             self.handle_distance_m = float(handle_distance_m)
+            self.push_or_hook_allowed = bool(push_or_hook_allowed)
             self.hold_need = required_hold_steps(float(hold_time_s), float(control_dt))
             self.num_envs = int(env.num_envs)
             self.device = env.device
@@ -121,6 +123,7 @@ if _HAS_ISAACLAB:
                 self.secondary_threshold,
                 self.handle_distance_m,
                 self.hold_need,
+                bool(self.push_or_hook_allowed),
             )
 
         def reset(self, env_ids=None) -> None:
@@ -191,7 +194,12 @@ if _HAS_ISAACLAB:
             midpoint = 0.5 * (GRIPPER_OPEN_M + GRIPPER_CLOSED_M)
             gripper_closed = torch.mean(self._gripper_q, dim=-1) <= midpoint
             self.ee_at_handle = self.distance <= self.handle_distance_m
-            self.grasp_acquired = self.ee_at_handle & gripper_closed
+            # teacher.yaml curriculum.push_or_hook_allowed (easier labelled drawer curriculum):
+            # treat ee_at_handle as grasp/contact acquired, allowing a push/hook without a closed gripper.
+            if self.task == "drawer" and self.push_or_hook_allowed:
+                self.grasp_acquired = self.ee_at_handle
+            else:
+                self.grasp_acquired = self.ee_at_handle & gripper_closed
             # INFERRED door proxy: no separate latch joint is wired; grasp stands in for unlatch.
             unlatch = self.grasp_acquired
             for next_idx in range(1, len(self.machine.stages)):
@@ -301,6 +309,7 @@ if _HAS_ISAACLAB:
             float(params["secondary_threshold"]),
             float(params["handle_distance_m"]),
             required_hold_steps(float(params["hold_time_s"]), float(params["control_dt"])),
+            bool(params.get("push_or_hook_allowed", False)),
         )
         state = getattr(env, STATE_KEY, None)
         if state is None:
@@ -312,6 +321,7 @@ if _HAS_ISAACLAB:
                 secondary_threshold=params["secondary_threshold"],
                 control_dt=params["control_dt"],
                 handle_distance_m=params["handle_distance_m"],
+                push_or_hook_allowed=bool(params.get("push_or_hook_allowed", False)),
             )
             setattr(env, STATE_KEY, state)
         elif state.config() != key:
@@ -340,6 +350,7 @@ if _HAS_ISAACLAB:
             secondary_threshold: float,
             control_dt: float,
             handle_distance_m: float,
+            push_or_hook_allowed: bool = False,
         ):
             state = get_reward_state(
                 env,
@@ -350,6 +361,7 @@ if _HAS_ISAACLAB:
                     "secondary_threshold": secondary_threshold,
                     "control_dt": control_dt,
                     "handle_distance_m": handle_distance_m,
+                    "push_or_hook_allowed": push_or_hook_allowed,
                 },
             )
             state.update(env)

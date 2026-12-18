@@ -5,21 +5,7 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Capability sweep for the JEPLO Lab 3.0 policy (v1 arm-stowed or arm-aware v2 candidate).
 
-CPU-import-safe at module level: torch / gymnasium / isaaclab / policy.locomotion are imported
-lazily inside the simulator path (``_run_sweep``), which is **UNTESTED IN SIMULATOR**. Pure
-planning, outcome evaluation, capability derivation and YAML writing are CPU-tested.
-
-What it measures: success of the policy under fixed velocity commands sweeping magnitudes per
-axis (``vx`` forward/backward, ``vy`` left/right, ``wz`` in-place in both signs, plus ``wz``
-while driving at a measured forward speed and a hard-zero stop cell). A cell succeeds when
-no-fall rate >= ``--min-no-fall`` and mean base-velocity tracking error <= ``--max-tracking-error``
-(one episode per env; same metric as the acceptance eval).
-
-The output YAML has the SAME schema as ``configs/capabilities/*.yaml`` and is validated by the
-existing loader ``planning/interfaces/capabilities.py:Capabilities.from_dict`` (and
-``policy/locomotion/eval/arm_eval_core.py:load_capability``). ``min_nonzero_speed`` is MEASURED
-from the low-magnitude sweep cells; the YAML comment and the optional report JSON state
-explicitly whether the old 0.5 m/s per-axis minimum still holds (it is NOT assumed).
+CPU-import-safe; simulator path (``_run_sweep``) is UNTESTED IN SIMULATOR. Derives a measured ``min_nonzero_speed``.
 """
 
 from __future__ import annotations
@@ -102,9 +88,6 @@ _EVAL_MOD = _load_file_module(
 )
 
 
-# ---------------------------------------------------------------------------
-# Pure sweep planning / evaluation / derivation
-# ---------------------------------------------------------------------------
 def parse_magnitudes(value: str | Sequence[float], what: str = "magnitudes") -> tuple[float, ...]:
     """Parse a comma string or sequence into sorted unique positive magnitudes."""
     if isinstance(value, str):
@@ -310,10 +293,7 @@ def derive_capability(
 ) -> dict[str, Any]:
     """Derive a capability dict (exact ``configs/capabilities`` schema) from measured cells.
 
-    The schema has one ``min_nonzero_speed``; to keep the old per-axis rule honest across axes
-    and signs, the derived value is the LARGEST of the measured per-axis first-success magnitudes
-    (each axis/sign is filtered to magnitudes >= that value). Runs are contiguous from the first
-    success until the first failure, so a noisy isolated high-speed success cannot inflate a max.
+    ``min_nonzero_speed`` is the largest first-success magnitude across axes/signs; runs stop at the first failure.
     """
     runs: dict[tuple[str, str], tuple[float, float] | None] = {}
     for axis, directions in (
@@ -468,8 +448,7 @@ def summarize_measurement(
     measured_min = float(capability["min_nonzero_speed"])
     matches = abs(measured_min - float(old_min_nonzero_speed)) <= 1e-9
     still_holds = bool(measured_min >= float(old_min_nonzero_speed))
-    # The old rule "a nonzero per-axis speed must be >= 0.5" is replaced by the measured minimum
-    # when measured_min < 0.5; it still holds when the measured minimum is >= 0.5.
+    # Old 0.5 m/s rule holds only if the measured minimum is >= 0.5.
     if still_holds:
         reason = (
             f"low-speed cells below {old_min_nonzero_speed} m/s did not pass the success gate, so "
@@ -573,9 +552,6 @@ def default_comments(
     ]
 
 
-# ---------------------------------------------------------------------------
-# CLI / simulator path
-# ---------------------------------------------------------------------------
 def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(conflict_handler="resolve",
         description=(
@@ -669,7 +645,7 @@ def _run_one_cell(
     commands = torch.as_tensor(commands_np, device=getattr(raw_env, "device", "cpu"), dtype=torch.float32)
     _EVAL_MOD._apply_fixed_commands(raw_env, commands)
     obs = prev_obs
-    # reset between cells: use the wrapper's reset if it returns observations
+    # Wrapper reset may or may not return observations.
     reset_fn = getattr(env, "reset", None)
     if callable(reset_fn):
         try:

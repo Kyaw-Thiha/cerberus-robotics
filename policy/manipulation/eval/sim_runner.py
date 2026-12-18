@@ -1,20 +1,4 @@
-"""Closed-loop evaluation runner for the manipulation eval harness (light kitchen pick_place env).
-
-The eval environment is the same Lightwheel-kitchen ``go2_arx5_kitchen_pick_place`` env the scripted
-demos were recorded in (``scripts/arena_mimic_go2_arx5.py record`` with the accepted place-fix physics
-overrides from ``configs/pick_place_demos.yaml``).  Heavy imports (torch/gymnasium/isaaclab/omni) stay
-inside functions; importing this module pulls none of them.
-
-Contract expected by ``policy/manipulation/eval/harness.py``:
-    runner(cell) -> {"successes": int, "label": "MEASURED", "config_hash": str | None}
-or {"label": "NOT RUN", "error": str} when the simulator/eval environment is unavailable.
-
-Policy observations mirror the training dataset: ``concat(joint_pos, joint_vel, eef_pos, eef_quat,
-gripper_pos)`` duplicated as ``observation.state`` and ``observation.environment_state``. Gripper
-contact comes from one PhysX ``RigidContactView`` per parallel env (pad links vs the pick object), and
-every episode is scored with the pre-registered strict ``pick_place_success`` predicate using the live
-randomized plate pose.
-"""
+"""Closed-loop eval runner for the Lightwheel kitchen pick_place env; heavy imports stay lazy."""
 
 from __future__ import annotations
 
@@ -428,11 +412,7 @@ def sim_runner(
     episode_runner: Callable[[Mapping[str, Any], Callable[..., Any], Mapping[str, Any]], Mapping[str, Any]]
     | None = None,
 ) -> dict[str, Any]:
-    """Harness runner callable: load policy, run closed-loop episodes, return successes/label.
-
-    Converts SimulatorUnavailable into {"label": "NOT RUN", "error": ...} so CPU runs record NOT RUN
-    cells; any other exception propagates. Validates successes is an int in [0, n_eval_episodes].
-    """
+    """Harness runner callable: load policy, run episodes, validate counts, return successes/label."""
     cfg = dict(config or {})
     if "eval" in cfg and isinstance(cfg["eval"], Mapping):
         eval_cfg = {**cfg, **dict(cfg["eval"])}

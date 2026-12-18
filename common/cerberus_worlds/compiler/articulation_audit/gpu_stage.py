@@ -1,40 +1,6 @@
-"""Box A GPU stage (Isaac Lab 3.0, lazy imports) + pure result merge.
+"""GPU stage (Isaac Lab 3.0, lazy imports) + pure result merge.
 
-STATUS OF THE SIM PART: UNRUN. This module was written on a CPU-only laptop without Isaac Sim/Isaac Lab/torch; the
-per-object JSON schema, the promotion rules and ``merge_gpu_results`` are pure and tested on CPU. The actual Isaac
-Lab driving code below is deliberately small and isolated behind lazy imports; run it only from a GPU pod using the
-commands in ``docs/articulation_audit_runbook.md``.
-
-What Box A measures per candidate object (result schema ``GPU_RESULT_SCHEMA_VERSION = 2``):
-1. ``load``: each candidate is loaded as the AUDITED OBJECT only (model USD, or a scene-object reference
-   isolated from the interaction scene at the audit record's ``object_path``), never the whole interaction
-   scene as one articulation. Result fields: ``object_id``, ``object_kind``, ``object_path``, ``source_usd``,
-   ``load_mode`` (``isolated_scene_object`` or ``isolated_model``), ``loaded_usd`` (the isolated stage file).
-2. ``drive``: for every movable joint, record the START pose, then drive to the LOWER limit and to the UPPER
-   limit (each attempt resets to that start pose first). Per attempt ``attempts.<lower|upper>`` records
-   ``target``, ``start_pos``, ``end_pos``, ``distance_to_target``, ``motion_toward_target``,
-   ``motion_toward_target_fraction`` (= ``opened_fraction``, measured from START toward that limit),
-   ``traversed_range_fraction``, ``stall`` and ``max_penetration_m``. ``stall`` is true only when motion toward
-   that limit is below ``config.gpu.stall_fraction`` (never because the joint already sits at the commanded
-   limit). The joint summary keeps ``opened_fraction`` = max over attempts that actually required motion (a
-   trivial ``already_at_limit`` attempt is not opening credit; Box C Lightwheel cab_1 reported 1.0 with
-   stall=true because start==lower limit), ``stall`` (any attempt), and the inferred ``opening_direction``
-   (lower/upper/unknown) from the audit record.
-3. ``contact``: if drive does not pass, pull at the identified handle with bounded force (config.gpu.max_pull_force_n),
-   record opened fraction, stall and penetration. Pass = opened fraction >= threshold, no stall, no penetration.
-4. ``merge_gpu_results`` folds the per-object JSONs into an audit document, promoting only CPU candidates:
-   candidate_openable -> openable_by_drive / openable_by_contact / not_openable(gpu_*). CPU rejections never promote.
-
-The pure functions (stall/start-relative measurement, load plan, result assembly) are CPU-tested with a stub sim
-adapter. The Isaac Lab adapter (``_IsaacLabAuditAdapter`` + ``_spawn_candidate_asset`` / ``_run_batch_in_sim``)
-is thin and labelled UNTESTED IN SIMULATOR.
-
-Lab 3.0 builds its PhysX tensor simulation view once per view lifetime (``PhysxManager._warmup_and_create_views``
-runs on the first ``sim.reset()`` while ``cls.backend is None``); an articulation spawned after that reset is not
-in the view and its ``create_articulation_view`` fails with "Failed to create articulation" (Box C: reference OK,
-41/41 GRScenes fail, Lightwheel 1/17). So each batch spawns ALL its articulation assets first, calls ONE
-``sim.reset()``, drives every asset independently, then ``sim.stop()`` (timeline STOP invalidates the view and
-re-attaches on the next reset) before removing the batch prims and spawning the next batch.
+The pure parts are CPU-tested; the Isaac Lab adapter is untested in a simulator.
 """
 
 from __future__ import annotations
@@ -72,7 +38,7 @@ def _drive_settings(cfg: dict[str, Any] | None = None) -> dict[str, float]:
 
 
 def _author_joint_drives(stage, target_prim, settings: dict[str, float]) -> list[dict[str, Any]]:
-    """Author an explicit force DriveAPI on every movable joint (missing drives froze the box drives)."""
+    """Author an explicit force DriveAPI on every movable joint."""
     from pxr import Usd, UsdPhysics
 
     authored: list[dict[str, Any]] = []
@@ -155,10 +121,6 @@ def build_candidates(document: AuditDocument | dict[str, Any]) -> list[dict[str,
     return candidates
 
 
-def _clamp01(value: float) -> float:
-    return max(0.0, min(1.0, float(value)))
-
-
 def joint_name_from_entry(entry: dict[str, Any]) -> str:
     """Articulation joint name: last prim-path segment (audit prim_path or handle)."""
     prim_path = str(entry.get("prim_path") or "")
@@ -174,12 +136,7 @@ def evaluate_limit_attempt(
 ) -> dict[str, Any]:
     """Score one drive attempt from the START pose toward ONE commanded limit (pure).
 
-    The opened fraction is motion toward the commanded limit divided by the distance from the START
-    pose to that limit (clamped to [0, 1]); it is NOT measured from the lower limit, so commanding
-    the lower limit from a pose already at/near lower no longer reads as 0 % and can never trigger a
-    spurious stall. A stall is reported only when motion toward the limit is below the configured
-    ``stall_fraction``. If the joint already sits at the commanded limit at the START pose, no motion
-    is required: the attempt records ``already_at_limit=True`` and is not a stall.
+    Opened fraction is start-relative; no stall is reported when already at the limit.
     """
     span = max(float(span), 1e-12)
     start_pos = float(start_pos)
@@ -198,7 +155,7 @@ def evaluate_limit_attempt(
     else:
         sign = 1.0 if distance > 0.0 else -1.0
         motion_toward = moved * sign
-        progress = _clamp01(motion_toward / abs(distance))
+        progress = max(0.0, min(1.0, motion_toward / abs(distance)))
         stall = bool(progress < float(stall_fraction))
         stall_reason = "motion_toward_limit_below_stall_fraction" if stall else None
     return {
@@ -209,7 +166,7 @@ def evaluate_limit_attempt(
         "motion_toward_target": round(motion_toward, 6),
         "motion_toward_target_fraction": round(progress, 6),
         "opened_fraction": round(progress, 6),
-        "traversed_range_fraction": round(_clamp01(abs(moved) / span), 6),
+        "traversed_range_fraction": round(max(0.0, min(1.0, abs(moved) / span)), 6),
         "already_at_limit": already_at_limit,
         "stall": stall,
         "stall_reason": stall_reason,
@@ -241,9 +198,8 @@ def evaluate_joint_attempts(
         evaluated["max_penetration_m"] = round(float(raw.get("max_penetration_m", 0.0) or 0.0), 6)
         attempts[limit_name] = evaluated
         penetration = max(penetration, evaluated["max_penetration_m"])
-    # Only attempts that actually required motion count as opening evidence: start==lower-limit makes the
-    # lower attempt trivially "already_at_limit" at fraction 1.0, which must not mask a joint that cannot
-    # move toward the other limit (Box C Lightwheel cab_1: opened_fraction 1.0 with stall=true).
+    # Only attempts that required motion count as opening evidence: an already_at_limit attempt reads
+    # fraction 1.0 and must not mask a joint that cannot move toward the other limit.
     meaningful = [
         float(a.get("opened_fraction", 0.0) or 0.0)
         for a in attempts.values()
@@ -275,9 +231,7 @@ def evaluate_joint_attempts(
 class AuditSimAdapter(Protocol):
     """Minimal sim adapter protocol; the pure driver never imports Isaac/torch.
 
-    ``drive_joint`` must reset the articulation/joint to ``initial_position`` before commanding
-    ``target``, step ``steps + settle_steps``, and return at least ``{"end_pos": float}`` (plus
-    ``max_penetration_m`` and optionally ``error``).
+    ``drive_joint`` must reset to ``initial_position``, step, and return ``{"end_pos": float}``.
     """
 
     loaded_usd: str
@@ -366,10 +320,7 @@ def resolve_object_load_plan(
 ) -> dict[str, Any]:
     """Decide which USD + prim path to load for an audited candidate (pure).
 
-    Scene-composed audit records carry the interaction scene in ``source_usd`` and the audited object
-    prim in ``object_path``; only that object subtree is referenced into an isolated stage. Model-only
-    records load their own model USD. The optional CLI scene override applies to scene-composed records
-    (box-local path to the same interaction scene), never to model-only records.
+    The scene override applies only to scene-composed records, never to model-only records.
     """
     source_usd = str(candidate.get("source_usd") or "").strip()
     object_path = candidate.get("object_path")
@@ -473,13 +424,9 @@ def author_isolated_object_usd(
     out_path: str | Path,
     enable_joint_paths: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Author a small isolated USD stage that references ONLY the audited object subtree (CPU-testable).
+    """Author a small isolated USD stage referencing ONLY the audited object subtree (CPU-testable).
 
-    For ``isolated_scene_object`` the stage defines the object path and adds a reference to the same
-    prim path inside ``plan['source_usd']`` (siblings are never referenced). For ``isolated_model`` it
-    references the model USD's default/root prim. ``enable_joint_paths`` authors ``physics:jointEnabled``
-    overrides in the isolated layer when the CPU audit flagged ``needs_enable``. Returns metadata used in
-    the per-object GPU result (``loaded_usd`` = this isolated stage file).
+    ``enable_joint_paths`` overrides ``physics:jointEnabled`` when the CPU audit flagged ``needs_enable``.
     """
     from pxr import Sdf, Usd, UsdGeom, UsdPhysics
 
@@ -531,18 +478,11 @@ def author_isolated_object_usd(
         default_prim = root_path
         src_target = src_stage.GetPrimAtPath(src_root)
     stage.SetDefaultPrim(stage.GetPrimAtPath(default_prim))
-    # GRScenes object subtrees carry joints but no ArticulationRootAPI; Lab 3.0's UsdFileCfg only
-    # modifies an existing articulation root (it warns "Could not perform modify_articulation_root_properties"
-    # when none exists, then sim.reset fails with "Expected 1 prims ... found 0"). Author the root here.
+    # Scene object subtrees carry joints but no ArticulationRootAPI, and Lab 3.0's UsdFileCfg only
+    # modifies an existing root; author the root here or sim.reset fails with zero articulations.
     root_present = any(
         prim.HasAPI(UsdPhysics.ArticulationRootAPI) for prim in Usd.PrimRange(src_target)
     ) if src_target and src_target.IsValid() else False
-    normalization = {
-        "promoted_joint_body_targets": [],
-        "assigned_mass_bodies": [],
-        "mass_assignment": None,
-        "world_fixed_joints": [],
-    }
     if not root_present:
         UsdPhysics.ArticulationRootAPI.Apply(target_prim)
     normalization = _normalize_isolated_articulation(stage, target_prim)
@@ -684,8 +624,7 @@ def merge_gpu_results(
 ) -> AuditDocument:
     """Fold GPU per-object results into an audit document (pure, no Isaac import).
 
-    Only ``candidate_openable`` objects are promoted. A candidate with no GPU row stays a candidate with
-    ``gpu_status = not_checked_on_gpu`` and stage ``CPU INFERRED``. Every CPU rejection is preserved untouched.
+    Only ``candidate_openable`` objects are promoted; CPU rejections are preserved untouched.
     """
     cfg = cfg or load_config()
     doc = document if isinstance(document, AuditDocument) else AuditDocument.from_dict(document)
@@ -764,14 +703,7 @@ def reference_cabinet_candidate(cabinet_usd: str | None = None) -> dict[str, Any
 # Isaac Lab-touching part (thin, UNTESTED IN SIMULATOR; imports are lazy)
 # ---------------------------------------------------------------------------------------------------------
 class _IsaacLabAuditAdapter:
-    """Thin Isaac Lab 3.0 adapter around one isolated audited object (UNTESTED IN SIMULATOR).
-
-    The API calls are shaped like the pinned Lab 3.0 Articulation methods
-    (``write_joint_position_to_sim_index`` / ``write_joint_velocity_to_sim_index`` /
-    ``actuators.target_command.set_position_index`` / ``write_data_to_sim`` / ``as_tensor``
-    for ProxyArray). This class was never executed in a simulator on this CPU-only laptop; the
-    pure driver above is what CPU tests exercise through a stub adapter.
-    """
+    """Thin Isaac Lab 3.0 adapter around one isolated audited object (UNTESTED IN SIMULATOR)."""
 
     def __init__(self, asset, sim, device: str, loaded_usd: str, load_mode: str):
         self._asset = asset
@@ -815,7 +747,6 @@ class _IsaacLabAuditAdapter:
         from common.cerberus_compat.isaac_data import as_tensor
 
         jid = self._reset_joint(joint_name, initial_position)
-        # Lab 3.0: stage actuator command -> write to sim -> step -> refresh data buffers
         for _ in range(max(1, steps) + max(0, settle_steps)):
             cmd = torch.tensor([[float(target)]], device=self._device)
             self._asset.actuators.target_command.set_position_index(value=cmd, joint_ids=[jid])
@@ -824,7 +755,7 @@ class _IsaacLabAuditAdapter:
             self._asset.update(self._dt)
         positions = as_tensor(self._asset.data.joint_pos)
         end_pos = float(positions[0, jid].detach().cpu().item())
-        # Penetration is not instrumented yet on the box; honest zero until measured there.
+        # Penetration is not instrumented yet; honest zero until measured.
         return {"end_pos": end_pos, "max_penetration_m": 0.0}
 
 
@@ -892,8 +823,7 @@ def _clear_asset_callbacks(asset) -> None:
 def _spawn_candidate_asset(sim, candidate: dict[str, Any], args) -> dict[str, Any]:
     """Author/load ONLY the audited object's isolated USD and spawn it at a unique prim path.
 
-    Does NOT call sim.reset(): the batch runner spawns every asset first so Lab 3.0's one-time
-    physics tensor view (created by the first reset in the process) includes all of them.
+    Does NOT call sim.reset(): the batch runner spawns every asset first so the one-time tensor view covers all.
     """
     import isaaclab.sim as sim_utils  # lazy
     from isaaclab.actuators import ImplicitActuatorCfg  # lazy
@@ -980,25 +910,16 @@ def _run_candidate_in_sim(sim, candidate: dict[str, Any], cfg: dict[str, Any], a
         sim.reset()
         return _measure_candidate(sim, spawned, candidate, cfg, args)
     finally:
-        # Clearing callbacks prevents a failed candidate from re-firing on the next sim.reset().
-        # Never RemovePrim here: deleting shapes used by physics.tensors invalidates the global
-        # simulationView, so every later createArticulationView fails (Box B: 0/41, 1/17).
+        # Clearing callbacks stops a failed candidate re-firing on the next sim.reset().
+        # Never RemovePrim here: it invalidates the global simulationView for later articulations.
         if spawned is not None:
             _clear_asset_callbacks(spawned["asset"])
-
-
-def _asset_is_initialized(asset) -> bool:
-    flag = getattr(asset, "_is_initialized", None)
-    return True if flag is None else bool(flag)
 
 
 def _release_batch_prims(sim, prim_paths: list[str]) -> None:
     """Invalidate the PhysX tensor view, then remove the batch prims before the next spawn/reset.
 
-    ``sim.stop()`` runs the PhysX timeline STOP hook (``_invalidate_views`` + detach_stage) so the
-    next ``sim.reset()`` rebuilds views over the prims present at that moment. Removing prims only
-    AFTER the view is released is safe; removing them while a view is live invalidates the global
-    simulationView (Box B failure). Never remove prims from the stage before this call.
+    ``sim.stop()`` runs the PhysX STOP hook so the next ``sim.reset()`` rebuilds views over the live prims.
     """
     stage = getattr(sim, "stage", None)
     try:
@@ -1027,8 +948,7 @@ def _release_batch_prims(sim, prim_paths: list[str]) -> None:
 def _run_batch_in_sim(sim, batch: list[dict[str, Any]], cfg: dict[str, Any], args, emit) -> list[str]:
     """UNTESTED IN SIMULATOR: spawn ALL batch assets, ONE sim.reset(), measure each, emit per object.
 
-    Per-object errors are recorded in that object's JSON immediately through ``emit``; one failed
-    asset never prevents the other batch members from being measured.
+    Per-object errors are written to that object's JSON immediately; one failure never blocks the batch.
     """
     failures: list[str] = []
     spawned_list: list[dict[str, Any]] = []
@@ -1065,7 +985,8 @@ def _run_batch_in_sim(sim, batch: list[dict[str, Any]], cfg: dict[str, Any], arg
         spawned = item["spawned"]
         asset = spawned["asset"]
         try:
-            if not _asset_is_initialized(asset):
+            init_flag = getattr(asset, "_is_initialized", None)
+            if init_flag is not None and not bool(init_flag):
                 detail = (
                     f" (batch sim.reset() error: {type(reset_error).__name__}: {reset_error})"
                     if reset_error is not None else ""
@@ -1106,10 +1027,7 @@ def run_gpu_stage(
 ) -> int:
     """Open the Isaac app and write one per-object JSON per CPU candidate (UNTESTED IN SIMULATOR).
 
-    Production path uses batches: each batch spawns all its assets, calls ONE sim.reset(), drives
-    each asset independently and writes its JSON immediately. ``candidate_runner`` keeps the legacy
-    per-candidate sequential path (used by stub tests). Any per-object failure is recorded in that
-    object's JSON and makes the stage return a non-zero exit code.
+    Returns non-zero if any object failed; any per-object failure is recorded in its JSON.
     """
     cfg = cfg or load_config(getattr(args, "config", None))
     audit_path = Path(args.audit)

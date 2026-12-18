@@ -1,11 +1,6 @@
 """Eval harness: injected runner grid, Wilson interval, resumable per-cell JSON results.
 
-The real GPU runner is injected as a callable ``runner(cell) -> dict | None``:
-- returning a mapping with ``successes`` (and optionally ``config_hash``) marks the cell ``MEASURED``;
-- returning ``None`` (or no runner) leaves the cell ``NOT RUN``.
-
-Each cell is one JSON file under ``results_dir``; a second ``run_grid`` skips cells whose file exists
-(resumable).  Pure python (no torch/isaaclab); the predicate is injected by the caller if needed.
+Pure python (no torch/isaaclab); the runner returns ``{"successes": int, ...}`` or ``None``.
 """
 
 from __future__ import annotations
@@ -41,7 +36,7 @@ def _default_wilson_z() -> float:
 def wilson_interval(k: int, n: int, *, z: float | None = None) -> tuple[float, float]:
     """Wilson score interval for ``k`` successes out of ``n`` trials (default 95%, z from config).
 
-    Pure. ``n == 0`` returns ``(0.0, 1.0)`` (no information). Rejects k < 0, n < 0, k > n.
+    ``n == 0`` returns ``(0.0, 1.0)``; rejects k < 0, n < 0, k > n.
     """
     if isinstance(k, bool) or not isinstance(k, int) or isinstance(n, bool) or not isinstance(n, int):
         raise ValueError(f"k and n must be ints, got k={k!r}, n={n!r}")
@@ -62,11 +57,7 @@ def count_successes(
     predicate: Callable[[Mapping[str, Any]], bool],
     trajectories: Sequence[Mapping[str, Any]],
 ) -> int:
-    """Inject a small ``predicate(traj) -> bool`` protocol and count successful trajectories.
-
-    A convenient bridge from the skill success predicates (e.g.
-    ``policy.manipulation.skills.pick_place.success:pick_place_strict``) into a runner.
-    """
+    """Inject a small ``predicate(traj) -> bool`` protocol and count successful trajectories."""
     total = 0
     for traj in trajectories:
         result = predicate(traj)
@@ -161,18 +152,6 @@ def _make_row(
     label = runner_result.get("label", "MEASURED")
     if label not in ("MEASURED", "NOT RUN"):
         raise CellResultError(f"runner result label must be MEASURED or NOT RUN, got {label!r}")
-    if label == "NOT RUN":
-        return {
-            "algorithm": algorithm,
-            "n_demos": n_demos,
-            "n_eval_episodes": n_eval_episodes,
-            "successes": None,
-            "success_rate": None,
-            "wilson_ci_95": None,
-            "data_source": data_source,
-            "label": "NOT RUN",
-            "config_hash": None,
-        }
     low, high = wilson_interval(successes, n_eval_episodes)
     config_hash = runner_result.get("config_hash", fallback_config_hash)
     if config_hash is not None:
@@ -203,9 +182,7 @@ def run_grid(
 ) -> list[dict[str, Any]]:
     """Run the algorithms x demo_counts grid on one data_source with an injected ``runner``.
 
-    ``runner(cell)`` receives the cell dict and returns ``{"successes": int, ...}`` or ``None``.
-    One JSON file per cell under ``results_dir``; existing files are loaded and skipped unless
-    ``force=True`` (resumable). Deterministic output order: algorithms as given, demo_counts as given.
+    One JSON file per cell under ``results_dir``; existing files are skipped unless ``force=True``.
     """
     _validate_data_source(data_source)
     if not algorithms:

@@ -1,27 +1,8 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 Cerberus (glue; plugin GPL-3.0, see README.md).
-"""Thin env smoke test for the JEPLO Lab 3.0 tasks (flat v1 / ArmAware-v2 / ArmAware-v2-JointTargets).
+"""Thin env smoke test for the JEPLO Lab 3.0 tasks (obs shapes/finiteness, README sanity checks, step time).
 
-UNTESTED IN SIMULATOR.  Import-safe on the CPU laptop (only stdlib at module level; torch / gymnasium /
-isaaclab / policy imports happen inside :func:`_run_after_launch` after ``AppLauncher``).  Runs:
-
-    python policy/locomotion/plugins/jeplo_lab3/env/smoke_arm_aware.py \\
-        --task Isaac-Go2-Arx5-JeploLab3-ArmAware-v2 --num-envs 4 --steps 50 \\
-        --out outputs/s18_status/box_a/step3b_smoke_arm_aware.json
-
-Launches the Kit app headless, registers the plugin tasks, builds the task with ``num_envs``, resets,
-logs observation shapes and finite checks, steps with small random leg actions and records per-step wall
-time with the warm-up excluded (CUDA-synchronized when on GPU).  Prints the sanity values from
-``env/README_box.md`` after reset:
-- ``robot.data.joint_stiffness[:, leg_ids].max()`` MUST be 0;
-- ``env._delta_masses`` abs-max is non-zero for non-Play tasks (Play has no mass randomization event, so
-  the check is recorded as not applicable there);
-- 19 JEPLO contact slots + 2 arm-body contact slots exist, and the privileged width matches the layout
-  (69 for arm-aware, 50 for flat v1; policy obs 1051 / 845).
-Writes a JSON report (also on failure) and exits non-zero if any check fails.
-
-Used by Box A step 3b for the three task ids: ``Isaac-Go2-Arx5-JeploLab3-v1``,
-``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2``, ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets``.
+UNTESTED IN SIMULATOR. Import-safe on CPU (heavy imports happen lazily after ``AppLauncher``).
 """
 
 from __future__ import annotations
@@ -160,14 +141,6 @@ def _step_parts(result: Any):
     return obs, reward, terminated, truncated, extras
 
 
-def _unwrap_single(value: Any):
-    """Single ProxyArray/tensor unwrap (Lab 3.0 ``.torch`` property or plain tensor)."""
-    inner = getattr(value, "torch", None)
-    if inner is not None and not callable(inner):
-        return inner
-    return value
-
-
 def _run_after_launch(args: argparse.Namespace) -> dict[str, Any]:
     """Everything after AppLauncher; imports heavy libraries lazily."""
     import gymnasium as gym
@@ -241,7 +214,9 @@ def _run_after_launch(args: argparse.Namespace) -> dict[str, Any]:
         # ---- README_box sanity prints after reset -------------------------------------------
         robot = raw._robot
         try:
-            joint_stiffness = _unwrap_single(robot.data.joint_stiffness)
+            _raw_stiffness = robot.data.joint_stiffness
+            _inner = getattr(_raw_stiffness, "torch", None)
+            joint_stiffness = _inner if _inner is not None and not callable(_inner) else _raw_stiffness
             joint_stiffness = torch.as_tensor(joint_stiffness, device=raw.device)
             leg_ids = raw._leg_joint_ids_t
             stiffness_max = float(joint_stiffness[:, leg_ids].max().item())
@@ -255,7 +230,9 @@ def _run_after_launch(args: argparse.Namespace) -> dict[str, Any]:
             failures.append(f"joint stiffness max after reset is not 0: {stiffness_max}")
 
         try:
-            delta_masses = _unwrap_single(raw._delta_masses)
+            _raw_masses = raw._delta_masses
+            _inner = getattr(_raw_masses, "torch", None)
+            delta_masses = _inner if _inner is not None and not callable(_inner) else _raw_masses
             delta_masses = torch.as_tensor(delta_masses, device=raw.device)
             delta_mass_absmax = float(delta_masses.abs().max().item())
         except Exception as exc:  # noqa: BLE001
@@ -307,7 +284,6 @@ def _run_after_launch(args: argparse.Namespace) -> dict[str, Any]:
             f"play={is_play_env} interface={sanity['arm_interface']}"
         )
 
-        # ---- timed steps (warm-up excluded) ------------------------------------------------
         device_has_cuda = "cuda" in str(raw.device) and torch.cuda.is_available()
 
         def _sync() -> None:
@@ -412,8 +388,7 @@ def main(argv: list[str] | None = None, *, exit_fn: Any = None) -> int:
             error=err,
         )
         rc = 1
-    # Write + flush + fsync the result BEFORE close(): SimulationApp.close() exits 0 and eats
-    # anything after it (docs/dev_machine.md:138), so output-writing must happen first.
+    # Write before close(): SimulationApp.close() exits 0 and can drop output after it (docs/dev_machine.md:138).
     if report is not None:
         _write_json(out_path, report)
         print(f"[smoke_arm_aware] wrote {out_path} ok={report['ok']}")

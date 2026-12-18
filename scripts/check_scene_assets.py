@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""Prove a GRScenes scene's ASSETS are on disk, not just its scene USD.
-
-Session 15's fetch silently skipped ``models/`` (20 GB of instance USD), prep then built an empty occupancy grid
-(``free_fraction 0.0``) and every render was a textureless box -- and nothing in the pipeline noticed, because the
-only check was "the scene folder exists". This script checks what actually has to resolve, in three layers:
-
-1. **Tree** -- file count and bytes of the ``models/`` and ``Materials/`` trees and of the scene folder itself.
-2. **USD closure** -- ``UsdUtils.ComputeAllDependencies`` over the scene USD: every sublayer/reference/payload and
-   every asset path a material binds (textures, ``.mdl`` files). Any path that does not resolve is listed.
-3. **Occupancy sanity** -- when ``occupancy.npz`` exists next to the scene, its ``free_fraction`` (0.0 is the
-   signature of the empty-model failure).
-
-Exit codes: 0 all checks pass, 1 a check failed, 2 bad args. ``--dry-run`` resolves paths only (no pxr).
-
-Needs ``pxr`` (``usd-core`` locally, or ``/isaac-sim/python.sh`` on a pod).
-"""
+"""Prove a GRScenes scene's assets are on disk (tree, USD closure, occupancy); needs pxr unless --dry-run."""
 
 from __future__ import annotations
 
@@ -29,10 +14,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 MIN_FREE_FRACTION = 0.05  # a house/commercial floor plan is never 5% walkable only; 0.0 is the empty-cell signature
-# Weight limits: a scene above these is not automatically broken, but it is HEAVY -- Isaac Lab's ray caster builds the
-# proxy in RAM and the physics scene cooks every mesh prim, so a scene this size can stall or be OOM-killed on a 56 GB
-# box (measured session 16: the retail floor's 155 M-face proxy was killed, and its merged 50 M-triangle mesh failed
-# PhysX's BV4 tree build). Flagging it at screening time is cheaper than discovering it at the first render.
+# Above these is not automatically broken but is HEAVY: physics/ray-cast proxy builds can OOM-kill a 56 GB box.
 MAX_TRIANGLES = 10_000_000
 MAX_PROXY_FACES = 10_000_000
 
@@ -50,12 +32,8 @@ def tree_summary(folder: Path) -> dict[str, Any]:
 
 
 def unresolved_reports(deps: Any) -> dict[str, Any]:
-    """Summarise ``UsdUtils.ComputeAllDependencies``' unresolved asset paths.
-
-    Unresolved entries are ``Sdf.AssetPath`` objects; only their authored path is reported (never the resolved
-    search-path expansion), so the output stays readable and hash-stable. Accepts the Sim 6.2/usd-core
-    3-tuple (layers, assets, unresolved), a plain unresolved list, or an object exposing ``.unresolvedAssets``.
-    """
+    """Summarise unresolved asset paths (authored paths only, hash-stable).
+    Accepts a 3-tuple, a plain list, or an object exposing ``.unresolvedAssets``."""
     raw = getattr(deps, "unresolvedAssets", None)
     if raw is None and isinstance(deps, (tuple, list)) and len(deps) == 3:
         raw = deps[2]

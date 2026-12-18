@@ -1,15 +1,5 @@
-"""Teacher env for the articulated_open RL teacher (Box E): 10-D interface action, frozen leg
-policy bridge, staged-reset buffer hook and per-stage/success metrics.
-
-Interface action (``policy/interfaces/structured_arm_rollpitch.py``): 6 arm joint targets (absolute,
-by joint name) + 1 binary gripper (negative closes, see Lab ``BinaryJointAction``) + 3 base velocity
-commands. The arm/gripper dims go to the Lab action manager (7-D); base velocity is written into the
-``base_velocity`` command term and consumed by the frozen arm-aware v2 leg policy, which sets the
-12 Go2 leg joint targets. The stock ``env_cfg.py`` stays thin; this subclass is the teacher box
-wrapper required by the runbook.
-
-Status: **UNTESTED IN SIMULATOR** for the Isaac Lab class (CPU tests cover the pure helpers,
-metrics tracker, staged-reset hook decisions and the leg bridge runner with fake ONNX sessions).
+"""Teacher env for the articulated_open RL teacher: 10-D interface action, frozen leg policy bridge,
+staged-reset buffer hook and per-stage/success metrics (Isaac Lab class import-guarded).
 """
 
 from __future__ import annotations
@@ -243,7 +233,7 @@ if _HAS_ISAACLAB:
     )
 
     def _make_mid360_cfg(update_period: float):
-        """mid360 ray caster attached to the robot base (same cfg as the Box A script)."""
+        """mid360 ray caster attached to the robot base."""
         import sys
         from pathlib import Path
 
@@ -274,7 +264,7 @@ if _HAS_ISAACLAB:
         )
 
     class ArticulatedOpenTeacherEnv(ManagerBasedRLEnv):
-        """10-D interface teacher env around the skill ``env_cfg`` (UNTESTED IN SIMULATOR)."""
+        """10-D interface teacher env around the skill ``env_cfg``."""
 
         def __init__(
             self,
@@ -588,6 +578,7 @@ if _HAS_ISAACLAB:
             return pos, jac
 
         def _batch_depth(self, hits, root_pos, root_quat, step_counter):
+            """Project mid360 ray hits into the offset spherical grid and update the depth stack."""
             from deploy import lidar_to_depth_image as l2d
             from deploy.quat import quat_rotate_inverse_xyzw
 
@@ -662,7 +653,7 @@ if _HAS_ISAACLAB:
         def _leg_targets(
             self, arm_goal: torch.Tensor, base_velocity: np.ndarray
         ) -> torch.Tensor:
-            """Frozen leg policy inference for every env (batched numpy front-end; UNTESTED IN SIMULATOR)."""
+            """Frozen leg policy inference for every env (batched numpy front-end)."""
             from deploy import jepa_encoder_infer as je
             from deploy import lidar_to_depth_image as l2d
             from deploy.quat import projected_gravity_xyzw
@@ -902,9 +893,8 @@ if _HAS_ISAACLAB:
             base_vel = sanitize_base_velocity(
                 actions[:, ARM_GRIPPER_ACTION_DIM:].detach().cpu().numpy(), self._commands
             )
-            # teacher.yaml curriculum.arm_only_fixed_base: base pinned at the cabinet, hold the
-            # base-velocity command at zero so the arm-only teacher learns the 7-D arm+gripper action;
-            # the 3-D base-velocity action stays in the 10-D interface.
+            # curriculum.arm_only_fixed_base: hold base velocity at zero so the teacher learns the
+            # 7-D arm+gripper action; the 3-D base command stays in the 10-D interface.
             if self._arm_only_fixed_base:
                 base_vel = np.zeros_like(base_vel)
             cmd = self.command_manager.get_term("base_velocity")
@@ -1013,31 +1003,10 @@ if _HAS_ISAACLAB:
                 },
             )
 
-    def _quat_rotate_xyzw(q, v):
-        q = np.asarray(q, dtype=np.float64).reshape(4)
-        v = np.asarray(v, dtype=np.float64).reshape(3)
-        xyz = q[:3]
-        w = q[3]
-        t = 2.0 * np.cross(xyz, v)
-        return v + w * t + np.cross(xyz, t)
-
-    def _quat_mul_xyzw(a, b):
-        ax, ay, az, aw = (float(v) for v in np.asarray(a, dtype=np.float64).reshape(4))
-        bx, by, bz, bw = (float(v) for v in np.asarray(b, dtype=np.float64).reshape(4))
-        return np.array(
-            [
-                aw * bx + ax * bw + ay * bz - az * by,
-                aw * by - ax * bz + ay * bw + az * bx,
-                aw * bz + ax * by - ay * bx + az * bw,
-                aw * bw - ax * bx - ay * by - az * bz,
-            ],
-            dtype=np.float64,
-        )
-
 else:
 
     class ArticulatedOpenTeacherEnv:  # type: ignore[no-redef]
-        """Isaac Lab unavailable (CPU laptop): the real class is defined when isaaclab is importable."""
+        """Isaac Lab unavailable: the real class is defined when isaaclab is importable."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise RuntimeError(

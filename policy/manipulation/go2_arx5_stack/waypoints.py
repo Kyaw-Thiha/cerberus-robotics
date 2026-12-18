@@ -1,19 +1,4 @@
-"""Scripted pick-and-place waypoint state machine for the W2a stack task. Pure python (no torch, no isaaclab).
-
-Sequence for "put cube_2 on cube_1": above pick (gripper open) -> descend -> close (pause) -> lift -> above place ->
-descend -> open (pause) -> retreat -> done.
-
-Action convention (the one Isaac Lab Mimic's `target_eef_pose_to_action` uses for the stock Franka stack task, and
-the one of the env's single `DifferentialInverseKinematicsActionCfg(use_relative_mode=True, scale=IK_ACTION_SCALE)`):
-
-    action[0:3]  position error target - current (metres), NOT divided by the IK scale
-    action[3:6]  rotation error as an axis-angle vector (radians), world/base frame
-    action[6]    gripper: +1 open, -1 close (`BinaryJointPositionAction`: a negative command closes)
-
-The controller then moves the commanded pose by `IK_ACTION_SCALE * action` per env step. To keep the arm
-inside what the IK can track, the position/rotation parts are norm-clipped so that the *commanded* step stays
-below `max_command_step_m` / `max_command_rot_rad`, i.e. `|action| <= max_command / ik_scale`.
-"""
+"""Scripted pick-and-place waypoint state machine (pure python): action[0:6] = relative IK pos/rot error, action[6] = gripper (+1 open, -1 close); norms are clipped so the commanded step stays within limits."""
 
 from __future__ import annotations
 
@@ -27,7 +12,6 @@ GRIPPER_ACTION_OPEN = 1.0
 GRIPPER_ACTION_CLOSE = -1.0
 ACTION_DIM = 7
 
-# Q4 hold modes (PLAN C1 / CONTRACT 3.1). "as_run" is the behaviour every pre-Q4 caller had.
 HOLD_MODES: tuple[str, ...] = ("as_run", "zero_delta", "closed_loop")
 
 
@@ -85,9 +69,7 @@ def clip_norm(v: Vec3, limit: float) -> Vec3:
 class PickPlaceConfig:
     cube_size: float = 0.04
     hover_height: float = 0.10  # TCP height above the grasp / release pose during approach and transport (m)
-    grasp_z_offset: float = (
-        0.0  # TCP height above the cube centre at grasp (m); tune on the pod
-    )
+    grasp_z_offset: float = 0.0  # TCP height above the cube centre at grasp (m)
     place_margin: float = 0.004  # extra height above the cube_1 top at release (m)
     ik_scale: float = 0.5  # the DiffIK action scale (IK_ACTION_SCALE)
     max_command_step_m: float = 0.015  # max commanded TCP translation per env step (m)
@@ -101,25 +83,16 @@ class PickPlaceConfig:
     close_pause_steps: int = 40  # pod-tested: fingers still ~0.025 m open after 15 steps and slip before lift
     open_pause_steps: int = 12
     max_phase_steps: int = 300
-    # --- Q4 hold modes (PLAN C1). Defaults reproduce the pre-Q4 behaviour byte for byte. ---------------------
-    hold_mode: str = (
-        "as_run"  # "as_run" | "zero_delta" | "closed_loop"; see `closed_loop_action`
-    )
+    # CLOSE/LIFT hold modes: "as_run" preserves prior behavior; see `closed_loop_action`.
+    hold_mode: str = "as_run"
     lift_speed_m_s: float = 0.10  # closed_loop LIFT: commanded z rate of the grasp target (m/s)
     lift_speed_scale: float = 1.0  # 0.5 = half-speed lift
     settle_delay_s: float = 0.0  # zero-speed wait after the close, before the lift target moves (s)
     control_dt: float = 0.05  # seconds per env.step (sim.dt * decimation); only the LIFT ramp uses it
-    # --- place-phase diagnosis (S17). Defaults reproduce the pre-S17 behaviour exactly. ---------------------
-    # > 0: after ABOVE_PLACE arrival, hold the pose (zero motion, gripper stays CLOSE) for this many control
-    # steps BEFORE switching to DESCEND_PLACE. 0 (default) = no hold, the next step is the descent.
-    place_hold_steps: int = 0
-    # Multiplies the per-step command clip during DESCEND_PLACE only (like `lift_speed_scale` for LIFT).
-    # 1.0 (default) = the full `max_command_step_m` descent, i.e. unchanged.
-    descend_place_speed_scale: float = 1.0
-    # --- strict-place flow (S18). False (default) reproduces the pre-S18 arrival tests exactly. --------------
-    # True: DESCEND_PLACE accepts the cube within the pre-registered T2 plate footprint and rest-z tolerance
-    # (skill.yaml strict_success: plate_half_extents_m 0.05, place_z_tol_m 0.015), ignoring wrist rotation;
-    # RETREAT accepts vertical hover clearance only. Numeric tolerances are NOT loosened.
+    place_hold_steps: int = 0  # zero-motion steps at ABOVE_PLACE before DESCEND_PLACE (gripper stays CLOSE)
+    descend_place_speed_scale: float = 1.0  # multiplies the per-step command clip during DESCEND_PLACE only
+    # True: DESCEND_PLACE accepts the cube within the place footprint/z tolerance (ignoring wrist rotation)
+    # and RETREAT accepts vertical hover clearance only.
     strict_place_flow: bool = False
     strict_place_half_extents_m: tuple[float, float] = (0.05, 0.05)
     strict_place_z_tol_m: float = 0.015
@@ -152,8 +125,7 @@ class PickPlaceConfig:
         if self.place_hold_steps < 0:
             raise ValueError(f"place_hold_steps must be >= 0, got {self.place_hold_steps!r}")
         if self.place_hold_steps >= self.max_phase_steps:
-            # The hold is a deliberate wait and is not cut short by the phase timeout; requiring it to fit inside
-            # `max_phase_steps` keeps "no phase lasts longer than the budget" true for every accepted config.
+            # Keep the deliberate hold within the phase-timeout budget.
             raise ValueError(
                 f"place_hold_steps ({self.place_hold_steps}) must be < max_phase_steps ({self.max_phase_steps})"
             )
@@ -204,11 +176,7 @@ class Waypoint:
 def relative_ik_action(
     err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig, limit_scale: float = 1.0
 ) -> tuple[Vec3, Vec3]:
-    """Clipped relative-IK position/rotation action for the given errors (target minus current).
-
-    ``limit_scale`` shrinks the per-step command limit (used by ``lift_speed_scale`` during LIFT only, Q4 M4).
-    ``1.0`` multiplies by exactly one, so the default path is unchanged.
-    """
+    """Clipped relative-IK position/rotation action for the given errors (target minus current)."""
     pos = clip_norm(_scale(err_pos, cfg.gain_pos), cfg.max_pos_action * limit_scale)
     rot = clip_norm(_scale(err_rot, cfg.gain_rot), cfg.max_rot_action * limit_scale)
     return pos, rot
@@ -222,14 +190,7 @@ def commanded_delta(action_part: Vec3, ik_scale: float) -> Vec3:
 def closed_loop_action(
     err_pos: Vec3, err_rot: Vec3, cfg: PickPlaceConfig, limit_scale: float = 1.0
 ) -> tuple[Vec3, Vec3]:
-    """PLAN C1 servo: the commanded pose delta IS the error, clipped to the per-step command limit.
-
-    The action term moves the commanded pose by `ik_scale * action` per env step, so an action of
-    `clip(err, limit) / ik_scale` commands a full-error step (up to the limit). `as_run` instead commands
-    `ik_scale * clip(err, limit / ik_scale)`, i.e. only a fraction `ik_scale` (0.5) of the error: a first-order
-    servo whose steady-state error under a constant external push is `F / (K * ik_scale)` instead of `F / K`.
-    This mode is therefore strictly stiffer and can never command a zero delta while the error is nonzero.
-    """
+    """Stiffer servo: action = clip(err, limit) / ik_scale, so the commanded delta equals the full error up to the limit."""
     delta = clip_norm(err_pos, cfg.max_command_step_m * limit_scale)
     delta_rot = clip_norm(err_rot, cfg.max_command_rot_rad * limit_scale)
     return (_scale(delta, 1.0 / cfg.ik_scale), _scale(delta_rot, 1.0 / cfg.ik_scale))
@@ -252,15 +213,11 @@ class ScriptedPickPlace:
         dt = float(self.cfg.control_dt)
         self._settle_steps = math.ceil(max(0.0, self._settle_s) / dt - 1e-9) if self._settle_s > 0.0 else 0
         self.settle_s = self._settle_steps * dt
-        # Place-phase hold (S17): control steps of zero motion already spent at ABOVE_PLACE. Reset on phase entry.
         self._place_hold_steps_done = 0
 
     # -- planning ----------------------------------------------------------------------------------------------
     def reset(self, pick_pos: Vec3, place_pos: Vec3) -> None:
-        """Plan an episode: grasp the cube centred at `pick_pos`, release it on top of the cube at `place_pos`.
-
-        Both are cube-centre positions in the frame the TCP position is reported in (the env frame).
-        """
+        """Plan an episode: grasp the cube at `pick_pos`, release on the cube at `place_pos` (env frame)."""
         c = self.cfg
         grasp = _up(pick_pos, c.grasp_z_offset)
         release = _up(place_pos, c.cube_size + c.grasp_z_offset + c.place_margin)
@@ -335,11 +292,7 @@ class ScriptedPickPlace:
 
     @property
     def command_target(self) -> Vec3 | None:
-        """The pose the servo is commanded toward on the next `step()` (the LIFT ramp target, not the endpoint).
-
-        `target` stays the static waypoint (the arrival test and every pre-Q4 caller read it); `command_target`
-        differs only inside LIFT, where `closed_loop` ramps z and any mode holds through `settle_delay_s`.
-        """
+        """Pose the servo is commanded toward on the next `step()`; differs from `target` only inside LIFT."""
         if not self._plan or self.finished:
             return None
         return self._command_target(self._plan[self._index])
@@ -371,11 +324,7 @@ class ScriptedPickPlace:
         rot_err: Vec3 = (0.0, 0.0, 0.0),
         cube_pos: Vec3 | None = None,
     ) -> ScriptedAction:
-        """Next action for the observed TCP position and the axis-angle rotation error (desired minus current).
-
-        ``cube_pos`` (optional, env-local) is only read by the strict-place DESCEND_PLACE arrival test. When it
-        is omitted, the pre-S18 DESCEND_PLACE arrival test is used even in strict mode.
-        """
+        """Next action for the observed TCP position and axis-angle rotation error (desired minus current)."""
         if not self._plan:
             raise RuntimeError("ScriptedPickPlace.step() called before reset()")
         eef = (float(eef_pos[0]), float(eef_pos[1]), float(eef_pos[2]))
@@ -394,8 +343,7 @@ class ScriptedPickPlace:
             and wp.phase is Phase.DESCEND_PLACE
             and cube_pos is not None
         ):
-            # Pre-registered T2 placement tolerance (strict_success in skill.yaml): cube centre inside the plate
-            # footprint and within place_z_tol of rest height (release target is place_margin above rest).
+            # Cube centre inside the plate footprint and within z tolerance of rest height.
             cube = (float(cube_pos[0]), float(cube_pos[1]), float(cube_pos[2]))
             half_x, half_y = self.cfg.strict_place_half_extents_m
             rest_z = wp.target[2] - self.cfg.place_margin
@@ -414,9 +362,7 @@ class ScriptedPickPlace:
             arrived = _norm(err) <= wp.pos_tol and _norm(rot) <= rot_tol
 
         if arrived and self._place_hold_pending(wp):
-            # S17 place hold: arrived above the place point, but freeze the pose (zero action, gripper CLOSE)
-            # for `place_hold_steps` control steps before the descent. A zero action commands no motion, and
-            # the phase stays ABOVE_PLACE, so the trace shows the wait where it happens.
+            # Hold the arrived pose (zero action) for `place_hold_steps` before descending.
             self._place_hold_steps_done += 1
             self._phase_steps += 1
             self.total_steps += 1
@@ -449,17 +395,16 @@ class ScriptedPickPlace:
         self._phase_steps += 1
         self.total_steps += 1
         cmd_err = _sub(self._command_target(wp), eef)
-        # Q4 M4: the lift speed scale shrinks the per-step command limit during LIFT for EVERY hold mode, so rung 3's
-        # "lift at half speed" is not a silent no-op when the adopted mode is as_run or zero_delta.
+        # The lift speed scale shrinks the per-step command limit during LIFT for every hold mode.
         if wp.phase is Phase.LIFT:
             limit_scale = self.cfg.lift_speed_scale
         elif wp.phase is Phase.DESCEND_PLACE:
-            # S17: a slower descent (smaller per-step clip) so the cube is less likely to be knocked out.
+            # Slower descent (smaller per-step clip) so the cube is less likely to be knocked out.
             limit_scale = self.cfg.descend_place_speed_scale
         else:
             limit_scale = 1.0
         if self.cfg.hold_mode == "zero_delta" and wp.phase in (Phase.CLOSE, Phase.LIFT):
-            # CONTRACT 3.1: the literal zero pose command (a joint-space hold in Lab's action term).
+            # Literal zero pose command (a joint-space hold in Lab's action term).
             pos_action, rot_action = (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
         elif self.cfg.hold_mode == "closed_loop" and wp.phase in (Phase.CLOSE, Phase.LIFT):
             pos_action, rot_action = closed_loop_action(cmd_err, rot, self.cfg, limit_scale)

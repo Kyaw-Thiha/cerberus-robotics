@@ -1,18 +1,6 @@
 #!/usr/bin/env python3
-"""Box A step 4: load the untrained v2 JEPLO export as a frozen leg policy in the Sim 6.2 skill env.
-
-**UNTESTED IN SIMULATOR** (the simulator path below is not run on the CPU laptop; CPU tests only
-check the parser/pure helpers and that heavy imports stay lazy). The S16 PPO path died silently at
-its first step on a box, so this script logs every stage, runs under a SIGALRM watchdog, and always
-writes a JSON with ``last_stage_reached`` even on failure or timeout.
-
-Skill environment: ``Cerberus-Go2Arx5-ArticulatedOpen-v0`` from
-``policy/manipulation/skills/articulated_open/env_cfg.py`` (floating base; arm joint-target action +
-base velocity command; the leg bridge is intentionally not in that package). The untrained v2 ONNX
-pair is produced by the other track's ``policy/locomotion/plugins/jeplo_lab3/rl/export_untrained_v2.py``
-(``policy.onnx`` + ``sensor_estimator.onnx``, 620-D history contract). The leg policy consumes the
-base velocity command and drives the 12 leg joints by joint name; the script holds the arm by
-commanding its current joint positions and steps the env for >= 100 steps.
+"""Run the untested-in-simulator frozen v2 JEPLO leg policy in the Sim 6.2 skill env.
+Always logs stages and writes JSON (last_stage_reached) even on failure/timeout.
 """
 
 from __future__ import annotations
@@ -47,10 +35,6 @@ class WatchdogTimeout(TimeoutError):
     """Raised by the SIGALRM watchdog."""
 
 
-def _alarm_handler(signum, frame):
-    raise WatchdogTimeout("frozen skill-env smoke exceeded its watchdog timeout")
-
-
 @contextmanager
 def watchdog(timeout_s: float):
     """Install a wall-clock SIGALRM watchdog (main thread, Linux)."""
@@ -59,6 +43,9 @@ def watchdog(timeout_s: float):
     old_handler = signal.getsignal(signal.SIGALRM)
     old_timer = signal.setitimer(signal.ITIMER_REAL, 0.0)
     try:
+        def _alarm_handler(signum, frame):
+            raise WatchdogTimeout("frozen skill-env smoke exceeded its watchdog timeout")
+
         signal.signal(signal.SIGALRM, _alarm_handler)
         signal.setitimer(signal.ITIMER_REAL, float(timeout_s))
         yield
@@ -205,11 +192,8 @@ def _make_lidar_cfg(update_period: float):
 def _run(
     args, stages: StageLog, app_holder: dict[str, Any] | None = None
 ) -> tuple[str, bool, int, dict[str, Any]]:
-    """Simulator path (all heavy imports are lazy inside this function).
-
-    ``simulation_app`` is stored in ``app_holder["app"]`` and closed by :func:`main` AFTER the
-    result JSON is written+fsynced (SimulationApp.close() exits 0 and would otherwise turn a
-    clean run into ``status: failed``).
+    """Simulator path with lazy heavy imports.
+    Stores simulation_app in app_holder so main closes it after writing the JSON.
     """
     steps_completed = 0
     extra: dict[str, Any] = {
@@ -269,9 +253,7 @@ def _run(
         dt = float(getattr(env_cfg.sim, "dt", 0.01))
         decimation = int(getattr(env_cfg, "decimation", 1) or 1)
         lidar_cfg = _make_lidar_cfg(dt * decimation)
-        # SF-8(a): the skill cfg's ArticulatedOpenSceneCfg is owned by the manipulation track; a declared
-        # `mid360` scene field is requested there (status file REQUESTS). Meanwhile this setattr + __dict__
-        # fallback is what Lab 3.0 InteractiveScene reads via vars(cfg) (interactive_scene.py:153,184).
+        # SF-8(a): skill scene may lack mid360; setattr + __dict__ fallback is what InteractiveScene reads via vars(cfg).
         try:
             env_cfg.scene.mid360 = lidar_cfg
         except Exception:  # noqa: BLE001 - configclass instances without dynamic attrs
@@ -356,8 +338,7 @@ def _run(
             q_arm = [arm_pos[name] for name in je.ARM_JOINT_NAMES]
             pos_cur, _ = kin.forward_kinematics(q_arm)
             jac = kin.geometric_jacobian(q_arm)
-            # SF-8(b): goal == current EE -> zero-goal by construction; the 3 displacement channels are
-            # always 0 (manipulability still comes from FK/Jacobian). Smoke-only; do not judge actions from it.
+            # SF-8(b): goal == current EE gives zero-goal by construction; displacement channels are always 0.
             dcpc = dcpc_message(pos_cur, pos_cur, jac)
             observation = {
                 "base_ang_vel": base_ang_vel,

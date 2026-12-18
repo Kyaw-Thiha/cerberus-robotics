@@ -1,33 +1,6 @@
 """Isaac Lab ManagerBasedRLEnv config for Go2 + ARX5 opening a drawer/door (articulated_open).
 
-Source basis (local pinned Isaac Lab checkout):
-- ``third_party/IsaacLab-Arena/submodules/IsaacLab/source/isaaclab_tasks/isaaclab_tasks/core/cabinet/cabinet_env_cfg.py``
-  (``CABINET_CFG``, cabinet scene/rewards/events structure; the local 3.0 package renamed the task ids to
-  ``Isaac-Open-Drawer-Franka`` / ``IsaacContrib-Open-Drawer-Franka-IK-Rel``; CHANGELOG lines 1419-1420 note the
-  v0 suffix was dropped. The task text's ``Isaac-Open-Drawer-Franka-v0`` is the same cabinet env).
-- ``.../core/cabinet/config/franka/joint_pos_env_cfg.py`` (Franka robot/frame/reward parameter overrides)
-- ``.../contrib/cabinet/config/franka/ik_rel_env_cfg.py`` (relative-IK action pattern)
-- ``policy/manipulation/go2_arx5_stack/env_cfg.py`` (Go2+ARX5 scene/action/observation/termination structure).
-
-Source is AVAILABLE locally at the paths above; verify on Box E/F because THIS FILE IS
-**UNTESTED IN SIMULATOR** (CPU tests cover only the pure helpers at the top).
-
-Robot = ``GO2_ARX5_CFG`` (floating base, so the arm-aware v2 leg policy can drive the legs). Arm goals and base
-velocity follow ``policy/interfaces/*``: the 10-D high-level command layout is
-``StructuredArmRollPitch`` = arm joint targets (6, by joint name) + gripper (1) + base velocity (3). In this
-ManagerBased cfg the arm joint targets and binary gripper are Lab action terms; base velocity is the
-``base_velocity`` command term (ranges read from ``policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml``).
-The frozen arm-aware v2 leg policy consumes the base velocity and drives the 12 leg joints; that bridge is not
-committed in this package and must be wired in the box wrapper (``UNTESTED IN SIMULATOR``).
-
-Success = the pre-registered predicate in ``policy/manipulation/skills/articulated_open/success.py`` (>=33% of
-joint range for 1.0 s; thresholds loaded from ``skill.yaml``). The ManagerBased success term implements that
-streaming criterion on the cabinet joint fraction and references ``articulated_open_success`` for evaluation.
-
-Objects: by default this uses Isaac Lab's stock cabinet asset (the audit is off in ``teacher.yaml`` until the art
-track's audit JSON exists). When ``objects.articulation_audit.enabled`` is true, only audited-openable objects
-from the configured audit JSON (verdict in ``accept_verdicts``) are selected; an enabled audit with no allowed
-objects raises. This is thin and untested in simulation.
+Pure helpers at the top are CPU-testable; the env cfg classes require Isaac Lab.
 """
 
 from __future__ import annotations
@@ -63,12 +36,7 @@ _USD_FILE_SUFFIXES = (".usd", ".usda", ".usdc", ".usdz")
 
 
 def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:
-    """Cabinet USD path: local override from CERBERUS_CABINET_USD, else the Lab stock Nucleus URL.
-
-    The stock CABINET_CFG USD lives on NVIDIA's Nucleus asset root; docs/host_contract.md requires outbound
-    HTTPS to that root on the box. For an offline/mirrored box set CERBERUS_CABINET_USD to the local
-    sektion_cabinet_instanceable.usd (same pattern as CERBERUS_GO2_ARX5_USD for the fused robot).
-    """
+    """Local override from CERBERUS_CABINET_USD, else the Lab stock Nucleus URL."""
     environment = os.environ if env is None else env
     override = str(environment.get(CABINET_USD_ENV, "") or "").strip()
     return override or str(default_usd)
@@ -166,12 +134,9 @@ def load_audited_objects(
     *,
     repo_root: str | Path = REPO_ROOT,
 ) -> list[dict[str, Any]]:
-    """Return the audited-openable objects from the configured audit JSON.
+    """Audited-openable objects from the audit JSON (absent/disabled block -> []), filtered by verdict.
 
-    Default OFF: an absent/disabled block returns ``[]``. When enabled, ``audit_json`` must exist and
-    only objects whose verdict is in ``accept_verdicts`` (default: GPU-promoted drive/contact openable,
-    matching configs/scene_profiles/go2_arx5_jeplo.yaml) are returned. Supports the audit document
-    shape (``objects`` list) and the compiler product shape (``allowed`` list).
+    Supports the audit document shape (``objects`` list) and the compiler product shape (``allowed`` list).
     """
     cfg = dict(teacher_cfg) if teacher_cfg is not None else load_teacher_config()
     block = articulation_audit_block(cfg)
@@ -223,11 +188,8 @@ def load_audited_objects(
 def audited_object_usd(entry: Mapping[str, Any]) -> str:
     """Standalone USD file path of an audited object entry.
 
-    Only a value that looks like a USD file is accepted. An audit document entry from a composed
-    interaction scene has ``source_usd`` = the whole interaction scene and ``object_path`` = a prim
-    path inside it; spawning that scene as one cabinet is not a standalone object, and a compiler
-    product ``allowed`` entry has only an ``object_path`` (no file). Both raise with an actionable
-    message instead of handing a prim path to ``UsdFileCfg(usd_path=...)``.
+    Rejects prim paths (compiler-product entries) and scene-composed entries instead of passing a prim
+    path to ``UsdFileCfg(usd_path=...)``.
     """
     source = entry.get("source_usd")
     if _looks_like_usd_file(source):
@@ -342,11 +304,8 @@ CURRICULUM_DEFAULTS: dict[str, Any] = {
 def curriculum_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Read/validate the ``teacher.yaml`` ``curriculum`` block (easier labelled curriculum options).
 
-    ``arm_only_fixed_base`` pins the Go2 base (arm-only teacher). ``drawer_init_fraction`` spawns the
-    drawer pre-opened as a fraction of its range (must stay below the 33% open threshold so the
-    success predicate's start condition holds). ``push_or_hook_allowed`` treats ee_at_handle as
-    grasp/contact for the drawer (no physical gripper close required). Results produced under
-    non-default options are an easier labelled curriculum, not the standard task.
+    ``drawer_init_fraction`` must stay below the pre-registered open threshold so the predicate's start
+    condition holds; results under non-default options are an easier labelled curriculum, not the standard task.
     """
     cfg = dict(teacher_cfg) if teacher_cfg is not None else load_teacher_config()
     block = cfg.get("curriculum")
@@ -467,7 +426,7 @@ if _HAS_ISAACLAB:
         handle_distance_m: float,
         push_or_hook_allowed: bool = False,
     ):
-        """Reward manager term: stage reward value multiplied by the stage gate (UNTESTED IN SIMULATOR)."""
+        """Reward manager term: stage reward value multiplied by the stage gate."""
         from policy.manipulation.skills.articulated_open import reward_terms
 
         state = reward_terms.get_reward_state(
@@ -488,10 +447,9 @@ if _HAS_ISAACLAB:
         return raw * gate
 
     class ArticulatedOpenSuccessTerm(ManagerTermBase):
-        """Streaming form of ``articulated_open_success`` (threshold held for hold_time_s).
+        """Streaming form of ``articulated_open_success``: threshold held for ``hold_time_s``.
 
-        Mirrors the predicate's start condition: an episode whose first sample is already at or above
-        the open threshold (spawned pre-opened, or an inverted-direction joint) can never succeed.
+        Mirrors the predicate start condition: an episode starting at/above threshold never succeeds.
         """
 
         def __init__(self, cfg, env):
@@ -662,7 +620,6 @@ if _HAS_ISAACLAB:
         terminations: TerminationsCfg = TerminationsCfg()
 
         def __post_init__(self):
-            # Structural timing copied from the existing Go2+ARX5 stack env (go2_arx5_stack/env_cfg.py).
             self.decimation = 5
             self.episode_length_s = 30.0
             self.sim.dt = 0.01
@@ -689,17 +646,16 @@ if _HAS_ISAACLAB:
                     target_joint = audited_joint
 
             curriculum = curriculum_config(teacher_cfg)
-            # teacher.yaml curriculum.arm_only_fixed_base: pin the Go2 base (ARM-ONLY teacher
-            # curriculum; no base navigation/balance). On the floating base the frozen v2 leg policy
-            # toppled/drifted under random arm motion even with zero base command (Box E probe).
+            # curriculum.arm_only_fixed_base: pin the Go2 base (arm-only curriculum); on the floating
+            # base the frozen leg policy toppled/drifted under random arm motion even with zero command.
             self.scene.robot = make_go2_arx5_cfg(
                 fix_base=bool(curriculum["arm_only_fixed_base"])
             ).replace(
                 prim_path="{ENV_REGEX_NS}/Robot",
                 init_state=GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS),
             )
-            # teacher.yaml curriculum.drawer_init_fraction: easier labelled curriculum spawns the
-            # drawer pre-opened as a fraction of its range (below the 33% open threshold so start_ok holds).
+            # curriculum.drawer_init_fraction: easier labelled curriculum spawns the drawer
+            # pre-opened as a fraction of its range (below the open threshold so start_ok holds).
             init_joint_pos = dict(CABINET_CFG.init_state.joint_pos)
             init_joint_pos["drawer_top_joint"] = (
                 float(curriculum["drawer_init_fraction"]) * float(curriculum["drawer_joint_range_m"])
@@ -760,8 +716,7 @@ if _HAS_ISAACLAB:
             )
             self.gripper_joint_names = list(GRIPPER_JOINT_NAMES)
             self.gripper_threshold = layout.GRIPPER_THRESHOLD
-            # UNTESTED IN SIMULATOR: the frozen arm-aware v2 leg policy bridge that consumes the
-            # base_velocity command and applies the 12 leg joint targets is not part of this cfg.
+            # The frozen leg-policy bridge consuming base_velocity is not part of this cfg.
 
             cv = load_base_velocity_commands()
             ranges_kwargs = {
@@ -869,20 +824,20 @@ if _HAS_ISAACLAB:
 else:
 
     class ArticulatedOpenDrawerEnvCfg:  # type: ignore[no-redef]
-        """Isaac Lab unavailable (CPU box): real cfg is defined when isaaclab is importable."""
+        """Isaac Lab unavailable: real cfg is defined when isaaclab is importable."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise RuntimeError("ArticulatedOpenDrawerEnvCfg requires Isaac Lab (run on Box E/F)")
 
     class ArticulatedOpenDoorEnvCfg:  # type: ignore[no-redef]
-        """Isaac Lab unavailable (CPU box): real cfg is defined when isaaclab is importable."""
+        """Isaac Lab unavailable: real cfg is defined when isaaclab is importable."""
 
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             raise RuntimeError("ArticulatedOpenDoorEnvCfg requires Isaac Lab (run on Box E/F)")
 
 
 def make_env_cfg(task: str = "drawer", *, num_envs: int | None = None):
-    """Build the articulated_open env cfg (drawer or door); requires Isaac Lab on Box E/F."""
+    """Build the articulated_open env cfg (drawer or door); requires Isaac Lab."""
     if not _HAS_ISAACLAB:
         raise RuntimeError(
             "articulated_open env_cfg requires Isaac Lab; pure helpers are testable on CPU, "

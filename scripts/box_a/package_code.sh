@@ -1,15 +1,6 @@
 #!/usr/bin/env bash
-# LAPTOP SIDE: package the exact code commit + the gitignored runtime assets needed by Box A/B
-# and upload the tarball to R2 under s18/code/<full-commit>/ with the laptop's existing rclone
-# remote (default r2remote:cerberus-robotics), verifying with `rclone check`.
-#
-# No git clone on the box, no .env ever shipped (the manifest/verify step refuses any .env in the
-# package). R2 credentials are the laptop's normal rclone config; no key value is printed.
-#
-# Usage:
-#   scripts/box_a/package_code.sh [--commit REF] [--remote r2remote:cerberus-robotics]
-#                                 [--repo PATH] [--assets-root PATH] [--out TARBALL]
-#                                 [--dry-run] [--skip-upload]
+# Package exact code commit + gitignored runtime assets and upload to R2 under s18/code/<sha>/ via rclone; refuses .env.
+# Usage: package_code.sh [--commit REF] [--remote REMOTE] [--repo PATH] [--assets-root PATH] [--out TARBALL] [--dry-run] [--skip-upload]
 set -euo pipefail
 
 REPO="${S18_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -29,7 +20,7 @@ while [[ $# -gt 0 ]]; do
         --out) OUT_TARBALL="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         --skip-upload) SKIP_UPLOAD=1; shift ;;
-        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
         *) echo "package_code: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -46,6 +37,7 @@ if [[ -z "$ASSETS_ROOT" ]]; then
     if [[ -d "$REPO/data/assets/go2_arx5" && -d "$REPO/third_party/jeplo/training/lejepa" ]]; then
         ASSETS_ROOT="$REPO"
     else
+        # Worktrees fall back to the main checkout's assets via git-common-dir.
         COMMON_DIR="$(git -C "$REPO" rev-parse --git-common-dir)"
         MAIN_ROOT="$(cd "$COMMON_DIR/.." && pwd)"
         ASSETS_ROOT="$MAIN_ROOT"

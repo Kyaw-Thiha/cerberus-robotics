@@ -1,9 +1,4 @@
-"""Optional torch twin of :mod:`dynamic_mask` (imports torch lazily; NOT JEPLO-derived).
-
-Same function contract and answer as ``dynamic_mask.arm_occlusion_pixel_mask``, but takes torch tensors
-and runs the FK + ray-capsule distance maths in torch so it can be evaluated on the policy device. Torch
-is imported inside the function only, so importing this module on the CPU laptop works without torch.
-"""
+"""Optional torch twin of dynamic_mask.arm_occlusion_pixel_mask (lazy torch import; NOT JEPLO-derived)."""
 
 from __future__ import annotations
 
@@ -22,20 +17,6 @@ except Exception:  # noqa: BLE001 - file-path load when not imported as a packag
     _dm = importlib.util.module_from_spec(_spec)
     sys.modules[_spec.name] = _dm
     _spec.loader.exec_module(_dm)
-
-
-def _torch_config(config_path, capsules_cfg, max_range_m):
-    config = _dm.load_config(config_path)
-    caps, max_range = _dm._capsule_list_and_range(capsules_cfg, max_range_m, config)
-    return config, caps, max_range
-
-
-def _torch_origin_quat(sensor_pose_in_base, torch, device=None):
-    origin, quat = _dm._parse_sensor_pose(sensor_pose_in_base)
-    return (
-        torch.as_tensor(origin, dtype=torch.float64, device=device),
-        torch.as_tensor(quat, dtype=torch.float64, device=device),
-    )
 
 
 def _quat_matrix_torch(quat, torch):
@@ -150,7 +131,6 @@ def _segment_segment_distance_torch(origin, ray_ends, a, b, torch):
         torch.where(t > 1.0, ((b_dot - c) / a_dot2.clamp_min(1e-18)).clamp(0.0, 1.0), s),
     )
     t = t.clamp(0.0, 1.0)
-    # c1 (R, E, 3) and c2 (R, E, 3)
     c1 = origin.unsqueeze(0).unsqueeze(1) + s.T.unsqueeze(-1) * d1.unsqueeze(0)
     c2 = a.unsqueeze(1) + t.T.unsqueeze(-1) * d2.unsqueeze(1)
     return torch.linalg.norm(c1 - c2, dim=-1)  # (E, R)
@@ -170,7 +150,8 @@ def arm_occlusion_pixel_mask(
     """Torch twin of ``dynamic_mask.arm_occlusion_pixel_mask`` (same boolean result, leading env dims)."""
     import torch
 
-    config, caps, max_range = _torch_config(config_path, capsules_cfg, max_range_m)
+    config = _dm.load_config(config_path)
+    caps, max_range = _dm._capsule_list_and_range(capsules_cfg, max_range_m, config)
     if not isinstance(arm_joint_pos_by_name, Mapping):
         raise TypeError("arm_joint_pos_by_name must be a mapping keyed by arm joint name")
     kin = _dm._load_kin()
@@ -202,7 +183,9 @@ def arm_occlusion_pixel_mask(
             val = torch.full((n_envs,), default, dtype=torch.float64, device=device)
         gripper_q[name] = val
 
-    origin, quat = _torch_origin_quat(sensor_pose_in_base, torch, device=device)
+    origin, quat = _dm._parse_sensor_pose(sensor_pose_in_base)
+    origin = torch.as_tensor(origin, dtype=torch.float64, device=device)
+    quat = torch.as_tensor(quat, dtype=torch.float64, device=device)
     rot = _quat_matrix_torch(quat, torch)
     dirs = torch.as_tensor(ray_dirs_sensor, dtype=torch.float64, device=q.device)
     n_v = int(config["pattern"]["vertical_rays"])

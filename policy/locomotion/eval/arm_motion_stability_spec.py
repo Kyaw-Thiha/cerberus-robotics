@@ -1,24 +1,5 @@
-"""Arm-motion stability acceptance gate (pure python, no simulator).
-
-Data structure (``policy/locomotion/eval/arm_motion_stability_spec.yaml``) + ``verdict(measured, baseline)``.
-
-Gate criteria, exactly as fixed before any data:
-(a) no-fall rate >= 0.95 over >= 4096 env-episodes with random arm motion and velocity commands inside the
-    measured capability range;
-(b) base-velocity tracking error not more than 25% worse than the Phase 0 arm-stowed policy measured on the
-    SAME eval;
-(c) push-recovery curve re-run, reported beside Phase 0;
-(d) arm-stowed v1 under the same random arm motion reported (arm-blind comparison, eval only);
-(e) joint-target interface run with >= 256 env-episodes with arm joint targets commanded directly.
-
-``verdict`` REQUIRES the supplied baseline numbers and RAISES ``ValueError`` if they are absent or incomplete
-(or if the baseline was measured on a different eval protocol) — this is deliberate: the gate cannot be
-evaluated, let alone moved, without the Phase 0 baseline.
-
-Adversarial gate: **NOT RUN** (reported in the verdict, never claimed as passed here).
-
-100% CPU-prep: no simulator was run by this module; ``verdict`` only evaluates numbers passed in.
-"""
+"""Arm-motion stability acceptance gate (pure python): criteria come from arm_motion_stability_spec.yaml.
+``verdict`` requires the Phase 0 baseline and reports the adversarial gate as NOT RUN."""
 
 from __future__ import annotations
 
@@ -106,12 +87,8 @@ def _validate_baseline(baseline: Any) -> dict[str, Any]:
 def extract_same_eval_v1_velocity_error(
     payload: Any, *, eval_protocol: str | None = None
 ) -> float:
-    """Extract the v1 velocity-tracking error from an eval JSON (full eval or metrics mapping).
-
-    Accepts the full ``eval_v1_arm_stowed.json`` emitted by ``eval_jeplo_lab3.py`` as well as a
-    simple mapping carrying ``velocity_tracking_error`` (top level or under the v1/measured blocks).
-    Raises ``BaselineRequiredError`` on missing/unusable values or a different eval protocol.
-    """
+    """Extract v1 velocity-tracking error from a full eval JSON or a metrics mapping.
+    Raises ``BaselineRequiredError`` on missing/unusable values or a different eval protocol."""
     if not isinstance(payload, Mapping):
         raise BaselineRequiredError("same-eval v1 baseline must be a JSON object")
     payload_protocol = payload.get("eval_protocol")
@@ -165,6 +142,7 @@ def _curve_comparison(measured_curve: Any, baseline_curve: Any) -> dict[str, Any
 
     m = as_map(measured_curve)
     b = as_map(baseline_curve)
+    # Numeric keys sort before non-numeric labels so shared step indices line up in order.
     shared = sorted(set(m) & set(b), key=lambda s: (not s.replace(".", "", 1).isdigit(), s))
     rows = []
     for key in shared:
@@ -195,16 +173,8 @@ def verdict(
     spec: Mapping[str, Any] | None = None,
     same_eval_v1_baseline: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Evaluate the fixed acceptance gate. Raises if the Phase 0 baseline is absent/incomplete.
-
-    ``same_eval_v1_baseline`` is an optional full same-eval v1 eval JSON (``eval_v1_arm_stowed.json``)
-    or metrics mapping. When supplied, criterion (b) compares against that same-eval v1 number
-    (max +25%, thresholds unchanged) and the recorded-Phase-0 comparison is still emitted beside it
-    with its original label; the Phase 0 baseline is never silently replaced.
-
-    Returns a dict with ``pass`` (all criteria), per-criterion ``criteria`` results, and the adversarial
-    gate label (always ``NOT RUN``).
-    """
+    """Evaluate the fixed acceptance gate; raises if the Phase 0 baseline is absent/incomplete.
+    Optional ``same_eval_v1_baseline`` switches criterion (b) to v1 while still reporting Phase 0."""
     spec = spec or SPEC
     criteria_cfg = spec["criteria"]
     base = _validate_baseline(baseline)

@@ -1,13 +1,6 @@
 #!/usr/bin/env python3
-"""Deterministic (or stochastic) evaluation of a trained articulated_open teacher checkpoint.
-
-Reads the checkpoint, runs rollout episodes in ``ArticulatedOpenTeacherEnv`` and writes an eval
-metrics JSON (status ``MEASURED_EVAL``) with the pre-registered 33%-held-1s predicate, per-stage
-reach rates, Wilson 95% intervals and the active ``teacher.yaml`` curriculum label.
-
-Run inside the Box E container with ``$ISAACLAB_PATH/isaaclab.sh -p``. The preflight check runs
-before ``AppLauncher`` so no env_cfg/teacher_env (isaaclab/pxr) import happens first.
-"""
+"""Evaluate a trained articulated_open teacher checkpoint and write a ``MEASURED_EVAL`` metrics JSON.
+Run with ``isaaclab.sh -p``; preflight runs before ``AppLauncher`` so no isaaclab/pxr import happens first."""
 
 from __future__ import annotations
 

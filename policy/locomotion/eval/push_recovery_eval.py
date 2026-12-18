@@ -1,33 +1,10 @@
 # Copyright (c) 2022-2026, The Isaac Lab Project Developers.
 # SPDX-License-Identifier: BSD-3-Clause
 #
-# Push-recovery eval sweep. Loads a trained
-# checkpoint, runs it against a magnitude x trials_per_cell grid of one-shot
-# horizontal pushes (see push_recovery_event.py), and writes a per-cell
-# success-rate CSV that plot_push_recovery.py turns into the curve.
-#
-# One env per trial (not one env replayed many times) -- num_envs =
-# len(magnitudes) * len(terrain_levels or [None]) * trials_per_cell, each
-# pinned to one (magnitude, terrain_level) cell for its whole (single)
-# episode. See the design discussion in this session: this matches how
-# Rudin/Hwangbo's own published push-tests work (many independent trials
-# under fixed conditions), and is much simpler to grade correctly than
-# per-env retry bookkeeping.
-#
-# Terrain difficulty is a second axis, orthogonal to magnitude (--terrain_levels,
-# a Rough task only -- Flat has no difficulty grid). Each env is pinned to a
-# specific TerrainImporter difficulty row directly, bypassing the adaptive
-# terrain_levels curriculum used during training/play: right after gym.make
-# (before RslRlVecEnvWrapper, which resets on construction) we overwrite
-# terrain.terrain_levels/.terrain_types and recompute terrain.env_origins --
-# InteractiveScene.env_origins is a live property reading straight off the
-# TerrainImporter, so this takes effect at that first reset. See
-# TerrainImporter.update_env_origins in Isaac Lab's own source for the same
-# indexing pattern (terrain_origins[level, type]).
+# Push-recovery eval sweep: magnitude x terrain-level grid of one-shot pushes,
+# one env per trial, with terrain difficulty rows pinned directly at reset.
 
 """Run the push-recovery eval sweep against a trained checkpoint."""
-
-"""Launch Isaac Sim Simulator first."""
 
 import argparse
 import os
@@ -134,7 +111,6 @@ sys.argv = [sys.argv[0]] + hydra_args
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
-"""Rest everything follows."""
 
 import csv
 import json
@@ -175,12 +151,7 @@ from policy.locomotion.eval.push_recovery_event import apply_single_push
 
 def _load_onnx_policy(path: str, device: str):
     """Wrap an exported ``.onnx`` policy as ``obs -> actions`` on ``device``.
-
-    Used when a checkpoint is in a retired rsl-rl format: the weights are fine, only the container is
-    stale, and the sibling ``.onnx`` export carries the same actor. The September export has no
-    observation normaliser (``actor_obs_normalization: false``), so raw observations go straight in --
-    which is why the contract check runs first and reports the normaliser field.
-    """
+    Retired-format fallback; assumes no observation normaliser (contract check reports it)."""
     import numpy as np
     import onnxruntime as ort
     import torch
@@ -199,9 +170,8 @@ def _load_onnx_policy(path: str, device: str):
     output_names = [o.name for o in session.get_outputs()]
     print(f"[INFO]: ONNX policy {path} input={input_name} shape={input_shape} outputs={output_names}")
 
-    # rsl-rl 3.x exported with a FIXED batch of one (checked: the 2026-09-08 export rejects a
-    # 3-row batch, "index 0 Got: 3 Expected: 1"). Isaac Lab evaluates thousands of envs at once, so
-    # a fixed-batch model has to be fed row by row; a dynamic batch is used as-is.
+    # rsl-rl 3.x may export a fixed batch of one, so feed that model row by row;
+    # a dynamic batch is used as-is.
     fixed_batch = input_shape[0] if input_shape and isinstance(input_shape[0], int) else None
     if fixed_batch is not None:
         print(f"[INFO]: ONNX export has a fixed batch of {fixed_batch}; feeding it row by row")
@@ -229,16 +199,8 @@ def _load_onnx_policy(path: str, device: str):
 
 
 def _load_policy(env, agent_cfg, resume_path: str):
-    """Load the eval policy: rsl-rl runner first, ONNX export as the documented fallback.
-
-    Returns (policy, info) where info records which path worked -- the parity report needs that.
-    Raises the original error when neither path can produce a policy, rather than evaluating a
-    silently wrong one.
-
-    Scope note: the ONNX fallback lives here only. The showcase/play scripts still load strictly
-    through rsl-rl, so a September (legacy rsl-rl 3.x) checkpoint cannot be used with them on the GA
-    stack -- use the GA-trained checkpoint for videos, or evaluate through this script.
-    """
+    """Load the eval policy via rsl-rl, falling back to the sibling ONNX export on format errors.
+    Returns (policy, info); raises when neither path can produce a policy."""
     if args_cli.policy_onnx:
         print("[INFO]: --policy_onnx given; bypassing the rsl-rl loader entirely")
         return _load_onnx_policy(args_cli.policy_onnx, env.unwrapped.device), {"source": "onnx (explicit)"}
@@ -362,9 +324,8 @@ def main(env_cfg, agent_cfg):
                 "(no TerrainImporter.terrain_origins) -- pass a Rough task instead."
             )
         num_cols = terrain.terrain_origins.shape[1]
-        # pin each env's difficulty row directly, bypassing the adaptive placement --
-        # spread across terrain_type columns round-robin for variety within a level, same as
-        # TerrainImporter's own initial placement does.
+        # Pin each env's difficulty row directly (bypassing adaptive placement), spreading
+        # terrain_type columns round-robin for variety within a level.
         levels_per_env = [lvl for _, lvl in cells for _ in range(trials)]
         types_per_env = [i % num_cols for i in range(num_envs)]
         pin_terrain(env, levels_per_env, types_per_env)
@@ -424,29 +385,8 @@ def main(env_cfg, agent_cfg):
     pitch_final = torch.zeros(num_envs, device=device)
     tracking_error_max_in_sustain = torch.zeros(num_envs, device=device)
 
-    # Command floor -- a trial's episode (7s, see episode_length_s above) is shorter
-    # than the velocity command's own resampling_time_range (10s, both training's
-    # and this eval's), so each trial gets exactly ONE sampled command for its whole
-    # episode. The standard Uniform(-1,1) distribution (plus its explicit 2%
-    # "standing" envs) can hand a trial a near-zero/zero command, which then
-    # trivially "recovers" without ever attempting real motion -- eval is a
-    # one-shot pass/fail grade (unlike training's continuous distance-based
-    # curriculum, which just wastes a low-signal episode rather than mis-grading
-    # one), so this is a genuine measurement bug here, not a design choice worth
-    # preserving the way it is for training's command distribution. Fixed by
-    # flooring the sampled command's xy magnitude, direction preserved when
-    # defined (a real low-but-nonzero sample), else a fixed random direction
-    # (a "standing" env) chosen once and held for the whole trial -- not
-    # re-randomized each step, so the commanded direction doesn't visibly spin
-    # in showcase-style video review. See REFERENCES.md.
-    # `get_term` (returning the live UniformVelocityCommand instance, not just its
-    # cfg) and `vel_command_b` (its (num_envs, 3) xy/yaw command buffer) follow
-    # Isaac Lab's stateful-manager convention (CommandManager is a ManagerBase
-    # subclass; get_command(name) -- already used elsewhere in this file to READ
-    # the current command -- almost certainly delegates to the same term object).
-    # Not independently verified against source this session (Isaac Lab isn't
-    # installed locally) -- needs a pod-side smoke test to confirm before trusting
-    # results from a run that used this flag.
+    # Floor each trial's single sampled xy command so near-zero/standing commands
+    # cannot trivially pass; direction is preserved or fixed for the whole trial (see REFERENCES.md).
     command_term = raw_env.command_manager.get_term("base_velocity")
     obs = env.get_observations()
     sampled_command_xy = command_term.vel_command_b[:, :2].clone()
@@ -469,17 +409,8 @@ def main(env_cfg, agent_cfg):
     apply_command_floor()
     obs = env.get_observations()  # refresh so the first action already sees the floored command
 
-    # Planar displacement-from-spawn tracking -- added to check a real reliability
-    # concern (see REFERENCES.md / RUN_001.md): every "pyramid"-style sub-terrain
-    # function (stairs, inverted stairs, boxes, both slope types) reserves a flat
-    # platform_width-sized flat zone at the spawn origin by design (confirmed from
-    # Isaac Lab v2.3.2's mesh_terrains.py/hf_terrains.py source), so a trial that
-    # samples a slow/near-zero velocity command can spend its whole ~7s episode
-    # never leaving that flat zone -- meaning its pass/fail result doesn't actually
-    # test terrain traversal at all. The command floor above fixes the root cause;
-    # this logging measures the remaining effect directly (e.g. a real command that
-    # still can't escape a "sticky" terrain type like pyramid_stairs_inv -- see
-    # RUN_001.md's dynamics-asymmetry discussion) instead of arguing from geometry.
+    # Track planar displacement from spawn to measure whether a trial leaves its flat
+    # spawn zone (terrain traversal; see REFERENCES.md / RUN_001.md).
     initial_pos_xy = as_tensor(asset.data.root_pos_w)[:, :2].clone()
     commanded_speed_mps = torch.norm(command_term.vel_command_b[:, :2], dim=1)
     max_displacement_m = torch.zeros(num_envs, device=device)
@@ -499,14 +430,8 @@ def main(env_cfg, agent_cfg):
             if step == window_end_step:
                 displacement_at_window_end_m = current_disp.clone()
 
-            # dones fires for BOTH an actual fall (terminated) and the episode's own
-            # natural time_out -- and every trial's episode is deliberately just long
-            # enough to time out right after the observation window regardless of
-            # outcome (episode_length_s = push_time_s + window_s + 1.0), so treating
-            # any `dones` as "fell" incorrectly flags every trial, including clean
-            # recoveries, once their episode reaches that time_out. RslRlVecEnvWrapper
-            # exposes the split via extras["time_outs"] (dones = terminated | truncated,
-            # extras["time_outs"] = truncated) -- only count the non-timeout case as a fall.
+            # dones includes natural timeouts, so count only terminated episodes as falls
+            # (extras["time_outs"] marks truncation).
             newly_fell = dones.bool() & ~extras["time_outs"].bool() & ~finished
             fell |= newly_fell
             finished |= dones.bool()
@@ -519,9 +444,7 @@ def main(env_cfg, agent_cfg):
                 tracking_ok_sustained &= (error_xy < args_cli.tracking_error_threshold) | finished
 
             if step == window_end_step:
-                # euler_xyz_from_quat and asset.data.root_quat_w share the stack's native convention (wxyz on Lab 2.3.2,
-                # xyzw on Lab 3.0 -- verified: isaaclab/utils/math.py @ v3.0.0-EA documents quat as (x, y, z, w)), so no
-                # conversion is needed; as_tensor unwraps the 3.0 ProxyArray.
+                # euler_xyz_from_quat matches root_quat_w's native convention; as_tensor unwraps ProxyArray.
                 roll, pitch, _ = euler_xyz_from_quat(as_tensor(asset.data.root_quat_w))
                 roll_final, pitch_final = roll, pitch
                 roll_pitch_ok_at_end = (roll.abs() < roll_pitch_bound_rad) & (pitch.abs() < roll_pitch_bound_rad)
@@ -654,12 +577,7 @@ def main(env_cfg, agent_cfg):
 
 def _run_jeplo(args_cli: argparse.Namespace) -> None:
     """Push-recovery sweep for the JEPLO Lab 3.0 plugin env/CTS checkpoints (v1 or v2).
-
-    Reuses the standard judge/thresholds/CSV schema; replaces the ManagerBased scaffolding
-    (hydra + rsl-rl runner + command_manager + EventTerm pushes) with the plugin DirectRLEnv,
-    the CTS/JEPA checkpoint loader from eval_jeplo_lab3, fixed sampled commands, and manual
-    apply_single_push/clear calls.
-    """
+    Reuses the standard judge/thresholds/CSV schema with plugin env and fixed commands."""
     import csv
     import json
     from datetime import datetime, timezone

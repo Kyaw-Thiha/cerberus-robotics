@@ -1,19 +1,6 @@
 #!/usr/bin/env bash
-# BOX SIDE (run on the fresh GPU VM): fetch the code package for a commit from R2 via
-# scripts/box_a/r2_transfer.py (R2_* from the environment ONLY; never .env), verify the manifest,
-# unpack into the repo dir and the data dir. Never receives any non-R2 key.
-#
-# Prerequisite on the box: export the four R2_* variables (e.g. from a mode-600 ~/.r2env written
-# over ssh stdin) and keep scripts/box_a/{bootstrap_box.sh,r2_transfer.py} together in one dir.
-#
-# Usage:
-#   scripts/box_a/bootstrap_box.sh --commit <full-sha> [--box a|b]
-#                                  [--repo-dir "$HOME/cerberus-robotics"]
-#                                  [--data-dir "$HOME/cerberus-data"]
-#                                  [--helper PATH] [--dry-run]
-# Box b also requires the reachable_pose_set.npz uploaded by Box A step 6
-# (s18/leg/box_a/step6_reachable_pose_set.npz) and the step-7 projection JSON
-# (s18/leg/box_a/step7_box_b_projection.json), and fails loudly when either is missing.
+# Fetch/verify/unpack an R2 code package using R2_* env only (never .env); box b requires step6/step7 assets.
+# Usage: bootstrap_box.sh --commit <full-sha> [--box a|b] [--repo-dir DIR] [--data-dir DIR] [--helper PATH] [--dry-run]
 set -uo pipefail
 
 COMMIT=""
@@ -30,7 +17,7 @@ while [[ $# -gt 0 ]]; do
         --data-dir) DATA_DIR="$2"; shift 2 ;;
         --helper) HELPER="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,14p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
         *) echo "bootstrap_box: unknown argument $1" >&2; exit 2 ;;
     esac
 done

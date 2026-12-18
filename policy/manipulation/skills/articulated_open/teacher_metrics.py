@@ -1,13 +1,7 @@
-"""Pure-numpy stage / success metrics for the articulated_open RL teacher.
+"""Pure-numpy stage / success metrics for the articulated_open RL teacher (import-safe on CPU).
 
-Import-safe on CPU (no torch, no isaaclab): the tracking logic here is used by the Box E
-training env wrapper and exercised by the CPU dry-run of ``scripts/train_articulated_open_teacher.py``.
-
-Per episode the tracker records the furthest stage reached, the maximum joint range fraction, the
-longest continuous run at/above the pre-registered 33% open threshold (``skill.yaml``), and whether
-the 75% secondary threshold was reached. Success requires the predicate's start condition too: the
-joint must start below the open threshold (see ``success.py``); a trajectory that starts already open
-never counts as a success.
+Per episode: furthest stage, max joint fraction, longest continuous run at/above the open threshold,
+and 75% secondary reach; success also requires the predicate's start condition (start below threshold).
 """
 
 from __future__ import annotations
@@ -19,15 +13,6 @@ import numpy as np
 
 from policy.manipulation.skills.articulated_open.env_cfg import required_hold_steps
 from policy.manipulation.skills.articulated_open.stages import StageMachine
-
-
-def _as_bool_array(value: Any, n: int, name: str) -> np.ndarray:
-    if value is None:
-        return np.zeros(n, dtype=bool)
-    arr = np.asarray(value, dtype=bool).reshape(-1)
-    if arr.shape != (n,):
-        raise ValueError(f"{name} must have shape ({n},), got {arr.shape}")
-    return arr
 
 
 class TeacherMetricsTracker:
@@ -186,6 +171,7 @@ class TeacherMetricsTracker:
         above = active & (frac >= self.open_threshold - 1e-12) & self.start_ok
         new_held = np.where(above, self.held_steps + 1, 0)
         self.held_steps = np.where(active, new_held, self.held_steps)
+        # n consecutive samples span (n - 1) * control_dt of elapsed time.
         held_s = np.maximum(self.held_steps - 1, 0) * self.control_dt
         self.max_held_s = np.where(active, np.maximum(self.max_held_s, held_s), self.max_held_s)
         self.success_33 |= active & (self.held_steps >= self.hold_steps_needed)

@@ -1,21 +1,5 @@
 """Pure (CPU-importable) helpers for the JEPLO Lab 3.0 push-recovery eval branch.
-
-The generic ``push_recovery_eval.py`` drives the ManagerBased velocity tasks (command_manager +
-event_manager + rsl-rl runner). The JEPLO Lab 3.0 v1/v2 policies live in a DirectRLEnv plugin with
-its own CTS/JEPA checkpoint loader and no command_manager/rsl-rl entry point, so the push-recovery
-script dispatches JEPLO task ids to a dedicated branch that reuses the same judge/CSV schema.
-
-Task-id lookup evidence (two registries):
-- plugin registry ``policy/locomotion/plugins/jeplo_lab3/env/register.py`` registers six ids
-  ``Isaac-Go2-Arx5-JeploLab3-*`` (v1 uses ``-Play-v1``; v2 uses ``-ArmAware-Play-v2``);
-- ``policy/locomotion/__init__.py`` auto-registers ``policy/locomotion/tasks/arm_aware_v2`` ids
-  ``Isaac-Velocity-Flat-Unitree-Go2-Arx5-ArmAware-Cerberus-Play-v2`` (a different ManagerBased task).
-``push_recovery_eval.py`` only imported ``policy.locomotion`` (so only the second registry was
-loaded) and hydra/rsl-rl looked up the unregistered JEPLO id -> NameNotFound. The JEPLO branch
-registers the plugin tasks itself and resolves short ``-Play`` aliases to the suffixed ids.
-
-No torch / isaaclab / gymnasium imports at module level.
-"""
+Resolves plugin task ids, builds the grid/summary schema, and samples fixed commands."""
 
 from __future__ import annotations
 
@@ -30,13 +14,9 @@ JEPLO_TASK_PREFIX = "Isaac-Go2-Arx5-JeploLab3"
 JEPLO_ROOT_BODY_NAME = "base"
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
-
-
 def env_register_constants() -> dict[str, str]:
     """Read the six string task ids from env/register.py by AST (single source; no heavy import)."""
-    path = _repo_root() / "policy/locomotion/plugins/jeplo_lab3/env/register.py"
+    path = Path(__file__).resolve().parents[3] / "policy/locomotion/plugins/jeplo_lab3/env/register.py"
     out: dict[str, str] = {}
     if not path.is_file():
         return out
@@ -169,11 +149,7 @@ def sample_push_recovery_commands(
     standing_fraction: float = 0.02,
 ) -> np.ndarray:
     """Uniform(-1,1) Go2-style velocity commands with the eval's xy speed floor (m/s).
-
-    Mirrors the ManagerBased eval: UniformVelocityCommand ranges (-1,1) xyz, 2% standing envs,
-    then the existing script's floor raises any xy magnitude below ``min_speed`` to ``min_speed``
-    (direction preserved when sampled; fixed random direction for a near-zero sample).
-    """
+    Mirrors the ManagerBased eval: 2% standing envs, then floors sub-min_speed xy commands."""
     n = int(num_envs)
     if n < 0:
         raise ValueError(f"num_envs must be >= 0, got {num_envs}")

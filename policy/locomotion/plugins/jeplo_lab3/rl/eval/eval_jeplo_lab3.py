@@ -5,43 +5,7 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Acceptance evaluation for the JEPLO Lab 3.0 leg policy (v1 arm-stowed or arm-aware v2).
 
-CPU-import-safe at module level: torch / gymnasium / isaaclab / policy.locomotion are imported
-lazily inside :func:`_run` (and only after ``AppLauncher``). The simulator half is
-**UNTESTED IN SIMULATOR**; pure helpers (argument refusal, task/layout selection, episode
-accounting, JSON assembly, verdict wiring, push-recovery hook command) are CPU-tested.
-
-Reuses (does not rewrite) the existing gate infrastructure:
-- ``policy/locomotion/eval/arm_eval_core.py`` (capability sampling/loading, baseline refusal,
-  push-recovery CSV loader, measured payload assembly, push-recovery hook command);
-- ``policy/locomotion/eval/arm_motion_stability_spec.py`` + ``.yaml`` (``verdict()`` and the
-  fixed thresholds: no-fall >= 0.95 over >= 4096 env-episodes, tracking error <= 1.25x the
-  Phase 0 baseline);
-- ``policy/locomotion/eval/push_recovery_eval.py`` (the push-recovery curve is produced there;
-  this runner only emits the exact command and loads a supplied CSV);
-- ``policy/locomotion/plugins/jeplo_lab3/env/register.py`` task ids.
-
-Commands are sampled inside the capability YAML envelope (default
-``configs/capabilities/jeplo_adapted.yaml``) with the JEPLO rules: nonzero per-axis speed
->= 0.5 m/s, hard zero stop. For v2 the arm is driven by the env's reachable-pose-set goal
-events (random arm motion); ``--arm-stowed`` runs the flat arm-stowed v1 navigation task/layout.
-``--arm-interface joint_targets`` evaluates the ``<task>-JointTargets`` variant (registers by the
-env track) with >= 256 env-episodes.
-
-Typical box usage (inside the Isaac Lab 3.0 container)::
-
-    P="/workspace/isaaclab/isaaclab.sh -p"
-    $P policy/locomotion/plugins/jeplo_lab3/rl/eval/eval_jeplo_lab3.py \\
-        --checkpoint <V2.pt> --baseline-json <BASELINE.json> \\
-        --num-episodes 4096 --seed 42 \\
-        --output outputs/jeplo_lab3/eval/v2_acceptance.json --headless
-
-    $P policy/locomotion/plugins/jeplo_lab3/rl/eval/eval_jeplo_lab3.py \\
-        --checkpoint <V1.pt> --arm-stowed --baseline-json <BASELINE.json> \\
-        --num-episodes 4096 --output outputs/jeplo_lab3/eval/v1_arm_stowed.json --headless
-
-    $P policy/locomotion/plugins/jeplo_lab3/rl/eval/eval_jeplo_lab3.py \\
-        --checkpoint <V2.pt> --arm-interface joint_targets --num-episodes 256 \\
-        --baseline-json <BASELINE.json> --output outputs/jeplo_lab3/eval/v2_joint_targets.json --headless
+Simulator half is UNTESTED IN SIMULATOR; pure helpers are CPU-tested and reuse the existing gate modules.
 """
 
 from __future__ import annotations
@@ -83,11 +47,7 @@ _CHECKPOINT_IO = _load_file_module(
 
 
 def _env_register_constants() -> dict[str, str]:
-    """Read string task-id constants from env/register.py (single source; no package import).
-
-    This avoids duplicating the literal task ids (the env test asserts task-id literals live only
-    in env/register.py), while keeping this eval module CPU-importable without gymnasium/Isaac.
-    """
+    """Read string task-id constants from env/register.py via AST (single source; no package import)."""
     path = _REPO_ROOT / "policy/locomotion/plugins/jeplo_lab3/env/register.py"
     if not path.is_file():
         return {}
@@ -142,12 +102,7 @@ def default_task_id(
     *,
     arm_stowed_v2: bool = False,
 ) -> str:
-    """Resolve the gym task id: Play-v1 for the arm-stowed v1 case, Play-v2 otherwise.
-
-    The v2 arm-stowed navigation case uses the arm-aware Play-v2 task/layout (1051-D) with the
-    arm held stowed by the runner (events disabled + goal pinned to the stowed pose).
-    ``joint_targets`` selects the ``-JointTargets`` variant. An explicit ``--task`` wins.
-    """
+    """Resolve the gym task id: Play-v1 for arm-stowed v1, Play-v2 otherwise; explicit --task wins."""
     if arm_interface not in ARM_INTERFACES:
         raise ValueError(f"unknown arm_interface {arm_interface!r}; expected one of {ARM_INTERFACES}")
     if arm_stowed and arm_stowed_v2:
@@ -239,11 +194,7 @@ class EpisodeTracker:
 
 
 def evaluate_preflight(args: argparse.Namespace) -> dict[str, Any]:
-    """Validate everything that can fail before Kit boot: baseline, capability, episodes, task.
-
-    Raises RefusalError / BaselineRequiredError (main catches and exits 2, like the existing
-    arm-motion stability runner).
-    """
+    """Validate everything that can fail before Kit boot; raises RefusalError/BaselineRequiredError."""
     if not getattr(args, "baseline_json", None):
         raise RefusalError(
             "--baseline-json is REQUIRED for this gate (Phase 0 arm-stowed policy measured on the SAME "
@@ -453,9 +404,6 @@ def write_output_json(output: Mapping[str, Any], path: str | Path) -> Path:
     return out_path
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
 def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(conflict_handler="resolve",
         description=(
@@ -531,9 +479,6 @@ def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
     return parser
 
 
-# ---------------------------------------------------------------------------
-# Simulator path (lazy imports; UNTESTED IN SIMULATOR)
-# ---------------------------------------------------------------------------
 def _expected_shapes(layout, cfg: dict[str, Any], num_actions: int) -> tuple[dict, dict]:
     policy = cfg["policy"]
     est = cfg["estimator"]
@@ -628,7 +573,6 @@ class _JepoInferencePolicy:
         self.sensor_latent = None
 
     def _obs_and_depth(self, obs, extras):
-
         policy_obs = None
         depth = None
         if isinstance(obs, Mapping):
@@ -654,10 +598,6 @@ class _JepoInferencePolicy:
         if device is None:
             return policy_obs, depth
         return policy_obs.to(device), depth.to(device)
-
-    @property
-    def last_obs_policy(self):
-        return None
 
     def reset_dones(self, dones) -> None:
         if self.hidden is None:
@@ -800,7 +740,7 @@ def _run(args, preflight: dict[str, Any]) -> int:
         env_cfg.sim.device = args.device
     arm_stowed_v2 = bool(getattr(args, "arm_stowed_v2", False))
     if arm_stowed_v2:
-        # Hold the arm: disable the random goal resampling events; goals are pinned below.
+        # Disable random arm-goal resampling; goals are pinned stowed by _hold_arm_stowed.
         for _event_name in ("arm_pose_goal_reset", "arm_pose_goal_interval"):
             if hasattr(env_cfg, "events") and hasattr(env_cfg.events, _event_name):
                 setattr(env_cfg.events, _event_name, None)

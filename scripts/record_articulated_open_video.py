@@ -1,10 +1,6 @@
 #!/usr/bin/env python3
-"""Record an MP4 clip of the articulated_open drawer/door teacher (trained or untrained policy).
-
-Adds a ``VidCam`` camera to the scene, captures RGB frames during a rollout and encodes them to
-H.264 with ffmpeg. Run inside the Box E container with ``$ISAACLAB_PATH/isaaclab.sh -p``; the
-preflight check runs before ``AppLauncher`` (no isaaclab/pxr import first).
-"""
+"""Record an MP4 clip of the articulated_open drawer/door teacher via a ``VidCam`` camera and ffmpeg.
+Run with ``isaaclab.sh -p``; preflight runs before ``AppLauncher`` (no isaaclab/pxr import first)."""
 
 from __future__ import annotations
 

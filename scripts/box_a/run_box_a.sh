@@ -1,18 +1,6 @@
 #!/usr/bin/env bash
-# Thin Box A orchestrator for the JEPLO / Lab 3.0 route (R2). Runs steps (1)-(7) (plus 3b/3c when
-# present) with the interpreter/launch rules below, writes each step's result JSON under
-# outputs/s18_status/box_a/, and uploads small result files after each step via
-# scripts/box_a/r2_transfer.py (env R2_* only; never echoes values).
-#
-# Interpreter rule: every simulator-side Python command runs inside
-#   scripts/host/vm_container.sh -> /workspace/isaaclab/isaaclab.sh -p
-# wrapped in scripts/host/kit_retry.sh for Kit-launching steps. Pure helper Python runs with the
-# container's isaaclab python (it has numpy/torch/yaml/pxr) too. Host-side pure Python (this
-# orchestrator, box_b_projection.py, r2_transfer.py) runs with the VM's python3 (stdlib only for
-# these two helpers; repro_compare runs in the container because it needs numpy).
-#
-# --dry-run prints the plan without executing anything or requiring R2 vars. Exits non-zero if
-# any step failed, including a scratch route that needs coordinator approval.
+# Box A orchestrator: run steps 1-7 (+3b/3c) via vm_container/kit_retry, write result JSONs, upload small files (R2_* env only).
+# Interpreter: container commands use isaaclab.sh -p, host helpers use VM python3; --dry-run prints plan only and exits nonzero on failure.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -21,7 +9,7 @@ DRY=0
 for arg in "$@"; do
   case "$arg" in
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
     *) echo "run_box_a: unknown argument $arg" >&2; exit 2 ;;
   esac
 done
@@ -114,6 +102,7 @@ upload_as() {  # upload_as FILE REMOTE_FULL_KEY -> 0 on success
 container_exec() {  # container_exec LOG TIMEOUT_S INNER_SHELL_CMD
   # Timeout lives INSIDE the container (PID 1 exit tears down the container); outer timeout is a host guard.
   local logfile="$1" timeout_s="$2" cmd="$3"
+  # Capture existing log size so traceback detection inspects only this command's output.
   local start=0
   [[ -f "$logfile" ]] && start=$(stat -c %s "$logfile" 2>/dev/null || echo 0)
   local inner="$CONTAINER_ENV && export CERBERUS_ALLOW_BAD_DRIVER_RENDER=${CERBERUS_ALLOW_BAD_DRIVER_RENDER:-1} && timeout --kill-after=30s ${timeout_s}s bash -lc $(printf '%q' "$cmd")"

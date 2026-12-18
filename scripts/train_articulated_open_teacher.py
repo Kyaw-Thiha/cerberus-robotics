@@ -1,21 +1,6 @@
 #!/usr/bin/env python3
-"""Box E teacher training entry point: articulated_open (drawer/door) with RSL-RL PPO.
-
-CPU path (no torch/isaaclab): ``--dry_run`` validates the config, the 10-D interface layout, the
-stage machine / staged-reset buffer and the metrics tracker on a synthetic rollout, writing a
-``dry_run_plan.json`` (status DRY_RUN; NOT RUN in simulator).
-
-GPU path (inside the Box E container; ``$ISAACLAB_PATH/isaaclab.sh -p scripts/train_articulated_open_teacher.py``):
-builds the ``ArticulatedOpenTeacherEnv`` (10-D interface action = 6 arm joint targets + 1 binary
-gripper + 3 base velocity; frozen arm-aware v2 leg policy ONNX bridge; staged-reset buffer; metrics),
-wraps it with Lab's ``RslRlVecEnvWrapper`` (num_actions pinned to 10; see the wrapper note below),
-trains RSL-RL PPO with ``common.cerberus_compat.rsl_rl_compat.make_runner`` and writes, per epoch, a
-checkpoint plus ``results/epoch_<iteration>.json`` and ``results/latest.json`` (rsync-friendly).
-
-WandB is off: ``agent_cfg.logger = "tensorboard"``. Reward weights in ``teacher.yaml`` are still
-TODO_TUNE placeholders; the GPU path refuses to train with zero rewards unless
-``--allow_zero_reward`` is passed (diagnostic only, never a training result).
-"""
+"""Train the articulated_open teacher (10-D interface, RSL-RL PPO) and write per-epoch checkpoints/results.
+``--dry_run`` validates config/metrics on CPU; the GPU path refuses zero-reward TODO_TUNE weights unless allowed."""
 
 from __future__ import annotations
 
@@ -124,11 +109,8 @@ def check_gpu_preconditions(args: argparse.Namespace) -> list[str]:
 
 
 def preflight_before_launcher(args: argparse.Namespace) -> None:
-    """Fail fast BEFORE Kit startup without importing isaaclab/pxr.
-
-    Importing env_cfg/teacher_env before AppLauncher loads the pip pxr/USD modules and breaks Kit
-    extension loading (libusd_*.so undefined symbols on omni.usd.libs). Read teacher.yaml directly.
-    """
+    """Fail fast BEFORE Kit startup without importing isaaclab/pxr (pip pxr breaks Kit extension loading).
+    Reads teacher.yaml directly to detect TODO_TUNE weights and missing leg models."""
     import yaml
 
     cfg_path = REPO_ROOT / "policy/manipulation/skills/articulated_open/teacher.yaml"
@@ -414,9 +396,8 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
             "docs/articulated_open_teacher_runbook.md E.1b). Refusing a zero-reward run."
         )
     vec = RslRlVecEnvWrapper(env)
-    # Lab 3.0 RslRlVecEnvWrapper sizes num_actions from action_manager.total_action_dim (7). The
-    # teacher policy action is the 10-D interface, so pin num_actions (rsl_rl sizes its actor from
-    # env.num_actions, not from the gym action space).
+    # Lab 3.0 wrapper sizes num_actions from action_manager.total_action_dim (7); pin it to the 10-D
+    # teacher interface because rsl_rl sizes its actor from env.num_actions, not the gym action space.
     vec.num_actions = int(env.action_dim)
     runner = make_runner(vec, agent_cfg, log_dir=str(log_dir), device=device)
     runner.add_git_repo_to_log(__file__)

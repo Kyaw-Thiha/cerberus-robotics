@@ -1,13 +1,6 @@
 """One algorithm interface and pure-python helpers shared by all adapters.
 
-``ImitationAlgorithm`` is the single contract: ``name``, ``required_dataset_fields()``,
-``build_train_command(dataset_path, out_dir, config) -> list[str]`` (pure, never executes),
-``train(...)`` (executes via subprocess, lazily imported), ``build_eval_policy(checkpoint)``
-(lazy) and ``describe()``.  The registry has no silent default: ``get_algorithm(name)`` raises
-``ValueError`` for an unknown or missing name.
-
-No torch/lerobot/h5py/isaaclab imports at module level; adapters import heavy libraries only
-inside the callables they return or inside ``train``.
+No torch/lerobot/h5py/isaaclab imports at module level; registry lookups raise ``ValueError`` on unknown names.
 """
 
 from __future__ import annotations
@@ -119,13 +112,9 @@ def merge_config(default_cfg: Mapping[str, Any], overrides: Mapping[str, Any] | 
 
 
 def format_flag_args(flags: Mapping[str, Any] | None) -> list[str]:
-    """Deterministically format a flag mapping as argv tokens.
+    """Deterministically format a flag mapping as argv tokens (keys sorted).
 
-    - ``None`` -> presence flag ``--key``
-    - ``bool`` -> ``--key=true|false``
-    - list/tuple -> ``--key v1 v2 ...``
-    - scalar -> ``--key=value``
-    Keys are sorted for deterministic argv.
+    ``None`` -> ``--key``; ``bool`` -> ``--key=true|false``; list -> ``--key v1 v2``; scalar -> ``--key=value``.
     """
     if not flags:
         return []
@@ -147,10 +136,7 @@ def format_flag_args(flags: Mapping[str, Any] | None) -> list[str]:
 def require_manifest(
     dataset_path: str | Path, config: Mapping[str, Any] | None
 ) -> DatasetManifest:
-    """Validate/return the dataset manifest (explicit ``config['manifest']`` or on disk).
-
-    Raises ``ManifestError`` (ValueError) when the manifest is absent or lacks ``data_source``.
-    """
+    """Validate/return the dataset manifest (explicit ``config['manifest']`` or on disk)."""
     manifest = config.get("manifest") if config else None
     return load_manifest_for_dataset(dataset_path, manifest=manifest)
 
@@ -198,14 +184,10 @@ def build_lerobot_train_command(
 # --- registry (no silent default) ------------------------------------------------------------------
 
 
-
 def load_lerobot_policy(checkpoint: str | Path) -> Callable[[Any], Any]:
     """Load a LeRobot policy from a ``pretrained_model`` checkpoint directory (lazy imports).
 
-    LeRobot ``0.4.1-3`` (the local clone) has no ``make_policy_from_pretrained``; it provides
-    ``PreTrainedConfig.from_pretrained`` + ``get_policy_class(cfg.type).from_pretrained``. Newer
-    releases may expose ``make_policy_from_pretrained``; prefer it when present and fall back to
-    the config/class API otherwise.
+    Prefers ``make_policy_from_pretrained``; falls back to the config/class API on older LeRobot.
     """
     try:
         from lerobot.policies.factory import make_policy_from_pretrained

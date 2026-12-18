@@ -1,14 +1,4 @@
-"""Isaac Lab 3.0 reward terms for articulated_open stage-conditioned teacher rewards.
-
-A single ``StageGatedRewardTerm`` tree per ``teacher.yaml`` stage weight: the reward manager builds
-one ``RewTerm`` per (stage, term) with ``func=StageGatedRewardTerm`` and params naming the term and
-its stage index. Each call updates a shared per-env torch ``StageRewardState`` once per env step
-(same monotonic stage machine and 33%-held-1s predicate start condition as the success term) and
-returns the pure reward value (``rewards.py``) multiplied by ``stage_idx == stage_index``.
-
-Status: **UNTESTED IN SIMULATOR**; the pure math is CPU-tested in ``rewards.py`` tests. Import-guarded
-so the CPU laptop can import the module without isaaclab/torch.
-"""
+"""Isaac Lab stage-conditioned reward terms: one ``StageGatedRewardTerm`` per (stage, term), gated by shared per-env stage state."""
 
 from __future__ import annotations
 
@@ -151,12 +141,12 @@ if _HAS_ISAACLAB:
             raise ValueError(f"unknown stage entry condition {name!r}")
 
         def update(self, env) -> None:
+            # Multiple reward terms share one state update per env step.
             counter = int(env.common_step_counter)
             if self._last_counter == counter:
                 return
             self._last_counter = counter
-            # Function reward terms are not called by RewardManager.reset(); reset rows whose
-            # new episode is on its first step (episode_length_buf increments before reward compute).
+            # Function reward terms bypass RewardManager.reset(); reset rows on their first episode step.
             fresh = env.episode_length_buf <= 1
             if bool(fresh.any()):
                 self.stage_idx = torch.where(
@@ -194,8 +184,7 @@ if _HAS_ISAACLAB:
             midpoint = 0.5 * (GRIPPER_OPEN_M + GRIPPER_CLOSED_M)
             gripper_closed = torch.mean(self._gripper_q, dim=-1) <= midpoint
             self.ee_at_handle = self.distance <= self.handle_distance_m
-            # teacher.yaml curriculum.push_or_hook_allowed (easier labelled drawer curriculum):
-            # treat ee_at_handle as grasp/contact acquired, allowing a push/hook without a closed gripper.
+            # Drawer curriculum: treat ee_at_handle as grasp/contact acquired, allowing a push without closing.
             if self.task == "drawer" and self.push_or_hook_allowed:
                 self.grasp_acquired = self.ee_at_handle
             else:

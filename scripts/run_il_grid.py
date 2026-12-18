@@ -1,18 +1,6 @@
 #!/usr/bin/env python3
-"""Box D pick_place IL grid driver: (bc, act, diffusion_policy) x (25, 50, 100, 200 demos).
-
-For every planned cell:
-1. creates/reuses a subset of the first N demos of the converted LeRobot dataset;
-2. builds the training command through policy/manipulation/algorithms (no homemade training loop);
-3. trains unless the checkpoint already exists (resumable);
-4. evaluates closed-loop through policy/manipulation/eval/harness.py with the kitchen env runner
-   policy/manipulation/eval/sim_runner.py (lazy imports; measured closed-loop on Box D);
-5. writes one JSON per cell (harness filename, resumable) and uploads nothing (the coordinator does).
-
-Budget planning is pure and unit-tested with a fake cell-cost model: `--budget-hours` + `--drop-order`
-apply the default handoff order (drop the 200-demo column, then BC, only then reduce eval episodes in steps
-down to the 20-episode floor). Heavy imports (pyarrow/subprocess inside training) stay lazy.
-"""
+"""Box D pick_place IL grid driver: (bc, act, diffusion_policy) x demo counts, with pure budget planning.
+Per cell: LeRobot subset -> training command -> closed-loop eval -> one resumable JSON; uploads nothing."""
 
 from __future__ import annotations
 
@@ -44,9 +32,7 @@ from policy.manipulation.eval.sim_runner import sim_runner
 DEFAULT_CONFIG = "configs/pick_place_il_grid.yaml"
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Config + pure planner
-# ---------------------------------------------------------------------------------------------------------
 def load_grid_config(path: str | Path = DEFAULT_CONFIG) -> dict[str, Any]:
     with Path(path).open() as fh:
         cfg = yaml.safe_load(fh) or {}
@@ -168,14 +154,7 @@ def plan_cells(
     eval_step: int | None = None,
 ) -> dict[str, Any]:
     """Pure deterministic planner for the IL grid with budget-driven drop order.
-
-    Drop rules are applied in order only while the estimated total exceeds ``budget_hours``:
-    ``demo_count:N`` removes the N-demo column, ``algorithm:NAME`` removes an algorithm,
-    ``eval_episodes:reduce`` lowers eval episodes in steps down to ``min_eval_episodes`` (>= 20) and
-    never below it. If all rules are exhausted and the budget is still exceeded, remaining cells are
-    kept in (n_demos, algorithm) ascending order until the budget would be exceeded; the rest are
-    dropped with reason ``budget_exhausted``.
-    """
+    Drop rules run only while over ``budget_hours``; leftover cells keep (n_demos, algorithm) order until ``budget_exhausted``."""
     if cfg is None:
         cfg = load_grid_config()
     min_eps = int(cfg["eval"]["min_episodes"] if min_eval_episodes is None else min_eval_episodes)
@@ -289,9 +268,7 @@ def plan_cells(
     }
 
 
-# ---------------------------------------------------------------------------------------------------------
 # LeRobot subset of the first N demos (pure plan + lazy pyarrow writer)
-# ---------------------------------------------------------------------------------------------------------
 def subset_plan(
     info: Mapping[str, Any],
     episode_rows: Sequence[Mapping[str, Any]],
@@ -370,11 +347,7 @@ def write_lerobot_subset(
     force: bool = False,
 ) -> dict[str, Any]:
     """Write a LeRobot v3 subset of the first ``n_demos`` episodes (pyarrow imported lazily).
-
-    Handles the layout written by docs/arena_spike/q4/post/hdf5_to_lerobot.py: meta/info.json,
-    meta/tasks.parquet, meta/stats.json, meta/episodes/chunk-000/file-000.parquet,
-    data/chunk-000/file-000.parquet. UNTESTED on CPU (pyarrow absent here; NOT RUN).
-    """
+    Handles the hdf5_to_lerobot.py layout (meta/info.json, tasks/stats, episodes+data parquet); UNTESTED on CPU."""
     src = Path(source_dir)
     dest = Path(dest_dir)
     if (dest / "meta" / "info.json").is_file() and not force:
@@ -454,9 +427,7 @@ def write_lerobot_subset(
     }
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Cell execution (train command via algorithms + eval via harness/sim_runner)
-# ---------------------------------------------------------------------------------------------------------
 def _resolve_manifest(cfg: Mapping[str, Any], converted_dir: Path):
     manifest_path = cfg.get("manifest_path")
     if manifest_path:
@@ -474,11 +445,8 @@ def _resolve_manifest(cfg: Mapping[str, Any], converted_dir: Path):
 
 
 def resolve_checkpoint_path(train_out: Path, checkpoint_rel: str | Path) -> Path:
-    """Resolve a configured checkpoint path relative to ``train_out``.
-
-    A relative path may be an exact path or a glob (e.g. ``**/model_epoch_200.pth``) for trainers
-    whose run directory has a timestamp. Glob matches are sorted; the most recently modified match wins.
-    """
+    """Resolve a checkpoint path relative to ``train_out`` (exact, or glob; newest match wins).
+    Glob paths let timestamped trainer run directories resolve to their latest checkpoint."""
     rel = str(checkpoint_rel)
     candidate = train_out / rel
     if not any(ch in rel for ch in "*?["):
@@ -626,9 +594,7 @@ def apply_cli_overrides(cfg: dict[str, Any], args: argparse.Namespace) -> dict[s
     return out
 
 
-# ---------------------------------------------------------------------------------------------------------
 # CLI
-# ---------------------------------------------------------------------------------------------------------
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default=DEFAULT_CONFIG)

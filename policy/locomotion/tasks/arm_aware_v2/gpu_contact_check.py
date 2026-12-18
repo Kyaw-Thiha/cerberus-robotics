@@ -1,15 +1,7 @@
 #!/usr/bin/env python3
-"""GPU-only reachable-pose-set generator with a contact-rejection hook.
+"""GPU-only reachable-pose-set generator with an arm-link contact-rejection hook.
 
-UNTESTED IN SIMULATOR. Pure helper ``contact_reject_mask`` is CPU-tested; the Isaac Lab part runs on the
-GPU box (Box A). It builds the pose set with ``reachable_pose_set.build_reachable_pose_set`` and passes a
-``contact_check(q_batch) -> keep_mask`` that poses the robot in chunks, steps physics briefly, reads the
-arm-link contact forces from the scene's existing ``contact_forces`` sensor, and rejects poses whose
-arm-link contact force exceeds the YAML threshold (``reachable_pose_set.contact_reject_threshold_n``).
-
-Usage (inside the v6-ga container):
-    /workspace/isaaclab/isaaclab.sh -p policy/locomotion/tasks/arm_aware_v2/gpu_contact_check.py \\
-        --headless --out-dir outputs/arm_aware_v2/reachable_pose_set
+UNTESTED IN SIMULATOR; pure ``contact_reject_mask`` is CPU-tested. Rejects poses exceeding the YAML force threshold.
 """
 
 from __future__ import annotations
@@ -67,8 +59,7 @@ def _make_scene_contact_check(env, *, threshold_n: float, chunk_size: int):
     sensor = raw.scene["contact_forces"]
     joint_ids, joint_names = asset.find_joints(list(ARX5_ARM_JOINTS), preserve_order=True)
     arm_joint_ids = torch.as_tensor(joint_ids, device=raw.device, dtype=torch.long)
-    # ContactSensor exposes the body names it watches; fall back to all sensor bodies only if the arm
-    # names cannot be matched (then log it clearly — this rig is UNTESTED).
+    # Fall back to all sensor bodies only if the arm body names cannot be matched (logs a warning).
     body_names = list(getattr(sensor, "body_names", []) or [])
     if body_names:
         arm_body_indices = [i for i, name in enumerate(body_names) if name in ARX5_BODY_NAMES or name == "eef_link"]
@@ -144,12 +135,7 @@ def run_with_simulation_app(
     exit_fn=None,
     context: str = "gpu_contact_check",
 ):
-    """Run ``body`` with a live Kit app; never let ``SimulationApp.close()`` hide a crash.
-
-    On any exception: print the traceback, write ``crash.json`` when ``crash_path`` is given,
-    flush stdout/stderr, then exit non-zero (``os._exit(3)`` after flushing, as the repo's
-    Kit scripts do). ``exit_fn`` is injectable for stub-app tests.
-    """
+    """Run ``body`` with a live Kit app; on exception write crash JSON and exit 3 so ``close()`` cannot hide it."""
     import os
     import traceback
 

@@ -1,17 +1,6 @@
 #!/usr/bin/env bash
-# Shared guards for the Hyperstack wrappers. Sourced, never executed.
-#
-# The caps are enforced here, before anything is created:
-#   * price       1.20 USD/hour all-in (GPU + root disk + public IP + any volume)
-#   * wall clock  3 hours per VM, enforced by a systemd user timer armed before creation
-#   * creations   3 per run, from the local ledger
-#   * one live    creation is refused while HS_MAX_LIVE VMs exist (default 1), and every live VM must be one this
-#                 run created and has not deleted -- an owner VM is never adopted or shared
-#   * total       6.00 USD and 5 hours across the run, from the ledger
-#   * ownership   down/kill/ssh refuse a VM this run did not create (name prefix plus ledger)
-#
-# The API key is read from .env inside a subshell for each call; it is never printed. Everything the ledger records
-# is non-secret: name, id, flavor, price, image and timestamps.
+# Shared guards for the Hyperstack wrappers (sourced, never executed): caps on price, wall clock, creations and
+# live VMs, enforced before creation; ownership/ledger checks here, API key read from .env in a subshell only.
 
 HS_MAX_PRICE="${HYPERSTACK_MAX_PRICE:-1.20}"
 HS_MAX_HOURS="${HYPERSTACK_MAX_HOURS:-3}"
@@ -21,9 +10,8 @@ HS_TOTAL_HOURS="${HYPERSTACK_TOTAL_HOURS:-5}"
 # How many VMs this run may keep live at once. 1 is the default (one VM at a time); a session that needs a training
 # box and a scene box side by side sets 2 and still only ever creates VMs the ledger says it owns.
 HS_MAX_LIVE="${HYPERSTACK_MAX_LIVE:-1}"
-# VMs whose name matches this ERE belong to ANOTHER parallel agent (session-12 tracks A/B/C share one org), not to the
-# owner: the live and foreign checks skip them so three agents can each keep one box. Empty (the default) keeps the
-# old behaviour exactly. Never put your own track's prefix here -- your own boxes are then invisible to the live cap.
+# ERE matching ANOTHER parallel agent's VMs; the live/foreign checks skip them. Empty keeps old behaviour.
+# Never put your own track's prefix here -- your own boxes are then invisible to the live cap.
 HS_IGNORE_PATTERN="${HYPERSTACK_IGNORE_PATTERN:-}"
 HS_DIR="${CERBERUS_HYPERSTACK_DIR:-$HOME/cerberus-results/hyperstack}"
 HS_LEDGER="$HS_DIR/ledger.jsonl"

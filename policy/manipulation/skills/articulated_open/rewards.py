@@ -1,16 +1,4 @@
-"""Pure reward math for the articulated_open RL teacher (DoorMan stage-gated rewards).
-
-First-pass values in ``teacher.yaml`` are INFERRED starting points citing the Isaac Lab 3.0
-``Isaac-Open-Drawer-Franka`` cabinet env (``isaaclab_tasks.core.cabinet``): approach_ee_handle 2.0
-(threshold 0.2), align_ee_handle 0.5, align_grasp_around_handle 0.125, grasp_handle 0.5
-(threshold 0.03), open_drawer_bonus 7.5, multi_stage_open_drawer 1.0, action_rate_l2 -0.01,
-joint_vel_l2 -0.0001 (``cabinet_env_cfg.py`` RewardsCfg, lines 280-317), plus DoorMan-style
-stage-conditioned hold/unlatch terms.
-
-Numpy functions are the CPU-tested source of truth; ``torch_term_value`` mirrors them for the Isaac
-Lab reward manager (imported lazily; tested in the torch CPU venv). All functions operate on arrays
-with the env axis leading and return a float array/tensor of shape (num_envs,).
-"""
+"""Pure reward math for the articulated_open RL teacher: numpy functions are the source of truth, ``torch_term_value`` mirrors them for Isaac Lab."""
 
 from __future__ import annotations
 

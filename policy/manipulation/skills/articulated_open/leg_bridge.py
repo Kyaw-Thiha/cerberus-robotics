@@ -1,23 +1,4 @@
-"""Frozen arm-aware v2 leg-policy bridge for the articulated_open RL teacher (Box E).
-
-The teacher policy outputs the 10-D high-level interface action
-(``policy/interfaces/structured_arm_rollpitch.py``): arm joint targets (6) + binary gripper (1) +
-base velocity (3). This bridge consumes the base velocity command and drives the 12 Go2 leg joints
-with the frozen v2 JEPLO ONNX pair (deploy ``LegPolicyRunner``; the shipped arm-aware v2 contract is
-a 62-D proprio/arm frame x 10-frame history = 620-D, plus the 25x60 depth stack). It mirrors
-``scripts/box_a/frozen_policy_in_skill_env.py`` (the MEASURED Box A2/C
-working pattern: frozen untrained v2 export runs 100 steps in the skill env).
-
-Two scaling facts (INFERRED, not measured here):
-- the shipped ONNX pair has a static batch-1 input contract (``validate_onnx_contract`` checks
-  [1, 620]); this bridge therefore keeps one ``LegPolicyRunner`` per environment and calls the ONNX
-  sessions once per environment. That is fine for the small GPU smoke (2 envs) but will dominate CPU
-  wall-clock at 4096 envs unless the box exports/uses a batched leg policy;
-- the depth input needs the mid360 lidar attached as ``scene.mid360`` (handled by the teacher env).
-
-The class is import-safe on CPU: onnxruntime and the deploy module are imported lazily inside
-``__init__``; tests inject a ``sessions_factory`` returning ``NumpySession`` fakes.
-"""
+"""Frozen arm-aware v2 leg-policy bridge: drives the 12 Go2 leg joints from the base velocity command."""
 
 from __future__ import annotations
 
@@ -54,7 +35,7 @@ def leg_observation(
     dcpc: Sequence[float],
     depth: np.ndarray,
 ) -> dict[str, Any]:
-    """Observation dict expected by ``LegPolicyRunner.act`` (same shape as the Box A script)."""
+    """Observation dict expected by ``LegPolicyRunner.act``."""
     cmd = np.asarray(command_xyz, dtype=np.float32).reshape(3)
     return {
         "base_ang_vel": np.asarray(base_ang_vel, dtype=np.float32).reshape(3),
@@ -106,7 +87,7 @@ class FrozenLegBridge:
                 arm_pos_scale=1.0,
                 arm_vel_scale=1.0,
                 dcpc_scale=1.0,
-                arm_occlusion=False,  # Box E: skip per-env 1500-ray mask (~4 ms/env-step)
+                arm_occlusion=False,  # skip per-env 1500-ray mask (~4 ms/env-step)
             )
             for _ in range(self.num_envs)
         ]

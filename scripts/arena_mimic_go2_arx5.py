@@ -1,49 +1,6 @@
-"""W2b pod script: fixed-base Go2 + ARX5 pick-and-place Mimic flow in a Lightwheel RoboCasa kitchen, composed by Arena.
+"""Fixed-base Go2 + ARX5 pick-and-place Mimic pipeline (smoke/record/annotate/generate) in a Lightwheel kitchen via Arena.
 
-Subcommands (all take --num_envs --report --headless --watchdog_s --dry-run, plus the kitchen environment flags):
-
-  smoke     build the env (Lightwheel kitchen + go2_arx5 embodiment + pick-and-place task), reset, step zero actions,
-            report observation/action structure, fixed-base check, arm hold drift and the Mimic API calls.
-  record    scripted demos (pure-python waypoint state machine, policy/manipulation/go2_arx5_stack/waypoints.py) recorded
-            through Isaac Lab's ActionStateRecorderManagerCfg to HDF5, the same approach as
-            scripts/record_scripted_demos_go2_arx5.py but on the Arena-composed (mimic) env.
-  annotate  add datagen_info + subtask_term_signals (auto mode, needs the `grasp_1` observation of the embodiment).
-  generate  Isaac Lab Mimic data generation from the annotated file.
-
-Which entry points are correct (read from third_party/IsaacLab-Arena at 311d0f0fc / Lab bb0c8e1b9, see
-common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py for the full list):
-  * Arena has NO annotate/generate script of its own. Its docs run Isaac Lab's
-    submodules/IsaacLab/scripts/imitation_learning/isaaclab_mimic/{annotate_demos,generate_dataset}.py with
-    `--task <arena env name> --mimic --external_callback
-    isaaclab_arena.environments.isaaclab_interop.environment_registration_callback` (+ `--external_environment_class_path
-    module:Class` for an out-of-tree environment). `generate` uses exactly that, as a subprocess, so that a hang in
-    SimulationApp.close() (docs/archive.md) cannot swallow the report.
-  * `annotate` runs an in-process port of annotate_demos.py auto mode by default (`--engine inprocess`): the Lab
-    script reads `args_cli.headless`, which the pinned AppLauncher does not register any more (AttributeError before it
-    does anything; fixing it would mean patching Lab). `--engine lab` runs the Lab script anyway, for a Lab commit where
-    it works.
-  * Recording: Arena's docs use Lab's record_demos.py (teleop devices only). On a headless pod we record in-process.
-
-The kitchen environment (riser block, plate, Lightwheel-SDK pick object) is Go2Arx5KitchenPickAndPlaceEnvironment in
-common/cerberus_worlds/arena_assets/go2_arx5_embodiment.py; ALL stages build it from the same options, so pass the same
-kitchen flags to record, annotate and generate. Scenes and the embodiment come from registry.get_backend('arena').
-
-Pod usage (repo root on PYTHONPATH, Arena installed, Lightwheel SDK reachable):
-
-    python scripts/arena_mimic_go2_arx5.py smoke --headless
-    python scripts/arena_mimic_go2_arx5.py record --num_demos 10 --headless
-    python scripts/arena_mimic_go2_arx5.py annotate --headless
-    python scripts/arena_mimic_go2_arx5.py generate --generation_num_trials 20 --num_envs 4
-
-Every subcommand writes its JSON report FIRST, then flushes and hard-exits with the real code (no
-SimulationApp.close(), see docs/archive.md), with a faulthandler watchdog. `--dry-run` prints the resolved plan and
-touches no Isaac. Exit codes: 0 pass, 1 fail, 2 bad args.
-
-Verified on a pod (Sim 6.2 / Lab v3.0.0 GA, 2026-10-25): `smoke` passed in a Lightwheel kitchen
-(data/reports/ga_upgrade/mimic_smoke.json). NOT verified on GA: `annotate` / `generate` -- Lab Mimic's own
-`env.reset()` hits the upstream Arena `slice(None)` bug (docs/arena_integration_log.md, "Lab 3.0 GA upgrade", item 5).
-The in-process annotate/record calls mirror Lab's annotate_demos.py / record_demos.py at the pinned commit; the
-module docstring of go2_arx5_embodiment.py lists the remaining assumptions.
+Every subcommand writes its JSON report first and hard-exits (exit codes: 0 pass, 1 fail, 2 bad args).
 """
 
 from __future__ import annotations
@@ -108,21 +65,17 @@ DEFAULT_NUM_ENVS = {"smoke": 1, "record": 1, "annotate": 1, "generate": 4}
 SMOKE_BASE_Z_TOL_M = 0.01  # fixed base: the root must not move
 SMOKE_ARM_DRIFT_TOL_RAD = 0.05  # zero relative-IK command must hold the stowed arm
 SMOKE_OBJECT_Z_BAND_M = (-0.02, 0.15)  # pick/plate z relative to the support top after settling
-# Q4: per-run trace metadata written into every trace row (TRACE_SCHEMA.md §C). The Q4 runner sets it before calling
-# `main`; defaults keep a plain recorder run labelled correctly.
+# Per-run trace metadata written into every trace row (set by the runner before calling main).
 TRACE_META: dict = {"procedure": "pick_pipeline", "variant": "", "hold_mode": "as_run"}
 
 
 def _env_flag(name: str) -> bool:
-    """Boolean environment switch used as a CLI default (q4_run forwards fixed flags only)."""
+    """Boolean environment switch used as a CLI default."""
     return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def strict_place_hold_samples(rest_s: float, control_dt: float) -> int:
-    """Samples needed so the post-retreat DONE window spans at least ``rest_s`` seconds.
-
-    The T2 predicate counts ``(n - 1) * dt`` across n consecutive resting samples; match that convention.
-    """
+    """Samples needed so the post-retreat DONE window spans at least ``rest_s`` seconds ((n - 1) * dt across n samples)."""
     dt = float(control_dt)
     if not dt > 0.0:
         raise ValueError(f"control_dt must be > 0, got {control_dt!r}")
@@ -149,15 +102,14 @@ def camera_sensors_enabled(args: argparse.Namespace) -> bool:
     return bool(getattr(args, "enable_cameras", False))
 
 
-# --- Q5 instrumentation helpers (pure python; unit-tested without Isaac) -------------------------------------
+# --- instrumentation helpers (pure python; unit-tested without Isaac) ----------------------------------------
 PLACE_PHASES = ("above_place", "descend_place", "open", "retreat")
 DEBUG_CLOSEUP_CAMERA_NAME = "debug_closeup_cam"
 DEBUG_CLOSEUP_DEFAULT_RESOLUTION = 512
 DEBUG_CLOSEUP_PRIM_PATH = (
     "{ENV_REGEX_NS}/Robot/Geometry/base/base_link/link1/link2/link3/link4/link5/link6/debug_closeup_cam"
 )
-# Pad midpoint / TCP in link6 is +X 0.1502 m (go2_arx5_spec.GO2_ARX5_TCP_OFFSET_XYZ); look from just above the
-# link6 housing down-forward at the two finger pads.
+# Look from above the link6 housing down-forward at the finger pads (TCP in link6 is +X 0.1502 m).
 DEBUG_CLOSEUP_EYE_IN_LINK6_XYZ = (0.03, 0.0, 0.11)
 DEBUG_CLOSEUP_TARGET_IN_LINK6_XYZ = (0.1502, 0.0, 0.0)
 
@@ -277,7 +229,7 @@ def _read_contact_sensor_fields(env, sensor_key: str | None) -> dict:
 
 
 def contact_from_probe_sample(sample) -> tuple[list[float] | None, float | None, str]:
-    """Per-pad normal forces (N) from the Q3 PadCubeContacts sample merged into STATE by the probe."""
+    """Per-pad normal forces (N) from the pad contact probe sample merged into STATE."""
     if not isinstance(sample, dict):
         return None, None, "unavailable: no pad contact probe sample"
     contacts = sample.get("pad_cube_contacts")
@@ -297,7 +249,7 @@ def contact_from_probe_sample(sample) -> tuple[list[float] | None, float | None,
 
 
 def read_q5_step_context(env, opts, pol, obs, phase: str) -> dict:
-    """Best-effort cube/eef context for one Q5 trace row; records an error string instead of raising."""
+    """Best-effort cube/eef context for one trace row; records an error string instead of raising."""
     out = {
         "pick_key": None,
         "cube": None,
@@ -332,11 +284,7 @@ def offset_targets_forward(
     grasp_forward_offset_m: float = 0.0,
     place_forward_offset_m: float = 0.0,
 ):
-    """Shift pick/place targets back along the base->object xy unit vector.
-
-    ``grasp_forward_offset_m`` shifts BOTH targets (existing behaviour); ``place_forward_offset_m`` shifts
-    ONLY the place target. The unit vector is computed from the original pick position (base->object).
-    """
+    """Shift targets back along the base->object xy unit vector (grasp shifts both, place shifts only place)."""
     pick = [float(v) for v in pick_pos]
     place = [float(v) for v in place_pos]
     grasp = float(grasp_forward_offset_m or 0.0)
@@ -770,7 +718,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--open_pause_steps", type=int, default=PickPlaceConfig.open_pause_steps)
     p.add_argument("--max_phase_steps", type=int, default=PickPlaceConfig.max_phase_steps)
-    # Q4 hold modes (PLAN C1, CONTRACT 3.1). Defaults reproduce the pre-Q4 behaviour exactly.
+    # Hold modes; defaults reproduce the previous behaviour exactly.
     p.add_argument(
         "--hold_mode",
         choices=("as_run", "zero_delta", "closed_loop"),
@@ -813,13 +761,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--settle_delay_s", type=float, default=0.0,
                    help="zero-speed wait between the end of close and the start of lift (s)")
-    # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
-    # AppLauncher(enable_cameras=True), which costs VRAM and slows the loop.
+    # Video evidence. Off by default: it needs AppLauncher(enable_cameras=True), which costs VRAM and slows the loop.
     p.add_argument("--capture-dir", type=str, default="", help="write one MP4 per attempt here (empty: no capture)")
     p.add_argument("--capture-attempts", type=int, default=5, help="first N attempts to film")
     p.add_argument("--capture-every", type=int, default=3, help="capture one frame every N control steps")
     p.add_argument("--capture-fps", type=int, default=10, help="playback fps of the MP4")
-    # Camera proof: stills/mp4 from the REAL configured sensors (wrist + global), not the capture rig above.
+    # Camera proof: stills/mp4 from the configured sensors (wrist + global), not the capture rig above.
     p.add_argument(
         "--camera-proof-dir",
         type=str,
@@ -938,8 +885,7 @@ def validate_args(args: argparse.Namespace) -> list[str]:
         if args.generation_num_trials < 1 or args.min_generated < 1:
             problems.append("--generation_num_trials and --min_generated must be >= 1")
         if str(args.seed) == str(args.generation_num_trials):
-            # Lab's unrecognised-argument check intersects the *tokens* both parsers left over (list_intersection),
-            # so equal values of two flags that only one parser knows are reported as unrecognised arguments.
+            # Lab's token-set argument check flags equal values of two flags only one parser knows.
             problems.append("--seed and --generation_num_trials must differ (Lab token-set argument check)")
     if getattr(args, "timeout_s", 1.0) <= 0:
         problems.append("--timeout_s must be > 0")
@@ -1298,10 +1244,6 @@ def _write_report(path: Path, report: dict) -> bool:
         return False
 
 
-def _report_path(args: argparse.Namespace) -> Path:
-    return _resolve(args.report)
-
-
 def _finish(exit_code: int) -> None:
     """Hard-exit; never calls simulation_app.close() (it exits 0 on failure and hangs >10 min, docs/archive.md)."""
     try:
@@ -1353,7 +1295,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[WARNING] {warning}", file=sys.stderr, flush=True)
 
     report = _new_report(args, plan)
-    report_path = _report_path(args)
+    report_path = _resolve(args.report)
     simulation_app = None
     exit_code = 1
     try:
@@ -1408,9 +1350,7 @@ def _launch_app(args: argparse.Namespace):
     app_args.headless = bool(args.headless)
     if hasattr(app_args, "device"):
         app_args.device = args.device
-    # Rendering is off unless asked for; CameraRig.capture() returns empty frames without it.
-    # --enable_cameras is the same switch that composes the sensors, so renderer and observations
-    # can no longer disagree; --capture-dir still turns the renderer on for stills/video alone.
+    # Rendering is off unless asked for (CameraRig.capture() returns empty frames without it).
     app_args.enable_cameras = (
         camera_sensors_enabled(args)
         or bool(getattr(args, "capture_dir", ""))
@@ -1421,12 +1361,7 @@ def _launch_app(args: argparse.Namespace):
 
 
 def _purge_leaked_isaaclab_assets() -> None:
-    """Same workaround as Arena's isaaclab_interop._purge_leaked_isaaclab_assets_presets (Lab issue #6514).
-
-    Kit auto-loads the isaaclab_assets extension while the app starts and leaves preset modules bound to a duplicate
-    ``ArticulationCfg`` class in ``sys.modules``; the Go2 preset we build the robot from would then be rejected by
-    ``InteractiveScene`` ("Unknown asset config type for robot"). Not a patch of Lab: it only drops our own cached imports.
-    """
+    """Arena's preset purge (Lab issue #6514): duplicate ``ArticulationCfg`` in ``sys.modules`` breaks scene build."""
     for name in [n for n in sys.modules if n == "isaaclab_assets" or n.startswith("isaaclab_assets.")]:
         del sys.modules[name]
 
@@ -1520,12 +1455,7 @@ def _probe_pick_object(env, opts) -> dict:
 
 
 def _compose_env(args: argparse.Namespace, mimic: bool):
-    """Build the Arena environment through Arena's builder and register it with gym.
-
-    Returns ``(gym_name, parsed_env_cfg, env_kwargs)``. ArenaBackend.build_env is not used: it has no ``mimic`` switch
-    (and fixes ``solve_relations=False``, which is what we want anyway). Scene, embodiment and registration still go
-    through ``registry.get_backend('arena')`` inside the environment factory.
-    """
+    """Build and register the Arena env via ArenaEnvBuilder; returns ``(gym_name, parsed_env_cfg, env_kwargs)``."""
     from isaaclab_arena.environments.arena_env_builder import ArenaEnvBuilder
     from isaaclab_arena.environments.arena_env_builder_cfg import ArenaEnvBuilderCfg
 
@@ -1617,7 +1547,6 @@ def _failure_diagnostics(obs, target_pos, rot_error, pick_pose, phase: str, join
 def _arm_joint_state(env) -> list[dict] | None:
     """Best-effort arm joint positions and soft limits for diagnosing IK saturation."""
     from common.cerberus_compat.isaac_data import as_tensor
-    from common.cerberus_description.go2_arx5_spec import ARX5_ARM_JOINTS
 
     try:
         robot = env.scene["robot"]
@@ -1655,7 +1584,6 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
     import torch
 
     from common.cerberus_compat.isaac_data import as_tensor
-    from common.cerberus_description.go2_arx5_spec import ARX5_ARM_JOINTS
 
     progress, metrics = report["progress"], report["metrics"]
     t_start = time.perf_counter()
@@ -1736,25 +1664,13 @@ def _run_smoke(args: argparse.Namespace, plan: dict, report: dict, report_path: 
 # record
 # ---------------------------------------------------------------------------------------------------------
 def _scene_keys(env) -> set[str]:
-    """Scene membership as a set.
-
-    ``InteractiveScene`` implements ``keys()`` and ``__getitem__`` but NOT ``__contains__`` or
-    ``__iter__``, so ``"name" in env.scene`` falls back to the sequence protocol, calls
-    ``env.scene[0]`` and raises ``KeyError: "Scene entity with key '0' not found"`` (the Q3 box
-    logs record exactly that on the old contact-sensor check).
-    """
+    """Scene membership as a set (``in env.scene`` falls back to ``__getitem__(0)`` and raises KeyError)."""
     return set(env.scene.keys())
 
 
 def _make_capture_rig(env, opts) -> tuple[object | None, str | None]:
-    """A fixed close-up camera on the workspace, or (None, reason).
-
-    Uses the repo's proven CameraRig (house_tour / jeplo_nav / scene_pick_place all capture with it on this
-    image). A capture failure must never fail an attempt, so every caller treats (None, reason) as "no video".
-    """
+    """A fixed close-up CameraRig on the workspace, or (None, reason); capture failures never fail an attempt."""
     try:
-        import numpy as np
-
         import common.cerberus_eval.camera_rig as cr
         from common.cerberus_compat.isaac_data import as_tensor
 
@@ -1812,12 +1728,7 @@ class _AttemptVideo:
 
 
 class _CameraProof:
-    """Proof frames from the REAL configured sensors (``wrist_cam`` + optional ``global_cam``).
-
-    One instance per attempt. Every call is the caller's try/except: a rendering/writer problem is
-    recorded and never fails the attempt (same rule as the capture rig). Frames are copied to CPU
-    uint8 numpy immediately; no GPU tensor is kept.
-    """
+    """Proof frames from the configured sensors (``wrist_cam`` + optional ``global_cam``), one instance per attempt."""
 
     def __init__(
         self,
@@ -1835,8 +1746,7 @@ class _CameraProof:
         self.resolution = int(resolution)
         self.control_dt = float(control_dt)
         self.ring_enabled = int(ring) > 0
-        # Even stride over the whole episode budget, not a tail-only deque: an attempt longer than
-        # `ring` steps still gets a video that starts at the beginning.
+        # Even stride over the whole episode budget so a long attempt still starts its video at step 0.
         self.stride, self.fps = camera_proof.capture_schedule(max_steps, ring, control_dt)
         self._frames_max = max(1, int(ring))
         self._frames: list[np.ndarray] = []
@@ -2015,9 +1925,7 @@ class _CameraProof:
 
 
 QUAT_CONVENTION = "xyzw"
-"""Isaac Lab 3.0 stores quaternions as (x, y, z, w). Every quaternion this script WRITES must use this order and be
-labelled xyzw; Lab maths (`isaaclab.utils.math`) consumes the same order on this line. The boundary is here: values
-come from Lab tensors, so they are already xyzw — the helper validates shape and makes the order explicit."""
+"""Isaac Lab 3.0 stores quaternions as (x, y, z, w); quaternion fields written here must be labelled xyzw."""
 
 
 def quat_xyzw(value) -> list[float]:
@@ -2066,12 +1974,7 @@ def _trace_row(
 
 
 def _camera_recorder_cfg_cls():
-    """Arena camera recorder term from the pinned image Arena (single import path).
-
-    The Docker image ``kevinkyawthiha/cerberus-remote-v6:v6-ga`` pins IsaacLab-Arena
-    ``276d9731356e77e974173f6c47cf53d719a764a9``; that tree has the term at
-    ``isaaclab_arena.terms.recorders``. See ``docs/arena_spike/q5/ARENA_PIN.md``.
-    """
+    """Arena camera recorder term from the pinned image Arena (single import path)."""
     from isaaclab_arena.terms.recorders import PreStepFlatCameraObservationsRecorderCfg
 
     return PreStepFlatCameraObservationsRecorderCfg
@@ -2099,8 +2002,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
 
     progress["stage"] = "compose_env"
     registry.get_backend(BACKEND).register_embodiment(GO2_ARX5_EMBODIMENT)
-    # Recording on the mimic env: Arena excludes metrics/recorders from it, so replacing `recorders` is safe, and it is
-    # the env class annotate/generate replay on.  UNVERIFIED: dynamics are the same as the plain RL env.
+    # Record on the mimic env: Arena excludes metrics/recorders from it and annotate/generate replay on it.
     name, env_cfg, _ = _compose_env(args, mimic=True)
     if getattr(args, "debug_closeup_camera", False):
         try:
@@ -2120,9 +2022,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     if getattr(env_cfg.terminations, "time_out", None) is not None:
         env_cfg.terminations.time_out = None
     env_cfg.observations.policy.concatenate_terms = False
-    # With cameras on, the env's `camera_obs` group exists (Arena appends it) but the plain
-    # ActionStateRecorderManagerCfg ignores it; add Arena's camera term so demos carry images.
-    # With cameras off this stays the exact same class as before (byte-identical HDF5 layout).
+    # With cameras on, add Arena's camera term so demos carry images; off keeps the plain class (byte-identical HDF5).
     recorder_cls = ActionStateRecorderManagerCfg
     if camera_sensors_enabled(args):
         PreStepFlatCameraObservationsRecorderCfg = _camera_recorder_cfg_cls()
@@ -2143,8 +2043,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     env_cfg.env_name = name
 
     progress["stage"] = "make_env"
-    # Actuator execution path (job-q3): Newton-native actuators are the GA default; CERBERUS_NEWTON_ACTUATORS=off
-    # restores the W2a path. Set on the parsed cfg, which is what SimulationContext reads.
+    # Newton-native actuators are the GA default; CERBERUS_NEWTON_ACTUATORS=off restores the W2a path.
     if os.environ.get("CERBERUS_NEWTON_ACTUATORS", "").lower() in ("off", "0", "false"):
         try:
             env_cfg.sim.use_newton_actuators = False
@@ -2193,13 +2092,12 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     if args.capture_dir:
         rig, rig_error = _make_capture_rig(env, opts)
         report["metrics"]["capture_rig_error"] = rig_error
-        # The note is printed verbatim: "not used (stills-only ...)" must not read as a failure (Q4 review N6).
+        # Print verbatim so a "not used (stills-only ...)" note does not read as a failure.
         print(f"[INFO] capture rig: {'ok' if rig is not None else str(rig_error or 'not available')}", flush=True)
     videos: dict[int, _AttemptVideo] = {}
     # The LIFT ramp and the settle delay are step based: use the env's own control period, not a default.
     _control_dt = float(env.cfg.sim.dt) * int(env.cfg.decimation)
-    # Camera proof reads the sensors the embodiment composed, so it needs both switches. --no-stills is the
-    # fallback the box session uses when proof output is the suspected OOM cost: cameras stay on, nothing saved.
+    # Camera proof needs both switches; --no-stills keeps cameras on without saving proof output.
     camera_names = [n for n in ("wrist_cam", "global_cam") if n in scene_keys]
     proof_enabled = bool(args.camera_proof_dir) and camera_sensors_enabled(args) and not args.no_stills
     if proof_enabled and not camera_names:
@@ -2221,7 +2119,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     pitch_axis = torch.tensor([[0.0, 1.0, 0.0]], device=env.device)
     yaw_axis = torch.tensor([[0.0, 0.0, 1.0]], device=env.device)
     q_pitch = math_utils.quat_from_angle_axis(pitch, pitch_axis)  # rotation about world Y
-    # UNVERIFIED: local X5A finger axis and fetched SweetPotato003 bbox motivated a 90° offset; bbox and random-yaw projection remain empirical until the pod run.
+    # UNVERIFIED: the 90° yaw offset comes from the local X5A finger axis and fetched object bbox.
     hold = torch.zeros(1, emb.ACTION_DIM, device=env.device)
     hold[:, -1] = 1.0  # gripper open
 
@@ -2255,8 +2153,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
         plate = _env_positions(env, emb.PLATE_NAME)
         pick_pos = [pick[0], pick[1], pick[2] + args.pick_center_dz]
         place_pos = list(emb.place_reference_pos(plate, opts.plate_thickness_m, opts.object_height_m))
-        # base->object xy unit vector: --grasp_forward_offset_m shifts BOTH targets (existing),
-        # --place_forward_offset_m shifts ONLY the place target toward the base.
+        # --grasp_forward_offset_m shifts both targets; --place_forward_offset_m shifts only the place target.
         base_xy = (emb.DEFAULT_ROBOT_XY[0], emb.DEFAULT_ROBOT_XY[1])
         pick_pos, place_pos = offset_targets_forward(
             pick_pos, place_pos, base_xy,
@@ -2362,24 +2259,20 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 break
             succeeded = bool(success_term.func(env, **success_term.params)[0])
             if args.trace and index < args.trace_attempts:
-                # evidence for "why no grasp": finger travel, the object's height, and the TCP height per step
+                # Per-step evidence for "why no grasp": finger travel, object height, TCP height.
                 from common.cerberus_compat.isaac_data import as_tensor as _t
 
                 _robot = env.scene[emb.ROBOT_SCENE_KEY]
                 _gids, _ = _robot.find_joints(list(emb.GRIPPER_JOINT_NAMES), preserve_order=True)
                 _f = _t(_robot.data.joint_pos)[0, _gids].tolist()
-                # pad-face measurement (job-q3 (B)): the finger BODIES, not the TCP prim, so the vector is the
-                # correction itself: pad midpoint minus cube centre, in the eef frame
+                # Pad-face measurement from the finger bodies, in the eef frame.
                 _names = list(_robot.data.body_names)
                 _pads = [_names.index(n) for n in ("link7", "link8") if n in _names]
                 _pad_w = [_t(_robot.data.body_pos_w)[0, i] for i in _pads]
-                # Quaternions too: the finger hulls' lowest world point (and so contact with the counter) comes
-                # from the body pose plus the STL bbox, not from the body origin. job-q3 (B).
+                # Finger hull contact depends on body pose and STL bbox, not the body origin, so record quaternions too.
                 _pad_q = [_t(_robot.data.body_quat_w)[0, i] for i in _pads]
                 _eef_q = _t(env.obs_buf["policy"]["eef_quat"][0])
-                # close-frame evidence (job-q3 (3)): finger velocity, the effort the drive applies against the
-                # effort limit, and each body's net contact force, so a close to exactly 0.0000 can be read as
-                # "nothing was between the fingers" instead of inferred.
+                # Close-frame evidence (finger velocity, applied effort vs limit, contact force) to read a zero close.
                 _close_extra: dict = {}
                 try:
                     _fq = _t(_robot.data.joint_vel)[0, _gids].tolist()
@@ -2404,7 +2297,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 _eef_quat_w = _step_ctx["eef_quat_w"]
                 if _step_ctx["error"]:
                     _close_extra["q5_diagnostics_error"] = _step_ctx["error"]
-                # Convert the pad tensors once: geometry and the trace row share the plain values.
+                # Convert the pad tensors once for both geometry and the trace row.
                 _pad_w_plain = _pad_w
                 _pad_q_plain = _pad_q
                 try:
@@ -2412,8 +2305,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _pad_q_plain = [_to_plain(q) for q in _pad_q]
                 except Exception:  # noqa: BLE001 - diagnostics only
                     pass
-                # Pad-versus-cube geometry from body poses only (works on both stacks; see
-                # common/cerberus_compat/contact_geometry.py); inputs are converted to floats inside.
+                # Pad-versus-cube geometry from body poses only (see common/cerberus_compat/contact_geometry.py).
                 try:
                     from common.cerberus_compat.contact_geometry import (
                         pad_cube_geometry,
@@ -2435,7 +2327,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _close_extra["contact"] = "ok"
                 except BaseException as exc:  # noqa: BLE001 - contact is evidence, never a gate
                     _close_extra["contact"] = f"unavailable: {type(exc).__name__}: {exc}"
-                try:  # per-pad normal force from the Q3 PadCubeContacts probe sample (if installed)
+                try:  # per-pad normal force from the pad contact probe sample (if installed)
                     _q3_mod = sys.modules.get("q3_arena_run")
                     _sample = ((getattr(_q3_mod, "STATE", None) or {}).get("sample")
                                if _q3_mod is not None else None)
@@ -2448,7 +2340,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                         _close_extra["contact_status"] = _cstatus
                 except BaseException as exc:  # noqa: BLE001 - evidence must never abort an attempt
                     _close_extra["contact_status"] = f"unavailable: {type(exc).__name__}: {exc}"
-                # --- Q5 per-step diagnostics ----------------------------------------------------------------
+                # --- per-step diagnostics -------------------------------------------------------------------
                 _close_extra.update({
                     "eef_pos_w": None,
                     "pos_err_m": None,
@@ -2532,7 +2424,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     _close_extra.setdefault(
                         "q5_diagnostics_error", f"{type(exc).__name__}: {exc}"
                     )
-                # --- Q4 trace additions (TRACE_SCHEMA.md §C): what the servo was commanded this step ------------
+                # --- trace additions: what the servo was commanded this step ---------------------------------
                 _close_extra["procedure"] = TRACE_META.get("procedure", "pick_pipeline")
                 _close_extra["variant"] = TRACE_META.get("variant", "")
                 _close_extra["hold_mode"] = getattr(args, "hold_mode", "as_run")
@@ -2661,8 +2553,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 for row in trace_rows:
                     fh.write(json.dumps({"attempt": index, **row}) + "\n")
         record["steps"], record["phase"] = step, machine.phase.value
-        # max_episode_steps carries the same evidence: a descent that never converges is exactly the case where the
-        # commanded-vs-achieved gap and the joint-limit numbers matter (job-q3 (1)).
+        # max_episode_steps carries the same evidence: the commanded-vs-achieved gap and joint-limit margins.
         if record["status"] in ("script_failed", "done_without_success", "max_episode_steps"):
             record["diagnostics"] = _failure_diagnostics(
                 obs=obs,
@@ -2796,7 +2687,6 @@ def _run_annotate(args: argparse.Namespace, plan: dict, report: dict, report_pat
         record_pre_step_subtask_term_signals = PreStepSubtaskTermsObservationsRecorderCfg()
 
     # Same camera term as `record`: annotated episodes keep the images they replay with.
-    # Cameras off -> MimicRecorderManagerCfg, exactly as before.
     recorder_cls = MimicRecorderManagerCfg
     if camera_sensors_enabled(args):
         PreStepFlatCameraObservationsRecorderCfg = _camera_recorder_cfg_cls()

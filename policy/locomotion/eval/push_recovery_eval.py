@@ -40,6 +40,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[3])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from policy.locomotion.eval import push_recovery_jeplo as jeplo_push  # isort: skip
 from common.cerberus_compat.rsl_rl_compat import load_cli_args  # isort: skip
 from policy.cli_common import add_launcher_args, add_platform_args  # isort: skip
 from policy.locomotion.core.arm_payload import add_arm_payload_from_args  # isort: skip
@@ -288,6 +289,10 @@ def _run_contract_check(env_cfg, agent_cfg, env, output_path: str | None) -> dic
 # now that policy.locomotion has registered every platform's gym tasks, resolve
 # --platform/--terrain to a concrete task id (unless --task was passed explicitly)
 args_cli.task = resolve_task_id(args_cli, play=True)
+if jeplo_push.is_jeplo_task_id(args_cli.task):
+    # Plugin tasks are registered by env/register.py (not by policy.locomotion); resolve the
+    # short Play alias to the registered id before the JEPLO branch registers them.
+    args_cli.task = jeplo_push.resolve_jeplo_task_id(args_cli.task)
 
 
 @hydra_task_config(args_cli.task, args_cli.agent)
@@ -646,6 +651,292 @@ def main(env_cfg, agent_cfg):
     env.close()
 
 
+
+def _run_jeplo(args_cli: argparse.Namespace) -> None:
+    """Push-recovery sweep for the JEPLO Lab 3.0 plugin env/CTS checkpoints (v1 or v2).
+
+    Reuses the standard judge/thresholds/CSV schema; replaces the ManagerBased scaffolding
+    (hydra + rsl-rl runner + command_manager + EventTerm pushes) with the plugin DirectRLEnv,
+    the CTS/JEPA checkpoint loader from eval_jeplo_lab3, fixed sampled commands, and manual
+    apply_single_push/clear calls.
+    """
+    import csv
+    import json
+    from datetime import datetime, timezone
+
+    import gymnasium as gym
+    import torch
+    from isaaclab.managers import SceneEntityCfg
+    from isaaclab.utils.math import euler_xyz_from_quat
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+    from common.cerberus_compat.cfg_registry import load_env_cfg
+    from common.cerberus_compat.isaac_data import as_tensor
+    from policy.locomotion.core.terrain_pinning import pin_terrain, sub_terrain_type_for_column
+    from policy.locomotion.eval.push_recovery_event import apply_single_push
+    from policy.locomotion.jeplo_layout.layout_spec import arm_aware_layout, jeplo_v1_layout
+    from policy.locomotion.plugins.jeplo_lab3.env import register as jeplo_env_register
+    from policy.locomotion.plugins.jeplo_lab3.rl.eval import eval_jeplo_lab3 as jeplo_eval
+
+    if hasattr(jeplo_env_register, "register_all"):
+        jeplo_env_register.register_all()
+
+    spec = jeplo_push.jeplo_task_spec(args_cli.task)
+    task_id = spec["task_id"]
+    magnitudes = [float(m) for m in args_cli.magnitudes.split(",")]
+    trials = int(args_cli.trials_per_cell)
+    terrain_levels_list = (
+        [int(x) for x in args_cli.terrain_levels.split(",")] if args_cli.terrain_levels else None
+    )
+    cells = jeplo_push.build_grid(magnitudes, terrain_levels_list, trials)
+    num_envs = len(cells) * trials
+
+    env_cfg = load_env_cfg(task_id)
+    env_cfg.scene.num_envs = num_envs
+    env_cfg.episode_length_s = args_cli.push_time_s + args_cli.window_s + 1.0
+    if args_cli.device is not None:
+        env_cfg.sim.device = args_cli.device
+
+    layout = jeplo_v1_layout() if spec["layout_mode"] == "v1" else arm_aware_layout()
+    cfg = jeplo_eval._CONFIG.load_config()
+    cfg["observation"]["arm_aware"] = bool(spec["arm_aware"])
+    device = str(args_cli.device or getattr(env_cfg.sim, "device", "cuda:0"))
+    if "cuda" in device and not torch.cuda.is_available():
+        print(f"[WARNING] requested device {device} but CUDA is unavailable; using cpu")
+        device = "cpu"
+
+    env = gym.make(task_id, cfg=env_cfg, render_mode=None)
+    raw_env = env.unwrapped
+    type_name_per_env = ["flat"] * num_envs
+    if terrain_levels_list is not None:
+        terrain = raw_env.scene.terrain
+        if terrain is None or getattr(terrain, "terrain_origins", None) is None:
+            raise RuntimeError(
+                f"--terrain_levels was given but task '{task_id}' has no terrain-difficulty grid"
+            )
+        num_cols = terrain.terrain_origins.shape[1]
+        levels_per_env = [lvl for _, lvl in cells for _ in range(trials)]
+        types_per_env = [i % num_cols for i in range(num_envs)]
+        pin_terrain(env, levels_per_env, types_per_env)
+        # Keep the plugin env's own column map in sync with the pinned terrain_types.
+        if hasattr(raw_env, "_env_terrain_cols"):
+            raw_env._env_terrain_cols[:] = torch.tensor(
+                types_per_env, device=raw_env.device, dtype=torch.long
+            )
+        terrain_generator = env_cfg.scene.terrain.terrain_generator
+        type_name_per_env = [
+            sub_terrain_type_for_column(terrain_generator, col, num_cols) for col in types_per_env
+        ]
+    magnitudes_tensor = torch.tensor(
+        [m for m, _ in cells], device=getattr(raw_env, "device", device)
+    ).repeat_interleave(trials)
+
+    # Pin the trial command for the whole episode: disable the plugin env's internal command
+    # resampling and waypoint goal overwrite (masked direct vs waypoint terrains).
+    if hasattr(raw_env, "_cmd_resample_intervals"):
+        raw_env._cmd_resample_intervals.fill_(1.0e9)
+    if hasattr(raw_env, "_cmd_resample_accums"):
+        raw_env._cmd_resample_accums.zero_()
+    for mask_name, mask_val in (
+        ("_waypoint_command_terrain_mask", False),
+        ("_direct_command_terrain_mask", True),
+        ("_non_flat_terrain_mask", False),
+        ("_flat_terrain_mask", True),
+    ):
+        if hasattr(raw_env, mask_name):
+            getattr(raw_env, mask_name)[:] = mask_val
+
+    env = RslRlVecEnvWrapper(env, clip_actions=None)
+    obs = env.get_observations()
+    policy, estimator, update_interval = jeplo_eval._load_jepo_policy(
+        args_cli.checkpoint, layout, cfg, device
+    )
+    inference = jeplo_eval._JepoInferencePolicy(policy, estimator, update_interval, device)
+
+    command_np = jeplo_push.sample_push_recovery_commands(
+        num_envs, seed=42, min_speed=float(args_cli.min_command_speed_mps)
+    )
+    commands = torch.as_tensor(command_np, device=raw_env.device, dtype=torch.float32)
+    jeplo_eval._apply_fixed_commands(raw_env, commands)
+    obs = jeplo_eval._patch_obs_commands(obs, commands, layout, raw_env.device)
+
+    raw_env_device = raw_env.device
+    asset = raw_env.scene["robot"] if hasattr(raw_env, "scene") else raw_env._robot
+    dt = raw_env.step_dt
+    push_step = round(args_cli.push_time_s / dt)
+    window_end_step = round((args_cli.push_time_s + args_cli.window_s) / dt)
+    sustain_start_step = round((args_cli.push_time_s + args_cli.window_s - args_cli.sustain_s) / dt)
+    total_steps = round(env_cfg.episode_length_s / dt)
+
+    fell = torch.zeros(num_envs, dtype=torch.bool, device=raw_env_device)
+    finished = torch.zeros(num_envs, dtype=torch.bool, device=raw_env_device)
+    roll_pitch_ok_at_end = torch.zeros(num_envs, dtype=torch.bool, device=raw_env_device)
+    tracking_ok_sustained = torch.ones(num_envs, dtype=torch.bool, device=raw_env_device)
+    roll_pitch_bound_rad = math.radians(args_cli.roll_pitch_bound_deg)
+    roll_final = torch.zeros(num_envs, device=raw_env_device)
+    pitch_final = torch.zeros(num_envs, device=raw_env_device)
+    tracking_error_max_in_sustain = torch.zeros(num_envs, device=raw_env_device)
+
+    env_ids = torch.arange(num_envs, device=raw_env_device)
+    asset_cfg = SceneEntityCfg("robot", body_names=jeplo_push.JEPLO_ROOT_BODY_NAME)
+    asset_cfg.resolve(raw_env.scene)
+    asset_cfg.finalize(raw_env_device)
+
+    with torch.inference_mode():
+        for step in range(total_steps):
+            jeplo_eval._apply_fixed_commands(raw_env, commands)
+            if step == push_step:
+                apply_single_push(
+                    raw_env,
+                    env_ids,
+                    magnitudes_tensor,
+                    IMPULSE_DURATION_S,
+                    asset_cfg,
+                    log_angles=True,
+                )
+            clear_expired_push_impulses(raw_env, env_ids, asset_cfg)
+            actions = inference(obs)
+            obs, _, dones, extras = env.step(actions)
+            time_outs = extras.get("time_outs") if isinstance(extras, dict) or hasattr(extras, "get") else None
+            if time_outs is None:
+                time_outs = torch.zeros_like(dones, dtype=torch.bool)
+            newly_fell = dones.bool() & ~time_outs.bool() & ~finished
+            fell |= newly_fell
+            finished |= dones.bool()
+            inference.reset_dones(dones)
+
+            if sustain_start_step <= step < window_end_step:
+                actual_xy = as_tensor(asset.data.root_lin_vel_b)[:, :2]
+                error_xy = torch.norm(commands[:, :2] - actual_xy, dim=1)
+                tracking_error_max_in_sustain = torch.maximum(tracking_error_max_in_sustain, error_xy)
+                tracking_ok_sustained &= (error_xy < args_cli.tracking_error_threshold) | finished
+
+            if step == window_end_step:
+                roll, pitch, _ = euler_xyz_from_quat(as_tensor(asset.data.root_quat_w))
+                roll_final, pitch_final = roll, pitch
+                roll_pitch_ok_at_end = (roll.abs() < roll_pitch_bound_rad) & (
+                    pitch.abs() < roll_pitch_bound_rad
+                )
+
+    recovered = ~fell & roll_pitch_ok_at_end & tracking_ok_sustained
+    fell_cpu = fell.cpu()
+    roll_pitch_ok_cpu = roll_pitch_ok_at_end.cpu()
+    tracking_ok_cpu = tracking_ok_sustained.cpu()
+    recovered_cpu = recovered.cpu()
+    roll_final_cpu = roll_final.cpu()
+    pitch_final_cpu = pitch_final.cpu()
+    tracking_error_max_cpu = tracking_error_max_in_sustain.cpu()
+    angle_log_cpu = raw_env.push_angle_log.cpu()
+    commanded_speed_cpu = torch.norm(commands[:, :2], dim=1).cpu()
+    displacement_at_push_cpu = torch.zeros(num_envs)
+    displacement_at_window_end_cpu = torch.zeros(num_envs)
+    max_displacement_cpu = torch.zeros(num_envs)
+
+    summary_results = jeplo_push.summarize_cells(cells, trials, recovered_cpu.tolist())
+    trial_results = []
+    for c, (mag, lvl) in enumerate(cells):
+        lo, hi = c * trials, (c + 1) * trials
+        row = summary_results[c]
+        terrain_label = row["terrain_level"]
+        print(
+            f"[RESULT] magnitude={mag}N terrain_level={terrain_label}  "
+            f"{row['successes']}/{row['trials']} recovered  ({row['success_rate']:.1%})"
+        )
+        for trial_idx, env_idx in enumerate(range(lo, hi)):
+            trial_results.append(
+                {
+                    "magnitude_n": mag,
+                    "terrain_level": terrain_label,
+                    "sub_terrain_type": type_name_per_env[env_idx],
+                    "trial_index": trial_idx,
+                    "push_angle_rad": float(angle_log_cpu[env_idx]),
+                    "fell": bool(fell_cpu[env_idx]),
+                    "roll_final_rad": float(roll_final_cpu[env_idx]),
+                    "pitch_final_rad": float(pitch_final_cpu[env_idx]),
+                    "roll_pitch_ok_at_end": bool(roll_pitch_ok_cpu[env_idx]),
+                    "tracking_error_max_in_sustain": float(tracking_error_max_cpu[env_idx]),
+                    "tracking_ok_sustained": bool(tracking_ok_cpu[env_idx]),
+                    "recovered": bool(recovered_cpu[env_idx]),
+                    "commanded_speed_mps": float(commanded_speed_cpu[env_idx]),
+                    "displacement_at_push_m": float(displacement_at_push_cpu[env_idx]),
+                    "displacement_at_window_end_m": float(displacement_at_window_end_cpu[env_idx]),
+                    "max_displacement_m": float(max_displacement_cpu[env_idx]),
+                }
+            )
+
+    output_path = args_cli.output
+    if output_path is None:
+        results_dir = os.path.join(os.path.dirname(__file__), "results")
+        os.makedirs(results_dir, exist_ok=True)
+        output_path = os.path.join(
+            results_dir, f"push_recovery_{datetime.now(timezone.utc).strftime('%Y-%m-%d_%H-%M-%S')}.csv"
+        )
+    os.makedirs(os.path.dirname(os.path.abspath(output_path)) or ".", exist_ok=True)
+    trials_output_path = output_path.rsplit(".", 1)[0] + "_trials.csv"
+    with open(output_path, "w", newline="") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["magnitude_n", "terrain_level", "trials", "successes", "success_rate"]
+        )
+        writer.writeheader()
+        writer.writerows(summary_results)
+    print(f"[INFO] Wrote summary results to: {output_path}")
+    with open(trials_output_path, "w", newline="") as f:
+        writer = csv.DictWriter(
+            f,
+            fieldnames=[
+                "magnitude_n",
+                "terrain_level",
+                "sub_terrain_type",
+                "trial_index",
+                "push_angle_rad",
+                "fell",
+                "roll_final_rad",
+                "pitch_final_rad",
+                "roll_pitch_ok_at_end",
+                "tracking_error_max_in_sustain",
+                "tracking_ok_sustained",
+                "recovered",
+                "commanded_speed_mps",
+                "displacement_at_push_m",
+                "displacement_at_window_end_m",
+                "max_displacement_m",
+            ],
+        )
+        writer.writeheader()
+        writer.writerows(trial_results)
+    print(f"[INFO] Wrote per-trial results to: {trials_output_path}")
+
+    eval_info = {
+        "task": task_id,
+        "policy_source": {
+            "source": "jeplo_cts_checkpoint",
+            "checkpoint": args_cli.checkpoint,
+            "layout": layout.name,
+            "jeplo_branch": True,
+        },
+        "command_floor_mps": args_cli.min_command_speed_mps,
+        "command_seed": 42,
+        "magnitudes": args_cli.magnitudes,
+        "terrain_levels": args_cli.terrain_levels,
+        "trials_per_cell": trials,
+        "push_time_s": args_cli.push_time_s,
+        "window_s": args_cli.window_s,
+        "contract_verdict": None,
+        "contract_reference": None,
+        "contract_mismatches": [],
+        "summary_csv": output_path,
+        "trials_csv": trials_output_path,
+    }
+    info_path = output_path.rsplit(".", 1)[0] + "_evalinfo.json"
+    with open(info_path, "w") as f:
+        json.dump(eval_info, f, indent=2)
+    print(f"[INFO] Wrote eval provenance to: {info_path}")
+    env.close()
+
+
 if __name__ == "__main__":
-    main()
+    if jeplo_push.is_jeplo_task_id(args_cli.task):
+        _run_jeplo(args_cli)
+    else:
+        main()
     simulation_app.close()

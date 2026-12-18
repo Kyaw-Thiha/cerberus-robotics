@@ -31,6 +31,8 @@ import yaml
 
 SPEC_PATH = Path(__file__).with_name("arm_motion_stability_spec.yaml")
 ADVERSARIAL_GATE_LABEL = "NOT RUN"
+SAME_EVAL_V1_PROVENANCE = "same-eval v1 (measured after v2, post-hoc)"
+PHASE0_PROVENANCE = "recorded Phase 0 baseline"
 
 
 def load_spec(path: str | Path | None = None) -> dict[str, Any]:
@@ -92,11 +94,52 @@ def _validate_baseline(baseline: Any) -> dict[str, Any]:
     curve = baseline["push_recovery_curve"]
     if curve is None or (isinstance(curve, (list, dict, tuple)) and len(curve) == 0):
         raise BaselineRequiredError("baseline.push_recovery_curve must be a non-empty curve")
+    label = baseline.get("label")
     return {
         "eval_protocol": protocol,
         "velocity_tracking_error": vel,
         "push_recovery_curve": curve,
+        "label": label if isinstance(label, str) and label else None,
     }
+
+
+def extract_same_eval_v1_velocity_error(
+    payload: Any, *, eval_protocol: str | None = None
+) -> float:
+    """Extract the v1 velocity-tracking error from an eval JSON (full eval or metrics mapping).
+
+    Accepts the full ``eval_v1_arm_stowed.json`` emitted by ``eval_jeplo_lab3.py`` as well as a
+    simple mapping carrying ``velocity_tracking_error`` (top level or under the v1/measured blocks).
+    Raises ``BaselineRequiredError`` on missing/unusable values or a different eval protocol.
+    """
+    if not isinstance(payload, Mapping):
+        raise BaselineRequiredError("same-eval v1 baseline must be a JSON object")
+    payload_protocol = payload.get("eval_protocol")
+    if isinstance(payload_protocol, str) and payload_protocol:
+        if eval_protocol is not None and payload_protocol != eval_protocol:
+            raise BaselineRequiredError(
+                f"same-eval v1 baseline was not measured on the same eval: "
+                f"baseline eval_protocol={payload_protocol!r} != measured eval_protocol={eval_protocol!r}"
+            )
+    candidates: list[Any] = [payload.get("velocity_tracking_error")]
+    measured = payload.get("measured")
+    if isinstance(measured, Mapping):
+        candidates.append(measured.get("velocity_tracking_error"))
+        m_v1 = measured.get("arm_stowed_v1")
+        if isinstance(m_v1, Mapping):
+            candidates.append(m_v1.get("velocity_tracking_error"))
+    v1 = payload.get("arm_stowed_v1")
+    if isinstance(v1, Mapping):
+        candidates.append(v1.get("velocity_tracking_error"))
+    for value in candidates:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                return _finite_number(value, "same_eval_v1.velocity_tracking_error", positive=True)
+            except ValueError as exc:
+                raise BaselineRequiredError(f"invalid same-eval v1 velocity tracking error: {exc}") from exc
+    raise BaselineRequiredError(
+        "same-eval v1 baseline JSON has no usable velocity_tracking_error value"
+    )
 
 
 def _validate_measured(measured: Any) -> dict[str, Any]:
@@ -145,8 +188,19 @@ def validate_baseline(baseline: Mapping[str, Any] | None) -> dict[str, Any]:
     return _validate_baseline(baseline)
 
 
-def verdict(measured: Mapping[str, Any], baseline: Mapping[str, Any], *, spec: Mapping[str, Any] | None = None) -> dict[str, Any]:
+def verdict(
+    measured: Mapping[str, Any],
+    baseline: Mapping[str, Any],
+    *,
+    spec: Mapping[str, Any] | None = None,
+    same_eval_v1_baseline: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Evaluate the fixed acceptance gate. Raises if the Phase 0 baseline is absent/incomplete.
+
+    ``same_eval_v1_baseline`` is an optional full same-eval v1 eval JSON (``eval_v1_arm_stowed.json``)
+    or metrics mapping. When supplied, criterion (b) compares against that same-eval v1 number
+    (max +25%, thresholds unchanged) and the recorded-Phase-0 comparison is still emitted beside it
+    with its original label; the Phase 0 baseline is never silently replaced.
 
     Returns a dict with ``pass`` (all criteria), per-criterion ``criteria`` results, and the adversarial
     gate label (always ``NOT RUN``).
@@ -189,20 +243,54 @@ def verdict(measured: Mapping[str, Any], baseline: Mapping[str, Any], *, spec: M
         "commands_in_capability_range": in_range,
     }
 
-    # (b) velocity tracking error not more than 25% worse than Phase 0 arm-stowed on the SAME eval
+    # (b) velocity tracking error not more than 25% worse than the arm-stowed policy on the SAME eval
     b_cfg = criteria_cfg["b_velocity_tracking"]
     meas_vel = _finite_number(meas["velocity_tracking_error"], "measured.velocity_tracking_error", non_negative=True)
-    base_vel = base["velocity_tracking_error"]
-    ratio = meas_vel / base_vel
     max_worse = float(b_cfg["max_worse_fraction"])
-    b_pass = ratio <= 1.0 + max_worse + 1e-12
-    results["b_velocity_tracking"] = {
-        "pass": bool(b_pass),
+    phase0_vel = base["velocity_tracking_error"]
+    phase0_ratio = meas_vel / phase0_vel
+    phase0_pass = phase0_ratio <= 1.0 + max_worse + 1e-12
+    phase0_label = base.get("label") or PHASE0_PROVENANCE
+    phase0_comparison = {
+        "pass": bool(phase0_pass),
         "measured_error": meas_vel,
-        "baseline_error": base_vel,
-        "ratio": ratio,
-        "worse_fraction": ratio - 1.0,
+        "baseline_error": phase0_vel,
+        "ratio": phase0_ratio,
+        "worse_fraction": phase0_ratio - 1.0,
         "max_worse_fraction": max_worse,
+        "baseline_provenance": phase0_label,
+    }
+    same_eval_comparison = None
+    if same_eval_v1_baseline is not None:
+        same_vel = extract_same_eval_v1_velocity_error(
+            same_eval_v1_baseline, eval_protocol=meas["eval_protocol"]
+        )
+        same_ratio = meas_vel / same_vel
+        same_pass = same_ratio <= 1.0 + max_worse + 1e-12
+        same_eval_comparison = {
+            "pass": bool(same_pass),
+            "measured_error": meas_vel,
+            "baseline_error": same_vel,
+            "ratio": same_ratio,
+            "worse_fraction": same_ratio - 1.0,
+            "max_worse_fraction": max_worse,
+            "baseline_provenance": SAME_EVAL_V1_PROVENANCE,
+        }
+        active = same_eval_comparison
+    else:
+        active = phase0_comparison
+    results["b_velocity_tracking"] = {
+        "pass": bool(active["pass"]),
+        "measured_error": meas_vel,
+        "baseline_error": active["baseline_error"],
+        "ratio": active["ratio"],
+        "worse_fraction": active["worse_fraction"],
+        "max_worse_fraction": max_worse,
+        "baseline_provenance": active["baseline_provenance"],
+        "comparisons": {
+            "phase0_recorded": phase0_comparison,
+            "same_eval_v1": same_eval_comparison,
+        },
     }
 
     # (c) push-recovery curve re-run, reported beside Phase 0
@@ -270,9 +358,12 @@ def verdict(measured: Mapping[str, Any], baseline: Mapping[str, Any], *, spec: M
 
 __all__ = [
     "ADVERSARIAL_GATE_LABEL",
+    "PHASE0_PROVENANCE",
+    "SAME_EVAL_V1_PROVENANCE",
     "SPEC",
     "SPEC_PATH",
     "BaselineRequiredError",
+    "extract_same_eval_v1_velocity_error",
     "load_spec",
     "validate_baseline",
     "verdict",

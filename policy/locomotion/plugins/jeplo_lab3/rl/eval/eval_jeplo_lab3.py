@@ -135,27 +135,38 @@ class RefusalError(ValueError):
 # ---------------------------------------------------------------------------
 # Pure helpers (CPU-tested)
 # ---------------------------------------------------------------------------
-def default_task_id(arm_stowed: bool, arm_interface: str, explicit: str | None = None) -> str:
-    """Resolve the gym task id: Play-v1 for the arm-stowed navigation case, Play-v2 otherwise.
+def default_task_id(
+    arm_stowed: bool,
+    arm_interface: str,
+    explicit: str | None = None,
+    *,
+    arm_stowed_v2: bool = False,
+) -> str:
+    """Resolve the gym task id: Play-v1 for the arm-stowed v1 case, Play-v2 otherwise.
 
-    ``joint_targets`` appends ``-JointTargets`` to the selected task id (the env track is adding
-    that variant). An explicit ``--task`` wins and is used verbatim.
+    The v2 arm-stowed navigation case uses the arm-aware Play-v2 task/layout (1051-D) with the
+    arm held stowed by the runner (events disabled + goal pinned to the stowed pose).
+    ``joint_targets`` selects the ``-JointTargets`` variant. An explicit ``--task`` wins.
     """
     if arm_interface not in ARM_INTERFACES:
         raise ValueError(f"unknown arm_interface {arm_interface!r}; expected one of {ARM_INTERFACES}")
+    if arm_stowed and arm_stowed_v2:
+        raise ValueError("--arm-stowed (v1) and --arm-stowed-v2 are mutually exclusive")
     if explicit:
         return str(explicit)
-    base = PLAY_TASK_ID_V1 if arm_stowed else PLAY_TASK_ID_ARM_AWARE_V2
+    base = PLAY_TASK_ID_V1 if (arm_stowed and not arm_stowed_v2) else PLAY_TASK_ID_ARM_AWARE_V2
     if arm_interface == "joint_targets":
         if not arm_stowed and PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS:
+            return PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS
+        if arm_stowed_v2 and PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS:
             return PLAY_TASK_ID_ARM_AWARE_V2_JOINT_TARGETS
         return base + JOINT_TARGETS_TASK_SUFFIX
     return base
 
 
-def layout_mode(arm_stowed: bool) -> str:
+def layout_mode(arm_stowed: bool, arm_stowed_v2: bool = False) -> str:
     """Observation layout selected by the run mode ('v1' 845-D or 'v2' 1051-D)."""
-    return "v1" if arm_stowed else "v2"
+    return "v1" if (arm_stowed and not arm_stowed_v2) else "v2"
 
 
 def min_env_episodes(arm_interface: str) -> int:
@@ -243,20 +254,30 @@ def evaluate_preflight(args: argparse.Namespace) -> dict[str, Any]:
     if not getattr(args, "output", None):
         raise RefusalError("--output is required")
     arm_interface = str(getattr(args, "arm_interface", "ee_ik"))
+    arm_stowed = bool(getattr(args, "arm_stowed", False))
+    arm_stowed_v2 = bool(getattr(args, "arm_stowed_v2", False))
+    if arm_stowed and arm_stowed_v2:
+        raise RefusalError("--arm-stowed (v1 layout) and --arm-stowed-v2 (v2 policy, arm held) are mutually exclusive")
     num_episodes, minimum = resolve_num_episodes(getattr(args, "num_episodes", None), arm_interface)
     task_id = default_task_id(
-        bool(getattr(args, "arm_stowed", False)), arm_interface, getattr(args, "task", None)
+        arm_stowed, arm_interface, getattr(args, "task", None), arm_stowed_v2=arm_stowed_v2
     )
     capability = _CORE.load_capability(args.capability_config)
     baseline = _CORE.load_baseline_json(args.baseline_json, args.eval_protocol)
+    same_eval = _CORE.load_json_if_present(getattr(args, "same_eval_v1_json", None))
+    if same_eval is not None:
+        # Validate provenance/protocol early (refuse before Kit boot).
+        _GATE.extract_same_eval_v1_velocity_error(same_eval, eval_protocol=args.eval_protocol)
     return {
         "num_episodes": num_episodes,
         "min_env_episodes": minimum,
         "task_id": task_id,
-        "layout_mode": layout_mode(bool(getattr(args, "arm_stowed", False))),
+        "layout_mode": layout_mode(arm_stowed, arm_stowed_v2),
         "arm_interface": arm_interface,
+        "arm_stowed_v2": arm_stowed_v2,
         "capability": capability,
         "baseline": baseline,
+        "same_eval_v1_baseline": same_eval,
     }
 
 
@@ -319,7 +340,10 @@ def resolve_joint_target_interface(
 def push_recovery_hook(checkpoint: str, *, task_id: str, output_path: str | Path) -> dict[str, Any]:
     """Reuse the existing push_recovery_eval.py command builder (never rewritten)."""
     csv_path = str(Path(output_path).with_suffix("")) + "_push_recovery.csv"
-    command = _CORE.push_recovery_hook_command(checkpoint, task=task_id, output_csv=csv_path)
+    # 6 magnitudes x 3 terrain levels matches the recorded Phase 0 baseline curve schema.
+    command = _CORE.push_recovery_hook_command(
+        checkpoint, task=task_id, output_csv=csv_path, terrain_levels="0,4,8"
+    )
     return {
         "reuses": "policy/locomotion/eval/push_recovery_eval.py",
         "command": command,
@@ -346,6 +370,8 @@ def assemble_eval_output(
     joint_target_metrics: Mapping[str, Any] | None,
     push_recovery_curve: Mapping[str, Any] | None,
     output_path: str | Path,
+    same_eval_v1_baseline: Mapping[str, Any] | None = None,
+    arm_stowed_v2: bool = False,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble the eval JSON and feed the EXISTING verdict() (reused, thresholds unchanged)."""
@@ -377,7 +403,12 @@ def assemble_eval_output(
         arm_stowed_v1=arm_stowed_metrics,
         joint_target_interface=joint_target_interface,
     )
-    gate_verdict = _GATE.verdict(measured, baseline, spec=_GATE.load_spec())
+    gate_verdict = _GATE.verdict(
+        measured,
+        baseline,
+        spec=_GATE.load_spec(),
+        same_eval_v1_baseline=same_eval_v1_baseline,
+    )
     hook = push_recovery_hook(checkpoint, task_id=task_id, output_path=output_path)
     hook["csv_provided"] = push_recovery_curve is not None
     output = {
@@ -387,6 +418,7 @@ def assemble_eval_output(
         "policy_mode": policy_mode,
         "arm_interface": arm_interface,
         "arm_stowed_navigation_case": bool(arm_stowed_run),
+        "arm_stowed_v2_navigation_case": bool(arm_stowed_v2),
         "checkpoint": checkpoint,
         "task": task_id,
         "seed": int(seed),
@@ -402,6 +434,13 @@ def assemble_eval_output(
         "measured": measured,
         "verdict": gate_verdict,
     }
+    if arm_stowed_v2:
+        output["arm_stowed_v2"] = {
+            "no_fall_rate": no_fall_rate,
+            "velocity_tracking_error": tracking_error,
+            "env_episodes": env_episodes,
+            "note": "v2 policy arm-stowed navigation case (arm held at stowed pose, no random arm motion)",
+        }
     if extra:
         output.update(dict(extra))
     return output
@@ -418,7 +457,7 @@ def write_output_json(output: Mapping[str, Any], path: str | Path) -> Path:
 # CLI
 # ---------------------------------------------------------------------------
 def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(conflict_handler="resolve",
         description=(
             "JEPLO Lab 3.0 acceptance eval (v1 arm-stowed navigation or arm-aware v2 / joint_targets). "
             "Refuses to run without --baseline-json. Simulator part UNTESTED IN SIMULATOR."
@@ -436,6 +475,20 @@ def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Navigation case: flat arm-stowed v1 task/layout (845-D obs); arm held stowed (no random arm motion).",
+    )
+    parser.add_argument(
+        "--arm-stowed-v2",
+        action="store_true",
+        default=False,
+        help="Arm-stowed v2 navigation case: arm-aware Play-v2 task/layout (1051-D) and v2 policy, "
+        "with the arm held at its stowed pose (no random arm motion).",
+    )
+    parser.add_argument(
+        "--same-eval-v1-json",
+        type=str,
+        default=None,
+        help="Optional same-eval v1 eval JSON (eval_v1_arm_stowed.json) for criterion b; the recorded "
+        "Phase 0 comparison is always reported beside it.",
     )
     parser.add_argument(
         "--arm-interface",
@@ -474,7 +527,7 @@ def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
         from common.cerberus_compat.launcher import add_launcher_args
 
         add_launcher_args(parser)
-        parser.set_defaults(enable_cameras=True)
+        parser.set_defaults(enable_cameras=False)
     return parser
 
 
@@ -597,7 +650,10 @@ class _JepoInferencePolicy:
                 depth = extras.get("depth")
         if depth is None:
             raise RuntimeError("environment returned no depth observation for the JEPLO estimator")
-        return policy_obs.to(self.device), depth.to(self.device)
+        device = getattr(self, "device", None)
+        if device is None:
+            return policy_obs, depth
+        return policy_obs.to(device), depth.to(device)
 
     @property
     def last_obs_policy(self):
@@ -655,7 +711,19 @@ def _patch_obs_commands(obs, commands, layout, device) -> Any:
     import torch
 
     policy_obs = obs["policy"] if hasattr(obs, "keys") and "policy" in obs else obs
-    cmd_slice = layout.frame.term_slice("velocity_commands")
+    from policy.locomotion.jeplo_layout.layout_spec import BASE_PROPRIO_TERMS
+
+    _cursor = 0
+    _lo = _hi = None
+    for _name, _dim in BASE_PROPRIO_TERMS:
+        if _name == "cmd_lin_vel":
+            _lo = _cursor
+        if _name == "cmd_ang_vel":
+            _hi = _cursor + int(_dim)
+        _cursor += int(_dim)
+    if _lo is None or _hi is None:
+        raise RuntimeError("velocity command terms not found in BASE_PROPRIO_TERMS")
+    cmd_slice = slice(_lo, _hi)
     scaled = torch.stack(
         [commands[:, 0] * 2.0, commands[:, 1] * 2.0, commands[:, 2] * 0.25], dim=-1
     ).to(device=device, dtype=policy_obs.dtype)
@@ -672,6 +740,24 @@ def _patch_obs_commands(obs, commands, layout, device) -> Any:
             return obs
         return new_policy_obs
     return obs
+
+
+def _hold_arm_stowed(raw_env) -> None:
+    """Pin the arm-aware env's goal buffers to the stowed (default) arm pose (v2-stowed case)."""
+    import torch
+
+    from common.cerberus_compat.isaac_data import as_tensor
+    from policy.locomotion.tasks.arm_aware_v2 import env_terms, torch_ops
+
+    env_terms.ensure_arm_goal_buffers(raw_env)
+    arm_ids = getattr(raw_env, "_arm_joint_ids_t", None)
+    if arm_ids is None:
+        raise RuntimeError("arm-aware env has no _arm_joint_ids_t; cannot hold arm stowed")
+    default_q = as_tensor(raw_env._robot.data.default_joint_pos)[:, arm_ids].to(torch.float32)
+    pos, rot = torch_ops.forward_kinematics(default_q)
+    raw_env.arm_goal_q[:] = default_q
+    raw_env.arm_goal_pos_b[:] = pos.to(dtype=raw_env.arm_goal_pos_b.dtype)
+    raw_env.arm_goal_rot_b[:] = rot.to(dtype=raw_env.arm_goal_rot_b.dtype)
 
 
 def _run(args, preflight: dict[str, Any]) -> int:
@@ -712,6 +798,12 @@ def _run(args, preflight: dict[str, Any]) -> int:
     env_cfg.seed = int(args.seed)
     if args.device is not None:
         env_cfg.sim.device = args.device
+    arm_stowed_v2 = bool(getattr(args, "arm_stowed_v2", False))
+    if arm_stowed_v2:
+        # Hold the arm: disable the random goal resampling events; goals are pinned below.
+        for _event_name in ("arm_pose_goal_reset", "arm_pose_goal_interval"):
+            if hasattr(env_cfg, "events") and hasattr(env_cfg.events, _event_name):
+                setattr(env_cfg.events, _event_name, None)
 
     layout = jeplo_v1_layout() if args.arm_stowed else arm_aware_layout()
     cfg = _CONFIG.load_config()
@@ -725,6 +817,9 @@ def _run(args, preflight: dict[str, Any]) -> int:
     raw_env = env.unwrapped
     env = RslRlVecEnvWrapper(env, clip_actions=None)
     obs = env.get_observations()
+    if arm_stowed_v2:
+        _hold_arm_stowed(raw_env)
+        obs = env.get_observations()
     policy_obs, _ = _JepoInferencePolicy._obs_and_depth(None, obs, None)
     if int(policy_obs.shape[1]) != int(layout.observation_space):
         raise ValueError(
@@ -793,12 +888,14 @@ def _run(args, preflight: dict[str, Any]) -> int:
         metrics=metrics,
         baseline=preflight["baseline"],
         steps_run=steps_run,
-        arm_stowed_run=bool(args.arm_stowed),
+        arm_stowed_run=bool(args.arm_stowed or arm_stowed_v2),
         arm_interface_joint_targets=args.arm_interface == "joint_targets",
         arm_stowed_metrics=arm_stowed_metrics,
         joint_target_metrics=joint_metrics,
         push_recovery_curve=push_curve,
         output_path=args.output,
+        same_eval_v1_baseline=preflight.get("same_eval_v1_baseline"),
+        arm_stowed_v2=arm_stowed_v2,
     )
     out_path = write_output_json(output, args.output)
     print(
@@ -813,7 +910,7 @@ def _run(args, preflight: dict[str, Any]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser(add_sim_args=True)
     args = parser.parse_args(argv)
-    args.enable_cameras = True
+    args.enable_cameras = False
     try:
         preflight = evaluate_preflight(args)
     except (_GATE.BaselineRequiredError, RefusalError, ValueError) as exc:

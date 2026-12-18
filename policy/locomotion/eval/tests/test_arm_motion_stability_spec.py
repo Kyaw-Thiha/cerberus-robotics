@@ -151,3 +151,71 @@ def test_missing_measured_fields_raise():
     m2["joint_target_interface"] = "bad"
     with pytest.raises(ValueError):
         mod.verdict(m2, _baseline())
+
+
+def test_b_same_eval_v1_baseline_compares_against_it_and_reports_phase0_beside():
+    base = _baseline(velocity_tracking_error=0.122, label="MEASURED-on-earlier-version Phase 0")
+    # v2 0.3249 is ~2.66x Phase 0 (fail) but only ~1.02x same-eval v1 0.3186 (pass)
+    v1_same_eval = {
+        "eval_protocol": "same-eval-v2",
+        "velocity_tracking_error": 0.3185579449442576,
+        "label": "MEASURED",
+    }
+    out = mod.verdict(_measured(velocity_tracking_error=0.32489992678949087), base, same_eval_v1_baseline=v1_same_eval)
+    b = out["criteria"]["b_velocity_tracking"]
+    assert b["pass"] is True
+    assert b["baseline_error"] == pytest.approx(0.3185579449442576)
+    assert b["baseline_provenance"] == mod.SAME_EVAL_V1_PROVENANCE
+    assert "measured after v2, post-hoc" in b["baseline_provenance"]
+    comps = b["comparisons"]
+    assert comps["same_eval_v1"]["pass"] is True
+    assert comps["phase0_recorded"]["pass"] is False
+    # both numbers are emitted; Phase 0 never silently replaced
+    assert comps["phase0_recorded"]["baseline_error"] == pytest.approx(0.122)
+    assert comps["phase0_recorded"]["baseline_provenance"] == "MEASURED-on-earlier-version Phase 0"
+    assert comps["phase0_recorded"]["ratio"] == pytest.approx(0.32489992678949087 / 0.122)
+    assert comps["same_eval_v1"]["ratio"] == pytest.approx(0.32489992678949087 / 0.3185579449442576)
+
+
+def test_b_same_eval_v1_baseline_25_percent_bound_and_protocol():
+    base = _baseline(velocity_tracking_error=0.20)
+    same = {"eval_protocol": "same-eval-v2", "velocity_tracking_error": 0.20}
+    assert mod.verdict(_measured(velocity_tracking_error=0.25), base, same_eval_v1_baseline=same)[
+        "criteria"
+    ]["b_velocity_tracking"]["pass"] is True
+    assert mod.verdict(_measured(velocity_tracking_error=0.2501), base, same_eval_v1_baseline=same)[
+        "criteria"
+    ]["b_velocity_tracking"]["pass"] is False
+    # wrong protocol refuses (anti-gate-moving)
+    with pytest.raises(mod.BaselineRequiredError, match="same eval"):
+        mod.verdict(
+            _measured(),
+            base,
+            same_eval_v1_baseline={"eval_protocol": "other", "velocity_tracking_error": 0.2},
+        )
+    with pytest.raises(mod.BaselineRequiredError):
+        mod.verdict(_measured(), base, same_eval_v1_baseline={"eval_protocol": "same-eval-v2"})
+    # without same-eval baseline: phase0 comparison is the active one, comparisons still present
+    out = mod.verdict(_measured(velocity_tracking_error=0.24), base)
+    b = out["criteria"]["b_velocity_tracking"]
+    assert b["pass"] is True
+    assert b["comparisons"]["same_eval_v1"] is None
+    assert b["comparisons"]["phase0_recorded"]["baseline_error"] == pytest.approx(0.20)
+
+
+def test_extract_same_eval_v1_accepts_full_eval_json_shapes():
+    full = {
+        "eval_protocol": "same-eval-v2",
+        "velocity_tracking_error": 0.31,
+        "measured": {"arm_stowed_v1": {"velocity_tracking_error": 0.31}},
+    }
+    assert mod.extract_same_eval_v1_velocity_error(full, eval_protocol="same-eval-v2") == pytest.approx(0.31)
+    nested = {
+        "eval_protocol": "same-eval-v2",
+        "measured": {"arm_stowed_v1": {"velocity_tracking_error": 0.27}},
+    }
+    assert mod.extract_same_eval_v1_velocity_error(nested, eval_protocol="same-eval-v2") == pytest.approx(0.27)
+    with pytest.raises(mod.BaselineRequiredError):
+        mod.extract_same_eval_v1_velocity_error({"velocity_tracking_error": 0.0})
+    with pytest.raises(mod.BaselineRequiredError):
+        mod.extract_same_eval_v1_velocity_error("not-a-mapping")

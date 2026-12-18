@@ -337,3 +337,25 @@ def test_preflight_and_parser():
     )
     with pytest.raises(FileNotFoundError):
         mc.preflight(args_bad_template)
+
+
+def test_parser_conflict_handler_resolves_launcher_device(monkeypatch):
+    import sys
+    import types
+
+    class FakeAppLauncher:
+        @staticmethod
+        def add_app_launcher_args(parser):
+            parser.add_argument("--device", type=str, default=None)
+            parser.add_argument("--enable_cameras", action="store_true", default=True)
+
+    isaaclab_mod = types.ModuleType("isaaclab")
+    app_mod = types.ModuleType("isaaclab.app")
+    app_mod.AppLauncher = FakeAppLauncher
+    isaaclab_mod.app = app_mod
+    monkeypatch.setitem(sys.modules, "isaaclab", isaaclab_mod)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", app_mod)
+
+    parser = mc.build_parser(add_sim_args=True)
+    parsed = parser.parse_args(["--checkpoint", "c.pt", "--output", "o.yaml", "--device", "cpu"])
+    assert parsed.device == "cpu"

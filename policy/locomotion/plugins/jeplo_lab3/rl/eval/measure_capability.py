@@ -577,7 +577,7 @@ def default_comments(
 # CLI / simulator path
 # ---------------------------------------------------------------------------
 def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = argparse.ArgumentParser(conflict_handler="resolve",
         description=(
             "Measure a capability YAML (configs/capabilities schema) for the JEPLO Lab 3.0 policy by "
             "sweeping command magnitudes per axis. Simulator path UNTESTED IN SIMULATOR."

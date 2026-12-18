@@ -249,6 +249,7 @@ def test_push_recovery_hook_reuses_existing_script(tmp_path):
     assert "Task-X" in cmd and "--checkpoint" in cmd and "model.pt" in cmd
     assert "--magnitudes" in cmd and "0,40,80,120,160,200" in cmd
     assert str(tmp_path / "eval_push_recovery.csv") in cmd
+    assert "--terrain_levels" in cmd and "0,4,8" in cmd  # 6 magnitudes x 3 levels baseline schema
     assert hook["csv_path"] == str(tmp_path / "eval_push_recovery.csv")
     assert hook["csv_provided"] is False
     assert hook["reuses"] == "policy/locomotion/eval/push_recovery_eval.py"
@@ -498,3 +499,153 @@ def test_default_capability_file_matches_jepo_command_rules():
     nonzero_vx = np.abs(cmds[:, 0])[cmds[:, 0] != 0.0]
     assert np.all(nonzero_vx >= 0.5 - 1e-12)
     assert np.any(np.all(cmds == 0.0, axis=1))  # hard-zero stop commands exist
+
+
+def test_box_patch_parser_conflict_resolve_and_cameras_default(monkeypatch):
+    import types
+
+    class FakeAppLauncher:
+        @staticmethod
+        def add_app_launcher_args(parser):
+            parser.add_argument("--device", type=str, default=None)
+            parser.add_argument("--enable_cameras", action="store_true", default=True)
+            parser.add_argument("--headless", action="store_true", default=False)
+
+    isaaclab_mod = types.ModuleType("isaaclab")
+    app_mod = types.ModuleType("isaaclab.app")
+    app_mod.AppLauncher = FakeAppLauncher
+    isaaclab_mod.app = app_mod
+    monkeypatch.setitem(sys.modules, "isaaclab", isaaclab_mod)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", app_mod)
+
+    parser = ev.build_parser(add_sim_args=True)
+    parsed = parser.parse_args(["--checkpoint", "c.pt", "--output", "o.json", "--device", "cpu"])
+    assert parsed.device == "cpu"
+    assert parsed.enable_cameras is False
+
+
+def test_box_patch_obs_and_depth_handles_self_none():
+    policy_obs = object()
+    depth = object()
+    # unbound call with self=None: patched code returns without touching .to / self.device
+    out_obs, out_depth = ev._JepoInferencePolicy._obs_and_depth(
+        None, {"policy": policy_obs, "depth": depth}, None
+    )
+    assert out_obs is policy_obs and out_depth is depth
+
+
+def test_box_patch_patch_obs_commands_uses_base_proprio_slice():
+    torch = pytest.importorskip("torch")
+    layout = SimpleNamespace(frame_dim=45, history_length=3)
+    obs = torch.zeros(2, 3 * 45)
+    commands = torch.tensor([[1.0, -0.5, 0.4], [0.0, 0.2, -0.8]])
+    patched = ev._patch_obs_commands(obs, commands, layout, "cpu")
+    expected = torch.stack(
+        [commands[:, 0] * 2.0, commands[:, 1] * 2.0, commands[:, 2] * 0.25], dim=-1
+    )
+    for frame in range(3):
+        start = frame * 45 + 6
+        assert torch.allclose(patched[:, start : start + 3], expected)
+
+
+def test_arm_stowed_v2_task_layout_and_preflight(tmp_path):
+    assert ev.default_task_id(False, "ee_ik", arm_stowed_v2=True) == ev.PLAY_TASK_ID_ARM_AWARE_V2
+    assert ev.layout_mode(False, arm_stowed_v2=True) == "v2"
+    assert ev.layout_mode(True) == "v1"
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        ev.default_task_id(True, "ee_ik", arm_stowed_v2=True)
+
+    good = _write_baseline(tmp_path / "good")
+    pre = ev.evaluate_preflight(_args(baseline_json=str(good), arm_stowed_v2=True))
+    assert pre["task_id"] == ev.PLAY_TASK_ID_ARM_AWARE_V2
+    assert pre["layout_mode"] == "v2"
+    assert pre["arm_stowed_v2"] is True
+    with pytest.raises(ev.RefusalError, match="mutually exclusive"):
+        ev.evaluate_preflight(_args(baseline_json=str(good), arm_stowed=True, arm_stowed_v2=True))
+
+    parser = ev.build_parser(add_sim_args=False)
+    parsed = parser.parse_args(
+        ["--checkpoint", "c.pt", "--arm-stowed-v2", "--baseline-json", "b.json", "--output", "o.json"]
+    )
+    assert parsed.arm_stowed_v2 is True and parsed.arm_stowed is False
+
+
+def test_arm_stowed_v2_run_reports_own_block_not_arm_stowed_v1(tmp_path):
+    out = ev.assemble_eval_output(
+        eval_protocol=ev.DEFAULT_EVAL_PROTOCOL,
+        policy_mode="v2",
+        arm_interface="ee_ik",
+        checkpoint="v2.pt",
+        task_id=ev.PLAY_TASK_ID_ARM_AWARE_V2,
+        seed=42,
+        capability_config=str(CAP),
+        metrics=_metrics(rate=0.98, err=0.33, episodes=4096),
+        baseline=_baseline(),
+        steps_run=100,
+        arm_stowed_run=True,
+        arm_interface_joint_targets=False,
+        arm_stowed_metrics=None,
+        joint_target_metrics={"env_episodes": 256, "arm_joint_targets_commanded_directly": True},
+        push_recovery_curve={"0N@levelflat": 0.9},
+        output_path=tmp_path / "v2_stowed.json",
+        arm_stowed_v2=True,
+    )
+    assert out["arm_stowed_navigation_case"] is True
+    assert out["arm_stowed_v2_navigation_case"] is True
+    assert out["no_fall"]["random_arm_motion"] is False
+    assert out["arm_stowed_v2"]["velocity_tracking_error"] == pytest.approx(0.33)
+    assert out["measured"]["arm_stowed_v1"] == {}  # v2 run never self-reports as v1
+    assert out["verdict"]["criteria"]["d_arm_stowed_v1_under_random_arm_motion"]["pass"] is False
+
+
+def test_same_eval_v1_json_in_preflight_and_verdict(tmp_path):
+    good = _write_baseline(tmp_path / "good", _baseline(velocity_tracking_error=0.122))
+    v1_path = tmp_path / "eval_v1_arm_stowed.json"
+    v1_path.write_text(
+        json.dumps(
+            {
+                "eval_protocol": ev.DEFAULT_EVAL_PROTOCOL,
+                "label": "MEASURED",
+                "velocity_tracking_error": 0.3185579449442576,
+                "measured": {"arm_stowed_v1": {"velocity_tracking_error": 0.3185579449442576}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    pre = ev.evaluate_preflight(
+        _args(baseline_json=str(good), same_eval_v1_json=str(v1_path), num_episodes=4096)
+    )
+    assert pre["same_eval_v1_baseline"]["velocity_tracking_error"] == pytest.approx(0.3185579449442576)
+
+    wrong_path = tmp_path / "wrong_v1.json"
+    wrong_path.write_text(
+        json.dumps({"eval_protocol": "other_protocol", "velocity_tracking_error": 0.3}), encoding="utf-8"
+    )
+    with pytest.raises(ev._GATE.BaselineRequiredError, match="same eval"):
+        ev.evaluate_preflight(_args(baseline_json=str(good), same_eval_v1_json=str(wrong_path)))
+
+    out = ev.assemble_eval_output(
+        eval_protocol=ev.DEFAULT_EVAL_PROTOCOL,
+        policy_mode="v2",
+        arm_interface="ee_ik",
+        checkpoint="v2.pt",
+        task_id=ev.PLAY_TASK_ID_ARM_AWARE_V2,
+        seed=42,
+        capability_config=str(CAP),
+        metrics=_metrics(rate=0.97900390625, err=0.32489992678949087, episodes=4096),
+        baseline=_baseline(velocity_tracking_error=0.122),
+        steps_run=1249,
+        arm_stowed_run=False,
+        arm_interface_joint_targets=False,
+        arm_stowed_metrics={"no_fall_rate": 0.99, "velocity_tracking_error": 0.31, "env_episodes": 4096},
+        joint_target_metrics={"env_episodes": 256, "arm_joint_targets_commanded_directly": True},
+        push_recovery_curve={"0N@levelflat": 0.9},
+        output_path=tmp_path / "v2.json",
+        same_eval_v1_baseline=pre["same_eval_v1_baseline"],
+    )
+    b = out["verdict"]["criteria"]["b_velocity_tracking"]
+    assert b["pass"] is True  # 0.3249 <= 1.25 * 0.3186 (same-eval v1)
+    assert b["comparisons"]["same_eval_v1"]["pass"] is True
+    assert b["comparisons"]["phase0_recorded"]["pass"] is False  # 2.66x recorded Phase 0
+    assert b["comparisons"]["phase0_recorded"]["baseline_error"] == pytest.approx(0.122)
+    assert b["baseline_provenance"] == "same-eval v1 (measured after v2, post-hoc)"

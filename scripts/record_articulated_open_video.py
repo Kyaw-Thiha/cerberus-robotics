@@ -250,7 +250,9 @@ def main(argv: list[str] | None = None) -> int:
         return run_video(args, app)
     except BaseException:  # noqa: BLE001 - Kit exits 0 on close; preserve failure
         traceback.print_exc()
-        return 1
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)  # app.close() would swallow the failure and exit 0
     finally:
         try:
             sys.stdout.flush()

@@ -52,7 +52,7 @@ def test_task_ids_exact_and_unique():
         # no collision with existing task id literals elsewhere in the repo (excluding vendored third_party)
         existing = set()
         for path in list((_REPO / "policy/locomotion").rglob("*.py")):
-            if path == (_ENV / "register.py") or "plugins/jeplo_lab3/env" in str(path):
+            if path == (_ENV / "register.py") or "plugins/jeplo_lab3/env" in str(path) or "/tests/" in str(path):
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):

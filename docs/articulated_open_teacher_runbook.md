@@ -107,6 +107,71 @@ Smoke invariants to print/confirm from the env summary:
   wire it in the box wrapper / action term before a real training run and record that change.
   Likewise the staged-reset hook below must be attached to the reset event on the box.
 
+### E.1b Teacher training entry point (Box E script, replaces the thin wrapper)
+
+Status: **CPU dry-run tested; GPU paths NOT RUN / UNTESTED IN SIMULATOR.** The skill `env_cfg.py`
+stays thin; `policy/manipulation/skills/articulated_open/teacher_env.py` supplies the teacher box
+wrapper (`ArticulatedOpenTeacherEnv`) and `scripts/train_articulated_open_teacher.py` is the single
+entry point (10-D interface action = 6 arm joint targets + 1 binary gripper + 3 base velocity;
+base velocity is written into the `base_velocity` command term and executed by the frozen
+arm-aware v2 leg policy ONNX bridge; staged-reset buffer hook; per-stage/success metrics JSON;
+RSL-RL PPO via Lab's `RslRlVecEnvWrapper` + `make_runner`; wandb off = tensorboard logger).
+
+CPU preflight (laptop, no torch/Isaac Lab; writes `dry_run_plan.json` + synthetic `metrics.json`
+with status `DRY_RUN` / label `NOT RUN`):
+
+```bash
+PY=${PY:-.pixi/envs/default/bin/python}
+$PY scripts/train_articulated_open_teacher.py --dry_run --task drawer \
+  --num_envs 2 --max_iterations 4 --epoch_iterations 2 --seed 42 \
+  --out_dir /tmp/articulated_open_teacher_dry_run
+```
+
+The GPU path **refuses to train** while `teacher.yaml` reward weights are `TODO_TUNE` placeholders
+(fill numeric weights per §0 first) or when `--leg_models` / `JEPLO_V2_MODELS` does not point at the
+frozen arm-aware v2 ONNX pair (`sensor_estimator.onnx` + `policy.onnx`). `--allow_zero_reward` is a
+diagnostic escape hatch only and is never a training result.
+
+Tiny GPU smoke (2 envs, 20 iterations; checkpoints + per-epoch result files every 10 iterations):
+
+```bash
+$ISAACLAB_PATH/isaaclab.sh -p scripts/train_articulated_open_teacher.py \
+  --task drawer --num_envs 2 --max_iterations 20 --epoch_iterations 10 --seed 42 \
+  --experiment_name s18_articulated_open_teacher_smoke --run_name smoke \
+  --leg_models "$JEPLO_V2_MODELS" --out_dir outputs/s18_teacher_smoke
+```
+
+Full Box E run (4096 envs / 3000 iterations per `policy/manipulation/algorithms/ppo_teacher/config.yaml`;
+per-epoch results every 100 iterations):
+
+```bash
+$ISAACLAB_PATH/isaaclab.sh -p scripts/train_articulated_open_teacher.py \
+  --task drawer --num_envs 4096 --max_iterations 3000 --epoch_iterations 100 --seed 42 \
+  --experiment_name s18_articulated_open_teacher --run_name drawer_boxE \
+  --leg_models "$JEPLO_V2_MODELS" --out_dir outputs/s18_teacher
+```
+
+Per-epoch result files written atomically under the run directory
+(`<out_dir>/<experiment_name>/<timestamp>_<run_name>/`): `results/epoch_<iteration>.json`,
+`results/latest.json`, final `metrics.json`, `train_config.json`, and checkpoints `model_<iteration>.pt`.
+Each result JSON carries per-stage reach rates, stage transition counts, success rate at 33% (held
+1 s) and 75%, stage-reset buffer counts/default-reset fraction, wall clock and iterations/sec.
+Rsync the small results first, then the checkpoints (atomic rename makes partial files `.tmp`):
+
+```bash
+RUN=outputs/s18_teacher/s18_articulated_open_teacher/<timestamp>_drawer_boxE
+rsync -avz --include '*/' --include '*.json' --include 'model_*.pt' --exclude '*' "$RUN/" host:cerberus-runs/box_e/
+```
+
+Known GPU-only risks and remaining CPU gaps (record on the first pod run, do not assume): the
+shipped ONNX leg policy has a static batch-1 contract, so `FrozenLegBridge` runs one ONNX call per
+env per control step — fine for the 2-env smoke, expected to be too slow at 4096 envs without a
+batched export; `env_cfg.py::RewardsCfg` still has all active weights at `0.0` and does not yet map
+the DoorMan stage rewards from `teacher.yaml` (filling the `TODO_TUNE` numbers is necessary but not
+sufficient; the script refuses a zero active-reward-weight run unless `--allow_zero_reward`); the
+staged-reset snapshot application uses Lab 3.0 `*_to_sim_index` writes and is untested in simulator;
+the teacher usability gate (§E.4, >=50% on training objects) still needs a recorded `N_eval` run.
+
 ### E.2 Staged-reset buffer hook (DoorMan style)
 
 The pure buffer is

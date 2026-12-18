@@ -339,15 +339,25 @@ if _HAS_ISAACLAB:
     from policy.manipulation.go2_arx5_stack import layout
 
     class ArticulatedOpenSuccessTerm(ManagerTermBase):
-        """Streaming form of ``articulated_open_success`` (threshold held for hold_time_s)."""
+        """Streaming form of ``articulated_open_success`` (threshold held for hold_time_s).
+
+        Mirrors the predicate's start condition: an episode whose first sample is already at or above
+        the open threshold (spawned pre-opened, or an inverted-direction joint) can never succeed.
+        """
 
         def __init__(self, cfg, env):
             super().__init__(cfg, env)
             self._hold_steps = None
+            self._seen_start = None
+            self._start_ok = None
 
         def reset(self, env_ids):
+            if env_ids is None:
+                env_ids = slice(None)
             if self._hold_steps is not None:
                 self._hold_steps[env_ids] = 0
+                self._seen_start[env_ids] = False
+                self._start_ok[env_ids] = False
 
         def __call__(
             self,
@@ -375,11 +385,18 @@ if _HAS_ISAACLAB:
                 upper = lim_sel[:, 0, 1]
             span = torch.clamp(upper - lower, min=1e-6)
             fraction = (q - lower) / span
-            above = fraction >= (float(open_threshold) - 1e-12)
+            threshold = float(open_threshold) - 1e-12
             if self._hold_steps is None:
                 self._hold_steps = torch.zeros(
                     env.num_envs, dtype=torch.long, device=env.device
                 )
+                self._seen_start = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+                self._start_ok = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+            newly = ~self._seen_start
+            if newly.any():
+                self._start_ok = torch.where(newly, fraction < threshold, self._start_ok)
+                self._seen_start = self._seen_start | newly
+            above = (fraction >= threshold) & self._start_ok
             self._hold_steps = torch.where(
                 above, self._hold_steps + 1, torch.zeros_like(self._hold_steps)
             )

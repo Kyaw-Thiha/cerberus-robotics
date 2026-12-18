@@ -1,6 +1,7 @@
 import ast
 import json
 import sys
+from pathlib import Path
 
 import pytest
 import yaml
@@ -90,7 +91,7 @@ def test_env_cfg_has_no_lab3_missing_fields_and_declares_mid360():
     # Lab is not importable on the CPU laptop: AST-check every MISSING field we own plus the Lab 3.0
     # ManagerBasedEnvCfg/ManagerBasedRLEnvCfg and CabinetSceneCfg fields this cfg must fill. When Lab
     # is importable (GPU box), also instantiate both tasks and run Lab's own validate().
-    tree = ast.parse(open(env_cfg.__file__, encoding="utf-8").read())
+    tree = ast.parse(Path(env_cfg.__file__).read_text(encoding="utf-8"))
     classes = _class_nodes(tree)
     env_node = classes["ArticulatedOpenEnvCfg"]
     assigned = _post_init_self_paths(env_node)

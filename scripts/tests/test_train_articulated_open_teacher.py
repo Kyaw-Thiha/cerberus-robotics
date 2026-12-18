@@ -1,0 +1,114 @@
+"""CPU tests for the articulated_open teacher training entry point (dry-run + preconditions)."""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+import train_articulated_open_teacher as teacher_cli
+
+
+def _plan(tmp_path, extra=()):
+    rc = teacher_cli.main(
+        [
+            "--dry_run",
+            "--task",
+            "drawer",
+            "--num_envs",
+            "2",
+            "--max_iterations",
+            "4",
+            "--epoch_iterations",
+            "2",
+            "--seed",
+            "7",
+            "--out_dir",
+            str(tmp_path),
+            *extra,
+        ]
+    )
+    assert rc == 0
+    plan = json.loads((tmp_path / "dry_run_plan.json").read_text())
+    metrics = json.loads((tmp_path / "metrics.json").read_text())
+    return plan, metrics
+
+
+def test_dry_run_writes_plan_and_synthetic_metrics(tmp_path):
+    plan, metrics = _plan(tmp_path)
+    assert plan["schema"] == "cerberus.articulated_open_teacher.plan/1"
+    assert plan["status"] == "DRY_RUN" and plan["label"] == "NOT RUN"
+    assert plan["task"] == "drawer" and plan["task_id"] == "Cerberus-Go2Arx5-ArticulatedOpen-v0"
+    assert plan["action_spec"]["dim"] == 10
+    assert plan["action_spec"]["names"][:6] == [f"joint{i}" for i in range(1, 7)]
+    assert plan["action_spec"]["names"][6:] == ["gripper", "vx", "vy", "wz"]
+    assert plan["stages"] == ["approach_handle", "grasp_handle", "pull_to_33pct", "hold_1s"]
+    assert plan["staged_reset_buffer_capacity"] == 100
+    assert plan["reward_weights_ready"] is False
+    assert plan["reward_weights_placeholders"]
+    assert plan["epoch_result_pattern"].endswith("results/epoch_<iteration>.json")
+    assert plan["leg_models"]["exists"] is False
+    assert plan["only_gpu_confirms"]
+    assert len(plan["synthetic_stage_resets"]) == 2
+    # synthetic metrics: half the envs held 33% for >= 1 s; one reached 75%
+    assert metrics["schema"] == "cerberus.articulated_open_teacher.metrics/1"
+    assert metrics["status"] == "DRY_RUN"
+    assert metrics["episodes_completed"] == 2
+    assert metrics["success_rate_33"] == pytest.approx(0.5)
+    assert metrics["success_rate_75"] == pytest.approx(0.5)
+    assert metrics["iterations_per_sec"] is None
+    assert "pull_to_33pct" in metrics["per_stage_reach_rate"]
+
+
+def test_dry_run_door_variant(tmp_path):
+    rc = teacher_cli.main(
+        [
+            "--dry_run",
+            "--task",
+            "door",
+            "--num_envs",
+            "2",
+            "--max_iterations",
+            "1",
+            "--out_dir",
+            str(tmp_path),
+        ]
+    )
+    assert rc == 0
+    plan = json.loads((tmp_path / "dry_run_plan.json").read_text())
+    assert plan["task_id"] == "Cerberus-Go2Arx5-ArticulatedOpen-Door-v0"
+    assert plan["stages"] == [
+        "approach",
+        "grasp_handle",
+        "unlatch_turn",
+        "swing_to_33pct",
+        "hold_1s",
+    ]
+
+
+def test_gpu_preconditions_refuse_placeholders_and_missing_models():
+    args = teacher_cli.build_parser().parse_args(["--allow_zero_reward"])
+    with pytest.raises(SystemExit, match="leg_models"):
+        teacher_cli.check_gpu_preconditions(args)
+
+    args = teacher_cli.build_parser().parse_args([])
+    with pytest.raises(SystemExit, match="TODO_TUNE"):
+        teacher_cli.check_gpu_preconditions(args)
+
+
+def test_bad_args_rejected(tmp_path):
+    with pytest.raises(ValueError, match="num_envs"):
+        teacher_cli.main(["--dry_run", "--num_envs", "0", "--out_dir", str(tmp_path)])
+    with pytest.raises(ValueError, match="max_iterations"):
+        teacher_cli.main(["--dry_run", "--max_iterations", "0", "--out_dir", str(tmp_path)])
+
+
+def test_runbook_documents_dry_run_smoke_full_and_epoch_results():
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / "docs/articulated_open_teacher_runbook.md").read_text()
+    assert "scripts/train_articulated_open_teacher.py" in text
+    assert "--dry_run" in text
+    assert "--max_iterations 20" in text
+    assert "--num_envs 4096 --max_iterations 3000" in text
+    assert "results/epoch_<iteration>.json" in text
+    assert "rsync" in text

@@ -8,3 +8,57 @@ combinations:
   - skills: [articulated_open]
     algorithms: [ppo_teacher, dagger_student]
     data_sources: [scripted, rl_teacher, mimic, external, human_teleop]
+
+# MEASURED evidence pointers from the S18 wave-2 run (2026-12-17/18).
+# This section is documentation/source-of-record for the annotated rows in docs/support_matrix.md;
+# the generator currently consumes only `combinations` above, so it is ignored by gen_support_matrix.py.
+# Every cell not listed here stays NOT RUN. Each cell carries one config/evidence pointer.
+measured_evidence:
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    status: MEASURED
+    result: "205/205 strict demos collected; ACT 4/6/9/9 of 20 (20 eval eps/cell, n_demos 25/50/100/200)"
+    pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent)"
+  - component: pick_place
+    algorithm: diffusion_policy
+    data_source: scripted
+    status: MEASURED
+    result: "Diffusion Policy 9/7/7/7 of 20 (20 eval eps/cell, n_demos 25/50/100/200)"
+    pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent)"
+  - component: pick_place
+    algorithm: bc
+    data_source: scripted
+    status: NOT RUN
+    result: "BC (robomimic) NOT RUN; ACT chunk1 BC stand-in n100 0/20 MEASURED"
+    pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent)"
+  - component: articulated_open
+    algorithm: ppo_teacher
+    data_source: scripted
+    status: NOT SOLVED
+    result: "deterministic eval 0/256 at 33% on labelled easier curriculum (base pinned, drawer pre-open 25%)"
+    pointer: "outputs/s18_status/box_e_run.md"
+  - component: articulated_open
+    algorithm: dagger_student
+    data_source: scripted
+    status: NOT RUN
+    result: "student, IL on teacher rollouts, door/room door, GR00T, randomization profile NOT RUN (budget/gate)"
+    pointer: "outputs/s18_status/box_e_run.md"
+  - component: place
+    algorithm: "-"
+    data_source: "-"
+    status: MEASURED
+    result: "strict place T2 strict_success 10/10 with box-only patch fixplace (scripted expert, trace-only); original recorder 0/10"
+    pointer: "outputs/s18_status/box_c_run.md"
+  - component: articulation_audit
+    algorithm: "-"
+    data_source: "-"
+    status: MEASURED
+    result: "reference cabinet 1/1 drive-open; Lightwheel 17/17 drive-open; GRScenes interaction 0/41 (Box C fixa5)"
+    pointer: "outputs/s18_status/box_c_run.md"
+  - component: leg_policy_v2
+    algorithm: "-"
+    data_source: "-"
+    status: FAILED
+    result: "gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1"
+    pointer: "outputs/s18_status/box_c_run.md"

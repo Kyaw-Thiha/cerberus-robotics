@@ -116,6 +116,13 @@ class PickPlaceConfig:
     # Multiplies the per-step command clip during DESCEND_PLACE only (like `lift_speed_scale` for LIFT).
     # 1.0 (default) = the full `max_command_step_m` descent, i.e. unchanged.
     descend_place_speed_scale: float = 1.0
+    # --- strict-place flow (S18). False (default) reproduces the pre-S18 arrival tests exactly. --------------
+    # True: DESCEND_PLACE accepts the cube within the pre-registered T2 plate footprint and rest-z tolerance
+    # (skill.yaml strict_success: plate_half_extents_m 0.05, place_z_tol_m 0.015), ignoring wrist rotation;
+    # RETREAT accepts vertical hover clearance only. Numeric tolerances are NOT loosened.
+    strict_place_flow: bool = False
+    strict_place_half_extents_m: tuple[float, float] = (0.05, 0.05)
+    strict_place_z_tol_m: float = 0.015
 
     def __post_init__(self) -> None:
         positive = (
@@ -149,6 +156,17 @@ class PickPlaceConfig:
             # `max_phase_steps` keeps "no phase lasts longer than the budget" true for every accepted config.
             raise ValueError(
                 f"place_hold_steps ({self.place_hold_steps}) must be < max_phase_steps ({self.max_phase_steps})"
+            )
+        if len(self.strict_place_half_extents_m) != 2 or any(
+            not (float(v) > 0.0) for v in self.strict_place_half_extents_m
+        ):
+            raise ValueError(
+                "strict_place_half_extents_m must be two positive numbers, got "
+                f"{self.strict_place_half_extents_m!r}"
+            )
+        if not (self.strict_place_z_tol_m > 0.0):
+            raise ValueError(
+                f"strict_place_z_tol_m must be > 0, got {self.strict_place_z_tol_m!r}"
             )
 
     @property
@@ -347,8 +365,17 @@ class ScriptedPickPlace:
         )
 
     # -- stepping ----------------------------------------------------------------------------------------------
-    def step(self, eef_pos: Vec3, rot_err: Vec3 = (0.0, 0.0, 0.0)) -> ScriptedAction:
-        """Next action for the observed TCP position and the axis-angle rotation error (desired minus current)."""
+    def step(
+        self,
+        eef_pos: Vec3,
+        rot_err: Vec3 = (0.0, 0.0, 0.0),
+        cube_pos: Vec3 | None = None,
+    ) -> ScriptedAction:
+        """Next action for the observed TCP position and the axis-angle rotation error (desired minus current).
+
+        ``cube_pos`` (optional, env-local) is only read by the strict-place DESCEND_PLACE arrival test. When it
+        is omitted, the pre-S18 DESCEND_PLACE arrival test is used even in strict mode.
+        """
         if not self._plan:
             raise RuntimeError("ScriptedPickPlace.step() called before reset()")
         eef = (float(eef_pos[0]), float(eef_pos[1]), float(eef_pos[2]))
@@ -362,6 +389,24 @@ class ScriptedPickPlace:
         err = _sub(wp.target, eef)
         if wp.hold_steps > 0:
             arrived = self._phase_steps >= wp.hold_steps
+        elif (
+            self.cfg.strict_place_flow
+            and wp.phase is Phase.DESCEND_PLACE
+            and cube_pos is not None
+        ):
+            # Pre-registered T2 placement tolerance (strict_success in skill.yaml): cube centre inside the plate
+            # footprint and within place_z_tol of rest height (release target is place_margin above rest).
+            cube = (float(cube_pos[0]), float(cube_pos[1]), float(cube_pos[2]))
+            half_x, half_y = self.cfg.strict_place_half_extents_m
+            rest_z = wp.target[2] - self.cfg.place_margin
+            arrived = (
+                abs(cube[0] - wp.target[0]) <= half_x + 1e-12
+                and abs(cube[1] - wp.target[1]) <= half_y + 1e-12
+                and abs(cube[2] - rest_z) <= self.cfg.strict_place_z_tol_m + 1e-12
+            )
+        elif self.cfg.strict_place_flow and wp.phase is Phase.RETREAT:
+            # After release only vertical clearance matters; place xy/rotation may exceed the pick tolerances.
+            arrived = abs(eef[2] - wp.target[2]) <= wp.pos_tol
         else:
             rot_tol = self.cfg.rot_tol
             if self.cfg.place_rot_tol is not None and wp.phase in (Phase.ABOVE_PLACE, Phase.DESCEND_PLACE):

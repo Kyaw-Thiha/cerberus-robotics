@@ -176,3 +176,66 @@ failure phases, xy/rot errors, joint6 saturation) and **continue pick-only**: ke
 Kevin's approval. If `strict_success >= 5/10`, label place SOLVED with MEASURED counts and the pinned
 config/commit. In either case, record that the margin fix (`grasp_yaw_deg 0`) was INFERRED on CPU before
 Box C and is only validated by the Box C run (MEASURED) once it completes.
+
+## 8. S18 strict-place flow rerun (measured Box C failure: 0/10 released)
+
+MEASURED (`place_c_yaw0`, n=10, grasp yaw 0 deg): picked/lifted/transported/descended/held_through
+10/10, released 0/10, rests_on_plate 0/10, strict_success 0/10. The recorder ended 4/10 attempts on the
+env success flag while still in `descend_place` with the gripper closed; the other 6/10 timed out in
+`descend_place` at pos_err 0.0216-0.0234 m and rot_err 0.073-0.131 rad. No attempt ever executed
+`open`/`retreat`.
+
+`scripts/arena_mimic_go2_arx5.py record` now has an opt-in `--strict_place_flow` (default off: old
+behavior byte-for-byte). It keeps the env success gate closed until the script has performed
+`descend_place -> open (12 pause steps) -> retreat -> 1.0 s hold`, and it accepts `descend_place` using
+the already pre-registered T2 tolerances from `policy/manipulation/skills/pick_place/skill.yaml`:
+cube centre within the plate footprint half extents **0.05 m** x/y and within **0.015 m** of rest z;
+`retreat` accepts vertical clearance within the existing `hover_pos_tol` 0.015 m (place xy and wrist
+rotation are not required to converge, since the T2 predicate does not require them). This is NOT a
+numeric tolerance loosening: the 0.006 m `fine_pos_tol` and 0.08 rad `rot_tol` remain the pick/place
+arrival defaults when the flag is off. `--strict_place_rest_s` (default 1.0), `--strict_place_half_extent_m`
+(default 0.05) and `--strict_place_z_tol_m` (default 0.015) are config-driven. Because `q4_run.py`
+forwards a fixed flag list, enable the recorder flag through the environment variable
+`CERBERUS_STRICT_PLACE_FLOW=1` (which only defaults the flag on; unset keeps old behavior).
+
+Exact Box C strict n=10 rerun (use a fresh directory so the original evidence is untouched):
+
+```bash
+cd /workspace/cerberus
+mkdir -p "$DATA/place_c_yaw0_strict"
+cat > "$DATA/place_c_yaw0_strict/spec.json" <<EOF
+{
+  "procedure": "pick_pipeline",
+  "asset": "padboxes",
+  "pad_box_thickness_mm": 5.0,
+  "drive_stiffness": 1000.0,
+  "drive_damping": 100.0,
+  "drive_effort": 50.0,
+  "hold": "as_run",
+  "grasp_yaw_deg": 0.0,
+  "seed": 1,
+  "stills": false,
+  "enable_cameras": false,
+  "camera_mode": "none",
+  "camera_resolution": 224
+}
+EOF
+CERBERUS_STRICT_PLACE_FLOW=1 PYTHONPATH=. /isaac-sim/python.sh docs/arena_spike/q4/q4_run.py \
+  --variant place_c_yaw0_strict \
+  --attempts 10 \
+  --out-dir "$DATA/place_c_yaw0_strict" \
+  --spec-json "$(cat "$DATA/place_c_yaw0_strict/spec.json")"
+python3 "$SCORER" \
+  --trace "$DATA/place_c_yaw0_strict/trace.jsonl" \
+  --report "$DATA/place_c_yaw0_strict/report.json" \
+  --out "$DATA/place_c_yaw0_strict/score.json"
+```
+
+(`SCORER` is the box-side copy of `score_place_strict.py`; copy it next to the results if it is not already
+on the box.) The direct-recorder equivalent, if q4_run is unavailable, adds
+`--strict_place_flow --strict_place_rest_s 1.0 --strict_place_half_extent_m 0.05 --strict_place_z_tol_m 0.015`
+to section 3's direct command; prefer q4_run because it installs the contact probe required by the T2
+scorer. What only the GPU can confirm: that after opening at the stalled pose the cube actually lands
+and rests inside the plate footprint for 1 s, that the env success term stays true after the release/
+retreat/hold window, and that all 10 attempts now export with `released=true` and
+`rests_on_plate=true`.

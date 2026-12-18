@@ -479,3 +479,112 @@ def test_place_rot_tol_loosens_only_the_place_arrival():
 
     assert run(None) is False  # default 0.08 rad: stuck in the place phases (the Q5 failure)
     assert run(0.3) is True
+
+
+# ---------------------------------------------------------------------------------------------------------
+# S18 strict-place flow: pre-registered placement footprint/z acceptance, then open -> retreat
+# ---------------------------------------------------------------------------------------------------------
+def _strict_cfg(**kwargs):
+    base = {
+        "cube_size": layout.CUBE_SIZE,
+        "close_pause_steps": 1,
+        "open_pause_steps": 1,
+        "strict_place_flow": True,
+        "max_phase_steps": 120,
+    }
+    base.update(kwargs)
+    return wp.PickPlaceConfig(**base)
+
+
+def _drive_to_descend(machine, eef=None, rot=(0.0, 0.0, 0.0)):
+    for _ in range(200):
+        if machine.phase is wp.Phase.DESCEND_PLACE:
+            return
+        target = machine.target
+        assert target is not None, machine.failure_reason
+        machine.step(target if eef is None else eef, rot)
+    raise AssertionError(f"never reached DESCEND_PLACE: {machine.phase} {machine.failure_reason}")
+
+
+def test_strict_place_defaults_match_pre_registered_t2_tolerances():
+    from policy.manipulation.skills.pick_place.success import load_strict_success
+
+    params = load_strict_success()
+    cfg = wp.PickPlaceConfig()
+    assert cfg.strict_place_flow is False  # old behavior by default
+    assert list(cfg.strict_place_half_extents_m) == list(params["plate_half_extents_m"])
+    assert cfg.strict_place_z_tol_m == params["place_z_tol_m"]
+
+
+def test_strict_place_accepts_box_c_residual_and_runs_open_retreat_done():
+    """Box C traces: descend stalls ~0.02 m short in xy with rot_err 0.08-0.14 rad."""
+    cfg = _strict_cfg()
+    m = wp.ScriptedPickPlace(cfg)
+    m.reset(PICK, PLACE)
+    _drive_to_descend(m)
+
+    descend_target = m.target
+    eef = (descend_target[0] + 0.020, descend_target[1] - 0.009, descend_target[2] + 0.0001)
+    rot = (0.135, 0.0, 0.0)
+    cube = (
+        descend_target[0] + 0.018,
+        descend_target[1] - 0.008,
+        descend_target[2] - cfg.place_margin + 0.004,
+    )
+    open_action = m.step(eef, rot, cube_pos=cube)
+    assert open_action.phase is wp.Phase.OPEN
+    assert open_action.gripper == wp.GRIPPER_ACTION_OPEN
+    assert m.phase is wp.Phase.OPEN
+
+    # OPEN pauses for open_pause_steps and then moves to RETREAT.
+    m.step(eef, rot)
+    assert m.phase is wp.Phase.RETREAT
+    retreat_target = m.target
+    # first retreat step: still low in z -> not accepted even though xy/rot are off
+    low = (eef[0], eef[1], retreat_target[2] - 0.05)
+    act = m.step(low, rot)
+    assert act.phase is wp.Phase.RETREAT and m.phase is wp.Phase.RETREAT
+    # next step: z within hover_pos_tol despite the same xy/rot residual -> DONE
+    high = (eef[0], eef[1], retreat_target[2] - 0.01)
+    act = m.step(high, rot)
+    assert act.phase is wp.Phase.DONE and m.done
+
+
+def test_strict_place_rejects_cube_outside_footprint_or_rest_z_tolerance():
+    cfg = _strict_cfg()
+    rest_z = PLACE[2] + layout.CUBE_SIZE
+    for cube in (
+        (PLACE[0] + cfg.strict_place_half_extents_m[0] + 0.001, PLACE[1], rest_z),
+        (PLACE[0], PLACE[1], rest_z + cfg.strict_place_z_tol_m + 0.001),
+    ):
+        m = wp.ScriptedPickPlace(cfg)
+        m.reset(PICK, PLACE)
+        _drive_to_descend(m)
+        target = m.target
+        act = m.step(target, (0.0, 0.0, 0.0), cube_pos=cube)
+        assert act.phase is wp.Phase.DESCEND_PLACE
+        assert m.phase is wp.Phase.DESCEND_PLACE
+
+
+def test_default_non_strict_arrival_is_unchanged_and_fails_on_the_same_residual():
+    cfg = wp.PickPlaceConfig(cube_size=layout.CUBE_SIZE, close_pause_steps=1, open_pause_steps=1)
+    m = wp.ScriptedPickPlace(cfg)
+    m.reset(PICK, PLACE)
+    _drive_to_descend(m)
+    target = m.target
+    eef = (target[0] + 0.020, target[1] - 0.009, target[2] + 0.0001)
+    cube = (target[0] + 0.018, target[1] - 0.008, target[2] - cfg.place_margin + 0.004)
+    act = m.step(eef, (0.135, 0.0, 0.0), cube_pos=cube)
+    assert act.phase is wp.Phase.DESCEND_PLACE
+    assert m.phase is wp.Phase.DESCEND_PLACE
+
+
+def test_strict_place_config_validation():
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(strict_place_half_extents_m=(0.05,))
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(strict_place_half_extents_m=(0.05, 0.0))
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(strict_place_z_tol_m=0.0)
+    with pytest.raises(ValueError):
+        wp.PickPlaceConfig(strict_place_z_tol_m=-0.01)

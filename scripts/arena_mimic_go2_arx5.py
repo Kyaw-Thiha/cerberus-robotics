@@ -113,6 +113,37 @@ SMOKE_OBJECT_Z_BAND_M = (-0.02, 0.15)  # pick/plate z relative to the support to
 TRACE_META: dict = {"procedure": "pick_pipeline", "variant": "", "hold_mode": "as_run"}
 
 
+def _env_flag(name: str) -> bool:
+    """Boolean environment switch used as a CLI default (q4_run forwards fixed flags only)."""
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def strict_place_hold_samples(rest_s: float, control_dt: float) -> int:
+    """Samples needed so the post-retreat DONE window spans at least ``rest_s`` seconds.
+
+    The T2 predicate counts ``(n - 1) * dt`` across n consecutive resting samples; match that convention.
+    """
+    dt = float(control_dt)
+    if not dt > 0.0:
+        raise ValueError(f"control_dt must be > 0, got {control_dt!r}")
+    if float(rest_s) < 0.0:
+        raise ValueError(f"rest_s must be >= 0, got {rest_s!r}")
+    return int(math.ceil(float(rest_s) / dt - 1e-9)) + 1
+
+
+def strict_place_success_allowed(
+    strict_flow: bool,
+    machine_done: bool,
+    hold_samples: int,
+    rest_s: float,
+    control_dt: float,
+) -> bool:
+    """Whether env success may end/label the episode after the strict release/retreat/rest flow."""
+    if not strict_flow:
+        return True
+    return bool(machine_done) and int(hold_samples) >= strict_place_hold_samples(rest_s, control_dt)
+
+
 def camera_sensors_enabled(args: argparse.Namespace) -> bool:
     """One switch for camera sensors/observations across record, annotate and _launch_app."""
     return bool(getattr(args, "enable_cameras", False))
@@ -754,6 +785,32 @@ def build_parser() -> argparse.ArgumentParser:
                    help="diagnosis: hold still with the gripper closed this many steps after above_place arrival")
     p.add_argument("--descend_place_speed_scale", type=float, default=1.0,
                    help="diagnosis: scale the per-step command clip during descend_place only")
+    p.add_argument(
+        "--strict_place_flow",
+        action="store_true",
+        default=_env_flag("CERBERUS_STRICT_PLACE_FLOW"),
+        help="STRICT PLACE: ignore env success until open->retreat->rest hold completes; accept DESCEND_PLACE "
+             "with pre-registered plate footprint/rest-z tolerances and RETREAT by vertical clearance only "
+             "(default off keeps pre-S18 behavior; env CERBERUS_STRICT_PLACE_FLOW=1 enables it through q4_run)",
+    )
+    p.add_argument(
+        "--strict_place_rest_s",
+        type=float,
+        default=1.0,
+        help="STRICT PLACE: hold after retreat for at least this many seconds before ending (default 1.0 = T2)",
+    )
+    p.add_argument(
+        "--strict_place_half_extent_m",
+        type=float,
+        default=0.05,
+        help="STRICT PLACE: DESCEND_PLACE acceptance half extent around plate centre (default 0.05 = T2)",
+    )
+    p.add_argument(
+        "--strict_place_z_tol_m",
+        type=float,
+        default=0.015,
+        help="STRICT PLACE: DESCEND_PLACE acceptance z tolerance around rest height (default 0.015 = T2)",
+    )
     p.add_argument("--settle_delay_s", type=float, default=0.0,
                    help="zero-speed wait between the end of close and the start of lift (s)")
     # Video evidence (the W2 brief requires clips of at least five attempts). Off by default: it needs
@@ -858,6 +915,12 @@ def validate_args(args: argparse.Namespace) -> list[str]:
             problems.append("--max_episode_steps >= 1 and --hover_height > 0")
         if min(args.close_pause_steps, args.open_pause_steps, args.max_phase_steps) < 1:
             problems.append("--close_pause_steps/--open_pause_steps/--max_phase_steps must be >= 1")
+        if not (math.isfinite(args.strict_place_rest_s) and args.strict_place_rest_s >= 0.0):
+            problems.append("--strict_place_rest_s must be finite and >= 0")
+        if not (math.isfinite(args.strict_place_half_extent_m) and args.strict_place_half_extent_m > 0.0):
+            problems.append("--strict_place_half_extent_m must be finite and > 0")
+        if not (math.isfinite(args.strict_place_z_tol_m) and args.strict_place_z_tol_m > 0.0):
+            problems.append("--strict_place_z_tol_m must be finite and > 0")
         if getattr(args, "export_all", False) and _is_default_training_output(args.output):
             problems.append(
                 "--export_all is a diagnostic that exports FAILED episodes and refuses the default "
@@ -904,6 +967,12 @@ def pick_place_config(args: argparse.Namespace, control_dt: float | None = None)
         place_hold_steps=getattr(args, "place_hold_steps", 0),
         place_rot_tol=getattr(args, "place_rot_tol", None),
         descend_place_speed_scale=getattr(args, "descend_place_speed_scale", 1.0),
+        strict_place_flow=bool(getattr(args, "strict_place_flow", False)),
+        strict_place_half_extents_m=(
+            float(getattr(args, "strict_place_half_extent_m", 0.05)),
+            float(getattr(args, "strict_place_half_extent_m", 0.05)),
+        ),
+        strict_place_z_tol_m=float(getattr(args, "strict_place_z_tol_m", 0.015)),
         control_dt=(PickPlaceConfig.control_dt if control_dt is None else float(control_dt)),
     )
 
@@ -2208,8 +2277,13 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
             "grasp_forward_offset_m": float(getattr(args, "grasp_forward_offset_m", 0.0)),
             "place_forward_offset_m": float(getattr(args, "place_forward_offset_m", 0.0)),
             "place_target_m": [float(v) for v in place_pos],
+            "strict_place_flow": bool(getattr(args, "strict_place_flow", False)),
+            "strict_place_rest_s": float(getattr(args, "strict_place_rest_s", 1.0)),
             "status": "max_episode_steps",
         }
+        strict_place_flow = bool(getattr(args, "strict_place_flow", False))
+        strict_place_rest_s = float(getattr(args, "strict_place_rest_s", 1.0))
+        strict_place_hold_steps = 0
         success_steps = settle = step = 0
         terminal_target = terminal_phase = terminal_rot_error = None
         trace_rows: list[dict] = []
@@ -2239,7 +2313,13 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                 terminal_target = active_target
                 terminal_phase = machine.phase.value
             terminal_rot_error = tuple(rot_err[0].tolist())
-            act = machine.step(eef, terminal_rot_error)
+            cube_for_arrival = None
+            if strict_place_flow:
+                try:
+                    cube_for_arrival = tuple(_env_positions(env, emb.pick_entity_name(opts)))
+                except BaseException:  # noqa: BLE001 - strict arrival falls back to the old test if unreadable
+                    cube_for_arrival = None
+            act = machine.step(eef, terminal_rot_error, cube_pos=cube_for_arrival)
             if machine.failed:
                 record["status"], record["failure_reason"] = "script_failed", machine.failure_reason
                 break
@@ -2533,8 +2613,18 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
                     )
                 except BaseException:  # noqa: BLE001 - overlay is cosmetic
                     pass
-            success_steps = success_steps + 1 if succeeded else 0
-            if success_steps >= args.num_success_steps:
+            if strict_place_flow:
+                strict_place_hold_steps = strict_place_hold_steps + 1 if machine.done else 0
+            success_allowed = strict_place_success_allowed(
+                strict_place_flow,
+                machine.done,
+                strict_place_hold_steps,
+                strict_place_rest_s,
+                _control_dt,
+            )
+            success_steps = success_steps + 1 if (succeeded and success_allowed) else 0
+            required_success_steps = 1 if strict_place_flow else args.num_success_steps
+            if success_steps >= required_success_steps:
                 env.recorder_manager.record_pre_reset([0], force_export_or_skip=False)
                 env.recorder_manager.set_success_to_episodes(
                     [0], torch.tensor([[True]], dtype=torch.bool, device=env.device)

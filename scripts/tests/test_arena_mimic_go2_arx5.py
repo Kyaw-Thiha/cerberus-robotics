@@ -165,6 +165,65 @@ def test_attempt_budget_and_waypoint_config():
     assert cfg.hover_height == 0.12 and cfg.cube_size == 0.05 and cfg.ik_scale == am.layout.IK_ACTION_SCALE
 
 
+def test_strict_place_flags_default_off_and_propagate(monkeypatch):
+    monkeypatch.delenv("CERBERUS_STRICT_PLACE_FLOW", raising=False)
+    default = parse("record")
+    assert default.strict_place_flow is False
+    assert default.strict_place_rest_s == 1.0
+    assert default.strict_place_half_extent_m == 0.05
+    assert default.strict_place_z_tol_m == 0.015
+    cfg = am.pick_place_config(default)
+    assert cfg.strict_place_flow is False
+    assert cfg.strict_place_half_extents_m == (0.05, 0.05)
+    assert cfg.strict_place_z_tol_m == 0.015
+
+    args = parse(
+        "record", "--strict_place_flow", "--strict_place_rest_s", "1.0",
+        "--strict_place_half_extent_m", "0.05", "--strict_place_z_tol_m", "0.015",
+    )
+    assert args.strict_place_flow is True
+    cfg = am.pick_place_config(args)
+    assert cfg.strict_place_flow is True
+    assert cfg.strict_place_half_extents_m == (0.05, 0.05)
+    assert cfg.strict_place_z_tol_m == 0.015
+
+    monkeypatch.setenv("CERBERUS_STRICT_PLACE_FLOW", "1")
+    assert parse("record").strict_place_flow is True  # q4_run forwards fixed flags only
+
+
+def test_strict_place_arg_validation():
+    for bad in (
+        ("--strict_place_rest_s", "-0.1"),
+        ("--strict_place_half_extent_m", "0"),
+        ("--strict_place_z_tol_m", "-0.01"),
+    ):
+        assert am.validate_args(parse("record", *bad)), bad
+
+
+def test_strict_place_gate_blocks_early_env_success_and_requires_one_second_after_done(monkeypatch):
+    # pre-registered rest_time_s 1.0 at control dt 0.05 -> 21 samples span (21-1)*0.05 = 1.0 s
+    assert am.strict_place_hold_samples(1.0, 0.05) == 21
+    assert am.strict_place_success_allowed(False, False, 0, 1.0, 0.05) is True  # old behavior
+    assert am.strict_place_success_allowed(True, False, 999, 1.0, 0.05) is False  # before release/retreat
+    assert am.strict_place_success_allowed(True, True, 20, 1.0, 0.05) is False
+    assert am.strict_place_success_allowed(True, True, 21, 1.0, 0.05) is True
+    with pytest.raises(ValueError):
+        am.strict_place_hold_samples(-1.0, 0.05)
+    with pytest.raises(ValueError):
+        am.strict_place_hold_samples(1.0, 0.0)
+
+
+def test_strict_place_dry_run_plan_shows_strict_fields(capsys, monkeypatch):
+    monkeypatch.delenv("CERBERUS_STRICT_PLACE_FLOW", raising=False)
+    rc, plan, err = run_dry(
+        capsys, "record", "--strict_place_flow", "--output", "/tmp/strict_place_dry.hdf5"
+    )
+    assert rc == 0, err
+    assert plan["waypoints"]["strict_place_flow"] is True
+    assert plan["waypoints"]["strict_place_half_extents_m"] == [0.05, 0.05]
+    assert plan["waypoints"]["strict_place_z_tol_m"] == 0.015
+
+
 # --- dry-run plans -------------------------------------------------------------------------------------------
 def run_dry(capsys, *argv):
     rc = am.main([*argv, "--dry-run"])

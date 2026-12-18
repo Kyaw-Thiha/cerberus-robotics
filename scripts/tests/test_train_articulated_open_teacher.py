@@ -43,8 +43,8 @@ def test_dry_run_writes_plan_and_synthetic_metrics(tmp_path):
     assert plan["action_spec"]["names"][6:] == ["gripper", "vx", "vy", "wz"]
     assert plan["stages"] == ["approach_handle", "grasp_handle", "pull_to_33pct", "hold_1s"]
     assert plan["staged_reset_buffer_capacity"] == 100
-    assert plan["reward_weights_ready"] is False
-    assert plan["reward_weights_placeholders"]
+    assert plan["reward_weights_ready"] is True
+    assert plan["reward_weights_placeholders"] == []
     assert plan["epoch_result_pattern"].endswith("results/epoch_<iteration>.json")
     assert plan["leg_models"]["exists"] is False
     assert plan["only_gpu_confirms"]
@@ -85,11 +85,19 @@ def test_dry_run_door_variant(tmp_path):
     ]
 
 
-def test_gpu_preconditions_refuse_placeholders_and_missing_models():
+def test_gpu_preconditions_refuse_missing_models_and_placeholders(monkeypatch):
     args = teacher_cli.build_parser().parse_args(["--allow_zero_reward"])
     with pytest.raises(SystemExit, match="leg_models"):
         teacher_cli.check_gpu_preconditions(args)
 
+    # A reverted teacher.yaml with TODO_TUNE placeholders is refused (simulated via monkeypatch).
+    from policy.manipulation.skills.articulated_open import teacher_env
+
+    monkeypatch.setattr(
+        teacher_env,
+        "reward_weights_placeholders",
+        lambda cfg=None: ["drawer.approach_handle.approach_ee_handle"],
+    )
     args = teacher_cli.build_parser().parse_args([])
     with pytest.raises(SystemExit, match="TODO_TUNE"):
         teacher_cli.check_gpu_preconditions(args)

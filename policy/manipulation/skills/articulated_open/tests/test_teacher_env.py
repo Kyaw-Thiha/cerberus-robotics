@@ -31,9 +31,21 @@ def _tracker(task="drawer", n=3):
 
 
 def test_cpu_import_does_not_pull_torch_or_isaaclab():
+    import subprocess
+
+    code = (
+        "import sys; import policy.manipulation.skills.articulated_open.env_cfg; "
+        "import policy.manipulation.skills.articulated_open.teacher_env; "
+        "print('torch' in sys.modules, 'isaaclab' in sys.modules)"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert out.stdout.strip() == "False False"
     assert env_cfg._HAS_ISAACLAB is False
-    assert "torch" not in sys.modules
-    assert "isaaclab" not in sys.modules
     with pytest.raises(RuntimeError, match="requires Isaac Lab"):
         teacher_env.ArticulatedOpenTeacherEnv(None)
 
@@ -197,8 +209,25 @@ def test_reward_weight_sum_detects_zero_reward_env():
 
 
 def test_reward_weights_placeholders_detection():
-    placeholders = teacher_env.reward_weights_placeholders()
-    assert placeholders and all("TODO_TUNE" not in item for item in placeholders)
+    # committed teacher.yaml now carries numeric first-pass INFERRED weights
+    assert teacher_env.reward_weights_placeholders() == []
+    placeholder_cfg = {
+        "tasks": {
+            "drawer": {
+                "skill": "articulated_open",
+                "variant": "drawer",
+                "stages": [
+                    {
+                        "name": "a",
+                        "description": "d",
+                        "entry_condition": "always",
+                        "reward_weights": {"x": "TODO_TUNE"},
+                    }
+                ],
+            }
+        }
+    }
+    assert teacher_env.reward_weights_placeholders(placeholder_cfg) == ["drawer.a.x"]
     numeric = {
         "tasks": {
             "drawer": {

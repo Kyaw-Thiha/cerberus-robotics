@@ -8,9 +8,15 @@
 staged_reset_buffer:
   capacity_per_stage: 100
 
-# Stage definitions (DoorMan-style stage-conditioned rewards). Entry conditions are names resolved to
-# the callables in stages.py::ENTRY_CONDITIONS; every callable takes a plain state dict (documented in
-# stages.py). Reward weights are deliberately TODO_TUNE placeholders: no numbers are invented here.
+# Stage reward weights (first-pass INFERRED starting values, NOT tuned; stage-gated in env_cfg.py).
+# Provenance: Isaac Lab 3.0 Isaac-Open-Drawer-Franka cabinet env RewardsCfg
+# (isaaclab_tasks/core/cabinet/cabinet_env_cfg.py lines 280-317: approach_ee_handle 2.0 /
+# threshold 0.2, align_ee_handle 0.5, align_grasp_around_handle 0.125, grasp_handle 0.5 /
+# threshold 0.03, multi_stage_open_drawer 1.0, open_drawer_bonus 7.5, action_rate_l2 -0.01,
+# joint_vel_l2 -0.0001), with DoorMan-style stage conditioning (each term pays only in its stage)
+# and a success bonus paid when the pre-registered 33%-held-1s predicate holds.
+# hold_bonus / success_hold / unlatch_turn / handle_contact_bonus numbers are INFERRED first-pass
+# choices in the same scale as the Lab cabinet terms above.
 tasks:
   drawer:
     skill: articulated_open
@@ -20,26 +26,26 @@ tasks:
         description: Move the end-effector to the drawer handle.
         entry_condition: always
         reward_weights:
-          approach_ee_handle: TODO_TUNE
-          align_ee_handle: TODO_TUNE
+          approach_ee_handle: 2.0
+          align_ee_handle: 0.5
       - name: grasp_handle
         description: Grasp the handle (pinch) or engage a hook.
         entry_condition: ee_at_handle
         reward_weights:
-          grasp_handle: TODO_TUNE
-          align_grasp_around_handle: TODO_TUNE
+          grasp_handle: 0.5
+          align_grasp_around_handle: 0.125
       - name: pull_to_33pct
         description: Pull the drawer until the target joint reaches 33% of its range.
         entry_condition: grasp_acquired
         reward_weights:
-          stage_progress: TODO_TUNE
-          joint_vel_l2: TODO_TUNE
+          stage_progress: 1.0
+          joint_vel_l2: -0.0001
       - name: hold_1s
         description: Hold the joint at or above 33% of range for 1 s (success predicate).
         entry_condition: reached_open_fraction
         reward_weights:
-          hold_bonus: TODO_TUNE
-          success_hold: TODO_TUNE
+          hold_bonus: 1.0
+          success_hold: 7.5
   door:
     skill: articulated_open
     variant: cabinet_door
@@ -48,32 +54,36 @@ tasks:
         description: Move the end-effector to the door handle.
         entry_condition: always
         reward_weights:
-          approach_ee_handle: TODO_TUNE
-          align_ee_handle: TODO_TUNE
+          approach_ee_handle: 2.0
+          align_ee_handle: 0.5
       - name: grasp_handle
         description: Grasp the door handle.
         entry_condition: ee_at_handle
         reward_weights:
-          grasp_handle: TODO_TUNE
-          align_grasp_around_handle: TODO_TUNE
+          grasp_handle: 0.5
+          align_grasp_around_handle: 0.125
       - name: unlatch_turn
         description: Unlatch the door or turn the handle/knob.
         entry_condition: grasp_acquired
         reward_weights:
-          unlatch_turn: TODO_TUNE
-          handle_contact_bonus: TODO_TUNE
+          unlatch_turn: 0.5
+          handle_contact_bonus: 0.25
       - name: swing_to_33pct
         description: Swing the door until the target joint reaches 33% of its range.
         entry_condition: unlatched
         reward_weights:
-          stage_progress: TODO_TUNE
-          joint_vel_l2: TODO_TUNE
+          stage_progress: 1.0
+          joint_vel_l2: -0.0001
       - name: hold_1s
         description: Hold the joint at or above 33% of range for 1 s (success predicate).
         entry_condition: reached_open_fraction
         reward_weights:
-          hold_bonus: TODO_TUNE
-          success_hold: TODO_TUNE
+          hold_bonus: 1.0
+          success_hold: 7.5
+
+# Global (ungated) penalties, Lab cabinet RewardsCfg values (action_rate_l2 -1e-2).
+penalties:
+  action_rate_l2: -0.01
 
 # Audited-openable objects only. The art track's articulation audit JSON is named here; the
 # feature is OFF by default until that file exists. Only objects whose verdict is in

@@ -43,6 +43,7 @@ from typing import Any
 import yaml
 
 from policy.interfaces.structured_arm_rollpitch import StructuredArmRollPitch
+from policy.manipulation.skills.articulated_open.rewards import HANDLE_DISTANCE_M
 from policy.manipulation.skills.articulated_open.staged_reset_buffer import (
     load_teacher_config,
 )
@@ -268,6 +269,54 @@ def audited_joint_name(entry: Mapping[str, Any]) -> str | None:
     return None
 
 
+def stage_reward_weights(
+    teacher_cfg: Mapping[str, Any] | None = None, task: str | None = None
+) -> list[tuple[int, str, str, float]]:
+    """Numeric stage reward weights for ``task`` (raises on TODO_TUNE placeholders)."""
+    from policy.manipulation.skills.articulated_open.stages import load_stage_machine
+
+    cfg = dict(teacher_cfg) if teacher_cfg is not None else load_teacher_config()
+    if task is None:
+        raise ValueError("task is required")
+    machine = load_stage_machine(str(task), cfg)
+    out: list[tuple[int, str, str, float]] = []
+    for stage_index, stage in enumerate(machine.stages):
+        for term, value in stage.reward_weights.items():
+            if isinstance(value, str):
+                raise ValueError(
+                    f"stage reward weight {task}.{stage.name}.{term} is placeholder {value!r}; "
+                    "fill numeric first-pass values in teacher.yaml"
+                )
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(float(value))
+            ):
+                raise ValueError(
+                    f"stage reward weight {task}.{stage.name}.{term} must be a finite number, got {value!r}"
+                )
+            out.append((stage_index, stage.name, str(term), float(value)))
+    if not out:
+        raise ValueError(f"task {task!r} has no numeric stage reward weights")
+    return out
+
+
+def penalty_weights(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, float]:
+    """Global penalty weights from the teacher.yaml ``penalties`` block."""
+    cfg = dict(teacher_cfg) if teacher_cfg is not None else load_teacher_config()
+    block = cfg.get("penalties")
+    if block is None:
+        return {}
+    if not isinstance(block, Mapping):
+        raise ValueError("teacher.yaml 'penalties' must be a mapping")
+    out: dict[str, float] = {}
+    for name, value in block.items():
+        if isinstance(value, (bool, str)) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+            raise ValueError(f"penalty weight {name!r} must be a finite number, got {value!r}")
+        out[str(name)] = float(value)
+    return out
+
+
 def canonical_task(task: str) -> str:
     aliases = {
         "drawer": "drawer",
@@ -337,6 +386,36 @@ if _HAS_ISAACLAB:
         GRIPPER_OPEN_M,
     )
     from policy.manipulation.go2_arx5_stack import layout
+
+    def stage_gated_reward(
+        env,
+        term_name: str,
+        stage_index: int,
+        task: str,
+        open_threshold: float,
+        hold_time_s: float,
+        secondary_threshold: float,
+        control_dt: float,
+        handle_distance_m: float,
+    ):
+        """Reward manager term: stage reward value multiplied by the stage gate (UNTESTED IN SIMULATOR)."""
+        from policy.manipulation.skills.articulated_open import reward_terms
+
+        state = reward_terms.get_reward_state(
+            env,
+            {
+                "task": task,
+                "open_threshold": open_threshold,
+                "hold_time_s": hold_time_s,
+                "secondary_threshold": secondary_threshold,
+                "control_dt": control_dt,
+                "handle_distance_m": handle_distance_m,
+            },
+        )
+        state.update(env)
+        raw = state.raw_value(str(term_name))
+        gate = (state.stage_idx == int(stage_index)).to(raw.dtype)
+        return raw * gate
 
     class ArticulatedOpenSuccessTerm(ManagerTermBase):
         """Streaming form of ``articulated_open_success`` (threshold held for hold_time_s).
@@ -479,10 +558,20 @@ if _HAS_ISAACLAB:
 
     @configclass
     class RewardsCfg:
-        # TODO_TUNE: stage reward weights in teacher.yaml are placeholders; terms are disabled at 0.0
-        # until tuned on Box E/F.
-        action_rate_l2 = RewTerm(func=lab_mdp.action_rate_l2, weight=0.0)
-        joint_vel = RewTerm(func=lab_mdp.joint_vel_l2, weight=0.0)
+        # Populated in ArticulatedOpenEnvCfg.__post_init__ from teacher.yaml stage weights:
+        # one stage-gated RewTerm per (stage, term); non-applicable task terms stay None.
+        approach_ee_handle: Any = None
+        align_ee_handle: Any = None
+        grasp_handle: Any = None
+        align_grasp_around_handle: Any = None
+        stage_progress: Any = None
+        stage_joint_vel_l2: Any = None
+        hold_bonus: Any = None
+        success_hold: Any = None
+        unlatch_turn: Any = None
+        handle_contact_bonus: Any = None
+        action_rate_l2: Any = None
+        joint_vel_l2: Any = None
 
     @configclass
     class TerminationsCfg:
@@ -625,6 +714,63 @@ if _HAS_ISAACLAB:
                     "hold_time_s": float(params["hold_time_s"]),
                 },
             )
+            self._wire_stage_rewards(teacher_cfg, variant, params)
+
+        def _wire_stage_rewards(self, teacher_cfg, task: str, params: Mapping[str, Any]) -> None:
+            """Build stage-gated RewTerms from teacher.yaml (numeric first-pass values)."""
+            stage_weights = stage_reward_weights(teacher_cfg, task)
+            penalties = penalty_weights(teacher_cfg)
+            common = {
+                "task": task,
+                "open_threshold": float(params["open_threshold"]),
+                "hold_time_s": float(params["hold_time_s"]),
+                "secondary_threshold": float(params["secondary_open_threshold"]),
+                "control_dt": float(self.sim.dt) * int(self.decimation),
+                "handle_distance_m": float(HANDLE_DISTANCE_M),
+            }
+            field_for = {"joint_vel_l2": "stage_joint_vel_l2"}
+            seen: set[str] = set()
+            for stage_index, stage_name, term_name, weight in stage_weights:
+                field = field_for.get(term_name, term_name)
+                if field in seen:
+                    raise ValueError(
+                        f"term {term_name!r} appears in more than one stage for task {task!r} "
+                        f"(stage {stage_name!r}); one stage-gated term per name"
+                    )
+                if not hasattr(type(self.rewards), field):
+                    raise ValueError(
+                        f"teacher.yaml term {term_name!r} has no RewardsCfg field {field!r}"
+                    )
+                seen.add(field)
+                setattr(
+                    self.rewards,
+                    field,
+                    RewTerm(
+                        func=stage_gated_reward,
+                        weight=float(weight),
+                        params={
+                            "task": task,
+                            "open_threshold": common["open_threshold"],
+                            "hold_time_s": common["hold_time_s"],
+                            "secondary_threshold": common["secondary_threshold"],
+                            "control_dt": common["control_dt"],
+                            "handle_distance_m": common["handle_distance_m"],
+                            "term_name": term_name,
+                            "stage_index": int(stage_index),
+                        },
+                    ),
+                )
+            if abs(float(penalties.get("action_rate_l2", 0.0))) > 0.0:
+                self.rewards.action_rate_l2 = RewTerm(
+                    func=lab_mdp.action_rate_l2,
+                    weight=float(penalties["action_rate_l2"]),
+                )
+            if abs(float(penalties.get("joint_vel_l2", 0.0))) > 0.0:
+                self.rewards.joint_vel_l2 = RewTerm(
+                    func=lab_mdp.joint_vel_l2,
+                    weight=float(penalties["joint_vel_l2"]),
+                    params={"asset_cfg": SceneEntityCfg("robot")},
+                )
 
     @configclass
     class ArticulatedOpenDrawerEnvCfg(ArticulatedOpenEnvCfg):

@@ -22,13 +22,17 @@ The CPU tests cover the staged-reset buffer, stage transitions, meta/audit confi
 registration strings. The Isaac Lab `ManagerBasedRLEnv` classes in
 `policy/manipulation/skills/articulated_open/env_cfg.py` are **untested in simulator**.
 
-Before training, fill the deliberate placeholders:
+Before training, check the first-pass reward wiring (retune on the box; values are NOT tuned):
 
-- `policy/manipulation/skills/articulated_open/teacher.yaml`: every stage `reward_weights` value
-  is `TODO_TUNE`. Choose and record actual weights in that file; do not leave them as strings.
-  `env_cfg.py::RewardsCfg` currently keeps reward terms disabled at weight `0.0` until wired from
-  the tuned teacher weights (a zero reward env cannot solve the task -> that is a diagnostic, not
-  a training result).
+- `policy/manipulation/skills/articulated_open/teacher.yaml`: stage `reward_weights` now hold
+  numeric first-pass INFERRED values citing the Isaac Lab 3.0 `Isaac-Open-Drawer-Franka` cabinet
+  `RewardsCfg` (approach 2.0/0.2, align 0.5, grasp 0.5/0.03, align-grasp 0.125, multi-stage 1.0,
+  open bonus 7.5, action_rate_l2 -0.01, joint_vel_l2 -0.0001) with DoorMan stage gating, plus a
+  top-level `penalties.action_rate_l2`. `env_cfg.py::RewardsCfg` maps every stage term to a
+  stage-gated `StageGatedRewardTerm` (pays only while the env is in that stage; `success_hold` pays
+  when the 33%-held-1s predicate holds) and wires `action_rate_l2` globally. A reverted
+  `TODO_TUNE` placeholder raises at env construction; the script also refuses a zero active-reward
+  weight run unless `--allow_zero_reward` (diagnostic only, never a training result).
 - `staged_reset_buffer.capacity_per_stage` is `100` in `teacher.yaml` (DoorMan arXiv 2512.01061).
   Paper fact from the handoff: 100 snapshots/stage reached all stages in ~1,700 iterations; 10 took
   over 4,000; none failed. Keep 100 unless a documented reason changes it.
@@ -127,10 +131,12 @@ $PY scripts/train_articulated_open_teacher.py --dry_run --task drawer \
   --out_dir /tmp/articulated_open_teacher_dry_run
 ```
 
-The GPU path **refuses to train** while `teacher.yaml` reward weights are `TODO_TUNE` placeholders
-(fill numeric weights per §0 first) or when `--leg_models` / `JEPLO_V2_MODELS` does not point at the
-frozen arm-aware v2 ONNX pair (`sensor_estimator.onnx` + `policy.onnx`). `--allow_zero_reward` is a
-diagnostic escape hatch only and is never a training result.
+The GPU path **refuses to train** if `teacher.yaml` reward weights are `TODO_TUNE` placeholders
+or reduce to zero active weight after env construction, or when `--leg_models` / `JEPLO_V2_MODELS`
+does not point at the frozen arm-aware v2 ONNX pair (`sensor_estimator.onnx` + `policy.onnx`).
+`--allow_zero_reward` is a diagnostic escape hatch only and is never a training result. Drawer and
+door stage rewards are wired (first-pass INFERRED weights); the smoke run below now gets non-zero
+stage-gated rewards (CPU-tested reachability only; UNTESTED IN SIMULATOR).
 
 Tiny GPU smoke (2 envs, 20 iterations; checkpoints + per-epoch result files every 10 iterations):
 
@@ -166,11 +172,13 @@ rsync -avz --include '*/' --include '*.json' --include 'model_*.pt' --exclude '*
 Known GPU-only risks and remaining CPU gaps (record on the first pod run, do not assume): the
 shipped ONNX leg policy has a static batch-1 contract, so `FrozenLegBridge` runs one ONNX call per
 env per control step — fine for the 2-env smoke, expected to be too slow at 4096 envs without a
-batched export; `env_cfg.py::RewardsCfg` still has all active weights at `0.0` and does not yet map
-the DoorMan stage rewards from `teacher.yaml` (filling the `TODO_TUNE` numbers is necessary but not
-sufficient; the script refuses a zero active-reward-weight run unless `--allow_zero_reward`); the
-staged-reset snapshot application uses Lab 3.0 `*_to_sim_index` writes and is untested in simulator;
-the teacher usability gate (§E.4, >=50% on training objects) still needs a recorded `N_eval` run.
+batched export; the stage-gated reward terms (`reward_terms.py`: shared torch `StageRewardState`
+reading cabinet joint limits, EE/handle/finger frames and gripper joints; drawer target
+`drawer_top_joint`, door `door_left_joint` with unlatch approximated by grasp) are CPU-tested as
+pure math only and UNTESTED IN SIMULATOR — the first pod run must check per-stage reward magnitudes
+and that `success_hold` fires only with the 33%-held-1s predicate; the staged-reset snapshot
+application uses Lab 3.0 `*_to_sim_index` writes and is untested in simulator; the teacher usability
+gate (§E.4, >=50% on training objects) still needs a recorded `N_eval` run.
 
 ### E.2 Staged-reset buffer hook (DoorMan style)
 

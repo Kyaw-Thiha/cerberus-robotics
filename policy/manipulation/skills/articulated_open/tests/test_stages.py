@@ -26,14 +26,19 @@ def test_drawer_and_door_stage_names():
     )
 
 
-def test_all_reward_weights_are_todo_tune_placeholders():
+def test_all_reward_weights_are_numeric_first_pass_values():
+    total = 0.0
     for machine in load_all_stage_machines().values():
         for stage in machine.stages:
             assert stage.reward_weights, stage.name
-            assert all(
-                isinstance(value, str) and value.startswith("TODO_TUNE")
-                for value in stage.reward_weights.values()
-            ), (stage.name, stage.reward_weights)
+            for value in stage.reward_weights.values():
+                assert isinstance(value, (int, float)) and not isinstance(value, bool), (
+                    stage.name,
+                    stage.reward_weights,
+                )
+                assert value != 0.0
+                total += abs(float(value))
+    assert total > 0.0
 
 
 def test_drawer_transitions_are_monotonic():

@@ -85,8 +85,9 @@ $HOME/cerberus-data/box_g/demos/pick_place_scripted/pick_place_scripted.hdf5 --f
 
 ```bash
 PY=.pixi/envs/default/bin/python
-# P2: v1 checkpoint under Play-v2 random arm motion, 1024 eps seed 42 -> 4096 only if <10 min
-$PY scripts/box_g/probe_p2_v1_arm_motion.py --checkpoint ckpt.pt --baseline-json baseline.json \
+# P2: v1 checkpoint under Play-v2 random arm motion (measurement-only --no-gate; baseline optional),
+# 1024 eps seed 42 -> 4096 only if <10 min
+$PY scripts/box_g/probe_p2_v1_arm_motion.py --checkpoint ckpt.pt \
   --out-dir /tmp/p2 --dry-run
 # P3: bridge isolation A-F, 128 envs, 600 steps, base free, untrained Gaussian arm std 1.0
 $PY scripts/box_g/probe_p3_bridge_isolation.py --leg_models /path/onnx --out_dir /tmp/p3 --dry-run
@@ -107,8 +108,9 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-g CERBERUS_HOST_DATA=$HOME/cerberu
 
 P2 evidence: S18 eval script is `policy/locomotion/plugins/jeplo_lab3/rl/eval/eval_jeplo_lab3.py`
 (`outputs/s18_status/box_c_run.md:24-28`: v2 0.9790, v1 arm-stowed 0.9888); the probe reuses the
-twin runner `arm_motion_stability_eval.py --policy-mode v1` (strips arm obs, keeps Play-v2 random
-arm motion). P3 conditions A–F are in `scripts/box_g/boxg_common.py::P3_CONDITIONS`:
+twin runner `arm_motion_stability_eval.py --policy-mode v1 --no-gate` (measurement-only; no baseline
+protocol check/gate verdict -> verdict `NOT COMPUTED (probe)`; for JEPLO Play-v2 tasks the runner
+slices the 1051-D arm-aware obs to the 845-D v1 layout while arm motion events stay active). P3 conditions A–F are in `scripts/box_g/boxg_common.py::P3_CONDITIONS`:
 A = legacy_bridge as S18 with untrained Gaussian arm moving std 1.0; B = A with the arm action
 (first 6 joint targets) zeroed; C = B + leg_rate_50hz; D = arm moving + leg_rate_50hz +
 fix_dcpc_order; E = D + arm_lidar_mask; F = E + arm_target_rate_limit with the remaining two

@@ -35,6 +35,14 @@ def test_p2_dry_run_plan(capsys, tmp_path):
     assert out["s18_eval_script"] == c.S18_EVAL_SCRIPT
     assert "0.9790" in out["s18_eval_script_evidence"]
     assert "--policy-mode v1" in " ".join(out["command"])
+    assert "--no-gate" in out["command"]
+    assert out["measurement_only"] is True and out["verdict"] == "NOT COMPUTED (probe)"
+    # baseline is optional in measurement-only mode
+    assert p2.main(["--dry-run", "--checkpoint", "ckpt.pt", "--out-dir", str(tmp_path / "nobase")]) == 0
+    plan_no_base = json.loads(capsys.readouterr().out)
+    assert plan_no_base["baseline_json"] is None
+    assert "--no-gate" in plan_no_base["command"]
+    assert not any("--baseline-json" in arg for arg in plan_no_base["command"])
 
 
 def test_p3_plan_and_pure_helpers(tmp_path):

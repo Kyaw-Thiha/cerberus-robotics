@@ -44,18 +44,22 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "extend_to": extend,
             "extend_if_minutes_under": float(args.max_minutes_before_extend),
             "note": (
-                "v1 policy (--policy-mode v1 strips arm obs via strip_arm_obs_for_v1_eval) on the "
-                "Play-v2 task so the random arm motion events match the v2 4096-episode run"
+                "measurement-only (--no-gate) run of the v1 policy on the JEPLO Play-v2 arm-aware "
+                "env: arm motion events stay active and the runner slices the 1051-D arm-aware obs "
+                "to the 845-D v1 layout for the v1 policy; verdict NOT COMPUTED (probe)"
             ),
         },
         "checkpoint": str(args.checkpoint),
-        "baseline_json": str(args.baseline_json),
         "output": str(Path(args.out_dir) / "eval_p2_v1_1024.json"),
         "output_extended": str(Path(args.out_dir) / "eval_p2_v1_4096.json"),
+        "measurement_only": True,
+        "verdict": "NOT COMPUTED (probe)",
+        "baseline_json": str(args.baseline_json) if args.baseline_json else None,
         "command": [
             "/workspace/isaaclab/isaaclab.sh -p", EVAL_RUNNER,
-            f"--task {args.task}", "--policy-mode v1",
-            f"--checkpoint {args.checkpoint}", f"--baseline-json {args.baseline_json}",
+            f"--task {args.task}", "--policy-mode v1", "--no-gate",
+            f"--checkpoint {args.checkpoint}",
+            *([f"--baseline-json {args.baseline_json}"] if args.baseline_json else []),
             f"--num-episodes {initial}", f"--seed {int(args.seed)}",
             f"--output {Path(args.out_dir) / 'eval_p2_v1_1024.json'}",
             "--capability-config", args.capability_config,
@@ -81,29 +85,27 @@ def _run_once(args: argparse.Namespace, episodes: int, output: Path) -> float:
     argv = [
         "--task", str(args.task),
         "--policy-mode", "v1",
+        "--no-gate",
         "--checkpoint", str(args.checkpoint),
-        "--baseline-json", str(args.baseline_json),
         "--num-episodes", str(int(episodes)),
         "--seed", str(int(args.seed)),
         "--output", str(output),
         "--capability-config", str(args.capability_config),
     ]
+    if args.baseline_json:
+        argv += ["--baseline-json", str(args.baseline_json)]
     ns = parser.parse_args(argv)
     ns.enable_cameras = False  # LiDAR-only eval: RTX renderer stalls under --headless
-    # The runner's own guard requires 4096; the probe intentionally starts at 1024 for cost.
+    # The runner's own guard requires 4096 in gate mode; measurement-only probe starts at 1024.
     module._CFG["eval"]["no_fall_episodes"] = min(int(episodes), common.P2_EPISODES_INITIAL)
     capability = module._CORE.load_capability(ns.capability_config)
-    try:
-        baseline = module._CORE.load_baseline_json(ns.baseline_json, ns.eval_protocol)
-    except module._GATE.BaselineRequiredError as exc:
-        raise SystemExit(f"[probe_p2] refusing without a valid baseline: {exc}") from exc
     from isaaclab.app import AppLauncher
 
     launcher = AppLauncher(ns)
     app = launcher.app
     t0 = time.monotonic()
     try:
-        rc = module._run(ns, capability, baseline)
+        rc = module._run(ns, capability, None)
     finally:
         app.close()
     elapsed = time.monotonic() - t0
@@ -115,7 +117,7 @@ def _run_once(args: argparse.Namespace, episodes: int, output: Path) -> float:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--checkpoint", required=True)
-    ap.add_argument("--baseline-json", required=True)
+    ap.add_argument("--baseline-json", default=None, help="Optional; gate skipped with --no-gate measurement mode.")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--task", default="Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2")
     ap.add_argument("--capability-config", default=DEFAULT_CAPABILITY)

@@ -194,6 +194,29 @@ def load_json_if_present(path: str | Path | None) -> dict[str, Any] | None:
     return data
 
 
+PROBE_VERDICT_STATUS = "NOT COMPUTED (probe)"
+
+
+def probe_verdict(
+    reason: str = "measurement-only mode (--no-gate): baseline protocol check and gate verdict skipped",
+) -> dict[str, Any]:
+    """Verdict block for a measurement-only probe run (no gate baseline required)."""
+    return {
+        "computed": False,
+        "pass": None,
+        "status": PROBE_VERDICT_STATUS,
+        "reason": str(reason),
+        "adversarial_gate": "NOT RUN",
+    }
+
+
+def wilson_interval_95(successes: int, n: int) -> tuple[float, float]:
+    """Wilson 95% interval for raw probe measurements (reuses the repo harness helper)."""
+    from policy.manipulation.eval.harness import wilson_interval
+
+    return wilson_interval(int(successes), int(n))
+
+
 def assemble_measured_payload(
     *,
     eval_protocol: str,
@@ -248,11 +271,14 @@ def push_recovery_hook_command(
 
 
 __all__ = [
+    "PROBE_VERDICT_STATUS",
     "assemble_measured_payload",
     "load_baseline_json",
     "load_capability",
     "load_json_if_present",
     "load_push_recovery_curve_csv",
+    "probe_verdict",
     "push_recovery_hook_command",
     "sample_capability_commands",
+    "wilson_interval_95",
 ]

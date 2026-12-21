@@ -117,3 +117,22 @@ listed in the support matrix only as a row; its cell stays **NOT RUN** until all
 Until then, docs/status must say NOT RUN and must not call the skill validated. Record random
 sampling/randomization decisions in the skill's `randomization.yaml`; do not edit other skills'
 files.
+
+## 7. Report measured results without over-claiming
+
+`docs/support_matrix.md` and `docs/targets.md` are the current result tables; a cell is only as strong
+as its label:
+
+- **SUPERSEDED** results are history, not support. The S18 state-only ACT grid (4/6/9/9 of 20 at
+  25/50/100/200 demos) and the S18 diffusion-policy grid (9/7/7/7 of 20) are superseded by the S19
+  vision/privileged cells and must not be quoted as current support. See
+  `outputs/s20_status/docs/matrix_changes.md`.
+- **MEASURED** rates always carry n, seed count, and what was pinned; e.g. the drawer ACT student
+  25/50 (0.50, Wilson 0.366-0.634) is base pinned, single Lab cabinet, one seed, and the drawer
+  teacher 184/256 (0.719, 0.661-0.770) stopped at 110 of Lab's 400 reference iterations.
+  The pick-and-place J1 13/50 and J2 22/50 are MEASURED but weak; the learned eval path lacked the
+  10-step pre-settle hold at evaluation time (`outputs/s20_status/il/status.md`).
+- **NOT RUN** stays NOT RUN when only a config, script or unit test exists (e.g. randomized/held-out
+  drawers, carry test, base-free integrated v2 legs, Chain A/B).
+- **NOT SOLVED** / **FAILED** / **NOT validated** are not support even when a run has numbers
+  (e.g. v2 under replayed skill motion at 0.72-0.74, n=256 each INFERRED; see `docs/targets.md`).

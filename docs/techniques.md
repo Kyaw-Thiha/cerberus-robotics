@@ -14,18 +14,18 @@ Licence values are copied from COMMON.md where it states one; otherwise the cell
 | Manipulation hyperparams / arm-motion sampling / reward table | QuadArm-VLA, arXiv 2611.40244 Appendix D | design reference for hyperparams, arm-motion sampling and reward weights; joint ranges are not copied blindly (check ARX5 limits) | not checked | reference; NOT RUN |
 | Whole-body visual design reference | Visual Whole-Body Control, arXiv 2403.16967 / Ericonaldo/visual_wholebody | read-only design reference (Isaac Gym only, no code copied) | CC BY-NC 4.0 (per COMMON.md) | reference only; NOT RUN |
 | Legged manipulation design reference | aCodeDog/legged-robots-manipulation | read-only design reference (no code copied) | BSD-3-Clause (per setup.py, per COMMON.md) | reference only; NOT RUN |
-| Articulated-object RL teacher | Isaac Lab `Isaac-Open-Drawer-Franka-v0` cabinet env | design reference / task template; presence checked against the pinned 3.0 release not done by this track | BSD-3-Clause (Isaac Lab headers, per COMMON.md) | NOT RUN |
+| Articulated-object RL teacher | Isaac Lab `Isaac-Open-Drawer-Franka-v0` cabinet env | design reference / task template; presence checked against the pinned 3.0 release not done by this track | BSD-3-Clause (Isaac Lab headers, per COMMON.md) | **MEASURED** on Box G (S19 C3 recipe = Lab cabinet recipe + ARX5 actuator velocity limit 0.3 rad/s): 184/256 deterministic (0.719, Wilson 0.661-0.770; >=33% held 1 s, closed start, model_98; base pinned, single Lab cabinet, single seed; stopped at 110 of Lab's 400 reference iterations); 29/50 camera harness (0.58, 0.442-0.706) |
 | Articulated-object rewards / resets / physical ranges | DoorMan, arXiv 2512.01061 | design reference: stage-conditioned rewards, staged-reset buffer rolling 100 snapshots/stage, physical ranges Table 3 | not checked | NOT RUN; Table 3 ranges **not known** to this track (art track fills `ranges: TODO_FROM_AUDIT`) |
 | Hook + zero handle friction | ETH, arXiv 2409.04882 | design reference only; use only if audit shows the gripper cannot hold the handle | not checked | NOT RUN |
 | Open-success threshold | OpenHEART, arXiv 2603.05830 | dependency on its openness definition: open success = target joint >= 33% of range (also 75% secondary metric) | not checked | pre-registered in `articulated_open/skill.yaml`; skill predicate tested on CPU synthetic trajectories (**MEASURED** CPU), real env run **NOT RUN** |
 | Open-success threshold | Arena openness threshold | design reference for open-success semantics | not checked | reference; NOT RUN |
 | Teacher -> student distillation | RSL-RL `Distillation` / `StudentTeacher` (`isaaclab_rl.rsl_rl.distillation_cfg`), DAgger-style BC | dependency / template for distillation config | RSL-RL licence not checked | NOT RUN (other track) |
-| Imitation-learning algorithms | LeRobot (ACT, Diffusion Policy, VQ-BeT, pi0, SmolVLA, LeRobotDataset), thin adapters over `lerobot-train` | dependency / adapter target; no homemade training loops | not checked | NOT RUN (other track) |
-| Vision imitation-learning training | LeRobot 0.7.1 (PyPI wheel `lerobot-0.7.1-py3-none-any.whl`; ACT / Diffusion Policy / LeRobotDataset) | dependency + config defaults source for the four S19 IL configs; thin eval wrapper in `policy/manipulation/eval/policy_loader.py`; no homemade training loop | not checked | **MEASURED**: CPU 2-step parity (ACT vision, ACT privileged, DP vision) plus GPU closed-loop evals on Box G — pick_place ACT vision 13/50, ACT privileged 22/50 (scripted, 100 demos, 100k steps, single seed, expert 20/20 on first 20 seeds); drawer ACT vision 25/50 at 100k (rl_teacher 200 demos, base pinned, single Lab cabinet, single seed); DP/GR00T/randomization **NOT RUN** |
+| Imitation-learning algorithms | LeRobot (ACT, Diffusion Policy, VQ-BeT, pi0, SmolVLA, LeRobotDataset), thin adapters over `lerobot-train` | dependency / adapter target; no homemade training loops | not checked | **MEASURED** (LeRobot 0.7.1, Box G, single seed): pick_place ACT vision 13/50 (0.26, 0.159-0.396), ACT privileged 22/50 (0.44, 0.312-0.577), drawer ACT vision 25/50 (0.50, 0.366-0.634); DP / VQ-BeT / pi0 / SmolVLA / GR00T **NOT RUN** |
+| Vision imitation-learning training | LeRobot 0.7.1 (PyPI wheel `lerobot-0.7.1-py3-none-any.whl`; ACT / Diffusion Policy / LeRobotDataset) | dependency + config defaults source for the four S19 IL configs; thin eval wrapper in `policy/manipulation/eval/policy_loader.py`; no homemade training loop | not checked | **MEASURED**: CPU 2-step parity (ACT vision, ACT privileged, DP vision) plus GPU closed-loop evals on Box G — pick_place ACT vision 13/50 (0.26, 0.159-0.396) and ACT privileged 22/50 (0.44, 0.312-0.577), weak, scripted 100 demos, 100k steps, single seed, expert 20/20 on first 20 seeds; S20 diagnosis: learned eval path lacked the 10-step pre-settle hold (`outputs/s20_status/il/status.md`); drawer ACT vision 25/50 at 100k (0.50, 0.366-0.634; rl_teacher 200 demos, base pinned, single Lab cabinet, single seed); DP/GR00T/randomization **NOT RUN** |
 | Video dataset encoding (LeRobot v3) | ffmpeg CLI (libsvtav1 default / libx264 / mpeg4) invoked by `policy/manipulation/datasets/vision_dataset.py`; LeRobot v3.0 layout (`meta/info.json`, `data/chunk-*/file-*.parquet`, `videos/<key>/chunk-*/file-*.mp4`) | direct pyarrow writer + streaming ffmpeg stdin pipes for wrist/global RGB video columns; host ffmpeg is the system tool on the box; falls back to the imageio-ffmpeg static binary when system ffmpeg is absent (container) | ffmpeg/FFmpeg licence not checked; LeRobot licence not checked | **MEASURED**: synthetic 3-episode HDF5 plus real 200-episode HDF5 -> LeRobot v3.0 conversion on Box G (`outputs/s19_status/il/conversion_report_privileged.json`, 48,138 frames); drawer camera rollouts converted (`outputs/s19_status/il/drawer_status.md`) |
-| Plain BC fallback | Isaac Lab robomimic workflow (if present), else ACT chunk_size=1 (labelled) | dependency if present | not checked (Isaac Lab headers BSD-3-Clause per COMMON.md; robomimic licence not checked) | NOT RUN (other track) |
+| Plain BC fallback | Isaac Lab robomimic workflow (if present), else ACT chunk_size=1 (labelled) | dependency if present | not checked (Isaac Lab headers BSD-3-Clause per COMMON.md; robomimic licence not checked) | NOT RUN (robomimic); S18 state-only ACT chunk1 stand-in n100 0/20 is superseded |
 | VLA fine-tuning | Isaac-GR00T branch n1.6-release (pin what Arena 0.4.0 documents); needs LeRobot v2 layout | dependency / pinned branch | NVIDIA licences not checked | NOT RUN (other track) |
-| Scripted demo generation | Existing scripted pick (`scripts/scene_pick_place.py` + `policy/manipulation/go2_arx5_stack`) | in-repo expert/data source (scripted, never a learned arm) | project code | **MEASURED** earlier: strict pick 3/3 at n=3 (older box session, not re-run by this track) |
+| Scripted demo generation | Existing scripted pick (`scripts/scene_pick_place.py` + `policy/manipulation/go2_arx5_stack`) | in-repo expert/data source (scripted, never a learned arm) | project code | **MEASURED**: S19 pick_place scripted expert 20/20 on first 20 seeds after the pre-settle fix (4/50 before; 205/205 strict demos collected earlier); older 3/3 pick is history |
 | Mimic demo generation | Isaac Lab Mimic | dependency / demo generation | BSD-3-Clause (Isaac Lab headers, per COMMON.md) | NOT RUN by this track; older-stack numbers (7/7 annotated, 20/20 generated) belong to an older stack |
 | HDF5 -> LeRobot conversion | Arena `convert_hdf5_to_lerobot.py` | primary converter; thin wrapper owned by another track; own adapter only for gaps | not checked for the Arena code/converter; COMMON.md states Arena kitchens Apache-2.0 | NOT RUN (other track) |
 | Physics / visual randomization | Isaac Lab events (physics) + Replicator (visual), profiles off/light/full | dependency / design for `common/cerberus_worlds/randomization/{off,light,full}.yaml` | Isaac Lab BSD-3-Clause (headers, per COMMON.md); Replicator licence not checked | NOT RUN; profile files owned by another track |
@@ -110,15 +110,25 @@ the minimum glue. `lerobot-train` has no per-env action-queue vector-env rollout
 env, so the rollout controller is project-specific glue.
 
 S19 measured results (Box G, single seed): pick_place ACT vision 13/50 (Wilson 0.159-0.396) and
-ACT privileged 22/50 (0.312-0.577), scripted 100 demos, 100k steps, expert 20/20 on first 20 seeds
-(`outputs/s19_status/il/evals/{j1_act_vision,j2_act_privileged}/results.csv`). Deviations:
+ACT privileged 22/50 (0.312-0.577), **weak**, scripted 100 demos, 100k steps, expert 20/20 on first
+20 seeds (`outputs/s19_status/il/evals/{j1_act_vision,j2_act_privileged}/results.csv`). S20
+diagnosis (MEASURED, `outputs/s20_status/il/status.md`): failure is dominated by `no_grasp` (J1
+36/50, J2 27/50), data spread is narrow but not collapsed (cube x std 1.12 cm, y std 1.72 cm; robot
+start pose constant), and the primary suspect is the learned-policy eval pipeline, which did not
+run the 10-step pre-settle hold. The S18 state-only ACT grid (4/6/9/9 of 20 at 25/50/100/200 demos)
+is **superseded** and must not be quoted as current support. Deviations:
 
 - Harness scripted-expert pre-settle: after reset the expert holds the recorder's
   `--pre_settle_steps` (default 10 zero pose-delta, gripper-open steps) before reading the reset
   observation and planning; why — lets the spawned cube settle onto the riser and refreshes the
   FrameTransformer eef sensor buffers (updated in `env.step`, not reset), since planning from the
-  un-settled reset obs gave the wrong eef_quat/cube z and no_grasp (4/50 before the fix); default —
-  plain reset-observation planning.
+  un-settled reset obs gave the wrong eef_quat/cube z and no_grasp (4/50 before the fix, 20/20
+  after); default — plain reset-observation planning.
+- Learned-policy eval pre-settle (open gap, S20): the recorder and scripted expert hold those 10
+  steps, but `LeRobotEvalPolicy` has no pre-settle and starts predicting immediately from the
+  un-settled reset observation; why — the fix was implemented only inside
+  `ScriptedExpertPolicy`; default — plain reset-observation prediction. J1/J2 rates may therefore
+  understate the policy until re-evaluated with the hold.
 - ffmpeg fallback: `FfmpegVideoWriter` uses the `imageio-ffmpeg` static binary when system
   `ffmpeg` is absent (container images); why — the converter/contact sheet must run without host
   ffmpeg; default — host `ffmpeg` with default codec `libsvtav1` (`--video-codec libx264` supported;
@@ -141,7 +151,9 @@ Lab `cabinet_mdp`/`lab_mdp` reward functions with Lab Franka task weights (appro
 0.5, approach_gripper 5.0/0.044 ARX5 travel, align_grasp 0.125, grasp 0.5/0.03, open_drawer_bonus
 7.5/0.30, multi_stage_open_drawer 1.0, action_rate_l2 -0.05, joint_vel -5.0, joint_pos_limits
 -10.0, joint_vel_limits -100.0), time-out-only terminations, Lab reset events and Lab
-`CabinetPPORunnerCfg` unchanged except `max_iterations`/`num_envs`. Allowed embodiment diffs:
+`CabinetPPORunnerCfg` unchanged except `max_iterations`/`num_envs` (training was stopped by the
+chain driver at 110 logged iterations of Lab's reference `max_iterations = 400`; see below).
+Allowed embodiment diffs:
 pinned Go2 base (`fix_root_link=true`), ARX5 10-D action/observation layout, ARX5 EE/finger frame
 mapping. Legacy DoorMan-style extras are independent switches all OFF in the baseline:
 `success_termination`, `stage_gating`, `staged_reset_buffer`, `start_open_curriculum`,
@@ -154,12 +166,26 @@ was added. Deviations:
   Franka override `panda_arm.joint_velocity_limit = 0.3`; why — without it the S19 box L0 run had
   `joint_vel` penalty -540 weighted swamping task reward (+1.7) and the teacher failed;
   default — S18 recipe had no velocity limit (USD/default soft limits).
+- Teacher training stopped early (not convergence): the drawer-chain driver stopped at 110 logged
+  iterations (108 distinct 0..107; 10,813,440 env-steps; 24.8 min wall) when `model_98.pt` first
+  passed the deterministic usable gate (>=0.50); why — chain-driver usable-checkpoint stop rule,
+  against Lab's reference `max_iterations = 400` (~27% of the Lab budget, INFERRED 110/400,
+  `rsl_rl_ppo_cfg.py`); default — Lab `CabinetPPORunnerCfg` budget. Teacher rates are early-stopped,
+  not converged
+  (`outputs/s20_status/drawer/teacher_summary.md`).
+- S20 config-only additions (configs + unit tests, **UNTESTED IN SIMULATOR**):
+  `eval_free_base.yaml` lifts `pin_base` true -> false for the same Lab recipe with v2 legs and
+  all bridge fixes ON; `teacher_randomized_drawer.yaml` adds cabinet jitter ±0.05 m / ±10 deg and
+  base-start jitter ±0.05 m / ±10 deg relative to the drawer handle, with four GRScenes audited
+  drawer assets as held-out targets (Lightwheel fixtures were not audited/local; handle heights
+  are CPU-INFERRED).
 
-Status: **MEASURED** on Box G — RL teacher usable: 184/256 deterministic (0.719, >=33% held 1 s,
-closed start, model_98) and 29/50 through the camera harness (0.58, Wilson 0.442-0.706), single Lab
-cabinet, base pinned; CPU reward formulas and P1 probe also MEASURED positive at ideal grasp.
-Door/room door, GR00T, randomization and scripted drawer expert (**NOT SOLVED 0/11**) remain NOT
-RUN / not solved.
+Status: **MEASURED** on Box G — RL teacher usable: 184/256 deterministic (0.719, Wilson
+0.661-0.770; >=33% held 1 s, closed start, model_98; single Lab cabinet, base pinned; **stopped at
+110 of Lab's 400 reference iterations**) and 29/50 through the camera harness (0.58, 0.442-0.706);
+CPU reward formulas and P1 probe also MEASURED positive at ideal grasp. Door/room door, GR00T,
+randomization/held-out drawers and scripted drawer expert (**NOT SOLVED 0/11**) remain NOT RUN /
+not solved.
 
 ### Leg-policy bridge parity fixes (S19 C2)
 
@@ -190,10 +216,14 @@ deviation (what / why / default):
   episodes/condition, random arm std 1.0) **MEASURED**: legacy 0/128, arm zeroed 128/128, +50 Hz
   128/128, +DCPC order 0/128, +LiDAR mask 0/128, all fixes 93/128 (0.727, Wilson 0.644-0.796);
   the arm-target rate limiter is the effective fix and 27% falls remain.
-S19 P2/P4 leg-policy probes (MEASURED, `outputs/s19_status/probes/summary.md`): P2 v1 no-fall
-0.9854 (1024, 0.976-0.991) vs v2 0.9790 (4096, 0.974-0.983) — no measurable arm-awareness benefit
-on this metric; P4 v2 under replayed demo arm trajectories 0.742 no force / 0.719 with 20 N
-(256 each, Wilson 0.685-0.792 / 0.661-0.770), both below retrain thresholds.
+S19 P2/P3/P4 leg-policy probes (MEASURED, `outputs/s19_status/probes/summary.md`; per-episode
+records were not stored, so the P4 n=256 is **INFERRED** from the stored condition summaries): P2
+v1 no-fall 0.9854 (1024, Wilson 0.976-0.991) vs v2 0.9790 (4096, 0.974-0.983) — no measurable
+arm-awareness benefit (overlapping intervals, single seed). P3/P4: **joint-target interface under
+skill motion about 0.72-0.74, NOT validated** — P3 all-fixes 0.727 (93/128, 0.644-0.796) with
+random arm; P4 v2 under replayed demo arm trajectories 0.742 no force (190/256, 0.685-0.792) /
+0.719 with 20 N for 2 s (184/256, 0.661-0.770), 600-step (12 s) horizon, below retrain thresholds
+(0.90 / 0.80).
 
 ### Drawer camera IL + ACT eval (S19 dcam_B)
 
@@ -228,14 +258,19 @@ SIMULATOR from this unit.
 Arm-aware v2.1 is a sampler-only change to the arm-aware v2 leg-policy recipe (observations,
 actions, rewards and PPO unchanged), configured in
 `policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2_1.yaml` + pure module
-`widened_sampler.py` (24 CPU tests); **UNTESTED IN SIMULATOR** (CPU-prep design). Sampler mixture
-(exclusive per-episode modes): reachable-pose-set IK goals 0.45, replayed scripted pick-place demo
-arm joint-target trajectories 0.35, rate-limited joint-target jumps inside the v2 narrowed ranges
-0.10, IK goals with random end-effector pushes 0.10. Scripted demo replay reads HDF5
-`data/demo_N/obs/joint_pos`, takes arm columns `[8,13,14,15,16,17]` (`joint1..joint6` in the fused
-`RUNTIME_JOINT_ORDER`), holds 20 Hz demo frames over 50 Hz control, and passes them through
-`leg_bridge.ArmTargetRateLimiter`. External pushes: random direction, uniform 0-20 N magnitude at
-`eef_link` in base frame, every 2-4 s, duration 0.10 s. Joint-target jumps are bounded per 50 Hz
-step by `DEFAULT_ARM_STEP_LIMIT_RAD` (`0.1921, 0.1692, 0.2928, 0.2248, 0.1824, 0.2073` rad/step).
-Warm start for v2.1 is v2 iteration 18965 (`model_18965.pt`), recorded as config only; the
-training entry resumes it via the existing JEPLO CTS `--resume-checkpoint` path.
+`widened_sampler.py` (**32 sampler-related tests pass** after S20; **UNTESTED IN SIMULATOR**,
+CPU-prep design). Current S20 mixture (exclusive per-episode modes, weights must sum to 1.0):
+reachable-pose-set IK goals 0.35, replayed scripted pick-place demo arm joint-target trajectories
+0.25, rate-limited joint-target jumps inside the v2 narrowed ranges 0.10, IK goals with random
+end-effector pushes 0.10, and carry 0.20. Scripted demo replay reads HDF5 `data/demo_N/obs/joint_pos`,
+takes arm columns `[8,13,14,15,16,17]` (`joint1..joint6` in the fused `RUNTIME_JOINT_ORDER`), holds
+20 Hz demo frames over 50 Hz control, and passes them through `leg_bridge.ArmTargetRateLimiter`.
+External pushes: random direction, uniform 0-20 N magnitude at `eef_link` in base frame, every
+2-4 s, duration 0.10 s. Carry mode holds the arm at the median scripted-demo lift/carry pose
+`[0.0, 1.94, 1.30, -0.95, 0.0, 0.28]` rad (gripper closed, eef z > 0.04 m above grasp; MEASURED
+n=7,396 frames) with the object held and commands base speeds min / midpoint / max from
+`configs/capabilities/jeplo_adapted.yaml` (0.5 / 0.75 / 1.0 m/s, S20 pre-registered carry test).
+Joint-target jumps are bounded per 50 Hz step by `DEFAULT_ARM_STEP_LIMIT_RAD` (`0.1921, 0.1692,
+0.2928, 0.2248, 0.1824, 0.2073` rad/step). Warm start for v2.1 is v2 iteration 18965
+(`model_18965.pt`, not v1), recorded as config only; the training entry resumes it via the
+existing JEPLO CTS `--resume-checkpoint` path. S20 source: `outputs/s20_status/bridge/status.md`.

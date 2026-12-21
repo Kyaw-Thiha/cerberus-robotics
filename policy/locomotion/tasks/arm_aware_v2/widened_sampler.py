@@ -1,11 +1,4 @@
-"""Widened arm sampler for arm-aware v2.1 leg-policy training (pure numpy; human calls only via adapters).
-
-Mixture over five per-episode arm modes: existing reachable-pose IK goals, replayed scripted-demo
-joint-target trajectories, rate-limited joint-target jumps, IK goals with random end-effector
-pushes, and a carry configuration (arm folded holding the cube at the carry-test speeds).  Pure CPU
-module; the Isaac Lab training env calls these methods from its events/step loop (integration points
-in ``outputs/s19_status/v21/status.md``); UNTESTED IN SIMULATOR.
-"""
+"""Per-env arm command mixture sampler for arm-aware v2.1 leg training (pure numpy; sim untested)."""
 
 from __future__ import annotations
 
@@ -115,14 +108,11 @@ def _ranges_from_config(config: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarr
     return np.array(lows), np.array(highs)
 
 
-def resolve_repo_path(path: str | Path) -> Path:
-    p = Path(path)
-    return p if p.is_absolute() else _REPO_ROOT / p
-
-
 def capability_carry_speeds(capability_config: str | Path) -> dict[str, float]:
     """Carry-test speeds from a capabilities YAML: min, midpoint, max forward speed (m/s)."""
-    path = resolve_repo_path(capability_config)
+    path = Path(capability_config)
+    if not path.is_absolute():
+        path = _REPO_ROOT / path
     if not path.is_file():
         raise FileNotFoundError(f"capability config not found: {path}")
     with open(path, encoding="utf-8") as f:

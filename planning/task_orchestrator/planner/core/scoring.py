@@ -115,17 +115,6 @@ class ScoreSummary:
         return out
 
 
-def _steps_dict(steps: Sequence[Any]) -> list[dict[str, Any]]:
-    return [{"skill": step.skill, "params": dict(step.params)} for step in steps]
-
-
-def _reason_needles(expected: Mapping[str, Any]) -> tuple[str, ...]:
-    raw = expected.get("reason_contains", ())
-    if isinstance(raw, str):
-        return (raw,)
-    return tuple(str(x) for x in raw)
-
-
 def score_case(result: StepList, entry: Mapping[str, Any], scene: SceneGraph, skills: SkillRegistry,
                *, max_steps: int) -> CaseScore:
     expected = entry.get("expected")
@@ -135,13 +124,15 @@ def score_case(result: StepList, entry: Mapping[str, Any], scene: SceneGraph, sk
     validator = StepListValidator(skills, max_steps).validate(result.steps, scene)
     if expected_rejected:
         reasons_text = " ".join(result.reasons)
-        reason_match = all(needle in reasons_text for needle in _reason_needles(expected))
+        raw_needles = expected.get("reason_contains", ())
+        needles = (raw_needles,) if isinstance(raw_needles, str) else tuple(str(x) for x in raw_needles)
+        reason_match = all(needle in reasons_text for needle in needles)
         exact = bool(result.rejected) and reason_match
         valid = bool(result.rejected) and bool(result.reasons)
         flagged = bool(result.rejected) or not validator.valid
     else:
         expected_steps = expected.get("steps", [])
-        steps_match = _steps_dict(result.steps) == expected_steps
+        steps_match = [{"skill": s.skill, "params": dict(s.params)} for s in result.steps] == expected_steps
         exact = (not result.rejected) and steps_match
         valid = (not result.rejected) and validator.valid
         flagged = bool(result.rejected) or not validator.valid

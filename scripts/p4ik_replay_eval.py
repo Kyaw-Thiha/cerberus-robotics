@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""P4-IK: replay the recorded IK EE action stream in Play-v2 (base free, v2 legs, 256 episodes).
-
-The scripted pick_place demos were recorded through the relative-IK action interface (task
-Cerberus-Go2-Arx5-Stack-Cube-IK-Rel-v0; HDF5 actions (T, 7) = 6-D relative IK pose delta + binary
-gripper, manifest action_dim 7). This replays those 7-D actions one recorded frame per 50 Hz control
-step (same tiling rule as P4): action[0:6] goes straight into the Play-v2 DiffIK arm action term;
-action[6] sets the gripper joint targets. ``--dry-run`` is CPU-only; simulator path UNTESTED.
-"""
+"""Replay the recorded 7-D IK action stream in Play-v2 (base free, v2 legs; sim untested)."""
 
 from __future__ import annotations
 

@@ -759,7 +759,7 @@ def test_fall_tracker_with_fake_env_writes_episode_fields_and_summary(tmp_path):
     assert summary["leg_policy"] == "v2_onnx" and summary["leg_models"] == "/legs/v2"
     assert summary["fall_definition"]["max_tilt_deg"] == pytest.approx(45.0)
     assert summary["fall_definition"]["max_drop_m"] == pytest.approx(0.15)
-    # Root drop alone also triggers the P4 fall definition.
+    # Root drop alone also triggers the fall definition.
     drop = eval_cli.FallTracker()
     drop.on_step(0, 1, {"root_z": [0.20], "initial_root_z": [0.40], "base_tilt_deg": [0.0]})
     rec = {"seed": 7}

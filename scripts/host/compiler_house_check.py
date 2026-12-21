@@ -1,23 +1,5 @@
 #!/usr/bin/env python3
-"""Item 2's proof: the compiled house reproduces the house occupancy the repo already had.
-
-Two references, both older than this pipeline:
-
-* the **house grid** the planner used since session 8 (originally ``planning/tests/data/house_grscenes_MV7J6_b.npz``,
-  a GRScenes-derived fixture removed from the repo and replaced by a synthetic generator in
-  ``planning/tests/harness/maps.py``): pass an explicit ``--reference <npz>``;
-* the recorded **free fraction 0.4153** (session 15/16, 0.05 m, robot radius 0.25, floor z 0.0).
-
-So the check is: rasterise the *compiled* package's grid, put it and the reference on one frame, and report the free
-fraction, the cell-wise agreement and the blocked-cell recall. The tolerance is stated, not implied: a compile passes if
-the free fraction is within ``--free-tol`` (default 0.02 absolute) of 0.4153 and the blocked-cell recall against the
-reference is at least ``--min-recall`` (default 0.95, one-cell tolerance) after aligning the two frames by their origins.
-
-Usage:
-
-    python3 scripts/host/compiler_house_check.py --package <compiled>/grscenes/MV7J6NIKTKJZ2AABAAAAADQ8_usd/<hash> \
-        --reference <reference.npz> --out house_check.json
-"""
+"""Check compiled-house occupancy against a reference npz and free fraction 0.4153 (--package, --reference)."""
 
 from __future__ import annotations
 

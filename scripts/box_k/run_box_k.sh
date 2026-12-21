@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
-# Box K orchestrator (one 12 h L40S box): K0 smoke, K1 items 1-6, K3 teacher lane, K4 teardown.
-# Resumable phases/items, logs on disk, R2 upload every 30 min under s20/box_k/, GPU guard
-# (memory used <60% and <3 heavy processes before starting another sim/training process).
-# R2 fetch/upload uses the box-side rclone remote `cerberus_r2`; that remote is built from the five
-# box R2 env vars R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_TOKEN_VALUE, R2_BUCKET
-# (values are never printed). K0 fetches missing inputs (skip if present) after rclone lsf checks.
-# Usage: run_box_k.sh [--dry-run] [--detach] [--phase K0|K0b|K1|K3|K4|all] [--item K1.1..K1.6]
-#                     [--data-dir DIR] [--work-dir DIR] [--force] [--upload-minutes N]
+# Resumable Box K orchestrator: K0/K0b fetch+smoke, K1 items, K3 teacher lane, K4 teardown.
+# Usage: run_box_k.sh [--dry-run] [--detach] [--phase K0|K0b|K1|K3|K4|all] [--item K1.1..K1.6] [--data-dir DIR]
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

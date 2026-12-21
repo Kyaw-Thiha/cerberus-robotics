@@ -105,7 +105,7 @@ FALL_EPISODE_FIELDS: tuple[str, ...] = (
 
 
 class FallTracker:
-    """Per-slot fall tracking with the same definition as P4 (boxg_common.fall_flags defaults)."""
+    """Per-slot fall tracking using boxg_common.fall_flags defaults."""
 
     def __init__(self) -> None:
         self._state: dict[int, dict[str, Any]] = {}

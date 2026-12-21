@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""D1 overfit check: 5 demos, 5,000 steps, evaluated on exactly those 5 initial states.
-
-Trains ACT privileged (J2 type) first, then ACT vision (J1 type), 5,000 steps each on demos 0..4,
-then evals each checkpoint on seeds 1000..1004 reset from the demos' recorded initial_state
-(--init-demos 0,1,2,3,4). ``--dry-run`` exercises imports/argparse with a tiny synthetic input and
-prints the exact train/eval commands without touching the simulator or GPU.
-"""
+"""Overfit check: train privileged then vision ACT on 5 demos and eval on their initial states."""
 
 from __future__ import annotations
 

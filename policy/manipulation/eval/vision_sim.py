@@ -404,10 +404,7 @@ class IsaacPickPlaceEnvAdapter:
             stats["tilt_history"].append(float(tilt[slot]))
 
     def episode_fall_stats(self, seed: int, *, steps: int | None = None) -> dict[str, Any] | None:
-        """P4 fall info for one free-base episode (tilt>45 deg or root z drop>0.15 m, 1-based fall step).
-
-        Pinned-base episodes return None; free-base stats are sliced to the episode's executed steps.
-        """
+        """Fall info for one free-base episode (1-based fall step); pinned base returns None."""
         if self.base_mode != "free":
             return None
         stats = self._fall_stats_by_seed.get(int(seed))

@@ -1,4 +1,4 @@
-"""CPU tests for the D1 overfit plan/dry-run and initial-state seed mapping."""
+"""CPU tests for the overfit plan/dry-run and initial-state seed mapping."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def test_d1_dry_run_plan_order_steps_and_synthetic_input(capsys):
     assert plan["demo_ids"] == [0, 1, 2, 3, 4]
     assert plan["seeds"] == [1000, 1001, 1002, 1003, 1004]
     labels = [item["label"] for item in plan["policy_types"]]
-    assert labels == ["j2_privileged", "j1_vision"]  # J2 type first
+    assert labels == ["j2_privileged", "j1_vision"]  # privileged first
     for item in plan["policy_types"]:
         assert "--steps=5000" in item["train_command"]
         assert "--dataset.episodes=[0,1,2,3,4]" in item["train_command"]

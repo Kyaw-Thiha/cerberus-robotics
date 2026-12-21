@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Score the language planner on the 30-instruction test set.
-
-    python3 scripts/score_planner.py --backend table
-    python3 scripts/score_planner.py --backend llm --fixtures <recorded_outputs.json>
-
-The ``llm`` mode replays recorded model outputs from the fixtures file; no live model is called (NOT RUN live).
-"""
+"""Score the language planner on the 30-instruction set; llm mode replays recorded fixtures (NOT RUN live)."""
 
 from __future__ import annotations
 

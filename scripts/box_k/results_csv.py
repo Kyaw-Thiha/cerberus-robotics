@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Append one evaluation row to the S20 results CSV with a Wilson 95% interval.
-
-Schema: cell_id, skill, algo, obs_variant, data_source, n_demos, steps, seed, base_mode,
-interface, leg_policy, n_eval, successes, wilson_lo, wilson_hi, expert_successes, env_id, scene,
-dataset_id, predicate_version, commit, pretrained_backbone_loaded, deviations.
-The box has no git: pass the package tag (for example s20-pkg-1) as --commit.
-"""
+"""Append one evaluation row (fixed schema + Wilson 95% bounds) to the results CSV."""
 
 from __future__ import annotations
 
@@ -29,14 +23,10 @@ FIELDS: tuple[str, ...] = (
 )
 
 
-def wilson_interval(successes: int, n: int) -> tuple[float, float]:
-    from policy.manipulation.eval.harness import wilson_interval as harness_wilson
-
-    return harness_wilson(int(successes), int(n))
-
-
 def build_row(values: dict[str, Any]) -> dict[str, Any]:
     """Validate counts and assemble a row in the fixed schema order with Wilson bounds."""
+    from policy.manipulation.eval.harness import wilson_interval
+
     n_eval = int(values["n_eval"])
     successes = int(values["successes"])
     if n_eval < 0 or successes < 0 or successes > n_eval:

@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""DART-noise pick-and-place scripted demo recorder branch (reuses the Arena/Q4 scripted recorder).
-
-Record mode adds Gaussian noise to the executed 6-D pose action, stores the clean expert action as the
-``actions`` label, widens the cube/plate layout ranges, and stamps noise/layout metadata on the dataset.
-Check mode runs the same noisy expert for N episodes and reports strict-predicate success so a noise level
-with success >= 0.9 can be chosen. The launcher mode is the q4-compatible subprocess entry that patches
-``arena_mimic_go2_arx5``/``q4_run`` from outside (no edits to the recorder). Simulator paths are
-UNTESTED IN SIMULATOR on CPU; pure helpers are CPU-tested.
-"""
+"""DART-noise pick-and-place recorder branch: noisy actions, clean labels, layout jitter (sim untested)."""
 
 from __future__ import annotations
 
@@ -54,9 +46,7 @@ DEFAULT_LAYOUT_RANGES = {
 }
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Pure helpers
-# ---------------------------------------------------------------------------------------------------------
 def add_action_noise(action: Any, noise_std: float, rng: np.random.Generator) -> Any:
     """Return ``action`` with N(0, noise_std) added to the first 6 (pose-delta) dims; gripper unchanged."""
     std = float(noise_std)
@@ -217,12 +207,6 @@ def dart_metadata(
     return meta
 
 
-def _open_h5_default():
-    import h5py
-
-    return h5py.File
-
-
 def stamp_dart_metadata(
     dataset_path: str | Path | None,
     manifest_path: str | Path | None,
@@ -235,8 +219,10 @@ def stamp_dart_metadata(
     stamped = 0
     root_stamped = False
     if path is not None and path.is_file():
-        opener = _open_h5_default() if open_h5 is None else open_h5
-        with opener(path, "a") as fh:
+        if open_h5 is None:
+            import h5py
+            open_h5 = h5py.File
+        with open_h5(path, "a") as fh:
             attrs = fh.attrs
             attrs["data_source"] = str(metadata["data_source"])
             attrs["noise_std"] = float(metadata["noise_std"])
@@ -324,9 +310,7 @@ def summarize_check(
     }
 
 
-# ---------------------------------------------------------------------------------------------------------
 # q4-run launcher mode (in-process monkeypatch, run by the box/Kit python)
-# ---------------------------------------------------------------------------------------------------------
 def _load_q4_runner():
     q4_dir = Q4_RUNNER_PATH.parent
     if str(q4_dir) not in sys.path:
@@ -398,9 +382,7 @@ def _launcher_main(argv: list[str]) -> int:
     return int(q4.main(q4_argv))
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Record / check CLI (orchestrates the existing collect_scripted_demos.py pipeline)
-# ---------------------------------------------------------------------------------------------------------
 @contextlib.contextmanager
 def _dart_spec_patch(csd: Any, dart_fields: dict[str, Any]):
     original = csd.build_place_spec

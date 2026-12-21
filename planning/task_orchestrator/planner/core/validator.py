@@ -46,6 +46,8 @@ class StepListValidator:
         held: str | None = None
         open_state = {cid: c.open for cid, c in scene.containers.items()}
         locations = {oid: o.location for oid, o in scene.objects.items()}
+        known_places = set(scene.known_place_ids())
+        place_ids = set(scene.place_ids())
 
         for idx, step in enumerate(steps, 1):
             before = len(reasons)
@@ -78,7 +80,6 @@ class StepListValidator:
                 elif not scene.containers[obj].openable:
                     reasons.append(f"step {idx}: container {obj!r} is not openable")
 
-            known_places = set(scene.surfaces) | set(scene.containers)
             if skill in ("navigate", "pick") and target is not None and target not in known_places:
                 reasons.append(f"step {idx}: unknown place id {target!r}")
             if skill == "articulated_open" and target is not None and target not in known_places and target not in scene.objects:
@@ -86,7 +87,7 @@ class StepListValidator:
             if skill == "place" and target is not None:
                 if target not in known_places:
                     reasons.append(f"step {idx}: unknown place id {target!r}")
-                elif target not in set(scene.place_ids()):
+                elif target not in place_ids:
                     reasons.append(f"step {idx}: place target {target!r} is not a place surface")
 
             if skill == "pick" and object_known and obj is not None:
@@ -99,15 +100,13 @@ class StepListValidator:
             for pre in spec.preconditions:
                 resolved = resolve_precondition_params(pre.params, step)
                 if pre.name == "robot_upright":
-                    ok = True
+                    pass
                 elif pre.name == "gripper_empty":
-                    ok = held is None
-                    if not ok:
+                    if held is not None:
                         reasons.append(f"step {idx}: precondition gripper_empty failed: already holding {held!r}")
                 elif pre.name == "holding_object":
                     wanted = resolved.get("object_id")
-                    ok = held == wanted and held is not None
-                    if not ok:
+                    if held != wanted or held is None:
                         if held is None:
                             reasons.append(
                                 f"step {idx}: precondition holding_object failed (place before pick): "
@@ -119,13 +118,10 @@ class StepListValidator:
                             )
                 elif pre.name == "object_present":
                     present_id = resolved.get("object_id")
-                    ok = present_id in scene.objects or present_id in scene.containers
-                    if not ok:
+                    if present_id not in scene.objects and present_id not in scene.containers:
                         reasons.append(f"step {idx}: precondition object_present failed: unknown id {present_id!r}")
                 else:
-                    ok = False
                     reasons.append(f"step {idx}: unsupported precondition {pre.name!r}")
-                _ = ok
 
             if len(reasons) != before:
                 continue

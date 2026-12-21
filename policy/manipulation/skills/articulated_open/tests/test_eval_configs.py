@@ -1,4 +1,4 @@
-"""CPU config-load tests for the S20 A5 eval and randomized-drawer configs."""
+"""CPU config-load tests for the eval and randomized-drawer configs."""
 
 from __future__ import annotations
 

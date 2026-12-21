@@ -1,12 +1,5 @@
 #!/usr/bin/env python3
-"""Resume articulated_open teacher training from an RSL-RL checkpoint to an absolute iteration budget.
-
-CPU ``--dry_run`` validates argument construction and the resume plan without Isaac Lab/torch; the
-GPU path builds the same teacher env/recipe as scripts/train_articulated_open_teacher.py, loads the
-checkpoint via OnPolicyRunner.load, continues learning, and saves model_<iteration>.pt every
-``--save_interval`` iterations (periodic RSL-RL saves plus the final model). Deterministic evals
-at 200/300/400 are launched by scripts/drawer_teacher_continue.sh.
-"""
+"""Resume articulated_open teacher training to an absolute iteration budget (CPU --dry_run or GPU)."""
 
 from __future__ import annotations
 

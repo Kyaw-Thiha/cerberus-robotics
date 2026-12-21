@@ -110,19 +110,6 @@ def _grab_drawer_cameras(env: Any, *, resolution: int) -> dict[str, np.ndarray]:
     return out
 
 
-def _leg_models_exists(path: str | Path | None) -> bool:
-    if not str(path or "").strip():
-        return False
-    p = Path(str(path))
-    if p.is_dir():
-        return (p / "policy.onnx").is_file() and (p / "sensor_estimator.onnx").is_file()
-    return p.is_file() and p.name == "sensor_estimator.onnx" and p.with_name("policy.onnx").is_file()
-
-
-def _legacy_bridge_env_set() -> bool:
-    return os.environ.get("CERBERUS_LEGACY_BRIDGE", "").strip().lower() in ("1", "true", "yes", "on")
-
-
 def _recorder_args(eval_cfg: Mapping[str, Any], *, num_envs: int, max_steps: int, seed: int, device: str) -> Any:
     import argparse
 
@@ -141,12 +128,7 @@ def _recorder_args(eval_cfg: Mapping[str, Any], *, num_envs: int, max_steps: int
 
 
 def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the drawer env through the recorder's exact function (cameras on, closed start).
-
-    Pinned mode (default) keeps the fixed base and grader recipe unchanged; free mode uses
-    eval_free_base.yaml + --leg_models so the teacher env builds the v2 leg bridge (all C2 fixes ON).
-    Reuses ``prepare_effective_teacher_config`` + ``_create_env``; run only after AppLauncher starts Kit.
-    """
+    """Build the drawer env via the recorder (cameras on, closed start); free mode adds the v2 leg bridge."""
     import tempfile
 
     from policy.manipulation.skills.articulated_open.env_cfg import recipe_config
@@ -163,12 +145,20 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         raise EvalContractError(f"base_mode must be one of {list(BASE_MODES)}, got {base_mode!r}")
     leg_models = None
     if base_mode == "free":
-        if not _leg_models_exists(eval_cfg.get("leg_models")):
+        raw_leg = str(eval_cfg.get("leg_models") or "").strip()
+        leg_path = Path(raw_leg) if raw_leg else None
+        leg_ok = leg_path is not None and (
+            (leg_path / "policy.onnx").is_file() and (leg_path / "sensor_estimator.onnx").is_file()
+            if leg_path.is_dir()
+            else leg_path.is_file() and leg_path.name == "sensor_estimator.onnx"
+            and leg_path.with_name("policy.onnx").is_file()
+        )
+        if not leg_ok:
             raise EvalContractError(
                 "free base mode requires --leg_models pointing to the frozen arm-aware v2 ONNX pair "
                 "(policy.onnx + sensor_estimator.onnx)"
             )
-        if _legacy_bridge_env_set():
+        if os.environ.get("CERBERUS_LEGACY_BRIDGE", "").strip().lower() in ("1", "true", "yes", "on"):
             raise EvalContractError(
                 "free base mode requires all C2 bridge fixes ON; unset CERBERUS_LEGACY_BRIDGE"
             )

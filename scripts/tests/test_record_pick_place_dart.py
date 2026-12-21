@@ -23,9 +23,7 @@ SCRIPT = ROOT / "scripts" / "record_pick_place_dart.py"
 CONFIG = ROOT / "configs" / "pick_place_demos.yaml"
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Pure noise / layout helpers
-# ---------------------------------------------------------------------------------------------------------
 def test_add_action_noise_only_pose_dims_deterministic_and_gripper_clean():
     clean = np.zeros((2, 7), dtype=np.float32)
     clean[0, 6] = -1.0
@@ -57,9 +55,7 @@ def test_jittered_layout_ranges_expand_default_cube_and_plate_ranges():
             rpd.jittered_layout_ranges(0.0, bad)
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Fake env: clean label stored, noisy action executed, observations track noisy trajectory
-# ---------------------------------------------------------------------------------------------------------
 class _FakeActionManager:
     def __init__(self) -> None:
         self._action = np.zeros((1, 7), dtype=np.float32)
@@ -137,9 +133,7 @@ def test_fake_env_proxy_executes_noisy_but_records_clean_label_and_noisy_obs():
             assert env.recorder_manager.recorded_obs[t][0, 0] != pytest.approx(clean_state[0])
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Metadata writing
-# ---------------------------------------------------------------------------------------------------------
 def _manifest_doc(n=2):
     return {
         "data_source": "scripted",
@@ -199,9 +193,7 @@ def test_stamp_dart_metadata_writes_episode_root_attrs_and_manifest(tmp_path):
     assert load_manifest(manifest).data_source == "scripted"
 
 
-# ---------------------------------------------------------------------------------------------------------
 # Dry-run argument construction (record + check) and check summary
-# ---------------------------------------------------------------------------------------------------------
 def test_dry_run_record_flags_and_spec(tmp_path):
     proc = subprocess.run(
         [

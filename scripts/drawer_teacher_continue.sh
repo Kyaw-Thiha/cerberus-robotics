@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Resume the drawer Lab-recipe teacher from model_98.pt to max_iterations 400 total, then run the
-# pinned deterministic evals (256 envs, 600 steps, seed 42) at 200/300/400.
-# CPU dry-run prints every command without starting the simulator. Uploads nothing itself.
+# Resume the drawer teacher to max_iterations 400 and run pinned evals at 200/300/400 (--dry-run prints commands).
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

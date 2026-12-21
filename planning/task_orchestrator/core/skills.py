@@ -268,9 +268,9 @@ def validate_registry_dict(data: Any, source: str = "<registry>") -> SkillRegist
         if not isinstance(raw, Mapping):
             raise RegistryError(f"{where} must be a mapping")
         extra = set(raw) - _SKILL_FIELDS
-        missing = _SKILL_FIELDS - set(raw)
-        if extra or missing:
-            raise RegistryError(f"{where}: fields missing={sorted(missing)} unknown={sorted(extra)}")
+        missing_fields = _SKILL_FIELDS - set(raw)
+        if extra or missing_fields:
+            raise RegistryError(f"{where}: fields missing={sorted(missing_fields)} unknown={sorted(extra)}")
         name = _nonempty_str(raw["name"], f"{where}.name")
         if name != key:
             raise RegistryError(f"{where}: name {name!r} does not match key {key!r}")
@@ -337,6 +337,7 @@ def _normalize_start_region(data: Mapping[str, Any], source: str) -> StartRegion
         n = data.get("n")
         n = int(n) if isinstance(n, int) and not isinstance(n, bool) else None
         return StartRegion(skill=skill, kind=kind, bounds=bounds, n=n, raw=dict(data))
+    # Sample-derived layouts carry a 95% box plus offsets instead of normalized bounds.
     box = data.get("box_covering_95pct")
     offsets = data.get("offsets")
     if not isinstance(box, Mapping) or not isinstance(offsets, Mapping):

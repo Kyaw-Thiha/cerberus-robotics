@@ -1,14 +1,7 @@
-"""Shared simulator-side Play-v2 setup for the P3b / P4-IK / carry scripts (CPU-import-safe).
-
-Heavy imports (torch, gymnasium, Isaac Lab) happen only inside ``setup_play_v2`` so the
-scripts' dry-run paths stay CPU-only. Simulator paths are UNTESTED IN SIMULATOR.
-"""
+"""Shared Play-v2 env/inference setup for the replay/carry scripts (lazy heavy imports; sim untested)."""
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -39,15 +32,6 @@ def resolve_arm_joint_indices(robot: Any) -> tuple[int, ...]:
             f"!= expected parquet/action column constant {list(ARM_JOINT_INDICES)}; refusing to replay"
         )
     return resolved
-
-
-def _load_pure_module(relative_path: str, name: str):
-    path = _REPO_ROOT / relative_path
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def resolve_play_task_id(task: str | None = None) -> str:

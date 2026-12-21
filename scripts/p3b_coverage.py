@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Coverage of the P4-replayed scripted demo arm states vs the v2 training envelope (CPU only).
-
-Reads the s18 LeRobot parquet (observation.state = joint_pos 20 + joint_vel 20 + eef_pos 3 +
-eef_quat 4 + gripper_pos 2), the S18 box A2 reachable_pose_set.npz and the v2 narrowed joint
-ranges. ``--dry-run`` exercises the metrics on a tiny synthetic input with no data files.
-"""
+"""Coverage of replayed scripted-demo arm states vs the v2 training envelope (CPU only)."""
 
 from __future__ import annotations
 

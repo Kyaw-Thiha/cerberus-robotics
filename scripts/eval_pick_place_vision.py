@@ -103,7 +103,7 @@ def resolve_base_mode_args(base_mode: str, leg_models: str | None) -> tuple[str,
 def episode_fall_fields(
     adapter: Any, *, base_mode: str, seed: int, steps: int
 ) -> dict[str, Any]:
-    """Per-episode P4 fall fields; pinned-base runs report nulls and never query robot pose."""
+    """Per-episode fall fields; pinned-base runs report nulls and never query robot pose."""
     if base_mode != "free":
         return {
             "base_mode": base_mode,
@@ -218,7 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="ACT temporal ensembling coefficient (e.g. 0.01; sets n_action_steps=1 before loading; off by default)",
     )
-    # K1.6 pick_place free-base flags (separate block; default pinned keeps the pinned run unchanged).
+    # Free-base flags are separate from the pinned default run.
     ap.add_argument(
         "--base_mode",
         "--base-mode",

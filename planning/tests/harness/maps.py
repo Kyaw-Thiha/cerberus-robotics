@@ -22,15 +22,12 @@ def _blank(w_m: float, h_m: float) -> np.ndarray:
 def _wall_x(occ: np.ndarray, x_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = (),
             y_range_m: tuple[float, float] | None = None) -> None:
     i0, i1 = round((x_m - thick_m / 2) / RES), round((x_m + thick_m / 2) / RES)
-    if y_range_m is None:
-        occ[:, i0:i1] = True
-        for lo, hi in gaps:
-            occ[round(lo / RES):round(hi / RES), i0:i1] = False
-        return
-    j0, j1 = round(y_range_m[0] / RES), round(y_range_m[1] / RES)
+    y_base = 0.0 if y_range_m is None else y_range_m[0]
+    j0, j1 = (0, occ.shape[0]) if y_range_m is None else (
+        round(y_range_m[0] / RES), round(y_range_m[1] / RES))
     occ[j0:j1, i0:i1] = True
     for lo, hi in gaps:
-        occ[round((y_range_m[0] + lo) / RES):round((y_range_m[0] + hi) / RES), i0:i1] = False
+        occ[round((y_base + lo) / RES):round((y_base + hi) / RES), i0:i1] = False
 
 
 def _wall_y(occ: np.ndarray, y_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = ()) -> None:
@@ -48,7 +45,7 @@ def two_rooms(door_w_m: float = 0.8) -> tuple[GridMap, list[Door]]:
 
 
 def corridor_house(door_w_m: float = 0.55) -> tuple[GridMap, list[Door]]:
-    """Corridor y in [2.2, 3.4] (1.2 m wide: rotation-safe along its centre line) with three rooms to the south and two to the north, 0.55 m doors (house-like)."""
+    """Corridor y in [2.2, 3.4] (1.2 m wide) with three south and two north rooms, 0.55 m doors."""
     occ = _blank(12.0, 6.0)
     _wall_y(occ, 2.2, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (2.0, 6.0, 10.0)))
     _wall_y(occ, 3.4, gaps=tuple((cx - door_w_m / 2, cx + door_w_m / 2) for cx in (3.0, 9.0)))
@@ -85,6 +82,7 @@ def house_grid(variant: str = "") -> GridMap:
     door_w = 0.8
     _wall_y(occ, y_lo, gaps=tuple((x - door_w / 2, x + door_w / 2) for x in south_doors))
     _wall_y(occ, y_hi, gaps=tuple((x - door_w / 2, x + door_w / 2) for x in north_doors))
+    # Side walls stop at the corridor wall faces (0.15 m thick, so 0.075 m either side of the centreline).
     for x in south_x:
         _wall_x(occ, x, y_range_m=(0.0, y_lo - 0.075))
     for x in north_x:

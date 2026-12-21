@@ -1,7 +1,4 @@
-"""Pure CPU helpers for the P3b/P4-IK replay, coverage and carry scripts.
-
-No torch/isaaclab/gymnasium imports; heavy HDF5/parquet readers import lazily.
-"""
+"""Pure CPU helpers for replay, coverage and carry scripts (heavy readers import lazily)."""
 
 from __future__ import annotations
 
@@ -16,9 +13,7 @@ import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _LEG_BRIDGE_PATH = _REPO_ROOT / "policy/manipulation/skills/articulated_open/leg_bridge.py"
-# Parquet/HDF5 observation.state column positions (fused runtime order). These are a data-layout
-# constant; the simulator side resolves joint1..joint6 by name from robot.joint_names and asserts
-# equality with this tuple before replay (play_v2_harness.resolve_arm_joint_indices).
+# Parquet/HDF5 observation.state arm-joint columns; the sim side re-resolves these names before replay.
 ARM_JOINT_INDICES: tuple[int, ...] = (8, 13, 14, 15, 16, 17)
 ARM_JOINT_WIDTH = 20
 CAPABILITY_CARRY_CONFIG = "configs/capabilities/jeplo_adapted.yaml"
@@ -46,7 +41,7 @@ def _demo_sort_key(name: str) -> tuple[int, Any]:
 
 
 def load_hdf5_arm_trajectories(hdf5_path: str | Path) -> list[np.ndarray]:
-    """Arm joint targets (T, 6) from data/demo_N/obs/joint_pos; same layout P4 replayed."""
+    """Arm joint targets (T, 6) from data/demo_N/obs/joint_pos; same layout the replay scripts use."""
     import h5py
 
     path = Path(hdf5_path)
@@ -120,7 +115,7 @@ def load_parquet_arm_trajectories(parquet_path: str | Path) -> list[np.ndarray]:
 
 
 def tile_trajectories(trajectories: Sequence[np.ndarray], num_envs: int, steps: int) -> np.ndarray:
-    """(steps, num_envs, 6) targets cycling demos and holding the last value when short (P4 rule)."""
+    """(steps, num_envs, 6) targets cycling demos and holding the last value when short (tiling rule)."""
     if not trajectories:
         raise ValueError("at least one demo trajectory is required")
     out = np.zeros((int(steps), int(num_envs), 6), dtype=np.float64)

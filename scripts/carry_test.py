@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Pre-registered carry test: strict scripted pick expert grasps+lifts the cube, then constant base
-velocity for 10 s at the three policy capability speeds (min_nonzero_speed, midpoint, max vx).
-
-64 episodes per speed, v2 legs (frozen ONNX bridge), base free, strict pick expert
-(data_source=scripted). The kitchen scene has no Mid360 sensor, so the leg bridge receives JEPLO
-no-hit depth (constant 1.0); the 20 Hz kitchen control loop runs the bridge through
-LegRateScheduler (50 Hz ticks). ``--source attached_cube`` is the labelled fallback variant where
-the cube is attached to the gripper pads and the arm is held stowed/closed by construction.
-``--dry-run`` exercises the pure planning/reporting helpers on synthetic input (CPU only); the
-simulator path is UNTESTED IN SIMULATOR.
-"""
+"""Pre-registered carry test: pick/lift the cube then drive at capability speeds (sim untested)."""
 
 from __future__ import annotations
 

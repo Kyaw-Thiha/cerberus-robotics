@@ -1,13 +1,5 @@
 #!/usr/bin/env python3
-"""P3b: v2 evaluated in the Play-v2 training env (not the bridge) with the rate limiter ON.
-
-Two conditions, 256 env-episodes of 600 control steps each at 50 Hz:
-  cond1_scripted_joint_targets: same replayed scripted joint-target trajectories as P4
-  cond2_random_arm_commands: same Gaussian (std 1.0) arm commands as P3
-Every target stream passes through leg_bridge.ArmTargetRateLimiter before being written to
-arm_goal_q of the Play-v2 joint-target env. ``--dry-run`` runs the pure planning + synthetic
-target path on CPU; the simulator path is UNTESTED IN SIMULATOR.
-"""
+"""Evaluate v2 in the Play-v2 joint-target env with the arm rate limiter ON (sim untested)."""
 
 from __future__ import annotations
 

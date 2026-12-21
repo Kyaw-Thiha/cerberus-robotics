@@ -17,13 +17,7 @@ def resume_plan(
     save_interval: int = DEFAULT_CONTINUE_SAVE_INTERVAL,
     eval_iterations: Sequence[int] = DEFAULT_CONTINUE_EVAL_ITERATIONS,
 ) -> dict[str, Any]:
-    """Plan a continuation from checkpoint ``loaded_iter`` to an absolute total iteration budget.
-
-    RSL-RL's ``OnPolicyRunner.load`` sets ``current_learning_iteration = checkpoint["iter"]`` and
-    ``learn(N)`` loops ``range(current, current + N)`` with periodic saves at ``it % save_interval
-    == 0`` plus a final save at the last index. ``max_iterations`` is the absolute total, so
-    ``remaining = max_iterations - loaded_iter`` ends at index ``max_iterations - 1``.
-    """
+    """Plan a continuation from checkpoint ``loaded_iter`` to an absolute total iteration budget."""
     if isinstance(loaded_iter, bool) or not isinstance(loaded_iter, int) or loaded_iter < 0:
         raise ValueError(f"loaded_iter must be a non-negative int, got {loaded_iter!r}")
     if isinstance(max_iterations, bool) or not isinstance(max_iterations, int) or max_iterations <= 0:

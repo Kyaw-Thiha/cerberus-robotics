@@ -1,7 +1,6 @@
 """Execute chain steps with precondition checks, retries, failure classification and a JSONL log.
 
-Skills are objects implementing the ``Skill`` protocol (mocks in tests, simulator-backed adapters on the box);
-the world is a ``WorldState`` object exposing precondition checks and strict-predicate verification.
+Skills implement the ``Skill`` protocol; world state implements ``WorldState``.
 """
 
 from __future__ import annotations
@@ -122,13 +121,7 @@ def classify_failure(result: SkillResult, world: WorldState, step: SkillStep) ->
     return "partial"
 
 
-def _postconditions_hold(spec: SkillSpec, step: SkillStep, world: WorldState) -> bool:
-    return all(world.verify_predicate(p.name, p.version, step=step) for p in spec.postconditions)
-
-
 def _recovery_action(spec: SkillSpec, step: SkillStep, failure_class: str) -> str:
-    if failure_class == "fall" and "fall" not in spec.recoverable_failures:
-        return "abort"
     if failure_class not in spec.recoverable_failures:
         return "abort"
     if spec.max_retries == 0:
@@ -148,12 +141,6 @@ class TaskExecutor:
         self.world = world
         self.log_path = Path(log_path) if log_path is not None else None
         self.clock = clock or time.perf_counter
-
-    def _write_log(self, record: dict[str, Any], handle: Any | None) -> None:
-        line = json.dumps(record, sort_keys=True)
-        if handle is not None:
-            handle.write(line + "\n")
-            handle.flush()
 
     def _validate_steps(self, steps: Sequence[SkillStep]) -> list[SkillSpec]:
         specs: list[SkillSpec] = []
@@ -183,7 +170,8 @@ class TaskExecutor:
             if self.log_path is not None:
                 if handle is None:
                     handle = self.log_path.open("a", encoding="utf-8")
-                self._write_log(record, handle)
+                handle.write(json.dumps(record, sort_keys=True) + "\n")
+                handle.flush()
 
         try:
             for step, spec in zip(steps, specs):
@@ -205,7 +193,9 @@ class TaskExecutor:
                     if timed_out and outcome.success:
                         outcome = SkillResult(False, failure_class="timeout", timed_out=True,
                                               detail=f"duration {duration}s > timeout_s {spec.timeout_s}")
-                    ok = bool(outcome.success) and _postconditions_hold(spec, step, self.world)
+                    ok = bool(outcome.success) and all(
+                        self.world.verify_predicate(p.name, p.version, step=step) for p in spec.postconditions
+                    )
                     if ok:
                         record = {
                             "stage": step.label, "skill": step.skill, "attempt": attempt,
@@ -230,7 +220,7 @@ class TaskExecutor:
                     log(record)
                     stage.failure_class = failure_class
                     stage.recovery = recovery
-                    if recovery != "abort" and attempt < max_attempts:
+                    if recovery != "abort":
                         recover = getattr(skill, "recover", None)
                         if callable(recover):
                             recover(recovery, step, self.world)

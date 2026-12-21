@@ -206,3 +206,33 @@ def test_log_traceback_since_offset(tmp_path):
         fh.write("new line\nTraceback (most recent call last):\n")
     assert c.log_has_traceback_since(log, offset)
     assert not c.log_has_traceback_since(tmp_path / "missing.log", 0)
+
+
+def test_fall_flags_per_env_initial_z_and_post_sim_aggregation():
+    # Sim-style time-major arrays (T, N) with per-env initial heights (N,).
+    t_steps, n_envs = 5, 4
+    root_z = np.full((t_steps, n_envs), 0.33, dtype=np.float64)
+    tilt = np.zeros((t_steps, n_envs), dtype=np.float64)
+    initial_z = np.array([0.33, 0.40, 0.33, 0.33], dtype=np.float64)
+    root_z[2, 1] = 0.10  # env 1 drops > 0.15 below its own initial 0.40
+    tilt[4, 2] = 60.0  # env 2 tilts > 45 deg
+    flat = c.fall_flags(root_z, tilt, initial_z=initial_z, max_tilt_deg=45.0, max_drop_m=0.15)
+    assert flat.shape == (t_steps, n_envs)
+    fallen = flat.any(axis=0)
+    assert fallen.tolist() == [False, True, True, False]
+    no_fall = int((~fallen).sum())
+    assert no_fall == 2
+    summary = c.wilson_summary(no_fall, n_envs)
+    assert 0.0 < summary["rate"] < 1.0 and summary["wilson_lo"] < summary["rate"] < summary["wilson_hi"]
+    pct = c.tilt_percentiles(tilt.max(axis=0))
+    assert pct["p100"] == 60.0
+    # Per-step (N,) accumulation with per-env initial_z, as in the probe loops.
+    accumulated = np.zeros(n_envs, dtype=bool)
+    for step in range(t_steps):
+        accumulated |= c.fall_flags(root_z[step], tilt[step], initial_z=initial_z)
+    assert accumulated.tolist() == fallen.tolist()
+    # Scalar initial_z still works.
+    scalar = c.fall_flags([0.33, 0.33, 0.10], [0.0, 50.0, 0.0], initial_z=0.33)
+    assert scalar.tolist() == [False, True, True]
+    with pytest.raises(ValueError):
+        c.fall_flags(np.zeros((2, 3)), np.zeros((2, 2)), initial_z=0.33)

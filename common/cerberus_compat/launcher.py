@@ -44,7 +44,16 @@ def add_launcher_args(parser: argparse.ArgumentParser) -> None:
     """
     from isaaclab.app import AppLauncher
 
-    AppLauncher.add_app_launcher_args(parser)
+    # Callers often define --device themselves; let the launcher's option win instead of raising.
+    containers = [parser, *parser._action_groups]
+    previous = [c.conflict_handler for c in containers]
+    for container in containers:
+        container.conflict_handler = "resolve"
+    try:
+        AppLauncher.add_app_launcher_args(parser)
+    finally:
+        for container, handler in zip(containers, previous):
+            container.conflict_handler = handler
     try:
         parser.add_argument(
             "--headless",

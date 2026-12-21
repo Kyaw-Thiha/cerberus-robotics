@@ -230,18 +230,23 @@ def fall_flags(
     root_z: Any,
     tilt_deg: Any,
     *,
-    initial_z: float,
+    initial_z: float | Any,
     max_tilt_deg: float = 45.0,
     max_drop_m: float = 0.15,
 ) -> np.ndarray:
-    """Per-step boolean fall mask: tilt above threshold or root dropped below initial - drop."""
+    """Fall mask: tilt above threshold or root dropped below initial - drop.
+
+    ``initial_z`` may be a scalar or a per-env / broadcastable array (e.g. ``(N,)`` against
+    ``root_z`` shaped ``(T, N)``); it is never converted with ``float()``.
+    """
     import numpy as np
 
     rz = np.asarray(root_z, dtype=np.float64)
     tilt = np.asarray(tilt_deg, dtype=np.float64)
     if rz.shape != tilt.shape:
         raise ValueError(f"root_z/tilt_deg shape mismatch: {rz.shape} vs {tilt.shape}")
-    return (tilt > float(max_tilt_deg)) | (rz < float(initial_z) - float(max_drop_m))
+    init = np.asarray(initial_z, dtype=np.float64)
+    return (tilt > float(max_tilt_deg)) | (rz < init - float(max_drop_m))
 
 
 def tilt_percentiles(values: Any, percentiles: Sequence[float] = (50, 90, 95, 99, 100)) -> dict[str, float]:

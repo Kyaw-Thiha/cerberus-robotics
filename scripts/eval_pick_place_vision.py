@@ -174,6 +174,11 @@ def main(argv: list[str] | None = None) -> int:
         from policy.manipulation.eval.baselines import ScriptedExpertPolicy
 
         policy = ScriptedExpertPolicy(control_dt=contract["control_dt_s"])
+        print(
+            "[eval] scripted_expert spec: "
+            + json.dumps(policy.effective_spec(), sort_keys=True, default=str),
+            flush=True,
+        )
     else:
         if not args.hdf5:
             raise EvalCliError("--hdf5 is required for --policy replay")

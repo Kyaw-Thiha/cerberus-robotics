@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import shutil
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from policy.manipulation.eval import (
     policy_loader,
     rollout,
     videos,
+    vision_sim,
 )
 from scripts import eval_pick_place_vision as eval_cli
 
@@ -390,3 +392,94 @@ def test_video_collector_quota_and_side_by_side(tmp_path):
         max_successes=1, max_failures=1,
     )
     assert [r["seed"] for r in selected] == [1, 2]
+
+def test_effective_eval_spec_reports_padboxes_and_flags():
+    eff = vision_sim.effective_eval_spec({
+        "parallel_envs": 4, "max_episode_steps": 600, "dt": 0.05, "seed": 1000,
+        "device": "cuda:0",
+    })
+    assert eff["asset_basename"] == "go2_arx5_padboxes.usd"
+    assert eff["asset"].endswith("go2_arx5_padboxes.usd")
+    assert eff["pad_box_thickness_mm"] == 5.0
+    assert eff["drive_stiffness"] == 1000.0
+    assert eff["drive_damping"] == 100.0
+    assert eff["drive_effort"] == 50.0
+    assert eff["hold"] == "as_run"
+    assert eff["grasp_yaw_deg"] == 0.0
+    assert eff["grasp_pitch_deg"] == 90.0
+    assert eff["strict_place_flow"] is True
+    assert eff["strict_place_half_extents_m"] == [0.05, 0.05]
+    assert eff["strict_place_z_tol_m"] == 0.015
+    assert eff["strict_place_rest_s"] == 1.0
+    assert eff["camera_mode"] == "fixed"
+    assert eff["camera_resolution"] == 224
+    assert eff["enable_cameras"] is True
+    assert eff["pre_settle_steps"] == 10
+    assert eff["parallel_envs"] == 4
+    assert eff["max_episode_steps"] == 600
+    assert eff["seed"] == 1000
+    line = vision_sim.format_effective_spec_line(eff)
+    assert line.startswith("[eval] effective spec: ")
+    doc = json.loads(line.split(": ", 1)[1])
+    assert doc["asset_basename"] == "go2_arx5_padboxes.usd"
+    assert doc["strict_place_flow"] is True
+
+
+def test_scripted_expert_effective_spec_matches_recorder_flags():
+    sp = baselines.ScriptedExpertPolicy(control_dt=0.05).effective_spec()
+    assert sp["hold_mode"] == "as_run"
+    assert sp["grasp_yaw_deg"] == 0.0
+    assert sp["grasp_pitch_deg"] == 90.0
+    assert sp["strict_place_flow"] is True
+    assert sp["strict_place_half_extents_m"] == [0.05, 0.05]
+    assert sp["strict_place_z_tol_m"] == 0.015
+    assert sp["strict_rest_s"] == 1.0
+    assert sp["max_phase_steps"] == 300
+    assert sp["pre_settle_steps"] == 10
+    assert sp["control_dt"] == 0.05
+    assert sp["cube_size"] == 0.04
+
+
+def test_scripted_expert_presettle_uses_fresh_obs_and_keeps_per_slot_state():
+    stale = _raw_obs_batch(2)
+    # A stale end-effector orientation from the previous episode (top-down pitch 90 deg).
+    stale["eef_quat"][:] = [0.0, math.sqrt(0.5), 0.0, math.sqrt(0.5)]
+    stale["eef_pos"][:] = [1.5, -2.6, 0.5]
+    expert = baselines.ScriptedExpertPolicy(pre_settle_steps=3)
+    expert.reset_slots([0, 1], [1000, 1001])
+    hold = np.asarray([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+    for _ in range(3):
+        out = expert(stale)
+        assert np.allclose(out, np.tile(hold, (2, 1)))
+        assert expert._slots == {}
+    fresh = _raw_obs_batch(2)
+    fresh["eef_pos"][:] = [1.5, -2.6, 0.5]
+    fresh["cube_pos"][1] = [1.85, -2.50, 0.32]
+    fresh["plate_center"][1] = [1.84, -2.60, 0.311]
+    out = expert(fresh)
+    assert out.shape == (2, 7)
+    assert set(expert._slots) == {0, 1}
+    assert expert._slots[0]["machine"] is not expert._slots[1]["machine"]
+    # q_des is built from the FRESH identity eef_quat, not the stale top-down one.
+    q_des_expected = baselines.quat_mul(
+        baselines.quat_from_axis_angle((0.0, 0.0, 1.0), 0.0),
+        baselines.quat_from_axis_angle((0.0, 1.0, 0.0), math.radians(90.0)),
+    )
+    assert np.allclose(expert._slots[0]["q_des"], q_des_expected, atol=1e-6)
+    machine0 = expert._slots[0]["machine"]
+    expert.reset_slots([1], [1002])
+    assert expert._slots[0]["machine"] is machine0
+    assert 1 not in expert._slots
+    out = expert(fresh)
+    assert np.allclose(out[1], hold)  # slot 1 is pre-settling again
+    assert expert._slots[0]["machine"] is machine0  # slot 0 keeps its independent machine
+
+
+def test_offset_targets_forward_matches_recorder_helper():
+    pick, place = baselines.offset_targets_forward(
+        [1.84, -2.50, 0.32], [1.84, -2.60, 0.291], (1.50, -2.60), 0.01, 0.02
+    )
+    norm = math.hypot(0.34, 0.10)
+    ux, uy = 0.34 / norm, 0.10 / norm
+    assert pick == pytest.approx([1.84 - 0.01 * ux, -2.50 - 0.01 * uy, 0.32])
+    assert place == pytest.approx([1.84 - 0.03 * ux, -2.60 - 0.03 * uy, 0.291])

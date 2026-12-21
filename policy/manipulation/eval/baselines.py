@@ -57,23 +57,92 @@ def quat_from_axis_angle(axis: Sequence[float], angle: float) -> np.ndarray:
     return np.asarray([a[0] * s, a[1] * s, a[2] * s, math.cos(angle / 2.0)], dtype=np.float64)
 
 
+DEFAULT_PRE_SETTLE_STEPS = 10  # scripts/arena_mimic_go2_arx5.py record --pre_settle_steps default
+DEFAULT_BASE_XY = (1.5, -2.6)  # emb.DEFAULT_ROBOT_XY (kitchen frame; only used by nonzero forward offsets)
+
+
+def offset_targets_forward(
+    pick_pos: Sequence[float],
+    place_pos: Sequence[float],
+    base_xy: Sequence[float] = DEFAULT_BASE_XY,
+    grasp_forward_offset_m: float = 0.0,
+    place_forward_offset_m: float = 0.0,
+) -> tuple[list[float], list[float]]:
+    """Same target shift as scripts/arena_mimic_go2_arx5.py:offset_targets_forward (pure)."""
+    pick = [float(v) for v in pick_pos]
+    place = [float(v) for v in place_pos]
+    grasp = float(grasp_forward_offset_m or 0.0)
+    place_off = float(place_forward_offset_m or 0.0)
+    if grasp == 0.0 and place_off == 0.0:
+        return pick, place
+    dx = pick[0] - float(base_xy[0])
+    dy = pick[1] - float(base_xy[1])
+    norm = math.hypot(dx, dy)
+    if norm <= 1e-12:
+        return pick, place
+    ux, uy = dx / norm, dy / norm
+    if grasp:
+        pick = [pick[0] - grasp * ux, pick[1] - grasp * uy, pick[2]]
+        place = [place[0] - grasp * ux, place[1] - grasp * uy, place[2]]
+    if place_off:
+        place = [place[0] - place_off * ux, place[1] - place_off * uy, place[2]]
+    return pick, place
+
+
 class ScriptedExpertPolicy:
-    """The pre-registered scripted pick_place expert driven through the same eval harness."""
+    """The pre-registered scripted pick_place expert driven through the same eval harness.
+
+    Mirrors scripts/arena_mimic_go2_arx5.py ``record``: after every episode reset the expert holds the
+    recorder's ``--pre_settle_steps`` (zero pose delta, gripper open) steps BEFORE reading the reset
+    observation and planning. Those steps let the spawned cube drop onto the riser and let the env refresh
+    the end-effector sensor buffers (FrameTransformer updates in ``scene.update`` during ``env.step``, not on
+    reset); planning from the un-settled reset obs gave the wrong eef_quat/cube z and caused no_grasp.
+    """
 
     uses_raw_obs = True
 
-    def __init__(self, *, config_path: str | Path | None = None, control_dt: float | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        config_path: str | Path | None = None,
+        control_dt: float | None = None,
+        pre_settle_steps: int | None = None,
+        strict_place_flow: bool = True,
+    ) -> None:
         path = Path(config_path) if config_path is not None else DEMO_CONFIG_PATH
         cfg = yaml.safe_load(path.read_text()) or {}
         spec = load_observation_spec()
         strict = load_strict_success()
-        pf = cfg.get("recorder", {}).get("place_fix", {})
-        scoring = cfg.get("scoring", {})
+        rec_cfg = cfg.get("recorder", {}) or {}
+        pf = rec_cfg.get("place_fix", {}) or {}
+        scoring = cfg.get("scoring", {}) or {}
         plate_size = scoring.get("plate_size_m", [0.10, 0.10])
         dt = float(control_dt if control_dt is not None else spec["env"]["control_dt_s"])
         self.object_height = float(scoring.get("object_height_m", 0.04))
         self.grasp_yaw_offset_deg = float(pf.get("grasp_yaw_deg", 0.0))
         self.grasp_pitch_deg = float(pf.get("grasp_pitch_deg", 90.0))
+        self.grasp_forward_offset_m = float(pf.get("grasp_forward_offset_m", 0.0))
+        self.place_forward_offset_m = float(pf.get("place_forward_offset_m", 0.0))
+        self.base_xy = tuple(float(v) for v in (pf.get("robot_xy") or DEFAULT_BASE_XY))
+        self.strict_place_flow = bool(pf.get("strict_place_flow", strict_place_flow))
+        if pre_settle_steps is None:
+            pre_settle_steps = int(rec_cfg.get("pre_settle_steps", DEFAULT_PRE_SETTLE_STEPS))
+        if int(pre_settle_steps) < 0:
+            raise ValueError(f"pre_settle_steps must be >= 0, got {pre_settle_steps!r}")
+        self.pre_settle_steps = int(pre_settle_steps)
+        config_kwargs: dict[str, Any] = {}
+        if pf.get("hover_height") is not None:
+            config_kwargs["hover_height"] = float(pf["hover_height"])
+        if pf.get("max_phase_steps") is not None:
+            config_kwargs["max_phase_steps"] = int(pf["max_phase_steps"])
+        if pf.get("close_pause_steps") is not None:
+            config_kwargs["close_pause_steps"] = int(pf["close_pause_steps"])
+        if pf.get("open_pause_steps") is not None:
+            config_kwargs["open_pause_steps"] = int(pf["open_pause_steps"])
+        if pf.get("place_margin") is not None:
+            config_kwargs["place_margin"] = float(pf["place_margin"])
+        if pf.get("place_rot_tol") is not None:
+            config_kwargs["place_rot_tol"] = float(pf["place_rot_tol"])
         self.config = PickPlaceConfig(
             cube_size=self.object_height,
             grasp_z_offset=float(pf.get("pick_center_dz", 0.0)),
@@ -84,19 +153,56 @@ class ScriptedExpertPolicy:
             settle_delay_s=float(pf.get("settle_delay_s", 0.0)),
             descend_place_speed_scale=float(pf.get("descend_place_speed_scale", 1.0)),
             place_hold_steps=int(pf.get("place_hold_steps", 0)),
-            strict_place_flow=True,
+            strict_place_flow=self.strict_place_flow,
             strict_place_half_extents_m=(
                 float(plate_size[0]) / 2.0,
                 float(plate_size[1]) / 2.0,
             ),
             strict_place_z_tol_m=float(strict.get("place_z_tol_m", 0.015)),
+            **config_kwargs,
         )
         self.strict_rest_s = float(strict.get("rest_time_s", 1.0))
         self._slots: dict[int, dict[str, Any]] = {}
+        self._settle_remaining: dict[int, int] = {}
 
     def reset_slots(self, slot_indices: Sequence[int], seeds: Sequence[int] | None = None) -> None:
         for idx in slot_indices:
-            self._slots.pop(int(idx), None)
+            slot = int(idx)
+            self._slots.pop(slot, None)
+            if self.pre_settle_steps > 0:
+                self._settle_remaining[slot] = self.pre_settle_steps
+            else:
+                self._settle_remaining.pop(slot, None)
+
+    def effective_spec(self) -> dict[str, Any]:
+        """Flags the expert actually runs with (for the harness start audit log)."""
+        c = self.config
+        return {
+            "policy": "scripted_expert",
+            "cube_size": c.cube_size,
+            "hover_height": c.hover_height,
+            "grasp_z_offset": c.grasp_z_offset,
+            "place_margin": c.place_margin,
+            "control_dt": c.control_dt,
+            "hold_mode": c.hold_mode,
+            "lift_speed_m_s": c.lift_speed_m_s,
+            "lift_speed_scale": c.lift_speed_scale,
+            "settle_delay_s": c.settle_delay_s,
+            "descend_place_speed_scale": c.descend_place_speed_scale,
+            "place_hold_steps": c.place_hold_steps,
+            "max_phase_steps": c.max_phase_steps,
+            "close_pause_steps": c.close_pause_steps,
+            "open_pause_steps": c.open_pause_steps,
+            "grasp_yaw_deg": self.grasp_yaw_offset_deg,
+            "grasp_pitch_deg": self.grasp_pitch_deg,
+            "grasp_forward_offset_m": self.grasp_forward_offset_m,
+            "place_forward_offset_m": self.place_forward_offset_m,
+            "strict_place_flow": c.strict_place_flow,
+            "strict_place_half_extents_m": list(c.strict_place_half_extents_m),
+            "strict_place_z_tol_m": c.strict_place_z_tol_m,
+            "strict_rest_s": self.strict_rest_s,
+            "pre_settle_steps": self.pre_settle_steps,
+        }
 
     def _init_slot(self, slot: int, raw_obs: Mapping[str, Any]) -> None:
         cube_pos = np.asarray(raw_obs["cube_pos"])[slot].astype(np.float64)
@@ -118,15 +224,30 @@ class ScriptedExpertPolicy:
         q_pitch = quat_from_axis_angle((0.0, 1.0, 0.0), math.radians(self.grasp_pitch_deg))
         q_des = quat_mul(quat_mul(q_yaw, q_pitch), eef_quat)
         machine = ScriptedPickPlace(self.config)
-        place_pos = (float(plate_center[0]), float(plate_center[1]), float(plate_center[2]) - self.object_height / 2.0)
-        machine.reset(pick_pos=tuple(float(v) for v in cube_pos), place_pos=place_pos)
+        place_pos = (
+            float(plate_center[0]),
+            float(plate_center[1]),
+            float(plate_center[2]) - self.object_height / 2.0,
+        )
+        pick_pos, place_pos = offset_targets_forward(
+            cube_pos,
+            place_pos,
+            self.base_xy,
+            grasp_forward_offset_m=self.grasp_forward_offset_m,
+            place_forward_offset_m=self.place_forward_offset_m,
+        )
+        machine.reset(pick_pos=tuple(float(v) for v in pick_pos), place_pos=tuple(float(v) for v in place_pos))
         self._slots[slot] = {"machine": machine, "q_des": q_des}
 
     def __call__(self, raw_obs: Mapping[str, Any]) -> np.ndarray:
         batch = len(np.asarray(raw_obs["eef_pos"]))
         actions = np.zeros((batch, 7), dtype=np.float32)
-        actions[:, 6] = 1.0
+        actions[:, 6] = 1.0  # hold: zero pose delta, gripper open (same as the recorder's pre-settle hold)
         for slot in range(batch):
+            pending = self._settle_remaining.get(slot, 0)
+            if pending > 0:
+                self._settle_remaining[slot] = pending - 1
+                continue
             if slot not in self._slots:
                 self._init_slot(slot, raw_obs)
             state = self._slots[slot]

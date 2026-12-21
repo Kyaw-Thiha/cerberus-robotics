@@ -32,6 +32,101 @@ def _to_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
+def _file_md5(path: str | Path) -> str | None:
+    import hashlib
+
+    try:
+        digest = hashlib.md5()
+        with Path(path).open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+
+
+def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """Pure resolution of the exact env spec the eval harness will build (asset + flags), for the audit log.
+
+    Reads configs/pick_place_demos.yaml through the same build_place_spec/q4_physics.asset_for path the
+    collection recorder uses (Box D: padboxes 5 mm, drive 1000/100/50, hold as_run, grasp yaw 0,
+    strict_place_flow, fixed 224 cameras). No Isaac/sim imports.
+    """
+    import sys
+
+    import yaml
+
+    repo = Path(__file__).resolve().parents[3]
+    q4 = repo / "docs" / "arena_spike" / "q4"
+    q3 = repo / "docs" / "arena_spike" / "q3"
+    for p in (str(repo), str(q4), str(q3)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    cfg = yaml.safe_load((repo / "configs" / "pick_place_demos.yaml").read_text())
+    from scripts.collect_scripted_demos import build_place_spec
+
+    spec = build_place_spec(cfg)
+    import q4_physics
+
+    asset = q4_physics.asset_for(spec)
+    basename = Path(asset).name
+    exists = Path(asset).is_file()
+    md5 = _file_md5(asset) if exists else None
+    expected_md5 = getattr(q4_physics, "ASSET_MD5", {}).get(basename)
+    from policy.manipulation.eval.baselines import DEFAULT_PRE_SETTLE_STEPS
+    from policy.manipulation.skills.pick_place.success import load_strict_success
+
+    strict = load_strict_success()
+    rec = cfg.get("recorder", {}) or {}
+    cam = cfg.get("camera", {}) or {}
+    scoring = cfg.get("scoring", {}) or {}
+    plate_half = strict.get("plate_half_extents_m") or [
+        float(scoring.get("plate_size_m", [0.10, 0.10])[0]) / 2.0,
+        float(scoring.get("plate_size_m", [0.10, 0.10])[1]) / 2.0,
+    ]
+    return {
+        "asset": str(asset),
+        "asset_basename": basename,
+        "asset_exists": bool(exists),
+        "asset_md5": md5,
+        "asset_md5_expected": expected_md5,
+        "asset_md5_match": (md5 == expected_md5) if (md5 and expected_md5) else None,
+        "procedure": str(spec.get("procedure", "")),
+        "pad_box_thickness_mm": float(spec.get("pad_box_thickness_mm", 0.0)),
+        "drive_stiffness": float(spec.get("drive_stiffness", 0.0)),
+        "drive_damping": float(spec.get("drive_damping", 0.0)),
+        "drive_effort": float(spec.get("drive_effort", 0.0)),
+        "hold": str(spec.get("hold", "")),
+        "grasp_yaw_deg": float(spec.get("grasp_yaw_deg", 0.0)),
+        "grasp_pitch_deg": float(spec.get("grasp_pitch_deg", 90.0)),
+        "pick_center_dz": float(spec.get("pick_center_dz", 0.0) or 0.0),
+        "grasp_forward_offset_m": float(spec.get("grasp_forward_offset_m", 0.0)),
+        "place_forward_offset_m": float(spec.get("place_forward_offset_m", 0.0)),
+        "descend_place_speed_scale": float(spec.get("descend_place_speed_scale", 1.0)),
+        "place_hold_steps": int(spec.get("place_hold_steps", 0)),
+        "strict_place_flow": True,
+        "strict_place_rest_s": float(strict.get("rest_time_s", 1.0)),
+        "strict_place_half_extents_m": [float(plate_half[0]), float(plate_half[1])],
+        "strict_place_z_tol_m": float(strict.get("place_z_tol_m", 0.015)),
+        "camera_mode": "fixed",
+        "camera_resolution": int(cam.get("resolution", 224)),
+        "enable_cameras": True,
+        "pre_settle_steps": int(rec.get("pre_settle_steps", DEFAULT_PRE_SETTLE_STEPS)),
+        "parallel_envs": int(eval_cfg.get("parallel_envs", _DEFAULT_EVAL["parallel_envs"])),
+        "max_episode_steps": int(eval_cfg.get("max_episode_steps", _DEFAULT_EVAL["max_episode_steps"])),
+        "dt": float(eval_cfg.get("dt", _DEFAULT_EVAL["dt"])),
+        "seed": int(eval_cfg.get("seed", _DEFAULT_EVAL["seed"])),
+        "device": str(eval_cfg.get("device", _DEFAULT_EVAL["device"])),
+    }
+
+
+def format_effective_spec_line(eff: Mapping[str, Any]) -> str:
+    """One-line audit record printed at harness start."""
+    import json
+
+    return "[eval] effective spec: " + json.dumps(dict(eff), sort_keys=True, default=str)
+
+
 def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Build the same kitchen pick_place env as demo collection, with cameras enabled (UNTESTED IN SIM)."""
     import sys
@@ -50,6 +145,8 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     from scripts.collect_scripted_demos import build_place_spec
 
     spec = build_place_spec(cfg)
+    effective_spec = effective_eval_spec(eval_cfg)
+    print(format_effective_spec_line(effective_spec), flush=True)
     import q4_physics
 
     asset = q4_physics.asset_for(spec)
@@ -88,6 +185,8 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "--descend_place_speed_scale", str(float(spec.get("descend_place_speed_scale", 1.0))),
         "--place_hold_steps", str(int(spec.get("place_hold_steps", 0))),
         "--max_episode_steps", str(max_steps),
+        "--strict_place_flow",
+        "--pre_settle_steps", str(int(effective_spec["pre_settle_steps"])),
     ]
     rec_args = rec.build_parser().parse_args(argv)
     plan = rec.resolve_plan(rec_args)
@@ -138,6 +237,7 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "env_id": name,
         "scene": plan["scene_id"],
         "device": env.device,
+        "effective_spec": effective_spec,
     }
 
 
@@ -191,6 +291,17 @@ class IsaacPickPlaceEnvAdapter:
                     self.env._reset_idx(torch.tensor([int(slot)], device=self.env.device))
             except Exception as exc:
                 raise EvalContractError(f"per-slot reset failed for slot {slot} seed {seed}: {exc}") from exc
+        # Match ManagerBasedEnv.reset(): push the reset writes into the sim and forward kinematics before
+        # reading observations (asset data is invalidated by the *_index writes; sensors refresh on env.step).
+        scene = getattr(self.env, "scene", None)
+        sim = getattr(self.env, "sim", None)
+        try:
+            if scene is not None and hasattr(scene, "write_data_to_sim"):
+                scene.write_data_to_sim()
+            if sim is not None and hasattr(sim, "forward"):
+                sim.forward()
+        except Exception as exc:
+            raise EvalContractError(f"post-reset sim forward failed: {exc}") from exc
         self._last_obs = self._compute_obs()
         return self._extract_raw(self._last_obs)
 

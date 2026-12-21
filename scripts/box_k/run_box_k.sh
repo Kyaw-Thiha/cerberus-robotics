@@ -527,7 +527,7 @@ require_k0b_outputs() {  # require_k0b_outputs ITEM REQUIRED_PATHS...
   fi
   local p
   for p in "$@"; do
-    if [[ ! -e "$p" ]]; then
+    if [[ ! -e "$(to_host_path "$p")" ]]; then
       echo "[box_k] $item requires K0b output missing: $p (run --phase K0b)" >>"$WORK_DIR/logs/${item}.log"
       return 1
     fi

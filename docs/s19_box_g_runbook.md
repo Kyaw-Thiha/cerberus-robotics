@@ -108,23 +108,34 @@ CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-g CERBERUS_HOST_DATA=$HOME/cerberu
 P2 evidence: S18 eval script is `policy/locomotion/plugins/jeplo_lab3/rl/eval/eval_jeplo_lab3.py`
 (`outputs/s18_status/box_c_run.md:24-28`: v2 0.9790, v1 arm-stowed 0.9888); the probe reuses the
 twin runner `arm_motion_stability_eval.py --policy-mode v1` (strips arm obs, keeps Play-v2 random
-arm motion). P3 conditions A–F are in `scripts/box_g/boxg_common.py::P3_CONDITIONS` (A legacy,
-B all fixes, C DCPC pair, D leg_rate_50hz, E arm Lidar mask + target rate limit, F depth delay;
-base-free via a temporary teacher.yaml copy, never edited). P4 arm joint indices `(8,13,14,15,16,17)`
+arm motion). P3 conditions A–F are in `scripts/box_g/boxg_common.py::P3_CONDITIONS`:
+A = legacy_bridge as S18 with untrained Gaussian arm moving std 1.0; B = A with the arm action
+(first 6 joint targets) zeroed; C = B + leg_rate_50hz; D = arm moving + leg_rate_50hz +
+fix_dcpc_order; E = D + arm_lidar_mask; F = E + arm_target_rate_limit with the remaining two
+fixes on (all fixes). Each condition run is 128 envs, 600 steps, base free (temporary teacher.yaml
+copy, never edited) with Wilson CI. P4 arm joint indices `(8,13,14,15,16,17)`
 from `obs/joint_pos`; force applied to the EE body via `set_external_force_and_torque`.
 
 ## 4. G4 drawer chain (L0..L3 lab-recipe variants, eval every 50 iterations)
 
 ```bash
 $PY scripts/box_g/run_drawer_chain.py --out_dir outputs/s19_status/boxg/drawer_chain --dry-run
+# L3 opt-in (only when P1/audit evidence says the gripper cannot hold the handle):
+#   add --enable_l3 --l3_evidence <p1_or_audit.json>
 # inside the container (spawns isaaclab.sh -p train/eval/rollout subprocesses):
 CERBERUS_GPUS=device=0 CERBERUS_CACHE_SUFFIX=-g CERBERUS_HOST_DATA=$HOME/cerberus-data bash scripts/host/vm_container.sh \
   "$CTR && /workspace/isaaclab/isaaclab.sh -p scripts/box_g/run_drawer_chain.py \
    --out_dir /workspace/cerberus-data/box_g/drawer_chain --num_envs 1024 --max_iterations 3000 --leg_models $JEPLO_V2_MODELS"
 ```
 
-Variants: `L0_lab` (all switches off), `L1_success_term`, `L2_stage_gating` (L1 + stage_gating),
-`L3_staged_reset` (L2 + staged_reset_buffer); `start_open_curriculum` / `push_or_hook` stay off.
+Variants: `L0_lab` (recipe lab, all switches off), `L1_staged_reset` (L0 + staged_reset_buffer),
+`L2_start_open` (L1 + start_open_curriculum: training starts 0.10 m open; eval and rollouts still
+start closed using a separate `_eval_closed.yaml`), `L3_hook_zero_friction` (L2 + push_or_hook/hook
+and zero handle friction). L3 is opt-in (`--enable_l3`) and runs only if `--l3_evidence` is a
+P1/audit JSON with `gripper_cannot_hold_handle: true` (or verdict `cannot_hold`); otherwise L3 is
+skipped by default and logged in `l3_status`. success_termination and stage_gating stay off.
 Each variant has a 45-min box; deterministic `eval_teacher.py` runs on every new checkpoint
 (every 50 iterations); the chain stops when `success_rate_33 >= 0.50` and then records 500 teacher
 rollouts via `scripts/box_g/record_teacher_rollouts.py` (`<out_dir>/rollouts/<variant>_500.hdf5`).
+L3 zero handle friction edits only the loaded env cfg event `cabinet_physics_material` friction
+ranges to (0, 0) in `teacher_variant_entry.py`/`record_teacher_rollouts.py`; teacher.yaml is untouched.

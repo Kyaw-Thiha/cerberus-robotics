@@ -368,6 +368,11 @@ class FfmpegVideoWriter:
         self.fps = int(fps)
         self.codec = codec
         self.frames_written = 0
+        if shutil.which(ffmpeg) is None:
+            # Container images may lack ffmpeg: fall back to the static binary shipped by imageio-ffmpeg.
+            import imageio_ffmpeg
+
+            ffmpeg = imageio_ffmpeg.get_ffmpeg_exe()
         opts = [ffmpeg, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
                 "-s", f"{self.width}x{self.height}", "-r", str(self.fps), "-i", "-",
                 "-c:v", codec, "-pix_fmt", "yuv420p"]

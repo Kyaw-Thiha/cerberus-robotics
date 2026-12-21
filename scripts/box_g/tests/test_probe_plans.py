@@ -45,7 +45,11 @@ def test_p3_plan_and_pure_helpers(tmp_path):
     assert plan is None
     table = p3.build_condition_table()
     assert len(table) == 6 and table[0]["condition"] == "A_legacy"
-    assert all(table[1]["effective_flags"].values())
+    assert table[0]["arm_action"] == "random" and table[1]["arm_action"] == "zero"
+    assert all(table[1]["effective_flags"].values()) is False
+    assert all(table[2]["effective_flags"].values()) is False
+    assert table[2]["effective_flags"]["leg_rate_50hz"] is True
+    assert all(table[5]["effective_flags"].values()) is True
     actions = p3.sample_untrained_arm_policy(42, 8, 20, std=1.0)
     assert actions.shape == (20, 8, 10)
     assert np.all(actions[..., 7:] == 0.0)
@@ -88,11 +92,36 @@ def test_drawer_dry_run_plan(tmp_path, capsys):
     assert rc == 0
     plan = json.loads(capsys.readouterr().out)
     variants = plan["variants"]
-    assert [v["variant"] for v in variants] == list(c.DRAWER_VARIANT_ORDER)
-    assert variants[0]["switches"]["success_termination"] is False
-    assert variants[1]["switches"]["success_termination"] is True
-    assert variants[2]["switches"]["stage_gating"] is True
-    assert variants[3]["switches"]["staged_reset_buffer"] is True
+    # L3 is opt-in and skipped by default.
+    assert [v["variant"] for v in variants] == list(c.DRAWER_VARIANT_ORDER[:3])
+    assert "L3 skipped" in plan["l3_status"]
+    assert all(v["switches_train"]["success_termination"] is False for v in variants)
+    assert all(v["switches_train"]["stage_gating"] is False for v in variants)
+    assert all(not v["switches_train"]["staged_reset_buffer"] for v in variants[:1])
+    assert variants[1]["switches_train"]["staged_reset_buffer"] is True
+    assert variants[2]["switches_train"]["start_open_curriculum"] is True
+    assert variants[2]["switches_eval"]["start_open_curriculum"] is False
     assert all(v["eval_every_iterations"] == 50 for v in variants)
     assert all(v["usable_threshold"] == 0.5 for v in variants)
     assert "500" in " ".join(variants[0]["rollout_command"])
+
+    # Opt-in flag plus evidence saying the gripper cannot hold enables L3 (hook + zero friction).
+    evidence = tmp_path / "p1_audit.json"
+    evidence.write_text(json.dumps({"gripper_cannot_hold_handle": True}))
+    assert chain.main(["--dry-run", "--out_dir", str(tmp_path / "e1"),
+                       "--enable_l3", "--l3_evidence", str(evidence)]) == 0
+    plan_l3 = json.loads(capsys.readouterr().out)
+    assert [v["variant"] for v in plan_l3["variants"]] == list(c.DRAWER_VARIANT_ORDER)
+    l3 = plan_l3["variants"][3]
+    assert l3["switches_train"]["push_or_hook"] is True
+    assert l3["switches_train"]["staged_reset_buffer"] is True
+    assert l3["switches_train"]["start_open_curriculum"] is True
+    assert l3["switches_eval"]["start_open_curriculum"] is False
+    assert l3["zero_handle_friction"] is True
+    # Without positive evidence L3 stays skipped even with the flag.
+    evidence.write_text(json.dumps({"gripper_cannot_hold_handle": False}))
+    assert chain.main(["--dry-run", "--out_dir", str(tmp_path / "e2"),
+                       "--enable_l3", "--l3_evidence", str(evidence)]) == 0
+    plan_no = json.loads(capsys.readouterr().out)
+    assert [v["variant"] for v in plan_no["variants"]] == list(c.DRAWER_VARIANT_ORDER[:3])
+    assert "L3 skipped" in plan_no["l3_status"]

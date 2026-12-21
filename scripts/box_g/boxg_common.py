@@ -121,17 +121,34 @@ def wilson_summary(successes: int, n: int) -> dict[str, Any]:
             "wilson_lo": float(lo), "wilson_hi": float(hi)}
 
 
-# --- P3 bridge-isolation conditions (INFERRED design; flags from docs/leg_bridge_flags.md) --------
-# A legacy (all fixes off); B all fixes on; C-F isolate the three consistent flag groups.
+# --- P3 bridge-isolation conditions (flags from docs/leg_bridge_flags.md) ------------------------
+# A legacy as S18 (arm moving Gaussian); B A with arm action zeroed; C B + leg_rate_50hz;
+# D arm moving + leg_rate_50hz + fix_dcpc_order; E D + arm_lidar_mask;
+# F E + arm_target_rate_limit with the remaining two fixes on so F is all fixes.
 P3_CONDITIONS: dict[str, dict[str, Any]] = {
-    "A_legacy": {"legacy_bridge": True, "bridge_flags": {}},
-    "B_all_fixes": {"legacy_bridge": False, "bridge_flags": {}},
-    "C_dcpc_pair": {"legacy_bridge": True,
-                    "bridge_flags": {"fix_dcpc_order": True, "dcpc_goal_commanded": True}},
-    "D_leg_rate_50hz": {"legacy_bridge": True, "bridge_flags": {"leg_rate_50hz": True}},
-    "E_arm_obs_rate": {"legacy_bridge": True,
-                       "bridge_flags": {"arm_lidar_mask": True, "arm_target_rate_limit": True}},
-    "F_depth_delay": {"legacy_bridge": True, "bridge_flags": {"depth_delay": True}},
+    "A_legacy": {"legacy_bridge": True, "bridge_flags": {}, "arm_action": "random"},
+    "B_arm_fixed": {"legacy_bridge": True, "bridge_flags": {}, "arm_action": "zero"},
+    "C_arm_fixed_leg_rate": {
+        "legacy_bridge": True, "bridge_flags": {"leg_rate_50hz": True}, "arm_action": "zero",
+    },
+    "D_arm_leg_rate_dcpc": {
+        "legacy_bridge": True,
+        "bridge_flags": {"leg_rate_50hz": True, "fix_dcpc_order": True},
+        "arm_action": "random",
+    },
+    "E_arm_lidar_mask": {
+        "legacy_bridge": True,
+        "bridge_flags": {"leg_rate_50hz": True, "fix_dcpc_order": True, "arm_lidar_mask": True},
+        "arm_action": "random",
+    },
+    "F_all_fixes": {
+        "legacy_bridge": True,
+        "bridge_flags": {
+            "leg_rate_50hz": True, "fix_dcpc_order": True, "arm_lidar_mask": True,
+            "arm_target_rate_limit": True, "dcpc_goal_commanded": True, "depth_delay": True,
+        },
+        "arm_action": "random",
+    },
 }
 P3_DEFAULTS = {
     "num_episodes": 128,
@@ -143,6 +160,16 @@ P3_DEFAULTS = {
     "fall_drop_m": 0.15,
 }
 P3_CONDITION_ORDER = tuple(P3_CONDITIONS)
+
+
+def apply_p3_arm_action(actions: Any, condition: Mapping[str, Any]) -> np.ndarray:
+    """Return (steps, envs, 10) P3 actions; arm joints zeroed for conditions with arm_action zero."""
+    arr = np.array(actions, dtype=np.float32, copy=True)
+    if arr.ndim < 1 or arr.shape[-1] != 10:
+        raise ValueError(f"P3 actions must have last dim 10, got {arr.shape}")
+    if str(condition.get("arm_action", "random")) == "zero":
+        arr[..., :6] = 0.0  # gripper sign and zero base stay as in A
+    return arr
 
 
 def resolve_p3_flags(condition: Mapping[str, Any]) -> dict[str, bool]:
@@ -291,22 +318,31 @@ def parse_steps_per_sec(log_text: str, fallback_steps: int, fallback_seconds: fl
 
 
 # --- G4 drawer recipe variants ------------------------------------------------------------------
-# L0 = lab baseline; L1..L3 add the reproducible shaping switches cumulatively (start_open_curriculum
-# and push_or_hook stay off: easier curriculum / stage-skip).
+# L0 lab (all switches off); L1 = L0 + staged_reset_buffer; L2 = L1 + start_open_curriculum
+# (training starts 0.10 m open, eval closed); L3 = L2 + push_or_hook and zero handle friction,
+# opt-in only when P1/audit says the gripper cannot hold the handle. success_termination and
+# stage_gating stay off in every variant.
 DRAWER_VARIANTS: dict[str, dict[str, Any]] = {
-    "L0_lab": {"success_termination": False, "stage_gating": False, "staged_reset_buffer": False},
-    "L1_success_term": {"success_termination": True, "stage_gating": False, "staged_reset_buffer": False},
-    "L2_stage_gating": {"success_termination": True, "stage_gating": True, "staged_reset_buffer": False},
-    "L3_staged_reset": {"success_termination": True, "stage_gating": True, "staged_reset_buffer": True},
+    "L0_lab": {"success_termination": False, "stage_gating": False, "staged_reset_buffer": False,
+               "start_open_curriculum": False, "push_or_hook": False},
+    "L1_staged_reset": {"success_termination": False, "stage_gating": False, "staged_reset_buffer": True,
+                        "start_open_curriculum": False, "push_or_hook": False},
+    "L2_start_open": {"success_termination": False, "stage_gating": False, "staged_reset_buffer": True,
+                      "start_open_curriculum": True, "push_or_hook": False},
+    "L3_hook_zero_friction": {"success_termination": False, "stage_gating": False, "staged_reset_buffer": True,
+                              "start_open_curriculum": True, "push_or_hook": True},
 }
-DRAWER_VARIANT_ORDER = ("L0_lab", "L1_success_term", "L2_stage_gating", "L3_staged_reset")
+DRAWER_VARIANT_ORDER = ("L0_lab", "L1_staged_reset", "L2_start_open", "L3_hook_zero_friction")
+DRAWER_L3_VARIANT = "L3_hook_zero_friction"
 DRAWER_USABLE_RATE = 0.50
 DRAWER_VARIANT_MINUTES = 45.0
 DRAWER_EVAL_EVERY = 50
 DRAWER_ROLLOUT_COUNT = 500
 
 
-def drawer_variant_config(base_cfg: Mapping[str, Any], variant: str) -> dict[str, Any]:
+def drawer_variant_config(
+    base_cfg: Mapping[str, Any], variant: str, *, eval_closed_start: bool = False
+) -> dict[str, Any]:
     """Copy a parsed teacher.yaml and set recipe switches/label for a named L variant."""
     if variant not in DRAWER_VARIANTS:
         raise ValueError(f"unknown drawer variant {variant!r}; expected one of {list(DRAWER_VARIANT_ORDER)}")
@@ -315,11 +351,52 @@ def drawer_variant_config(base_cfg: Mapping[str, Any], variant: str) -> dict[str
     switches = recipe.setdefault("switches", {})
     for name, value in DRAWER_VARIANTS[variant].items():
         switches[name] = bool(value)
-    switches.setdefault("start_open_curriculum", False)
-    switches.setdefault("push_or_hook", False)
-    recipe["name"] = f"lab_{variant}"
-    recipe["label"] = f"LAB baseline + {variant}"
+    if eval_closed_start:
+        switches["start_open_curriculum"] = False  # eval and rollouts always start closed
+    if variant == DRAWER_L3_VARIANT:
+        cfg["box_g_l3"] = {"zero_handle_friction": True}
+    recipe["name"] = f"lab_{variant}" + ("_eval_closed" if eval_closed_start else "")
+    recipe["label"] = f"LAB baseline + {variant}" + (
+        " (eval closed start)" if eval_closed_start else ""
+    )
     return cfg
+
+
+def l3_gripper_unholdable_from_evidence(evidence: Any) -> bool:
+    """True only when P1/audit evidence explicitly says the gripper cannot hold the handle."""
+    if evidence is True:
+        return True
+    if not isinstance(evidence, Mapping):
+        return False
+    for key in ("gripper_cannot_hold_handle", "cannot_hold_handle", "l3_required"):
+        if evidence.get(key) is True:
+            return True
+    verdict = str(evidence.get("verdict") or evidence.get("gripper_verdict") or "").strip().lower()
+    if verdict in {"cannot_hold", "cannot_hold_handle", "unholdable", "gripper_cannot_hold_handle"}:
+        return True
+    return any(
+        l3_gripper_unholdable_from_evidence(evidence[key])
+        for key in ("p1", "audit", "l3")
+        if key in evidence
+    )
+
+
+def zero_handle_friction_requested(cfg: Mapping[str, Any]) -> bool:
+    """True when a box_g_l3 variant teacher config asks to zero handle friction."""
+    block = cfg.get("box_g_l3")
+    return isinstance(block, Mapping) and bool(block.get("zero_handle_friction", False))
+
+
+def zero_out_handle_friction_cfg(env_cfg: Any) -> bool:
+    """Set the cabinet handle material event friction ranges to (0, 0) on a loaded env cfg."""
+    events = getattr(env_cfg, "events", None)
+    term = getattr(events, "cabinet_physics_material", None)
+    params = getattr(term, "params", None)
+    if not isinstance(params, dict):
+        return False
+    params["static_friction_range"] = (0.0, 0.0)
+    params["dynamic_friction_range"] = (0.0, 0.0)
+    return True
 
 
 def drawer_usable(eval_payload: Mapping[str, Any], *, min_rate: float = DRAWER_USABLE_RATE) -> bool:

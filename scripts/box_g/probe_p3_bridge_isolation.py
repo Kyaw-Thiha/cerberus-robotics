@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Probe P3: bridge isolation conditions A-F (base free, 128 envs, 600 steps, untrained Gaussian arm).
 
-Conditions isolate the six ``docs/leg_bridge_flags.md`` fixes against the teacher env with the
-recipe's base pin turned off (a temporary variant teacher YAML; teacher.yaml is never edited).
-``--dry-run`` prints the condition table on CPU; the simulator path is UNTESTED IN SIMULATOR.
+A is legacy_bridge as S18 with arm moving (Gaussian std 1.0); B = A with the arm action zeroed;
+C = B + leg_rate_50hz; D = arm moving + leg_rate_50hz + fix_dcpc_order; E = D + arm_lidar_mask;
+F = E + arm_target_rate_limit (all fixes). Recipe base pin is off via a temporary variant teacher
+YAML; teacher.yaml is never edited. ``--dry-run`` prints the table on CPU; sim path UNTESTED.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ def build_condition_table() -> list[dict[str, Any]]:
             "condition": name,
             "legacy_bridge": bool(cond.get("legacy_bridge", False)),
             "bridge_flags": dict(cond.get("bridge_flags", {})),
+            "arm_action": str(cond.get("arm_action", "random")),
             "effective_flags": common.resolve_p3_flags(cond),
         })
     return rows
@@ -93,6 +95,7 @@ def _run_condition(args: argparse.Namespace, name: str, variant_yaml: Path, acti
 
     register.register_all(gym)
     cond = common.P3_CONDITIONS[name]
+    actions = common.apply_p3_arm_action(actions, cond)
     env_cfg = load_env_cfg(TASK_ID)
     num_envs = int(args.num_episodes)
     env_cfg.scene.num_envs = num_envs
@@ -130,6 +133,7 @@ def _run_condition(args: argparse.Namespace, name: str, variant_yaml: Path, acti
         summary = common.wilson_summary(no_fall, num_envs)
         return {
             "condition": name,
+            "arm_action": str(cond.get("arm_action", "random")),
             "effective_flags": common.resolve_p3_flags(cond),
             "env_episodes": num_envs,
             "steps": int(args.steps),

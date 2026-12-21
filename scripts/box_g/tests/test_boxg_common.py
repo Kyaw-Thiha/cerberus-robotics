@@ -54,21 +54,30 @@ def test_wilson_summary_uses_repo_interval():
 
 def test_p3_conditions_and_flag_resolution():
     assert list(c.P3_CONDITION_ORDER) == [
-        "A_legacy", "B_all_fixes", "C_dcpc_pair", "D_leg_rate_50hz", "E_arm_obs_rate", "F_depth_delay",
+        "A_legacy", "B_arm_fixed", "C_arm_fixed_leg_rate",
+        "D_arm_leg_rate_dcpc", "E_arm_lidar_mask", "F_all_fixes",
     ]
     a = c.resolve_p3_flags(c.P3_CONDITIONS["A_legacy"])
-    assert all(v is False for v in a.values())
-    b = c.resolve_p3_flags(c.P3_CONDITIONS["B_all_fixes"])
-    assert all(v is True for v in b.values())
-    cl = c.resolve_p3_flags(c.P3_CONDITIONS["C_dcpc_pair"])
-    assert cl["fix_dcpc_order"] and cl["dcpc_goal_commanded"]
-    assert not cl["leg_rate_50hz"] and not cl["arm_lidar_mask"]
-    dl = c.resolve_p3_flags(c.P3_CONDITIONS["D_leg_rate_50hz"])
-    assert dl["leg_rate_50hz"] and not dl["fix_dcpc_order"]
-    el = c.resolve_p3_flags(c.P3_CONDITIONS["E_arm_obs_rate"])
-    assert el["arm_lidar_mask"] and el["arm_target_rate_limit"] and not el["depth_delay"]
-    fl = c.resolve_p3_flags(c.P3_CONDITIONS["F_depth_delay"])
-    assert fl["depth_delay"] and not fl["arm_lidar_mask"]
+    b = c.resolve_p3_flags(c.P3_CONDITIONS["B_arm_fixed"])
+    cl = c.resolve_p3_flags(c.P3_CONDITIONS["C_arm_fixed_leg_rate"])
+    dl = c.resolve_p3_flags(c.P3_CONDITIONS["D_arm_leg_rate_dcpc"])
+    el = c.resolve_p3_flags(c.P3_CONDITIONS["E_arm_lidar_mask"])
+    fl = c.resolve_p3_flags(c.P3_CONDITIONS["F_all_fixes"])
+    assert all(v is False for v in a.values()) and all(v is False for v in b.values())
+    assert cl["leg_rate_50hz"] and sum(cl.values()) == 1
+    assert dl["leg_rate_50hz"] and dl["fix_dcpc_order"] and sum(dl.values()) == 2
+    assert el["leg_rate_50hz"] and el["fix_dcpc_order"] and el["arm_lidar_mask"]
+    assert sum(el.values()) == 3
+    assert all(fl.values())
+    assert [c.P3_CONDITIONS[k]["arm_action"] for k in c.P3_CONDITION_ORDER] == [
+        "random", "zero", "zero", "random", "random", "random",
+    ]
+    actions = np.ones((4, 2, 10), dtype=np.float32)
+    zeroed = c.apply_p3_arm_action(actions, c.P3_CONDITIONS["B_arm_fixed"])
+    assert np.all(zeroed[..., :6] == 0.0)
+    assert np.array_equal(zeroed[..., 6:], actions[..., 6:])
+    assert np.array_equal(actions, np.ones((4, 2, 10), dtype=np.float32))  # input not mutated
+    assert np.array_equal(c.apply_p3_arm_action(actions, c.P3_CONDITIONS["A_legacy"]), actions)
 
 
 def test_p2_extend_rule():
@@ -128,15 +137,37 @@ def test_log_parsing_and_checkpoint_discovery(tmp_path):
 
 def test_drawer_variants_and_usable(tmp_path):
     base = {"recipe": {"switches": {"success_termination": False, "stage_gating": False}}}
-    cfg = c.drawer_variant_config(base, "L1_success_term")
-    sw = cfg["recipe"]["switches"]
-    assert sw["success_termination"] and not sw["stage_gating"] and not sw["staged_reset_buffer"]
-    assert not sw["start_open_curriculum"] and not sw["push_or_hook"]
+    l0 = c.drawer_variant_config(base, "L0_lab")["recipe"]["switches"]
+    l1 = c.drawer_variant_config(base, "L1_staged_reset")["recipe"]["switches"]
+    l2 = c.drawer_variant_config(base, "L2_start_open")["recipe"]["switches"]
+    l2_eval = c.drawer_variant_config(base, "L2_start_open", eval_closed_start=True)["recipe"]["switches"]
+    l3_cfg = c.drawer_variant_config(base, "L3_hook_zero_friction")
+    l3 = l3_cfg["recipe"]["switches"]
+    l3_eval = c.drawer_variant_config(base, "L3_hook_zero_friction", eval_closed_start=True)["recipe"]["switches"]
+    assert all(v is False for v in l0.values())
+    assert l1["staged_reset_buffer"] and not l1["start_open_curriculum"] and not l1["push_or_hook"]
+    assert l2["staged_reset_buffer"] and l2["start_open_curriculum"] and not l2["push_or_hook"]
+    assert l2_eval["staged_reset_buffer"] and not l2_eval["start_open_curriculum"]
+    assert l3["staged_reset_buffer"] and l3["start_open_curriculum"] and l3["push_or_hook"]
+    assert not l3["success_termination"] and not l3["stage_gating"]
+    assert l3_eval["push_or_hook"] and not l3_eval["start_open_curriculum"]
+    assert c.zero_handle_friction_requested(l3_cfg)
     assert base["recipe"]["switches"]["success_termination"] is False  # not mutated
-    l3 = c.drawer_variant_config(base, "L3_staged_reset")["recipe"]["switches"]
-    assert l3["success_termination"] and l3["stage_gating"] and l3["staged_reset_buffer"]
     with pytest.raises(ValueError):
         c.drawer_variant_config(base, "L9")
+    assert c.l3_gripper_unholdable_from_evidence({"gripper_cannot_hold_handle": True})
+    assert c.l3_gripper_unholdable_from_evidence({"p1": {"verdict": "cannot_hold"}})
+    assert not c.l3_gripper_unholdable_from_evidence({"gripper_cannot_hold_handle": False})
+    assert not c.l3_gripper_unholdable_from_evidence({})
+    from types import SimpleNamespace
+
+    event = SimpleNamespace(params={"static_friction_range": (1.0, 1.25),
+                                    "dynamic_friction_range": (1.25, 1.5)})
+    cfg = SimpleNamespace(events=SimpleNamespace(cabinet_physics_material=event))
+    assert c.zero_out_handle_friction_cfg(cfg)
+    assert event.params["static_friction_range"] == (0.0, 0.0)
+    assert event.params["dynamic_friction_range"] == (0.0, 0.0)
+    assert not c.zero_out_handle_friction_cfg(SimpleNamespace(events=SimpleNamespace()))
     payload = {"modes": {"deterministic": {"predicate_33": {"success_rate_33": 0.5}}}}
     assert c.drawer_usable(payload) is True
     payload["modes"]["deterministic"]["predicate_33"]["success_rate_33"] = 0.49

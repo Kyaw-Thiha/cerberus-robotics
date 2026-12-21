@@ -16,9 +16,13 @@ import time
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts.box_g import boxg_common as common
 
 
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
@@ -42,10 +46,15 @@ def _run(args: argparse.Namespace) -> int:
     import torch
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 
+    zero_friction = False
     if args.teacher_config:
         import policy.manipulation.skills.articulated_open.staged_reset_buffer as srb
 
-        srb.DEFAULT_TEACHER_CONFIG = Path(args.teacher_config).resolve()
+        cfg_path = Path(args.teacher_config).resolve()
+        srb.DEFAULT_TEACHER_CONFIG = cfg_path
+        zero_friction = common.zero_handle_friction_requested(
+            yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+        )
     from common.cerberus_compat.cfg_registry import load_agent_cfg, load_env_cfg
     from common.cerberus_compat.rsl_rl_compat import (
         check_checkpoint_format,
@@ -59,6 +68,8 @@ def _run(args: argparse.Namespace) -> int:
     register.register_all()
     task_id = register.TASK_ID_DRAWER if args.task == "drawer" else register.TASK_ID_DOOR
     env_cfg = load_env_cfg(task_id)
+    if zero_friction and not common.zero_out_handle_friction_cfg(env_cfg):
+        raise RuntimeError("L3 zero_handle_friction: env cfg has no cabinet_physics_material params")
     env_cfg.scene.num_envs = int(args.num_envs)
     env_cfg.seed = int(args.seed)
     env = ArticulatedOpenTeacherEnv(

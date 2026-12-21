@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Closed-loop eval CLI for drawer (articulated_open) vision ACT checkpoints and the RL teacher.
+
+Asserts env contract (env id, scene, camera config, resolution, control rate, predicate) against the
+converted dataset metadata before any episode. Fixed seed list is shared by every cell. Outputs
+per-episode JSON, results.csv row (pick_place schema + predicate columns), and wrist|global mp4 of
+the first 3 successes / 5 failures. Simulator path UNTESTED IN SIMULATOR.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from policy.manipulation.datasets.obs_spec import load_observation_spec
+from policy.manipulation.eval.contract import (
+    EvalContractError,
+    assert_runtime_contract,
+    load_dataset_contract,
+)
+from policy.manipulation.eval.drawer_rollout import (
+    drawer_results_row,
+    run_drawer_rollout,
+    upsert_drawer_results_row,
+    write_drawer_episode_records,
+)
+from policy.manipulation.eval.videos import VideoCollector
+from policy.manipulation.skills.articulated_open.success import load_strict_success
+
+DEFAULT_CONFIG = _REPO_ROOT / "policy" / "manipulation" / "eval" / "config.yaml"
+SKILL = "articulated_open"
+OBS_VARIANT = "vision"
+
+
+class EvalCliError(ValueError):
+    """Raised for CLI argument/checkpoint contract failures."""
+
+
+def load_config(path: str | Path | None = None) -> dict[str, Any]:
+    with Path(path or DEFAULT_CONFIG).open(encoding="utf-8") as fh:
+        return yaml.safe_load(fh) or {}
+
+
+def fixed_seeds(n_episodes: int, seed_base: int) -> list[int]:
+    if isinstance(n_episodes, bool) or not isinstance(n_episodes, int) or n_episodes < 1:
+        raise EvalCliError(f"n_episodes must be a positive int, got {n_episodes!r}")
+    if isinstance(seed_base, bool) or not isinstance(seed_base, int):
+        raise EvalCliError(f"seed_base must be an int, got {seed_base!r}")
+    return [seed_base + i for i in range(n_episodes)]
+
+
+def validate_lerobot_checkpoint(path: str | Path) -> Path:
+    p = Path(path)
+    parts = [part.lower() for part in p.parts]
+    if any("best" in part for part in parts):
+        raise EvalCliError(f"checkpoint path must be explicit, never a 'best' checkpoint: {p}")
+    if not (p / "config.json").is_file() and not (p / "pretrained_model" / "config.json").is_file():
+        raise EvalCliError(f"checkpoint {p} is not a pretrained_model dir (missing config.json)")
+    return p
+
+
+def validate_teacher_checkpoint(path: str | Path) -> Path:
+    p = Path(path)
+    if not p.is_file():
+        raise EvalCliError(f"teacher checkpoint file not found: {p}")
+    if "best" in [part.lower() for part in p.parts]:
+        raise EvalCliError(f"teacher checkpoint must be explicit, never a 'best' checkpoint: {p}")
+    return p
+
+
+def assert_predicate_parity(contract: Mapping[str, Any]) -> None:
+    """Dataset predicate metadata must equal the pre-registered articulated_open strict predicate."""
+    params = load_strict_success()
+    contract_pred = contract.get("predicate") or {}
+    if not isinstance(contract_pred, Mapping):
+        raise EvalContractError("dataset contract lacks predicate mapping")
+    expected = {
+        "open_threshold": float(params["open_threshold"]),
+        "hold_time_s": float(params["hold_time_s"]),
+        "secondary_open_threshold": float(params["secondary_open_threshold"]),
+    }
+    for key, want in expected.items():
+        got = contract_pred.get(key)
+        if got is None or abs(float(got) - want) > 1e-9:
+            raise EvalContractError(f"predicate metadata {key}={got!r} != pre-registered {want!r}")
+    if contract.get("predicate_version") != "articulated_open_strict_v1":
+        raise EvalContractError(
+            f"predicate_version {contract.get('predicate_version')!r} != articulated_open_strict_v1"
+        )
+
+
+def _expected_runtime_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
+    env = spec["env"]
+    return {
+        "env_id": env["env_id"],
+        "scene": env["scene"],
+        "camera_mode": env["camera_mode"],
+        "camera_sensors": dict(env["camera_sensors"]),
+        "image_resolution": list(env["image_resolution"]),
+        "control_rate_hz": env["control_rate_hz"],
+        "control_dt_s": env["control_dt_s"],
+    }
+
+
+def _git_commit() -> str:
+    try:
+        return subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
+
+def predicate_description(contract: Mapping[str, Any]) -> str:
+    p = contract.get("predicate") or load_strict_success()
+    return (
+        f"articulated_open_strict_v1:open_fraction>={float(p['open_threshold'])}_held_"
+        f"{float(p['hold_time_s'])}s;secondary>={float(p['secondary_open_threshold'])}"
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--dataset", required=True, help="converted drawer LeRobot v3 dataset root")
+    ap.add_argument("--policy", choices=("learned", "teacher"), default="learned")
+    ap.add_argument("--checkpoint", default="", help="explicit ACT pretrained_model dir or teacher .pt file")
+    ap.add_argument("--episodes", type=int, default=None)
+    ap.add_argument("--seed-base", type=int, default=None)
+    ap.add_argument("--parallel-envs", type=int, default=None)
+    ap.add_argument("--max-episode-steps", type=int, default=None)
+    ap.add_argument("--max-steps", type=int, default=None, help="overrides max-episode-steps")
+    ap.add_argument("--output-dir", default="outputs/il_eval_drawer")
+    ap.add_argument("--cell-id", default="")
+    ap.add_argument("--algo", default="")
+    ap.add_argument("--data-source", default="rl_teacher")
+    ap.add_argument("--n-demos", type=int, default=None)
+    ap.add_argument("--steps", type=int, default=100000)
+    ap.add_argument("--expert-successes", default="")
+    ap.add_argument("--deviations", default="")
+    ap.add_argument("--train-log", default="", help="optional lerobot-train log for pretrained backbone check")
+    ap.add_argument("--device", default="")
+    ap.add_argument("--save-videos", action="store_true", default=True)
+    ap.add_argument("--no-videos", dest="save_videos", action="store_false")
+    ap.add_argument("--config", default=str(DEFAULT_CONFIG))
+    ap.add_argument("--commit", default="")
+    args = ap.parse_args(argv)
+
+    cfg = load_config(args.config)
+    ev = cfg.get("eval", {})
+    episodes = int(args.episodes if args.episodes is not None else ev.get("episodes", 50))
+    seed_base = int(args.seed_base if args.seed_base is not None else ev.get("seed_base", 1000))
+    parallel_envs = int(args.parallel_envs if args.parallel_envs is not None else ev.get("parallel_envs", 8))
+    max_steps = int(
+        args.max_steps
+        if args.max_steps is not None
+        else args.max_episode_steps
+        if args.max_episode_steps is not None
+        else ev.get("max_episode_steps", 600)
+    )
+    seeds = fixed_seeds(episodes, seed_base)
+    spec = load_observation_spec(skill=SKILL)
+    deviations = [args.deviations] if args.deviations else []
+
+    # Contract checks happen before building the simulator.
+    contract = load_dataset_contract(args.dataset, OBS_VARIANT, skill=SKILL)
+    assert_predicate_parity(contract)
+    assert_runtime_contract(contract, _expected_runtime_from_spec(spec))
+    if contract["obs_variant"] != OBS_VARIANT:
+        raise EvalContractError(f"drawer eval requires vision variant, dataset has {contract['obs_variant']!r}")
+    if args.n_demos is None:
+        info = json.loads((Path(args.dataset) / "meta" / "info.json").read_text())
+        n_demos = int(info.get("total_episodes", 0))
+    else:
+        n_demos = int(args.n_demos)
+    commit = args.commit or _git_commit()
+    device = args.device or str(ev.get("device", "cuda:0"))
+    pretrained_flag: bool | str = "n/a"
+    expert_successes: int | str = args.expert_successes
+
+    # Imported lazily: simulator modules are unavailable on CPU-only laptops.
+    from policy.manipulation.eval.drawer_sim import (
+        IsaacDrawerEnvAdapter,
+        build_drawer_eval_env,
+        build_teacher_eval_policy,
+    )
+
+    eval_cfg = {
+        "parallel_envs": parallel_envs,
+        "max_episode_steps": max_steps,
+        "dt": contract["control_dt_s"],
+        "seed": seeds[0],
+        "device": device,
+        "resolution": int(contract["image_resolution"][0]),
+        "scene": contract["scene"],
+    }
+    state = build_drawer_eval_env(eval_cfg)
+    adapter = IsaacDrawerEnvAdapter(state)
+    # Snapshot the actual built env contract and abort on any mismatch with dataset metadata.
+    assert_runtime_contract(contract, adapter.runtime_contract())
+
+    if args.policy == "learned":
+        if not args.checkpoint:
+            raise EvalCliError("--checkpoint is required for --policy learned")
+        checkpoint = validate_lerobot_checkpoint(args.checkpoint)
+        from policy.manipulation.eval.policy_loader import (
+            LeRobotEvalPolicy,
+            check_pretrained_backbone_log,
+        )
+
+        policy: Any = LeRobotEvalPolicy(
+            checkpoint,
+            OBS_VARIANT,
+            device=device,
+            task=str(contract.get("task", "drawer")),
+        )
+        pretrained_flag = bool(policy.pretrained_backbone_loaded)
+        if args.train_log:
+            log_check = check_pretrained_backbone_log(args.train_log)
+            if not log_check["loaded"]:
+                deviations.append("train_log_missing_pretrained_backbone_evidence")
+            pretrained_flag = bool(pretrained_flag and log_check["loaded"])
+        else:
+            deviations.append("train_log_not_provided")
+    else:
+        if not args.checkpoint:
+            raise EvalCliError("--checkpoint is required for --policy teacher")
+        tcheckpoint = validate_teacher_checkpoint(args.checkpoint)
+        policy = build_teacher_eval_policy(state, str(tcheckpoint), device)
+
+    algo = args.algo or ("teacher" if args.policy == "teacher" else "act")
+    cell_id = args.cell_id or f"{algo}__{OBS_VARIANT}__n{n_demos}__steps{args.steps}__{args.policy}"
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    collector = None
+    if args.save_videos:
+        collector = VideoCollector(
+            out_dir,
+            cell_id,
+            fps=round(float(contract["control_rate_hz"])),
+            max_successes=int(ev.get("video_successes", 3)),
+            max_failures=int(ev.get("video_failures", 5)),
+            order=("wrist", "global"),
+        )
+    result = run_drawer_rollout(
+        adapter,
+        policy,
+        seeds,
+        max_episode_steps=max_steps,
+        dt=float(contract["control_dt_s"]),
+        spec=spec,
+        obs_variant=OBS_VARIANT,
+        task="drawer",
+        on_step=collector.on_step if collector is not None else None,
+        on_episode_end=collector.on_episode_end if collector is not None else None,
+        on_reset=collector.on_reset if collector is not None else None,
+    )
+    records = result["episodes"]
+    write_drawer_episode_records(out_dir, cell_id, records)
+    n_eval = len(records)
+    successes = sum(1 for r in records if r["success"])
+    successes_75 = sum(1 for r in records if r.get("reached_75"))
+    if collector is not None and collector.skipped:
+        deviations.append(f"videos_skipped_{len(collector.skipped)}")
+    params = load_strict_success()
+    row = drawer_results_row(
+        cell_id=cell_id,
+        algo=algo,
+        obs_variant=OBS_VARIANT,
+        data_source=args.data_source,
+        n_demos=n_demos,
+        steps=args.steps,
+        seed=seed_base,
+        n_eval=n_eval,
+        successes=successes,
+        successes_75=successes_75,
+        expert_successes=expert_successes,
+        env_id=contract["env_id"],
+        scene=contract["scene"],
+        dataset_id=contract.get("dataset_id", args.dataset),
+        predicate_version=contract.get("predicate_version", "articulated_open_strict_v1"),
+        predicate=predicate_description(contract),
+        open_threshold=float(params["open_threshold"]),
+        hold_time_s=float(params["hold_time_s"]),
+        secondary_open_threshold=float(params["secondary_open_threshold"]),
+        commit=commit,
+        pretrained_backbone_loaded=pretrained_flag,
+        deviations="; ".join(d for d in deviations if d),
+    )
+    upsert_drawer_results_row(out_dir / "results.csv", row)
+    summary = {
+        "cell_id": cell_id,
+        "row": row,
+        "seeds": seeds,
+        "episodes": records,
+        "contract": {k: contract.get(k) for k in (
+            "env_id", "scene", "camera_mode", "camera_sensors", "image_resolution", "control_rate_hz",
+            "control_dt_s", "obs_variant", "dataset_id", "predicate_version", "predicate", "fps",
+        )},
+        "videos": collector.written if collector is not None else [],
+        "videos_skipped": collector.skipped if collector is not None else [],
+    }
+    (out_dir / cell_id / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
+    print(json.dumps({
+        "cell_id": cell_id,
+        "successes": successes,
+        "n_eval": n_eval,
+        "reached_75": successes_75,
+        "wilson_lo": row["wilson_lo"],
+        "wilson_hi": row["wilson_hi"],
+    }, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (EvalContractError, EvalCliError) as exc:
+        print(f"[eval] ABORT: {exc}", file=sys.stderr)
+        sys.exit(1)

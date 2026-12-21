@@ -47,6 +47,7 @@ class VideoCollector:
         max_successes: int = 3,
         max_failures: int = 5,
         codec: str = "libx264",
+        order: Sequence[str] = ("global", "wrist"),
     ) -> None:
         self.out_dir = Path(out_dir) / "videos"
         self.cell_id = cell_id
@@ -54,6 +55,9 @@ class VideoCollector:
         self.max_successes = int(max_successes)
         self.max_failures = int(max_failures)
         self.codec = codec
+        if set(order) != {"global", "wrist"}:
+            raise ValueError(f"video order must contain global and wrist once, got {list(order)!r}")
+        self.order = tuple(order)
         self.frames: dict[int, dict[str, list[np.ndarray]]] = {}
         self.successes_written = 0
         self.failures_written = 0
@@ -110,8 +114,9 @@ class VideoCollector:
             path, gw + ww, gh, self.fps, codec=self.codec, crf=23, gop=2
         )
         try:
+            frames_by_cam = {"global": g_frames, "wrist": w_frames}
             for i in range(n):
-                side = np.concatenate([g_frames[i], w_frames[i]], axis=1)
+                side = np.concatenate([frames_by_cam[cam][i] for cam in self.order], axis=1)
                 writer.write(side)
         finally:
             writer.close()

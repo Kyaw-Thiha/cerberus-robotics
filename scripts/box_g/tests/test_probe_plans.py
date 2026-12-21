@@ -78,9 +78,34 @@ def test_p4_plan_and_trajectory_helpers(tmp_path, capsys):
     assert rc == 0
     plan = json.loads(capsys.readouterr().out)
     assert plan["probe"] == "P4" and plan["arm_interface"] == "joint_target"
-    assert set(plan["conditions"]) == {"cond1_no_force", "cond2_20n_2s"}
+    assert set(plan["conditions"]) == {"cond1_no_force", "cond2_20n_2s", "cond3_gaussian_arm"}
     assert plan["conditions"]["cond2_20n_2s"]["force_n"] == 20.0
     assert plan["conditions"]["cond2_20n_2s"]["start_s"] == [5.0, 15.0]
+    cond3 = plan["conditions"]["cond3_gaussian_arm"]
+    assert cond3["force_n"] == 0.0 and cond3["arm_action"] == "gaussian"
+    assert cond3["arm_action_std"] == 1.0 and cond3["label"] == "training env, no bridge"
+    rc3 = plan["resolved_conditions"]["cond3_gaussian_arm"]
+    assert rc3["num_episodes"] == 128 and rc3["steps"] == 600
+    assert rc3["gaussian_arm"] is True and rc3["force_n"] == 0.0
+    assert plan["resolved_conditions"]["cond1_no_force"]["num_episodes"] == 256
+    # cond3 target builder is pure and uses the exact P3 Gaussian arm draw.
+    gauss = p4.build_condition_targets(rc3, None)
+    assert gauss.shape == (600, 128, 6) and gauss.dtype == np.float32
+    p3_actions = p3.sample_untrained_arm_policy(42, 128, 600, std=1.0)
+    assert np.array_equal(gauss, p3_actions[..., :6])
+    assert np.array_equal(gauss, p4.build_condition_targets(rc3, None))
+    assert np.isclose(float(gauss.std()), 1.0, atol=0.03)
+    # --conditions selects only the requested condition in the plan.
+    assert p4.main(["--dry-run", "--checkpoint", "ckpt.pt", "--hdf5", "demos.hdf5",
+                    "--out_dir", str(tmp_path), "--conditions", "cond3_gaussian_arm"]) == 0
+    sel = json.loads(capsys.readouterr().out)
+    assert list(sel["resolved_conditions"]) == ["cond3_gaussian_arm"]
+    # Explicit CLI overrides apply to Gaussian condition; defaults stay otherwise.
+    assert p4.main(["--dry-run", "--checkpoint", "ckpt.pt", "--hdf5", "demos.hdf5",
+                    "--out_dir", str(tmp_path), "--conditions", "cond3_gaussian_arm",
+                    "--num-episodes", "7", "--steps", "11", "--arm-action-std", "0.5"]) == 0
+    ov = json.loads(capsys.readouterr().out)["resolved_conditions"]["cond3_gaussian_arm"]
+    assert (ov["num_episodes"], ov["steps"], ov["arm_action_std"]) == (7, 11, 0.5)
     raw = np.arange(20 * 30, dtype=np.float64).reshape(30, 20)
     traj = p4.extract_arm_joint_trajectory(raw)
     assert traj.shape == (30, 6)
@@ -217,3 +242,33 @@ def test_p4_registers_plugin_tasks_and_uses_joint_targets_and_world_force():
     assert 'env_cfg.arm_interface = "joint_targets"' in src
     assert "is_global=True" in src
     assert 'PLAY_TASK = "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2"' in src
+
+
+def test_p4_cond3_gaussian_arm_pure_helpers():
+    from types import SimpleNamespace
+
+    res = p4.resolve_p4_condition("cond3_gaussian_arm")
+    assert res["num_episodes"] == 128 and res["steps"] == 600
+    assert res["force_n"] == 0.0 and res["duration_s"] == 0.0
+    assert res["arm_action"] == "gaussian" and res["arm_action_std"] == 1.0
+    assert res["gaussian_arm"] is True and res["label"] == "training env, no bridge"
+    # No force window for cond3; force windows still work for cond2.
+    starts, ends, angles = p4._episode_force_steps(
+        SimpleNamespace(num_episodes=128, seed=42), 0.02, "cond3_gaussian_arm"
+    )
+    assert starts.shape == ends.shape == angles.shape == (128,)
+    assert np.all(starts == 0) and np.all(ends == 0) and np.all(angles == 0.0)
+    starts2, ends2, angles2 = p4._episode_force_steps(
+        SimpleNamespace(num_episodes=4, seed=42), 0.02, "cond2_20n_2s"
+    )
+    assert starts2.shape == (4,) and np.all(ends2 > starts2) and angles2.shape == (4,)
+    # Gaussian targets match P3's arm draw exactly for the same seed/env/step count.
+    p3_arm = p3.sample_untrained_arm_policy(42, 16, 32, std=1.0)[..., :6]
+    gauss = p4.build_condition_targets(
+        p4.resolve_p4_condition("cond3_gaussian_arm", num_episodes=16, steps=32), None
+    )
+    assert np.array_equal(gauss, p3_arm)
+    with pytest.raises(ValueError):
+        p4.resolve_p4_condition("cond9_nope")
+    with pytest.raises(ValueError):
+        p4.build_condition_targets(p4.resolve_p4_condition("cond1_no_force", num_episodes=4, steps=2), None)

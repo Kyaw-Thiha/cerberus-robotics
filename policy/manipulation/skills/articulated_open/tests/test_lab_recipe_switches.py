@@ -93,6 +93,34 @@ def test_lab_reward_params_thresholds_match_franka_cabinet_source():
     assert 'actuators["panda_arm"].joint_velocity_limit = 0.3' in franka
 
 
+def test_drawer_camera_specs_are_224_rgb_tiled_cameras():
+    specs = env_cfg.drawer_camera_specs()
+    assert set(specs) == {"wrist_cam", "global_cam"}
+    for spec in specs.values():
+        assert spec["height"] == spec["width"] == 224
+        assert spec["data_types"] == ["rgb"]
+        assert spec["convention"] == "ros"
+        norm = float(np.linalg.norm(spec["rot"]))
+        assert norm == pytest.approx(1.0, abs=1e-6)
+    assert specs["wrist_cam"]["prim_path"].endswith("/link5/wrist_cam")
+    assert specs["wrist_cam"]["pos"] == pytest.approx((0.0, 0.0, 0.190026), abs=1e-4)
+    assert specs["global_cam"]["prim_path"] == "{ENV_REGEX_NS}/GlobalCam"
+    assert specs["global_cam"]["pos"] == pytest.approx((-0.35, -1.15, 0.95))
+    # Global camera optical +Z points from the eye to the handle region target.
+    forward = np.array([0.42, 0.0, 0.55]) - np.array([-0.35, -1.15, 0.95])
+    forward = forward / np.linalg.norm(forward)
+    eye_q = specs["global_cam"]["rot"]
+    optical_z = np.array(
+        [
+            2 * (eye_q[0] * eye_q[2] + eye_q[3] * eye_q[1]),
+            2 * (eye_q[1] * eye_q[2] - eye_q[3] * eye_q[0]),
+            1 - 2 * (eye_q[0] ** 2 + eye_q[1] ** 2),
+        ]
+    )
+    # quaternion (x,y,z,w): R[:,2] = (2xz+2yw, 2yz-2xw, 1-2x^2-2y^2)
+    np.testing.assert_allclose(optical_z, forward, atol=1e-6)
+
+
 def test_lab_reward_weights_match_reference_franka_task():
     assert env_cfg.LAB_REWARD_WEIGHTS == {
         "approach_ee_handle": 2.0,

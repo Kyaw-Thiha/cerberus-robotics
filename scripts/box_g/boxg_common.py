@@ -192,9 +192,31 @@ def resolve_p3_flags(condition: Mapping[str, Any]) -> dict[str, bool]:
 P4_CONDITIONS: dict[str, dict[str, Any]] = {
     "cond1_no_force": {"force_n": 0.0, "duration_s": 0.0, "start_s": [0.0, 0.0]},
     "cond2_20n_2s": {"force_n": 20.0, "duration_s": 2.0, "start_s": [5.0, 15.0]},
+    "cond3_gaussian_arm": {
+        "force_n": 0.0,
+        "duration_s": 0.0,
+        "start_s": [0.0, 0.0],
+        "arm_action": "gaussian",
+        "arm_action_std": 1.0,
+        "num_episodes": 128,
+        "steps": 600,
+        "label": "training env, no bridge",
+    },
 }
 P4_DEFAULTS = {"num_episodes": 256, "steps": 600, "seed": 42}
 P4_CONDITION_ORDER = tuple(P4_CONDITIONS)
+
+
+def sample_gaussian_arm_targets(
+    seed: int, num_envs: int, steps: int, *, std: float = 1.0
+) -> np.ndarray:
+    """(steps, envs, 6) untrained Gaussian absolute arm joint targets, same RNG draw as P3 arm actions."""
+    import numpy as np
+
+    rng = np.random.default_rng(int(seed))
+    return rng.normal(
+        0.0, float(std), size=(int(steps), int(num_envs), 6)
+    ).astype(np.float32)
 
 
 # --- P2 scaling rule ----------------------------------------------------------------------------

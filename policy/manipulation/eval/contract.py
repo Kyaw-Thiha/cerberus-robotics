@@ -19,8 +19,10 @@ class EvalContractError(ValueError):
     """Raised when the eval env does not match the dataset metadata; aborts before any episode."""
 
 
-def load_dataset_contract(dataset_root: str | Path, obs_variant: str | None = None) -> dict[str, Any]:
-    """Read and validate a converted dataset's env contract against the observation spec."""
+def load_dataset_contract(
+    dataset_root: str | Path, obs_variant: str | None = None, *, skill: str | None = None
+) -> dict[str, Any]:
+    """Read and validate a converted dataset's env contract against its observation spec."""
     root = Path(dataset_root)
     info_path = root / "meta" / "info.json"
     if not info_path.is_file():
@@ -30,10 +32,13 @@ def load_dataset_contract(dataset_root: str | Path, obs_variant: str | None = No
     if not contract_path.is_file():
         raise EvalContractError(f"{contract_path} not found; dataset has no env contract metadata")
     contract = json.loads(contract_path.read_text())
-    spec = load_observation_spec()
+    contract_skill = str(skill or contract.get("skill", "pick_place"))
+    spec = load_observation_spec(skill=contract_skill)
     variant = obs_variant or contract.get("obs_variant")
-    if variant not in ("vision", "privileged"):
-        raise EvalContractError(f"unknown obs_variant {variant!r} in dataset contract")
+    if variant not in spec["variants"]:
+        raise EvalContractError(
+            f"unknown obs_variant {variant!r} in dataset contract for skill {contract_skill!r}"
+        )
     problems = validate_feature_compatibility(info.get("features", {}), spec, variant)
     if problems:
         raise EvalContractError("dataset features mismatch obs spec: " + "; ".join(problems))
@@ -44,6 +49,7 @@ def load_dataset_contract(dataset_root: str | Path, obs_variant: str | None = No
         if key not in contract:
             raise EvalContractError(f"dataset contract lacks {key!r}")
     contract = dict(contract)
+    contract["skill"] = contract_skill
     contract["obs_variant"] = variant
     contract["fps"] = float(info.get("fps"))
     contract["features"] = info.get("features", {})
@@ -84,6 +90,7 @@ def assert_runtime_contract(contract: Mapping[str, Any], runtime: Mapping[str, A
 
 def dataset_metadata_summary(contract: Mapping[str, Any]) -> dict[str, Any]:
     """Compact metadata used in results.csv rows."""
+    spec = load_observation_spec(skill=str(contract.get("skill", "pick_place")))
     return {
         "env_id": contract.get("env_id"),
         "scene": contract.get("scene"),
@@ -92,6 +99,6 @@ def dataset_metadata_summary(contract: Mapping[str, Any]) -> dict[str, Any]:
         "obs_variant": contract.get("obs_variant"),
         "control_rate_hz": contract.get("control_rate_hz"),
         "image_resolution": contract.get("image_resolution"),
-        "feature_keys": list(resolve_variant(load_observation_spec(), contract.get("obs_variant"))["features"]),
-        "expected_features": all_dataset_features(load_observation_spec(), contract.get("obs_variant")),
+        "feature_keys": list(resolve_variant(spec, contract.get("obs_variant"))["features"]),
+        "expected_features": all_dataset_features(spec, contract.get("obs_variant")),
     }

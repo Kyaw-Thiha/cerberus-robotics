@@ -36,6 +36,7 @@ def build_eval_observation_batch(
     *,
     spec: Mapping[str, Any] | None = None,
     obs_variant: str | None = None,
+    skill: str | None = None,
 ) -> dict[str, np.ndarray]:
     """Convert raw env observation dict into the LeRobot policy input dict (batched).
 
@@ -47,7 +48,7 @@ def build_eval_observation_batch(
               in env-local world frame, or ``states`` dict with cube/plate root_pos/root_quat.
     Images become float32 CHW in [0, 1] with channels kept in RGB order (no BGR swap).
     """
-    spec = spec or load_observation_spec()
+    spec = spec or load_observation_spec(skill=skill or "pick_place")
     variant = resolve_variant(spec, obs_variant)
     joint_pos = _batch(raw_obs["joint_pos"], (len(spec["runtime_joint_order"]),), "joint_pos")
     gripper_pos = _batch(raw_obs["gripper_pos"], (2,), "gripper_pos")
@@ -123,9 +124,10 @@ def assert_eval_observation(
     *,
     spec: Mapping[str, Any] | None = None,
     obs_variant: str | None = None,
+    skill: str | None = None,
 ) -> list[str]:
     """Check keys/shapes/dtypes/ranges of a built eval observation batch; returns problem strings."""
-    spec = spec or load_observation_spec()
+    spec = spec or load_observation_spec(skill=skill or "pick_place")
     variant = resolve_variant(spec, obs_variant)
     problems: list[str] = []
     expected = set(variant["features"])

@@ -26,6 +26,7 @@ recipe:
   drawer_joint_range_m: 0.40
   handle_distance_m: 0.10 # ee-to-handle threshold for the stage/metrics ee_at_handle flag
   arm_joint_velocity_limit: 0.3  # Lab Franka override: arm actuators joint_velocity_limit=0.3 rad/s
+  cameras: false         # optional 224x224 TiledCamera rig (scene wrist_cam + global_cam); false keeps training unchanged
   switches:
     success_termination: false
     stage_gating: false

@@ -1,6 +1,7 @@
-"""Pure-python observation/action spec loader and observation vector builders for pick_place.
+"""Pure-python observation/action spec loader and observation vector builders for IL skills.
 
-Reads the sibling ``skills/pick_place/observation.yaml``; no torch/h5py/lerobot imports.
+Reads sibling ``skills/<skill>/observation.yaml`` (pick_place or articulated_open drawer); no torch/
+h5py/lerobot imports.
 """
 
 from __future__ import annotations
@@ -12,7 +13,13 @@ from typing import Any
 import numpy as np
 import yaml
 
-SPEC_PATH = Path(__file__).resolve().parents[1] / "skills" / "pick_place" / "observation.yaml"
+SKILLS_ROOT = Path(__file__).resolve().parents[1] / "skills"
+DEFAULT_SKILL = "pick_place"
+SPEC_PATHS: dict[str, Path] = {
+    "pick_place": SKILLS_ROOT / "pick_place" / "observation.yaml",
+    "articulated_open": SKILLS_ROOT / "articulated_open" / "observation.yaml",
+}
+SPEC_PATH = SPEC_PATHS[DEFAULT_SKILL]
 OBS_VARIANTS: tuple[str, ...] = ("vision", "privileged")
 IMAGE_KEYS: dict[str, str] = {
     "wrist": "observation.images.wrist",
@@ -27,9 +34,17 @@ class ObsSpecError(ValueError):
     """Raised when the observation spec or variant is invalid."""
 
 
-def load_observation_spec(path: str | Path | None = None) -> dict[str, Any]:
-    """Load and validate the pick_place observation/action spec."""
-    spec_path = Path(path) if path is not None else SPEC_PATH
+def spec_path_for(skill: str = DEFAULT_SKILL) -> Path:
+    if path := SPEC_PATHS.get(str(skill)):
+        return path
+    raise ObsSpecError(f"unknown skill {skill!r}; expected one of {sorted(SPEC_PATHS)}")
+
+
+def load_observation_spec(
+    path: str | Path | None = None, *, skill: str = DEFAULT_SKILL
+) -> dict[str, Any]:
+    """Load and validate an observation/action spec (default pick_place; path overrides skill)."""
+    spec_path = Path(path) if path is not None else spec_path_for(skill)
     with spec_path.open(encoding="utf-8") as fh:
         spec = yaml.safe_load(fh) or {}
     validate_observation_spec(spec)
@@ -39,12 +54,14 @@ def load_observation_spec(path: str | Path | None = None) -> dict[str, Any]:
 def validate_observation_spec(spec: Mapping[str, Any]) -> None:
     if not isinstance(spec, Mapping):
         raise ObsSpecError("observation spec must be a mapping")
-    variant = spec.get("obs_variant")
-    if variant not in OBS_VARIANTS:
-        raise ObsSpecError(f"obs_variant must be one of {OBS_VARIANTS}, got {variant!r}")
     variants = spec.get("variants")
-    if not isinstance(variants, Mapping) or set(variants) != set(OBS_VARIANTS):
-        raise ObsSpecError(f"spec must define variants {OBS_VARIANTS}")
+    if not isinstance(variants, Mapping) or not variants:
+        raise ObsSpecError("spec must define at least one observation variant")
+    if set(variants) - set(OBS_VARIANTS):
+        raise ObsSpecError(f"unknown spec variants {sorted(set(variants) - set(OBS_VARIANTS))}")
+    variant = spec.get("obs_variant")
+    if variant not in variants:
+        raise ObsSpecError(f"obs_variant must be one of {list(variants)}, got {variant!r}")
     for name, v in variants.items():
         if not isinstance(v, Mapping) or not isinstance(v.get("features"), Mapping):
             raise ObsSpecError(f"variant {name!r} must define features")
@@ -66,9 +83,10 @@ def validate_observation_spec(spec: Mapping[str, Any]) -> None:
 
 def resolve_variant(spec: Mapping[str, Any], obs_variant: str | None = None) -> dict[str, Any]:
     """Return ``{"name": ..., "features": ..., ...}`` for the selected variant (spec default when None)."""
+    variants = spec["variants"]
     name = obs_variant if obs_variant is not None else spec["obs_variant"]
-    if name not in OBS_VARIANTS:
-        raise ObsSpecError(f"unknown obs_variant {name!r}; expected one of {list(OBS_VARIANTS)}")
+    if name not in variants:
+        raise ObsSpecError(f"unknown obs_variant {name!r}; expected one of {list(variants)}")
     variant = dict(spec["variants"][name])
     variant["name"] = name
     variant["features"] = dict(variant["features"])

@@ -19,6 +19,7 @@ import numpy as np
 
 from policy.manipulation.datasets.obs_spec import (
     ACTION_KEY,
+    DEFAULT_SKILL,
     ENV_STATE_KEY,
     IMAGE_KEYS,
     STATE_KEY,
@@ -183,7 +184,9 @@ def initial_pose_from_episode(episode: Any, spec: Mapping[str, Any]) -> dict[str
 
 def _initial_pose(episode: Any, spec: Mapping[str, Any]) -> dict[str, list[float]] | None:
     """Initial cube/plate pose in robot base frame from initial_state (else first states frame)."""
-    frame = spec["base_frame"]
+    frame = spec.get("base_frame")
+    if not isinstance(frame, Mapping) or "cube_asset" not in frame or "plate_asset" not in frame:
+        return None
     cube, plate = frame["cube_asset"], frame["plate_asset"]
     try:
         cp, cq = _read_pose_series(episode, cube, None)
@@ -224,14 +227,17 @@ def iter_hdf5_episodes(
     hdf5_path: str | Path,
     *,
     spec: Mapping[str, Any] | None = None,
+    skill: str | None = None,
     obs_variant: str | None = None,
-    default_task: str = DEFAULT_TASK,
+    default_task: str | None = None,
     include_failed: bool = False,
 ) -> Iterator[dict[str, Any]]:
     """Yield one episode dict per demo in the HDF5 (heavy h5py imported lazily)."""
     import h5py
 
-    spec = spec or load_observation_spec()
+    spec = spec or load_observation_spec(skill=skill or DEFAULT_SKILL)
+    if default_task is None:
+        default_task = str(spec.get("task", DEFAULT_TASK))
     variant = resolve_variant(spec, obs_variant)
     image_sources = {
         key: str(variant["features"][key]["source"])
@@ -255,8 +261,11 @@ def iter_hdf5_episodes(
             if "actions" not in episode:
                 raise VisionDatasetError(f"{name}: missing actions")
             actions = _dataset_array(episode["actions"]).astype(np.float32)
-            if actions.ndim != 2 or actions.shape[1] != int(spec["action"]["dim"]):
-                raise VisionDatasetError(f"{name}: actions shape {actions.shape}, expected (T, 7)")
+            action_dim = int(spec["action"]["dim"])
+            if actions.ndim != 2 or actions.shape[1] != action_dim:
+                raise VisionDatasetError(
+                    f"{name}: actions shape {actions.shape}, expected (T, {action_dim})"
+                )
             n = actions.shape[0]
             if "obs" not in episode:
                 raise VisionDatasetError(f"{name}: missing obs group")
@@ -317,6 +326,7 @@ def iter_hdf5_episodes(
             yield {
                 "demo": name,
                 "task": str(_attr(episode, "task", default_task)),
+                "data_source": str(_attr(episode, "data_source", "")),
                 "success": success,
                 "length": int(n),
                 "actions": actions,
@@ -742,19 +752,29 @@ def make_contract(
     source_hdf5: str,
     fps: float,
     task: str,
+    data_source: str = "",
 ) -> dict[str, Any]:
     env = dict(spec["env"])
     env.update(
         {
+            "skill": str(spec.get("skill", DEFAULT_SKILL)),
             "fps": float(fps),
             "dataset_id": dataset_id,
             "obs_variant": obs_variant,
-            "source_hdf5_name": Path(source_hdf5).name,
+            "source_hdf5_name": Path(source_hdf5).name if source_hdf5 else "",
             "task": task,
             "feature_keys": list(all_dataset_features(spec, obs_variant).keys()),
             "action_dim": int(spec["action"]["dim"]),
             "state_dim": int(spec["variants"][obs_variant]["features"][STATE_KEY]["shape"][0]),
-            "predicate_version": "pick_place_strict_v1",
+            "predicate_version": str(spec.get("predicate_version", "pick_place_strict_v1")),
+            "predicate": dict(spec.get("predicate") or {}),
+            "action": {
+                "dim": int(spec["action"]["dim"]),
+                "definition": str(spec["action"].get("definition", "")),
+                "gripper": dict(spec["action"].get("gripper") or {}),
+                "rate_hz": int(spec["action"].get("rate_hz", spec["env"].get("control_rate_hz", 20))),
+            },
+            "data_source": data_source,
             "depth_recorded_unused": ["wrist_cam_depth"] if obs_variant == "vision" else [],
         }
     )
@@ -791,13 +811,17 @@ def write_vision_dataset(
     video_gop: int = 2,
     source_hdf5: str = "",
     subset_counts: Sequence[int] | None = None,
-    task_fallback: str = DEFAULT_TASK,
+    task_fallback: str | None = None,
 ) -> dict[str, Any]:
     """Write a complete LeRobot v3.0 dataset (vision video columns or privileged env-state) with pyarrow."""
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     spec = spec or load_observation_spec()
+    if task_fallback is None:
+        task_fallback = str(spec.get("task", DEFAULT_TASK))
+    action_dim = int(spec["action"]["dim"])
+    state_dim = int(spec["variants"][resolve_variant(spec, obs_variant)["name"]]["features"][STATE_KEY]["shape"][0])
     variant = resolve_variant(spec, obs_variant)
     variant_name = variant["name"]
     root = Path(root)
@@ -818,6 +842,7 @@ def write_vision_dataset(
     )
     tasks: list[str] = []
     task_index: dict[str, int] = {}
+    data_sources: set[str] = set()
     # collect all episodes first only for tasks? stream: tasks discovered per episode -> task_index needs stable
     # order; use first-seen order (single task in practice).
     rows: dict[str, list[np.ndarray]] = {
@@ -857,10 +882,13 @@ def write_vision_dataset(
                 continue
             actions = np.asarray(ep["actions"], dtype=np.float32)
             state = np.asarray(ep["state"], dtype=np.float32)
-            if actions.shape != (n, 7) or state.shape != (n, 15):
+            if actions.shape != (n, action_dim) or state.shape != (n, state_dim):
                 raise VisionDatasetError(
-                    f"{ep.get('demo')}: actions {actions.shape}/state {state.shape} mismatch for T={n}"
+                    f"{ep.get('demo')}: actions {actions.shape}/state {state.shape} mismatch for "
+                    f"T={n} (expected action dim {action_dim}, state dim {state_dim})"
                 )
+            if ep.get("data_source"):
+                data_sources.add(str(ep["data_source"]))
             task = str(ep.get("task") or task_fallback)
             if task not in task_index:
                 task_index[task] = len(tasks)
@@ -1018,8 +1046,10 @@ def write_vision_dataset(
     (root / STATS_PATH).write_text(json.dumps(global_stats, indent=4) + "\n")
     # custom metadata (ignored by LeRobot): env contract + initial poses + episode lists
     contract = make_contract(
-        spec, variant_name, dataset_id=repo_id, source_hdf5=source_hdf5, fps=float(fps), task=tasks[0]
+        spec, variant_name, dataset_id=repo_id, source_hdf5=source_hdf5, fps=float(fps), task=tasks[0],
+        data_source=min(data_sources) if len(data_sources) == 1 else ("mixed" if data_sources else ""),
     )
+    contract["data_sources"] = sorted(data_sources)
     if source_hdf5:
         contract["source_hdf5_name"] = Path(source_hdf5).name
     (root / "meta" / "cerberus_contract.json").write_text(json.dumps(contract, indent=2, sort_keys=True) + "\n")
@@ -1051,15 +1081,21 @@ def verify_root(root: str | Path, spec: Mapping[str, Any] | None = None, obs_var
     root = Path(root)
     checks: list[str] = []
     failures: list[str] = []
-    spec = spec or load_observation_spec()
     try:
         info = json.loads((root / INFO_PATH).read_text())
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "checks": [], "failures": [f"meta/info.json unreadable: {exc}"]}
+    contract_doc: dict[str, Any] = {}
+    contract_path = root / "meta" / "cerberus_contract.json"
+    if contract_path.is_file():
+        try:
+            contract_doc = json.loads(contract_path.read_text())
+        except Exception:  # noqa: BLE001
+            contract_doc = {}
+    if spec is None:
+        spec = load_observation_spec(skill=str(contract_doc.get("skill", DEFAULT_SKILL)))
     if obs_variant is None:
-        contract_path = root / "meta" / "cerberus_contract.json"
-        if contract_path.is_file():
-            obs_variant = json.loads(contract_path.read_text()).get("obs_variant")
+        obs_variant = contract_doc.get("obs_variant")
     if obs_variant is None:
         obs_variant = "vision" if any(ft.get("dtype") == "video" for ft in info.get("features", {}).values()) else "privileged"
     if info.get("codebase_version") != V3:

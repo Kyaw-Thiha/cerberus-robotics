@@ -23,6 +23,8 @@ CONFIG_PATHS: tuple[Path, ...] = (
     _HERE / "diffusion_policy" / "dp_vision.yaml",
     _HERE / "diffusion_policy" / "dp_privileged.yaml",
 )
+DRAWER_ACT_CONFIG_PATH: Path = _HERE / "act" / "drawer_vision.yaml"
+ALL_CONFIG_PATHS: tuple[Path, ...] = CONFIG_PATHS + (DRAWER_ACT_CONFIG_PATH,)
 ALLOWED_POLICY_KEYS = {
     "act": {"input_features", "output_features", "chunk_size", "n_action_steps"},
     "diffusion_policy": {"input_features", "output_features", "n_action_steps"},

@@ -91,9 +91,13 @@ $PY scripts/box_g/probe_p2_v1_arm_motion.py --checkpoint ckpt.pt \
   --out-dir /tmp/p2 --dry-run
 # P3: bridge isolation A-F, 128 envs, 600 steps, base free, untrained Gaussian arm std 1.0
 $PY scripts/box_g/probe_p3_bridge_isolation.py --leg_models /path/onnx --out_dir /tmp/p3 --dry-run
-# P4: v2 on replayed demo arm joint trajectories, 256 eps/condition, cond1 no force / cond2 20 N 2 s
+# P4: v2 on replayed demo arm joint trajectories, cond1 no force / cond2 20 N 2 s (256 eps each) and
+# cond3_gaussian_arm: training env no bridge, random Gaussian arm targets std 1.0, 128 eps, 600 steps, no force
 $PY scripts/box_g/probe_p4_v2_demo_trajectory.py --checkpoint ckpt.pt --hdf5 demos.hdf5 \
   --out_dir /tmp/p4 --dry-run
+# Select one condition (e.g. cond3 only; does not read the HDF5 trajectories):
+$PY scripts/box_g/probe_p4_v2_demo_trajectory.py --checkpoint ckpt.pt --hdf5 demos.hdf5 \
+  --out_dir /tmp/p4_cond3 --conditions cond3_gaussian_arm --dry-run
 ```
 
 GPU launch in the container (Kit launch wrapped with `kit_retry.sh`; P3/P4 need
@@ -117,6 +121,11 @@ fix_dcpc_order; E = D + arm_lidar_mask; F = E + arm_target_rate_limit with the r
 fixes on (all fixes). Each condition run is 128 envs, 600 steps, base free (temporary teacher.yaml
 copy, never edited) with Wilson CI. P4 arm joint indices `(8,13,14,15,16,17)`
 from `obs/joint_pos`; force applied to the EE body via `set_external_force_and_torque`.
+`cond3_gaussian_arm` (label `training env, no bridge`) runs 128 envs, 600 steps, no force, and
+overwrites the same Play-v2 JointTargets env's `arm_goal_q` every control step with untrained
+Gaussian absolute arm joint targets (std 1.0, same RNG draw as P3's first 6 arm action columns),
+while the v2 policy still commands base velocity and gripper. Purpose: if bridge condition F still
+falls >=5%, this isolates env vs bridge (>=0.95 hold -> bridge difference; else v2 OOD for motions).
 
 ## 4. G4 drawer chain (L0..L3 lab-recipe variants, eval every 50 iterations)
 

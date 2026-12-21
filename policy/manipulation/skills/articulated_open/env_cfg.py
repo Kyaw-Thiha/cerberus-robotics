@@ -21,6 +21,12 @@ from common.cerberus_description.go2_arx5_spec import (
     GO2_ARX5_TCP_OFFSET_XYZ,
     with_actuator_velocity_limit,
 )
+from common.cerberus_description.sensors.arm_camera_config import (
+    FIXED_GLOBAL_CAMERA_PRIM_PATH,
+    WRIST_CAMERA_PRIM_PATH,
+    look_at_quat_xyzw,
+    wrist_camera_mount,
+)
 from policy.interfaces.structured_arm_rollpitch import StructuredArmRollPitch
 from policy.manipulation.skills.articulated_open.rewards import (
     APPROACH_THRESHOLD_M,
@@ -81,6 +87,57 @@ FINGER_FRAME_OFFSET_XYZ = {
         for i in range(3)
     ),
 }
+
+
+# Optional drawer teacher camera rig (recipe.cameras=false by default; training unaffected).
+DRAWER_CAMERA_RESOLUTION = 224
+# Fixed global view from in front-above the cabinet; matches the eval_teacher video eye/target so
+# both the arm, cabinet and handle region are in frame (env-local metres, ROS optical rotation).
+DRAWER_GLOBAL_CAMERA_EYE_XYZ: tuple[float, float, float] = (-0.35, -1.15, 0.95)
+DRAWER_GLOBAL_CAMERA_TARGET_XYZ: tuple[float, float, float] = (0.42, 0.0, 0.55)
+
+
+def drawer_camera_specs() -> dict[str, dict[str, Any]]:
+    """Pure description of the optional 224x224 TiledCamera rig (wrist_cam + global_cam).
+
+    Wrist pose is the canonical `arm_camera_config.wrist_camera_mount()` used by the pick_place
+    Go2+ARX5 embodiment (common/cerberus_description/sensors/arm_camera_config.py; the old
+    `sensor_configs.WRIST_CAMERA_CFG` is None). The global camera is a fixed scene camera at
+    `{ENV_REGEX_NS}/GlobalCam`, eye/target as in scripts/eval_teacher.py. Both sensors are RGB
+    only (wrist depth omitted to save memory; layout supports optional wrist depth later).
+    """
+    wrist = wrist_camera_mount()
+    global_rot = look_at_quat_xyzw(
+        DRAWER_GLOBAL_CAMERA_EYE_XYZ, DRAWER_GLOBAL_CAMERA_TARGET_XYZ
+    )
+    return {
+        "wrist_cam": {
+            "prim_path": WRIST_CAMERA_PRIM_PATH,
+            "pos": tuple(float(v) for v in wrist.pos_xyz),
+            "rot": tuple(float(v) for v in wrist.rot_xyzw),
+            "convention": "ros",
+            "height": DRAWER_CAMERA_RESOLUTION,
+            "width": DRAWER_CAMERA_RESOLUTION,
+            "data_types": ["rgb"],
+            "focal_length": 2.8,
+            "focus_distance": 28.0,
+            "horizontal_aperture": 5.376,
+            "clipping_range": (0.02, 1.0e3),
+        },
+        "global_cam": {
+            "prim_path": FIXED_GLOBAL_CAMERA_PRIM_PATH,
+            "pos": tuple(float(v) for v in DRAWER_GLOBAL_CAMERA_EYE_XYZ),
+            "rot": tuple(float(v) for v in global_rot),
+            "convention": "ros",
+            "height": DRAWER_CAMERA_RESOLUTION,
+            "width": DRAWER_CAMERA_RESOLUTION,
+            "data_types": ["rgb"],
+            "focal_length": 24.0,
+            "focus_distance": 400.0,
+            "horizontal_aperture": 20.955,
+            "clipping_range": (0.1, 1.0e5),
+        },
+    }
 
 
 def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:
@@ -354,6 +411,7 @@ RECIPE_DEFAULTS: dict[str, Any] = {
     "drawer_joint_range_m": 0.40,
     "handle_distance_m": HANDLE_DISTANCE_M,
     "arm_joint_velocity_limit": LAB_ARM_JOINT_VELOCITY_LIMIT_RAD_S,
+    "cameras": False,
     "switches": {name: False for name in SWITCH_NAMES},
 }
 _RECIPE_KEYS = frozenset(RECIPE_DEFAULTS) | {"switches"}
@@ -394,6 +452,12 @@ def recipe_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any
             ):
                 raise ValueError(f"recipe.{key} must be a finite number, got {value!r}")
             out[key] = float(value)
+    if "cameras" in block:
+        if not isinstance(block["cameras"], bool):
+            raise ValueError(
+                f"recipe.cameras must be a boolean, got {block['cameras']!r}"
+            )
+        out["cameras"] = block["cameras"]
     if "arm_joint_velocity_limit" in block:
         value = block["arm_joint_velocity_limit"]
         if (
@@ -477,6 +541,7 @@ except ModuleNotFoundError:
     _HAS_ISAACLAB = False
 
 if _HAS_ISAACLAB:
+    from isaaclab import sim as sim_utils
     from isaaclab.envs import ManagerBasedRLEnvCfg
     from isaaclab.envs import mdp as lab_mdp
     from isaaclab.envs.mdp.actions.actions_cfg import (
@@ -504,6 +569,7 @@ if _HAS_ISAACLAB:
         TerminationTermCfg as DoneTerm,
     )
     from isaaclab.sensors import FrameTransformerCfg, RayCasterCfg
+    from isaaclab.sensors.camera import CameraCfg, TiledCameraCfg
     from isaaclab.sensors.frame_transformer import OffsetCfg
     from isaaclab.utils import configclass
     from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR  # noqa: F401
@@ -621,6 +687,27 @@ if _HAS_ISAACLAB:
             need = required_hold_steps(float(hold_time_s), float(env.step_dt))
             return self._hold_steps >= need
 
+    def _drawer_tiled_camera_cfg(spec: Mapping[str, Any]) -> Any:
+        """Build one 224x224 RGB TiledCameraCfg from a pure drawer_camera_specs() entry."""
+        return TiledCameraCfg(
+            prim_path=str(spec["prim_path"]),
+            update_period=0.0,
+            height=int(spec["height"]),
+            width=int(spec["width"]),
+            data_types=list(spec["data_types"]),
+            spawn=sim_utils.PinholeCameraCfg(
+                focal_length=float(spec["focal_length"]),
+                focus_distance=float(spec["focus_distance"]),
+                horizontal_aperture=float(spec["horizontal_aperture"]),
+                clipping_range=tuple(spec["clipping_range"]),
+            ),
+            offset=CameraCfg.OffsetCfg(
+                pos=tuple(spec["pos"]),
+                rot=tuple(spec["rot"]),
+                convention=str(spec["convention"]),
+            ),
+        )
+
     @configclass
     class ArticulatedOpenSceneCfg(CabinetSceneCfg):
         """Cabinet env scene with GO2_ARX5_CFG and the ARX5 TCP/finger frames."""
@@ -628,6 +715,9 @@ if _HAS_ISAACLAB:
         # Declared so callers (frozen-policy smoke) can attach the JEPLO mid360 lidar as a scene entity;
         # default None keeps the plain cabinet env free of the ray caster.
         mid360: RayCasterCfg | None = None
+        # Optional drawer camera rig (recipe.cameras; default None so training env has no cameras).
+        wrist_cam: Any = None
+        global_cam: Any = None
 
     @configclass
     class ActionsCfg:
@@ -788,6 +878,9 @@ if _HAS_ISAACLAB:
 
             recipe = recipe_config(teacher_cfg)
             switches = recipe["switches"]
+            self.cameras_enabled = False
+            if recipe["cameras"]:
+                self.enable_camera_rig()
             # allowed diff: pin the Go2 base (Go2 root link fixed); the frozen leg policy is not built.
             robot_cfg = make_go2_arx5_cfg(fix_base=bool(recipe["pin_base"])).replace(
                 prim_path="{ENV_REGEX_NS}/Robot",
@@ -903,6 +996,20 @@ if _HAS_ISAACLAB:
                 self._wire_stage_rewards(teacher_cfg, variant, params, recipe)
             else:
                 self._wire_lab_rewards(task=variant, target_joint=target_joint)
+
+        def enable_camera_rig(self) -> Any:
+            """Attach the optional 224x224 RGB TiledCamera rig (wrist_cam + global_cam) to the scene.
+
+            Idempotent; call after `load_env_cfg(...)` in an eval harness that needs cameras when
+            the loaded teacher config left `recipe.cameras: false`.
+            """
+            if getattr(self, "cameras_enabled", False):
+                return self
+            camera_specs = drawer_camera_specs()
+            self.scene.wrist_cam = _drawer_tiled_camera_cfg(camera_specs["wrist_cam"])
+            self.scene.global_cam = _drawer_tiled_camera_cfg(camera_specs["global_cam"])
+            self.cameras_enabled = True
+            return self
 
         def _wire_lab_rewards(self, *, task: str, target_joint: str) -> None:
             """Lab `Isaac-Open-Drawer-Franka` reward terms/weights (cabinet_mdp + lab_mdp)."""

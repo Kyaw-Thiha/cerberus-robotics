@@ -2,8 +2,10 @@
 """Probe P4: v2 on replayed scripted arm joint trajectories through the joint-target interface.
 
 256 episodes per condition: cond1 no force; cond2 a 20 N horizontal EE force with random direction
-applied for 2 s starting at a random time in 5-15 s. Reports no-fall with Wilson 95% CI and base
-tilt percentiles. ``--dry-run`` prints the plan on CPU; simulator path UNTESTED IN SIMULATOR.
+applied for 2 s starting at a random time in 5-15 s; cond3_gaussian_arm ("training env, no bridge"):
+128 episodes, no force, untrained Gaussian absolute arm joint targets std 1.0 (same draw as P3)
+injected into the same Play-v2 JointTargets training env. Reports no-fall with Wilson 95% CI and
+base tilt percentiles. ``--dry-run`` prints the plan on CPU; simulator path UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations
@@ -80,6 +82,59 @@ def load_hdf5_arm_trajectories(hdf5_path: str | Path) -> list[np.ndarray]:
     return trajs
 
 
+def resolve_p4_condition(
+    condition: str,
+    *,
+    num_episodes: int | None = None,
+    steps: int | None = None,
+    seed: int = 42,
+    arm_action_std: float | None = None,
+) -> dict[str, Any]:
+    """Resolve a P4 condition into its effective episode/step/action/force parameters."""
+    if condition not in common.P4_CONDITIONS:
+        raise ValueError(f"unknown P4 condition {condition!r}")
+    cond = common.P4_CONDITIONS[condition]
+    arm_action = str(cond.get("arm_action", "scripted_demo"))
+    std_default = float(cond.get("arm_action_std", 1.0)) if arm_action == "gaussian" else None
+    std = float(arm_action_std) if arm_action_std is not None and arm_action == "gaussian" else std_default
+    return {
+        "condition": condition,
+        "num_episodes": int(
+            num_episodes if num_episodes is not None
+            else cond.get("num_episodes", common.P4_DEFAULTS["num_episodes"])
+        ),
+        "steps": int(
+            steps if steps is not None else cond.get("steps", common.P4_DEFAULTS["steps"])
+        ),
+        "seed": int(seed),
+        "force_n": float(cond.get("force_n", 0.0)),
+        "duration_s": float(cond.get("duration_s", 0.0)),
+        "start_s": tuple(float(v) for v in cond.get("start_s", (0.0, 0.0))),
+        "arm_action": arm_action,
+        "arm_action_std": std,
+        "gaussian_arm": arm_action == "gaussian",
+        "label": str(cond.get("label", "")),
+    }
+
+
+def build_condition_targets(
+    resolved: dict[str, Any], trajectories: list[np.ndarray] | None = None
+) -> np.ndarray:
+    """(steps, envs, 6) arm targets for a resolved condition: Gaussian or replayed demo trajectories."""
+    if resolved["gaussian_arm"]:
+        return common.sample_gaussian_arm_targets(
+            int(resolved["seed"]),
+            int(resolved["num_episodes"]),
+            int(resolved["steps"]),
+            std=float(resolved["arm_action_std"]),
+        )
+    if not trajectories:
+        raise ValueError("scripted-demo conditions require at least one demo trajectory")
+    return tile_trajectories(
+        trajectories, int(resolved["num_episodes"]), int(resolved["steps"])
+    )
+
+
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     return {
         "probe": "P4",
@@ -90,6 +145,16 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "hdf5": str(args.hdf5),
         "checkpoint": str(args.checkpoint),
         "conditions": {k: dict(v) for k, v in common.P4_CONDITIONS.items()},
+        "resolved_conditions": {
+            name: resolve_p4_condition(
+                name,
+                num_episodes=args.num_episodes,
+                steps=args.steps,
+                seed=args.seed,
+                arm_action_std=args.arm_action_std,
+            )
+            for name in (args.conditions or common.P4_CONDITION_ORDER)
+        },
         "defaults": dict(common.P4_DEFAULTS),
         "label": "UNTESTED IN SIMULATOR",
     }
@@ -278,8 +343,9 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     ap.add_argument("--out_dir", required=True)
     ap.add_argument("--capability-config", default=DEFAULT_CAPABILITY)
     ap.add_argument("--seed", type=int, default=int(common.P4_DEFAULTS["seed"]))
-    ap.add_argument("--num-episodes", type=int, default=int(common.P4_DEFAULTS["num_episodes"]))
-    ap.add_argument("--steps", type=int, default=int(common.P4_DEFAULTS["steps"]))
+    ap.add_argument("--num-episodes", type=int, default=None)
+    ap.add_argument("--steps", type=int, default=None)
+    ap.add_argument("--arm-action-std", type=float, default=None)
     ap.add_argument("--conditions", nargs="*", default=None)
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
     if add_launcher:
@@ -301,9 +367,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    trajectories = load_hdf5_arm_trajectories(args.hdf5)
-    targets = tile_trajectories(trajectories, int(args.num_episodes), int(args.steps))
     names = args.conditions or list(common.P4_CONDITION_ORDER)
+    for condition in names:
+        if condition not in common.P4_CONDITIONS:
+            raise SystemExit(f"unknown P4 condition {condition!r}")
+    resolved = {
+        condition: resolve_p4_condition(
+            condition,
+            num_episodes=args.num_episodes,
+            steps=args.steps,
+            seed=args.seed,
+            arm_action_std=args.arm_action_std,
+        )
+        for condition in names
+    }
+    trajectories = None
+    if any(not item["gaussian_arm"] for item in resolved.values()):
+        trajectories = load_hdf5_arm_trajectories(args.hdf5)
     args.enable_cameras = False
     from isaaclab.app import AppLauncher
 
@@ -315,8 +395,16 @@ def main(argv: list[str] | None = None) -> int:
         for condition in names:
             if condition not in common.P4_CONDITIONS:
                 raise SystemExit(f"unknown P4 condition {condition!r}")
+            item = resolved[condition]
+            run_args = argparse.Namespace(**vars(args))
+            run_args.num_episodes = int(item["num_episodes"])
+            run_args.steps = int(item["steps"])
+            targets = build_condition_targets(item, trajectories)
             t0 = time.monotonic()
-            row = _run_condition(args, condition, targets)
+            row = _run_condition(run_args, condition, targets)
+            row["arm_action"] = item["arm_action"]
+            row["arm_action_std"] = item["arm_action_std"]
+            row["label"] = item["label"]
             row["wall_clock_s"] = time.monotonic() - t0
             results.append(row)
             common.write_json(out_dir / f"p4_{condition}.json", row)
@@ -332,7 +420,7 @@ def main(argv: list[str] | None = None) -> int:
         app.close()
     common.write_json(out_dir / "p4_summary.json",
                       {"probe": "P4", "status": "MEASURED" if rc == 0 else "FAILED",
-                       "num_demo_trajectories": len(trajectories), "conditions": results})
+                       "num_demo_trajectories": len(trajectories or []), "conditions": results})
     return rc
 
 

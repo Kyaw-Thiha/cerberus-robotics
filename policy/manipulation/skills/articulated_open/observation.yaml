@@ -1,0 +1,112 @@
+# Observation and action specification for articulated_open drawer vision IL (obs_variant: vision only).
+# The predicate is pre-registered in skill.yaml / success.py (>=33% range held 1.0 s; 75% secondary).
+version: "0.1.0"
+skill: articulated_open
+task: "drawer"
+predicate_version: articulated_open_strict_v1
+obs_variant: vision
+predicate:
+  name: articulated_open_success
+  open_threshold: 0.33
+  hold_time_s: 1.0
+  secondary_open_threshold: 0.75
+  drawer_joint_name: drawer_top_joint
+  drawer_joint_range_m: 0.40
+  note: >-
+    Success = joint fraction (joint_pos - lower)/(upper - lower) reaches >=0.33 and is held for 1.0 s
+    (n consecutive samples span (n-1)*dt, so 50 samples at 20 Hz are 0.98 s); 0.75 reached is reported
+    as a secondary flag. Episode starts closed (joint 0.0).
+
+# Dataset / env contract (asserted by the eval harness against dataset metadata before any episode).
+env:
+  env_id: Cerberus-Go2Arx5-ArticulatedOpen-v0
+  scene: lab_cabinet_drawer
+  robot: go2_arx5
+  base: fixed                 # pinned Go2 base (pin_base), arm-only; no leg actions
+  camera_mode: fixed
+  camera_sensors: {wrist: wrist_cam, global: global_cam}
+  image_resolution: [224, 224]
+  control_rate_hz: 20          # env_cfg: sim.dt=0.01 s * decimation=5 -> dt=0.05 s
+  control_dt_s: 0.05
+  max_episode_steps: 600       # 30 s at 20 Hz (episode_length_s=30)
+
+# Action is the 7-D arm+gripper slice of the teacher env's 10-D interface (dim 7, float32).
+action:
+  dim: 7
+  dtype: float32
+  definition: >-
+    action[0:6] = absolute arm joint position targets for joint1..joint6 in radians
+    (JointPositionActionCfg preserve_order=True, use_default_offset=False, scale 1.0, offset 0.0);
+    action[6] = binary gripper command, non-negative/+1.0 opens joint7/joint8 to GRIPPER_OPEN_M=0.044,
+    negative/-1.0 closes them to 0.0 (BinaryJointPositionActionCfg). The RL teacher's trailing 3
+    base-velocity slots are pinned to zero by pin_base and are not part of the 7-D IL action.
+  rate_hz: 20
+  gripper:
+    open_value: 1.0
+    close_value: -1.0
+    closed_if_below: 0.0
+
+# Recorded HDF5 observation terms and runtime joint order (name-indexed, never positional by convention).
+hdf5_terms:
+  joint_pos: obs/joint_pos          # (T, 20) joint_pos in fused runtime joint order
+  joint_vel: obs/joint_vel          # (T, 20) unused by the 15-d state
+  eef_pos: obs/eef_pos              # (T, 3)
+  eef_quat: obs/eef_quat            # (T, 4) xyzw
+  gripper_pos: obs/gripper_pos      # (T, 2) finger joints joint7/joint8
+  camera_obs:
+    wrist: camera_obs/wrist_cam_rgb # (T, 224, 224, 3) uint8 RGB
+    global: camera_obs/global_cam_rgb # (T, 224, 224, 3) uint8 RGB
+    wrist_depth: camera_obs/wrist_cam_depth # optional, recorded but UNUSED
+  initial_state: initial_state      # optional scene state dict
+  states: states                    # optional per-step scene state dict
+runtime_joint_order:
+  - FL_hip_joint
+  - FR_hip_joint
+  - RL_hip_joint
+  - RR_hip_joint
+  - FL_thigh_joint
+  - FR_thigh_joint
+  - RL_thigh_joint
+  - RR_thigh_joint
+  - joint1
+  - FL_calf_joint
+  - FR_calf_joint
+  - RL_calf_joint
+  - RR_calf_joint
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+  - joint7
+  - joint8
+arm_joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+gripper_joint_names: [joint7, joint8]
+
+variants:
+  vision:
+    label: headline
+    description: >-
+      Two 224x224 RGB cameras (wrist + global) plus arm proprioception. No leg joints, no velocities,
+      no drawer state in the input.
+    features:
+      observation.images.wrist:
+        source: camera_obs/wrist_cam_rgb
+        dtype: uint8
+        shape: [224, 224, 3]
+        color_order: RGB
+        lerobot_dtype: video
+      observation.images.global:
+        source: camera_obs/global_cam_rgb
+        dtype: uint8
+        shape: [224, 224, 3]
+        color_order: RGB
+        lerobot_dtype: video
+      observation.state:
+        dtype: float32
+        shape: [15]
+        components:
+          - {name: arm_joint_pos, dims: 6, source: obs/joint_pos, joints: [joint1, joint2, joint3, joint4, joint5, joint6]}
+          - {name: gripper_pos, dims: 2, source: obs/gripper_pos}
+          - {name: eef_pos, dims: 3, source: obs/eef_pos}
+          - {name: eef_quat, dims: 4, source: obs/eef_quat, order: xyzw}

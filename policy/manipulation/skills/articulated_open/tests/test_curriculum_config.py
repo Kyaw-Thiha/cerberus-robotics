@@ -16,6 +16,7 @@ def test_committed_teacher_yaml_is_lab_baseline_with_all_switches_off():
     assert cfg["drawer_joint_range_m"] == pytest.approx(0.40)
     assert cfg["handle_distance_m"] == pytest.approx(0.10)
     assert cfg["arm_joint_velocity_limit"] == pytest.approx(0.3)
+    assert cfg["cameras"] is False
     assert cfg["switches"] == {name: False for name in env_cfg.SWITCH_NAMES}
     from policy.manipulation.skills.articulated_open.staged_reset_buffer import (
         DEFAULT_TEACHER_CONFIG,
@@ -32,6 +33,7 @@ def test_missing_recipe_block_defaults_to_lab_baseline():
     assert cfg["label"] == "LAB baseline"
     assert cfg["pin_base"] is True
     assert cfg["arm_joint_velocity_limit"] == pytest.approx(0.3)
+    assert cfg["cameras"] is False
     assert cfg["switches"] == {name: False for name in env_cfg.SWITCH_NAMES}
 
 
@@ -54,6 +56,7 @@ def test_custom_recipe_overrides_and_validation():
                 "drawer_joint_range_m": 0.5,
                 "handle_distance_m": 0.03,
                 "arm_joint_velocity_limit": 0.5,
+                "cameras": True,
                 "switches": {"stage_gating": True, "push_or_hook": True},
             }
         }
@@ -62,6 +65,7 @@ def test_custom_recipe_overrides_and_validation():
     assert cfg["start_open_m"] == pytest.approx(0.05)
     assert cfg["handle_distance_m"] == pytest.approx(0.03)
     assert cfg["arm_joint_velocity_limit"] == pytest.approx(0.5)
+    assert cfg["cameras"] is True
     assert cfg["switches"]["stage_gating"] is True
     assert cfg["switches"]["push_or_hook"] is True
     assert cfg["label"] == "my variant + stage_gating,push_or_hook"
@@ -91,3 +95,6 @@ def test_custom_recipe_overrides_and_validation():
     for bad in (0.0, -0.3, float("nan"), True, "0.3"):
         with pytest.raises(ValueError, match="arm_joint_velocity_limit"):
             env_cfg.recipe_config({"recipe": {"arm_joint_velocity_limit": bad}})
+    for bad in (1, "true", None, []):
+        with pytest.raises(ValueError, match="cameras"):
+            env_cfg.recipe_config({"recipe": {"cameras": bad}})

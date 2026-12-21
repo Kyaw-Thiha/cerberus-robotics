@@ -3,6 +3,8 @@
 # All vectors are in the dataset/env frame unless noted. Quaternions are xyzw (Isaac Lab 3.0).
 version: "0.1.0"
 skill: pick_place
+task: "pick up the cube and place it on the plate"
+predicate_version: pick_place_strict_v1
 obs_variant: vision            # config switch: vision | privileged
 
 # Dataset / env contract (asserted by the eval harness against dataset metadata before any episode).

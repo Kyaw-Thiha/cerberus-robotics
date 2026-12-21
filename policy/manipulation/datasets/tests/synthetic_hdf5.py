@@ -125,3 +125,71 @@ def write_synthetic_hdf5(
                 ini.create_dataset("root_pose", data=pose_series[0:1])
                 ini.create_dataset("root_velocity", data=np.zeros((1, 6), dtype=np.float32))
     return path
+
+
+DRAWER_CAMERA_KEYS = ("wrist_cam_rgb", "global_cam_rgb")
+
+
+def write_synthetic_drawer_hdf5(
+    path: str | Path,
+    counts: tuple[int, ...] = (4, 5, 6),
+    *,
+    resolution: int = 224,
+    data_source: str = "rl_teacher",
+    success: bool = True,
+) -> Path:
+    """Write a drawer (articulated_open) HDF5 in the recorded layout: actions (T,7), obs, cameras.
+
+    attrs: data_source=rl_teacher, success, task='open the top drawer'. States are nested
+    articulation/{robot,cabinet} blocks like the drawer recorder (unused by vision conversion but
+    present for layout fidelity).
+    """
+    h5py = __import__("h5py")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(11)
+    with h5py.File(path, "w") as f:
+        data = f.create_group("data")
+        for ep, n in enumerate(counts):
+            demo = data.create_group(f"demo_{ep}")
+            demo.attrs["success"] = bool(success)
+            demo.attrs["strict_success"] = bool(success)
+            demo.attrs["data_source"] = str(data_source)
+            demo.attrs["predicate_version"] = "articulated_open_strict_v1"
+            demo.attrs["task"] = "drawer"
+            demo.attrs["num_samples"] = n
+            actions = rng.normal(0.0, 0.05, size=(n, 7)).astype(np.float32)
+            actions[:, 6] = np.where(np.arange(n) < max(1, n // 2), 1.0, -1.0)
+            demo.create_dataset("actions", data=actions)
+            obs = demo.create_group("obs")
+            joint_pos = rng.normal(0.0, 0.02, size=(n, 20)).astype(np.float32)
+            joint_pos[:, 8] = 0.15 * ep + 0.01 * np.arange(n)
+            obs.create_dataset("joint_pos", data=joint_pos)
+            obs.create_dataset("joint_vel", data=np.zeros((n, 20), dtype=np.float32))
+            obs.create_dataset("eef_pos", data=np.tile(np.asarray([0.4 + 0.01 * ep, 0.0, 0.3], np.float32), (n, 1)))
+            obs.create_dataset("eef_quat", data=np.tile(np.asarray([0.0, 0.0, 0.0, 1.0], np.float32), (n, 1)))
+            obs.create_dataset("gripper_pos", data=np.full((n, 2), 0.02 + 0.005 * ep, dtype=np.float32))
+            cam = demo.create_group("camera_obs")
+            for offset, key in enumerate(DRAWER_CAMERA_KEYS):
+                frames = np.empty((n, resolution, resolution, 3), dtype=np.uint8)
+                for t in range(n):
+                    frames[t, ..., 0] = (30 + 11 * ep + 5 * t + offset * 40) % 256
+                    frames[t, ..., 1] = (70 + 7 * t) % 256
+                    frames[t, ..., 2] = (140 + 13 * ep + 3 * t) % 256
+                cam.create_dataset(key, data=frames)
+            for parent_name in ("initial_state", "states"):
+                parent = demo.create_group(parent_name)
+                art = parent.create_group("articulation")
+                robot = art.create_group("robot")
+                cabinet = art.create_group("cabinet")
+                robot.create_dataset("root_pose", data=np.tile(np.asarray([0, 0, 0, 0, 0, 0, 1], np.float32), (n, 1)))
+                robot.create_dataset("joint_position", data=joint_pos)
+                robot.create_dataset("joint_velocity", data=np.zeros((n, 20), dtype=np.float32))
+                robot.create_dataset("root_velocity", data=np.zeros((n, 6), dtype=np.float32))
+                cab_jp = np.zeros((n, 2), dtype=np.float32)
+                cab_jp[:, 0] = 0.01 * np.arange(n) + 0.02 * ep
+                cabinet.create_dataset("joint_position", data=cab_jp)
+                cabinet.create_dataset("joint_velocity", data=np.zeros((n, 2), dtype=np.float32))
+                cabinet.create_dataset("root_pose", data=np.tile(np.asarray([0, 0, 0, 0, 0, 0, 1], np.float32), (n, 1)))
+                cabinet.create_dataset("root_velocity", data=np.zeros((n, 6), dtype=np.float32))
+    return path

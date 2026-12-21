@@ -24,7 +24,10 @@ from policy.manipulation.datasets.obs_spec import (
     quat_mul,
     quat_rotate,
 )
-from policy.manipulation.datasets.tests.synthetic_hdf5 import write_synthetic_hdf5
+from policy.manipulation.datasets.tests.synthetic_hdf5 import (
+    write_synthetic_drawer_hdf5,
+    write_synthetic_hdf5,
+)
 from policy.manipulation.eval import obs_builder, policy_loader
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -270,3 +273,85 @@ def test_train_2_steps_save_load_select_action_and_preprocessing_parity(tmp_path
     # DP privileged config instantiates too
     dp_priv = training_configs.make_lerobot_policy_config(tc.load_training_config(tc.CONFIG_PATHS[3]))
     assert dp_priv.n_action_steps == 40 and "observation.environment_state" in dp_priv.input_features
+
+
+def test_drawer_act_vision_config_uses_unchanged_allowlist_and_drawer_spec():
+    defaults = tc.load_defaults()
+    cfg = tc.load_training_config(tc.DRAWER_ACT_CONFIG_PATH, defaults=defaults)
+    assert cfg["name"] == "drawer_act_vision"
+    assert cfg["algo"] == "act" and cfg["obs_variant"] == "vision"
+    assert cfg["n_demos"] == 500 and cfg["steps"] == 100000
+    assert cfg["dataset"]["episodes"] == list(range(500))
+    assert set(cfg) <= tc.ALLOWED_TOP_KEYS
+    assert set(cfg["policy"]) <= tc.ALLOWED_POLICY_KEYS["act"]
+    assert cfg["policy"]["chunk_size"] == 40 and cfg["policy"]["n_action_steps"] == 40
+    drawer_spec = obs_spec.load_observation_spec(skill="articulated_open")
+    inputs, outputs = tc.expected_features("vision", drawer_spec)
+    assert cfg["policy"]["input_features"] == inputs
+    assert cfg["policy"]["output_features"] == outputs
+    assert inputs["observation.state"] == {"type": "STATE", "shape": [15]}
+    assert set(inputs) == {
+        "observation.images.wrist", "observation.images.global", "observation.state"
+    }
+    assert outputs == {"action": {"type": "ACTION", "shape": [7]}}
+    resolved = tc.resolved_config(cfg, defaults)
+    assert resolved["policy"]["vision_backbone"] == "resnet18"
+    assert resolved["policy"]["pretrained_backbone_weights"] == EXPECTED_WEIGHTS
+    # allowlist unchanged: no drawer-only keys allowed
+    bad = json.loads(json.dumps(cfg))
+    bad["skill"] = "articulated_open"
+    with pytest.raises(tc.TrainingConfigError, match="outside allowlist"):
+        tc.validate_training_config(bad, defaults)
+    bad2 = json.loads(json.dumps(cfg))
+    bad2["policy"]["chunk_size"] = 100
+    with pytest.raises(tc.TrainingConfigError, match="chunk_size"):
+        tc.validate_training_config(bad2, defaults)
+
+
+def test_drawer_act_train_2_steps_load_and_select_action(tmp_path, _torch_home):
+    _need_lerobot()
+    from lerobot.datasets.io_utils import load_stats
+    from lerobot.datasets.lerobot_dataset import LeRobotDataset
+
+    spec = obs_spec.load_observation_spec(skill="articulated_open")
+    hdf5 = write_synthetic_drawer_hdf5(tmp_path / "drawer.hdf5", counts=(12,))
+    root = tmp_path / "drawer_ds"
+    vision_dataset.write_vision_dataset(
+        vision_dataset.iter_hdf5_episodes(hdf5, spec=spec, obs_variant="vision"),
+        root, repo_id="drawer_rl_teacher", obs_variant="vision", spec=spec, fps=20.0,
+        video_codec="mpeg4", source_hdf5=str(hdf5), subset_counts=[1],
+    )
+    stats = load_stats(root)
+    assert stats["observation.state"]["std"].shape == (15,)
+    assert stats["action"]["std"].shape == (7,)
+    assert stats["observation.images.wrist"]["std"].shape == (3, 1, 1)
+    dataset = LeRobotDataset("local/drawer_rl_teacher", root=root)
+    assert len(dataset) == 12
+    item = dataset[0]
+    assert tuple(item["action"].shape) == (7,)
+    assert tuple(item["observation.state"].shape) == (15,)
+    assert tuple(item["observation.images.wrist"].shape) == (3, 224, 224)
+    ckpt = _train_two_steps(
+        tc.DRAWER_ACT_CONFIG_PATH, root, tmp_path / "train_drawer_act",
+        tmp_path / "train_drawer_act.log", _torch_home,
+    )
+    assert policy_loader.checkpoint_pretrained_backbone_loaded(ckpt) is True
+    log_check = policy_loader.check_pretrained_backbone_log(tmp_path / "train_drawer_act.log")
+    assert log_check["loaded"] is True and log_check["predicted_backbone"] == EXPECTED_WEIGHTS
+    raw = {
+        "joint_pos": np.zeros((1, 20), dtype=np.float32),
+        "gripper_pos": np.zeros((1, 2), dtype=np.float32),
+        "eef_pos": np.zeros((1, 3), dtype=np.float32),
+        "eef_quat": np.asarray([[0.0, 0.0, 0.0, 1.0]], dtype=np.float32),
+        "images": {
+            "wrist_cam_rgb": np.full((1, 224, 224, 3), 120, dtype=np.uint8),
+            "global_cam_rgb": np.full((1, 224, 224, 3), 80, dtype=np.uint8),
+        },
+    }
+    eval_obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
+    assert obs_builder.assert_eval_observation(eval_obs, spec=spec, obs_variant="vision") == []
+    wrapper = policy_loader.LeRobotEvalPolicy(ckpt, "vision", device="cpu", task="drawer")
+    action = wrapper.select_action(eval_obs)
+    assert action.shape == (1, 7) and np.all(np.isfinite(action))
+    chunk = wrapper.predict_action_chunk(eval_obs)
+    assert chunk.shape == (1, 40, 7) and np.all(np.isfinite(chunk))

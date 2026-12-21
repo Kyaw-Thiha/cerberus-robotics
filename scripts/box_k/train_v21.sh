@@ -30,7 +30,7 @@ REACHABLE="$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set
 WORK_DIR="${TRAIN_V21_WORK_DIR:-$REPO_ROOT/outputs/s20_status/box_k/v21}"
 OUTPUT_NAME="go2_arx5_locomotion_v2_1_candidate"
 PROBE_RUN_NAME="${OUTPUT_NAME}_probe"
-CKPT_ROOT="$REPO_ROOT/policy/locomotion/checkpoints/jeplo_lab3"
+CKPT_ROOT="$REPO_ROOT/policy/locomotion/checkpoints/jeplo_lab3/jeplo_lab3"
 R2_PREFIX="s20/box_k/v21"
 R2_HELPER="$REPO_ROOT/scripts/box_a/r2_transfer.py"
 SCHEDULE_HELPER="$REPO_ROOT/scripts/box_k/v21_schedule.py"
@@ -257,8 +257,12 @@ uploader_loop &
 UPLOADER_PID=$!
 trap 'kill $UPLOADER_PID 2>/dev/null || true' EXIT
 
-log "stage 1 throughput probe (${MEASURE_MINUTES}m)"
-run_container_cmd probe 3600 "$(probe_inner)" || { log "ERROR: throughput probe failed"; upload_v21 probe-failed; exit 3; }
+if [[ "${BOX_K_SKIP_PROBE:-0}" == 1 && -s "$PROBE_THROUGHPUT_HOST" ]]; then
+  log "stage 1 skipped: reusing $PROBE_THROUGHPUT_HOST"
+else
+  log "stage 1 throughput probe (${MEASURE_MINUTES}m)"
+  run_container_cmd probe 3600 "$(probe_inner)" || { log "ERROR: throughput probe failed"; upload_v21 probe-failed; exit 3; }
+fi
 [[ -s "$PROBE_THROUGHPUT_HOST" ]] || { log "ERROR: throughput probe did not write $PROBE_THROUGHPUT_HOST"; upload_v21 probe-failed; exit 3; }
 
 probe_dir="$(find "$CKPT_ROOT" -maxdepth 1 -type d -name "*_${PROBE_RUN_NAME}" -printf '%T@ %p\n' 2>/dev/null | sort -nr | head -1 | cut -d' ' -f2- || true)"

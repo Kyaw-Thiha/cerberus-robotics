@@ -15,8 +15,9 @@ DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 # Two containers on one host must not share the Kit/shader caches (they write them at launch):
 # set CERBERUS_CACHE_SUFFIX=-a / -b per job.
 CACHE_SUFFIX="${CERBERUS_CACHE_SUFFIX:-}"
+LIGHTWHEEL_CACHE="${CERBERUS_LIGHTWHEEL_CACHE:-$HOME/.cache/lightwheel_sdk}"
 mkdir -p "$DATA/cache/kit$CACHE_SUFFIX" "$DATA/cache/shader$CACHE_SUFFIX" "$DATA/cache/pip" "$DATA/cache/hf" \
-    "$DATA/cache/warp"
+    "$DATA/cache/warp" "$LIGHTWHEEL_CACHE"
 # Warp (Isaac Lab's CUDA kernel JIT) recompiles its kernels unless WARP_CACHE_PATH survives the container. Session 17 D
 # measured that compile as the "hang": build_cuda inside set_masses_indexed during load_managers parked the process at
 # CPU 0.0 % with the GPU context held for minutes. Persisting the cache makes it a one-off per image instead of per run.
@@ -31,6 +32,7 @@ exec docker run --rm --gpus "$GPUS" --ipc host --network host \
     -v "$DATA/cache/pip":/root/.cache/pip \
     -v "$DATA/cache/hf":/root/.cache/huggingface \
     -v "$DATA/cache/warp":/root/.cache/warp \
+    -v "$LIGHTWHEEL_CACHE":/root/.cache/lightwheel_sdk \
     -e WARP_CACHE_PATH=/root/.cache/warp \
     -e CERBERUS_DATA_DIR=/workspace/cerberus-data \
     -e CERBERUS_SCENES_DIR=/workspace/cerberus-data/scenes \

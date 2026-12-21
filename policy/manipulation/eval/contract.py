@@ -67,9 +67,9 @@ def normalize_scene_ref(ref: Any) -> str:
     """
     text = str(ref)
     try:
-        from common.cerberus_worlds.backends.arena_backend import ArenaBackend
+        from common.cerberus_worlds import registry
 
-        return str(ArenaBackend().normalize_scene_ref(text))
+        return str(registry.get_backend("arena").normalize_scene_ref(text))
     except (ImportError, ValueError):
         return text
 

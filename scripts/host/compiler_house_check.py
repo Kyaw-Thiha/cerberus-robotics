@@ -3,8 +3,9 @@
 
 Two references, both older than this pipeline:
 
-* the **house grid** the planner has used since session 8, checked in as ``planning/tests/data/house_grscenes_MV7J6_b.npz``
-  (the usable ``house_b`` crop) and its ``house_grscenes_MV7J6.npz`` sibling;
+* the **house grid** the planner used since session 8 (originally ``planning/tests/data/house_grscenes_MV7J6_b.npz``,
+  a GRScenes-derived fixture removed from the repo and replaced by a synthetic generator in
+  ``planning/tests/harness/maps.py``): pass an explicit ``--reference <npz>``;
 * the recorded **free fraction 0.4153** (session 15/16, 0.05 m, robot radius 0.25, floor z 0.0).
 
 So the check is: rasterise the *compiled* package's grid, put it and the reference on one frame, and report the free
@@ -15,7 +16,7 @@ reference is at least ``--min-recall`` (default 0.95, one-cell tolerance) after 
 Usage:
 
     python3 scripts/host/compiler_house_check.py --package <compiled>/grscenes/MV7J6NIKTKJZ2AABAAAAADQ8_usd/<hash> \
-        --out house_check.json
+        --reference <reference.npz> --out house_check.json
 """
 
 from __future__ import annotations
@@ -30,7 +31,6 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 RECORDED_FREE_FRACTION = 0.4153
-REFERENCE_NPZ = _REPO_ROOT / "planning" / "tests" / "data" / "house_grscenes_MV7J6_b.npz"
 
 
 def load_any(path: Path):
@@ -77,7 +77,7 @@ def align(reference, candidate, resolution: float):
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--package", required=True, help="compiled package directory")
-    p.add_argument("--reference", default=str(REFERENCE_NPZ))
+    p.add_argument("--reference", required=True, help="reference occupancy npz to compare the compiled grid against")
     p.add_argument("--free-tol", type=float, default=0.02, help="absolute free-fraction tolerance vs 0.4153")
     p.add_argument("--min-recall", type=float, default=0.95)
     p.add_argument("--out", default=None)

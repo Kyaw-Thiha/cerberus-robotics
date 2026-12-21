@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import traceback
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -130,7 +132,7 @@ def predicate_description(contract: Mapping[str, Any]) -> str:
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser(*, add_launcher: bool = False) -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dataset", required=True, help="converted drawer LeRobot v3 dataset root")
     ap.add_argument("--policy", choices=("learned", "teacher"), default="learned")
@@ -149,13 +151,26 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expert-successes", default="")
     ap.add_argument("--deviations", default="")
     ap.add_argument("--train-log", default="", help="optional lerobot-train log for pretrained backbone check")
-    ap.add_argument("--device", default="")
+    ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--save-videos", action="store_true", default=True)
     ap.add_argument("--no-videos", dest="save_videos", action="store_false")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--commit", default="")
-    args = ap.parse_args(argv)
+    ap.add_argument("--headless", action="store_true", default=False,
+                    help="Kit launcher compat flag (ignored harmlessly)")
+    ap.add_argument("--enable_cameras", action="store_true", default=True,
+                    help="enable Kit cameras for wrist_cam/global_cam (required; default on)")
+    if add_launcher:
+        from common.cerberus_compat.launcher import add_launcher_args
 
+        add_launcher_args(ap)
+        # Cameras are required for drawer eval; launcher arg parser may reset the default.
+        ap.set_defaults(enable_cameras=True)
+    return ap
+
+
+def _preflight(args: argparse.Namespace) -> dict[str, Any]:
+    """Contract/predicate/checkpoint checks before importing or launching the simulator."""
     cfg = load_config(args.config)
     ev = cfg.get("eval", {})
     episodes = int(args.episodes if args.episodes is not None else ev.get("episodes", 50))
@@ -170,56 +185,60 @@ def main(argv: list[str] | None = None) -> int:
     )
     seeds = fixed_seeds(episodes, seed_base)
     spec = load_observation_spec(skill=SKILL)
-    deviations = [args.deviations] if args.deviations else []
-
-    # Contract checks happen before building the simulator.
     contract = load_dataset_contract(args.dataset, OBS_VARIANT, skill=SKILL)
     assert_predicate_parity(contract)
     assert_runtime_contract(contract, _expected_runtime_from_spec(spec))
     if contract["obs_variant"] != OBS_VARIANT:
-        raise EvalContractError(f"drawer eval requires vision variant, dataset has {contract['obs_variant']!r}")
+        raise EvalContractError(
+            f"drawer eval requires vision variant, dataset has {contract['obs_variant']!r}"
+        )
     if args.n_demos is None:
         info = json.loads((Path(args.dataset) / "meta" / "info.json").read_text())
         n_demos = int(info.get("total_episodes", 0))
     else:
         n_demos = int(args.n_demos)
-    commit = args.commit or _git_commit()
-    device = args.device or str(ev.get("device", "cuda:0"))
-    pretrained_flag: bool | str = "n/a"
-    expert_successes: int | str = args.expert_successes
-
-    # Imported lazily: simulator modules are unavailable on CPU-only laptops.
-    from policy.manipulation.eval.drawer_sim import (
-        IsaacDrawerEnvAdapter,
-        build_drawer_eval_env,
-        build_teacher_eval_policy,
-    )
-
-    eval_cfg = {
-        "parallel_envs": parallel_envs,
-        "max_episode_steps": max_steps,
-        "dt": contract["control_dt_s"],
-        "seed": seeds[0],
-        "device": device,
-        "resolution": int(contract["image_resolution"][0]),
-        "scene": contract["scene"],
-    }
-    state = build_drawer_eval_env(eval_cfg)
-    adapter = IsaacDrawerEnvAdapter(state)
-    # Snapshot the actual built env contract and abort on any mismatch with dataset metadata.
-    assert_runtime_contract(contract, adapter.runtime_contract())
-
     if args.policy == "learned":
         if not args.checkpoint:
             raise EvalCliError("--checkpoint is required for --policy learned")
         checkpoint = validate_lerobot_checkpoint(args.checkpoint)
+    else:
+        if not args.checkpoint:
+            raise EvalCliError("--checkpoint is required for --policy teacher")
+        checkpoint = validate_teacher_checkpoint(args.checkpoint)
+    return {
+        "cfg": cfg,
+        "ev": ev,
+        "episodes": episodes,
+        "seed_base": seed_base,
+        "parallel_envs": parallel_envs,
+        "max_steps": max_steps,
+        "seeds": seeds,
+        "spec": spec,
+        "contract": contract,
+        "n_demos": n_demos,
+        "checkpoint": checkpoint,
+        "commit": args.commit or _git_commit(),
+    }
+
+
+def _run_after_launch(args: argparse.Namespace, ctx: Mapping[str, Any]) -> int:
+    ev = ctx["ev"]
+    spec = ctx["spec"]
+    contract = ctx["contract"]
+    seeds = ctx["seeds"]
+    n_demos = ctx["n_demos"]
+    deviations = [args.deviations] if args.deviations else []
+    device = str(args.device or ev.get("device", "cuda:0"))
+    pretrained_flag: bool | str = "n/a"
+    expert_successes: int | str = args.expert_successes
+    if args.policy == "learned":
         from policy.manipulation.eval.policy_loader import (
             LeRobotEvalPolicy,
             check_pretrained_backbone_log,
         )
 
         policy: Any = LeRobotEvalPolicy(
-            checkpoint,
+            ctx["checkpoint"],
             OBS_VARIANT,
             device=device,
             task=str(contract.get("task", "drawer")),
@@ -232,11 +251,30 @@ def main(argv: list[str] | None = None) -> int:
             pretrained_flag = bool(pretrained_flag and log_check["loaded"])
         else:
             deviations.append("train_log_not_provided")
-    else:
-        if not args.checkpoint:
-            raise EvalCliError("--checkpoint is required for --policy teacher")
-        tcheckpoint = validate_teacher_checkpoint(args.checkpoint)
-        policy = build_teacher_eval_policy(state, str(tcheckpoint), device)
+
+    # Imported lazily: simulator modules are unavailable on CPU-only laptops.
+    from policy.manipulation.eval.drawer_sim import (
+        IsaacDrawerEnvAdapter,
+        build_drawer_eval_env,
+        build_teacher_eval_policy,
+    )
+
+    eval_cfg = {
+        "parallel_envs": ctx["parallel_envs"],
+        "max_episode_steps": ctx["max_steps"],
+        "dt": contract["control_dt_s"],
+        "seed": seeds[0],
+        "device": device,
+        "resolution": int(contract["image_resolution"][0]),
+        "scene": contract["scene"],
+    }
+    state = build_drawer_eval_env(eval_cfg)
+    adapter = IsaacDrawerEnvAdapter(state)
+    # Snapshot the actual built env contract and abort on any mismatch with dataset metadata.
+    assert_runtime_contract(contract, adapter.runtime_contract())
+
+    if args.policy == "teacher":
+        policy = build_teacher_eval_policy(state, str(ctx["checkpoint"]), device)
 
     algo = args.algo or ("teacher" if args.policy == "teacher" else "act")
     cell_id = args.cell_id or f"{algo}__{OBS_VARIANT}__n{n_demos}__steps{args.steps}__{args.policy}"
@@ -257,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
         adapter,
         policy,
         seeds,
-        max_episode_steps=max_steps,
+        max_episode_steps=ctx["max_steps"],
         dt=float(contract["control_dt_s"]),
         spec=spec,
         obs_variant=OBS_VARIANT,
@@ -281,7 +319,7 @@ def main(argv: list[str] | None = None) -> int:
         data_source=args.data_source,
         n_demos=n_demos,
         steps=args.steps,
-        seed=seed_base,
+        seed=ctx["seed_base"],
         n_eval=n_eval,
         successes=successes,
         successes_75=successes_75,
@@ -294,7 +332,7 @@ def main(argv: list[str] | None = None) -> int:
         open_threshold=float(params["open_threshold"]),
         hold_time_s=float(params["hold_time_s"]),
         secondary_open_threshold=float(params["secondary_open_threshold"]),
-        commit=commit,
+        commit=ctx["commit"],
         pretrained_backbone_loaded=pretrained_flag,
         deviations="; ".join(d for d in deviations if d),
     )
@@ -321,6 +359,37 @@ def main(argv: list[str] | None = None) -> int:
         "wilson_hi": row["wilson_hi"],
     }, indent=2))
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    pre_parser = build_parser(add_launcher=False)
+    pre_args, _unknown = pre_parser.parse_known_args(argv)
+    ctx = _preflight(pre_args)
+    try:
+        parser = build_parser(add_launcher=True)
+    except Exception as exc:
+        raise EvalCliError(f"Isaac Sim launcher unavailable: {exc}") from exc
+    args = parser.parse_args(argv)
+    args.enable_cameras = True  # drawer camera rig requires Kit cameras
+    # Kit app MUST start before any isaaclab.envs/sim module is imported or constructed.
+    from isaaclab.app import AppLauncher
+
+    launcher = AppLauncher(args)
+    app = launcher.app
+    try:
+        return _run_after_launch(args, ctx)
+    except BaseException:  # noqa: BLE001 - preserve traceback before Kit app.close() swallows it
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
+    finally:
+        try:
+            sys.stdout.flush()
+            sys.stderr.flush()
+        finally:
+            app.close()
 
 
 if __name__ == "__main__":

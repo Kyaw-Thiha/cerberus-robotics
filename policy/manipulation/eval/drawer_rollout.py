@@ -129,7 +129,7 @@ def score_drawer_trajectory(
             "failure_tag": tag,
             "step_first_33": slot.first_33_step,
             "step_first_75": slot.first_75_step,
-            "steps": len(q),
+            "steps": int(slot.step) if int(slot.step) > 0 else len(q),
             "reason": result.reason,
         }
     except ValueError as exc:
@@ -149,14 +149,17 @@ def score_drawer_trajectory(
 
 
 def _append_and_track(slot: _DrawerSlot, raw: Mapping[str, Any], slot_idx: int) -> None:
+    params = load_strict_success()
+    open_threshold = float(params["open_threshold"])
+    secondary = float(params["secondary_open_threshold"])
     q = float(np.asarray(raw["drawer_joint_pos"])[slot_idx])
     slot.joint_pos.append(q)
     lower = float(slot.joint_lower)
     span = max(float(slot.joint_upper - lower), 1e-9)
     frac = (q - lower) / span
-    if slot.first_33_step is None and frac >= 0.33 - 1e-12:
+    if slot.first_33_step is None and frac >= open_threshold - 1e-12:
         slot.first_33_step = slot.step
-    if slot.first_75_step is None and frac >= 0.75 - 1e-12:
+    if slot.first_75_step is None and frac >= secondary - 1e-12:
         slot.first_75_step = slot.step
 
 

@@ -374,16 +374,29 @@ def test_drawer_camera_output_conversion_shapes():
     arr = np.zeros((2, 4, 4, 3), dtype=np.float32)
     arr[..., 0] = 1.0
     arr[..., 2] = 0.5
-    out = drawer_sim._camera_rgb_array(arr, 2, "wrist_cam")
+    out = drawer_sim._camera_rgb_array(arr, 2, "wrist_cam", resolution=4)
     assert out.shape == (2, 4, 4, 3) and out.dtype == np.uint8
     assert int(out[0, 0, 0, 0]) == 255 and int(out[0, 0, 0, 1]) == 0
-    # single frame repeats to num_envs; RGBA drops alpha; HxW grayscale repeats to 3 channels
-    out1 = drawer_sim._camera_rgb_array(np.zeros((1, 4, 4, 4), dtype=np.uint8), 3, "global_cam")
-    assert out1.shape == (3, 4, 4, 3)
-    out2 = drawer_sim._camera_rgb_array(np.zeros((4, 4), dtype=np.uint8), 2, "global_cam")
-    assert out2.shape == (2, 4, 4, 3)
-    with pytest.raises(contract.EvalContractError):
-        drawer_sim._camera_rgb_array(np.zeros((2, 4, 4, 2), dtype=np.uint8), 2, "global_cam")
+    # Single-env HxWxC accepted only for num_envs=1 (recorder never broadcasts one frame to N envs).
+    out1 = drawer_sim._camera_rgb_array(
+        np.zeros((4, 4, 4), dtype=np.uint8), 1, "global_cam", resolution=4
+    )
+    assert out1.shape == (1, 4, 4, 3)
+    with pytest.raises(contract.EvalContractError, match="batch"):
+        drawer_sim._camera_rgb_array(np.zeros((1, 4, 4, 3), dtype=np.uint8), 3, "global_cam", resolution=4)
+    # RGBA drops alpha; HxW grayscale repeats to 3 channels; wrong resolution/channels fail.
+    out_rgba = drawer_sim._camera_rgb_array(
+        np.zeros((1, 4, 4, 4), dtype=np.uint8), 1, "global_cam", resolution=4
+    )
+    assert out_rgba.shape == (1, 4, 4, 3)
+    out2 = drawer_sim._camera_rgb_array(
+        np.zeros((4, 4, 1), dtype=np.uint8), 1, "global_cam", resolution=4
+    )
+    assert out2.shape == (1, 4, 4, 3)
+    with pytest.raises(contract.EvalContractError, match="resolution"):
+        drawer_sim._camera_rgb_array(np.zeros((2, 4, 4, 3), dtype=np.uint8), 2, "global_cam", resolution=8)
+    with pytest.raises(contract.EvalContractError, match="RGB conversion"):
+        drawer_sim._camera_rgb_array(np.zeros((2, 4, 4, 2), dtype=np.uint8), 2, "global_cam", resolution=4)
 
 
 def test_grab_drawer_cameras_and_teacher_policy_adapter():
@@ -448,3 +461,97 @@ def test_grab_drawer_cameras_and_teacher_policy_adapter():
     action = policy({"teacher_obs": {"policy": np.zeros((2, 3), dtype=np.float32)}})
     assert action.shape == (2, 7)
     assert np.allclose(action[:, 6], -1.0)
+
+
+def test_drawer_eval_cli_launches_kit_before_sim_and_guards_app_close():
+    import ast
+
+    src = (ROOT / "scripts" / "eval_drawer_il.py").read_text()
+    tree = ast.parse(src)
+    # Top-level imports must stay pure (no isaaclab/simulator or drawer_sim import).
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            assert all("isaaclab" not in a.name for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert not mod.startswith("isaaclab"), mod
+            assert mod != "policy.manipulation.eval.drawer_sim", mod
+    main_fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
+    calls = [n for n in ast.walk(main_fn) if isinstance(n, ast.Call)]
+    app_line = None
+    run_line = None
+    for call in calls:
+        name = call.func.id if isinstance(call.func, ast.Name) else getattr(call.func, "id", "")
+        if name == "AppLauncher":
+            app_line = call.lineno
+        if name == "_run_after_launch":
+            run_line = call.lineno
+    assert app_line is not None and run_line is not None and app_line < run_line
+    assert "from isaaclab.app import AppLauncher" in src
+    # app.close() is inside the exact traceback-preserving guard (never exits 0 on failure).
+    assert "except BaseException:" in src and "traceback.print_exc()" in src
+    assert "os._exit(3)" in src and "sys.stdout.flush()" in src and "sys.stderr.flush()" in src
+    assert "args.enable_cameras = True" in src
+
+
+def test_drawer_build_env_reuses_recorder_construction(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from scripts.box_g import record_teacher_rollouts as rec
+
+    seen = {}
+
+    class _FakeEnv:
+        step_dt = 0.05
+
+        def __init__(self):
+            self.cfg = SimpleNamespace(episode_length_s=0.0)
+
+    class _FakeCfg:
+        cameras_enabled = True
+        scene = SimpleNamespace(wrist_cam=object(), global_cam=object())
+        episode_length_s = 0.0
+
+    def fake_create_env(args, *, num_envs, effective_cfg_path, effective_cfg):
+        seen["args"] = args
+        seen["num_envs"] = num_envs
+        seen["effective_cfg_path"] = Path(effective_cfg_path)
+        seen["effective_cfg"] = effective_cfg
+        return _FakeEnv(), _FakeCfg()
+
+    monkeypatch.setattr(rec, "_create_env", fake_create_env)
+    cfg_dir = tmp_path / "eff"
+    state = drawer_sim.build_drawer_eval_env({
+        "parallel_envs": 8, "max_episode_steps": 600, "dt": 0.05, "seed": 1000,
+        "device": "cuda:0", "resolution": 224, "scene": "lab_cabinet_drawer",
+        "effective_config_dir": cfg_dir,
+    })
+    assert seen["num_envs"] == 8
+    assert seen["args"].steps == 600 and seen["args"].task == "drawer"
+    assert seen["args"].leg_models is None and seen["args"].device == "cuda:0"
+    assert seen["effective_cfg_path"] == cfg_dir / "teacher_effective.yaml"
+    eff = __import__("yaml").safe_load(seen["effective_cfg_path"].read_text())
+    assert eff["recipe"]["cameras"] is True
+    assert eff["recipe"]["switches"]["start_open_curriculum"] is False
+    assert eff["recipe"]["pin_base"] is True
+    assert state["env_id"] == rec.TASK_ID_DRAWER
+    assert state["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert state["effective_teacher_config"] == str(cfg_dir / "teacher_effective.yaml")
+    # Horizon extends one step past max_steps so Kit does not auto-reset on the final eval step.
+    assert state["env_cfg"].episode_length_s == pytest.approx(601 * 0.05)
+    assert state["env"].cfg.episode_length_s == pytest.approx(601 * 0.05)
+    assert state["contract_dt"] == 0.05 and state["dt"] == 0.05
+    # A non-pinned recipe is refused before env construction.
+    bad = tmp_path / "teacher_unpinned.yaml"
+    raw = __import__("yaml").safe_load(
+        (ROOT / "policy/manipulation/skills/articulated_open/teacher.yaml").read_text()
+    )
+    raw["recipe"]["pin_base"] = False
+    bad.write_text(__import__("yaml").safe_dump(raw, sort_keys=False))
+    seen.clear()
+    with pytest.raises(contract.EvalContractError, match="pin_base"):
+        drawer_sim.build_drawer_eval_env({
+            "parallel_envs": 8, "max_episode_steps": 600, "seed": 1000,
+            "teacher_config": str(bad), "effective_config_dir": tmp_path / "bad_eff",
+        })
+    assert not seen

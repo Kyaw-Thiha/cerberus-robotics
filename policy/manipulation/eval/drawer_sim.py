@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import random
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -37,39 +38,51 @@ def _to_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
-def _camera_rgb_array(raw: Any, num_envs: int, name: str) -> np.ndarray:
-    """Convert a TiledCamera RGB output to uint8 (N, H, W, 3)."""
+def _camera_rgb_array(raw: Any, num_envs: int, name: str, *, resolution: int) -> np.ndarray:
+    """Convert one TiledCamera RGB output to uint8 (N, H, W, 3), exactly like the recorder.
+
+    Mirrors ``record_teacher_rollouts._grab_camera_frames``: output must be ``(N, H, W, C)`` for
+    N > 1 or ``(H, W, C)`` only when N == 1 (never silently broadcast), channels are converted to
+    RGB uint8 through ``rgb_to_uint8``, and output resolution must be ``(resolution, resolution)``.
+    """
+    from common.cerberus_description.sensors.camera_proof import rgb_to_uint8
+
     arr = _to_numpy(raw)
-    if arr.ndim == 2:
-        arr = np.repeat(arr[..., None], 3, axis=-1)
-    if arr.ndim == 3 and arr.shape[-1] in (1, 3, 4):
-        arr = arr[None]
-    if arr.ndim != 4:
-        raise EvalContractError(f"camera {name} output shape {arr.shape} is not (N/H, H, W, C)")
-    if arr.shape[0] == 1 and num_envs > 1:
-        arr = np.repeat(arr, num_envs, axis=0)
-    if arr.shape[0] != num_envs:
-        raise EvalContractError(f"camera {name} batch {arr.shape[0]} != num_envs {num_envs}")
-    if arr.shape[-1] == 1:
-        arr = np.repeat(arr, 3, axis=-1)
-    elif arr.shape[-1] == 4:
-        arr = arr[..., :3]
-    elif arr.shape[-1] != 3:
-        raise EvalContractError(f"camera {name} channels {arr.shape[-1]} != 3")
-    if np.issubdtype(arr.dtype, np.floating):
-        finite = np.nan_to_num(arr, nan=0.0, posinf=255.0, neginf=0.0)
-        if float(finite.max(initial=0.0)) <= 1.0001 and float(finite.min(initial=0.0)) >= -1e-6:
-            finite = finite * 255.0
-        return np.clip(finite, 0.0, 255.0).astype(np.uint8)
-    return np.clip(arr, 0, 255).astype(np.uint8)
+    if arr.ndim == 4:
+        if arr.shape[0] != num_envs:
+            raise EvalContractError(
+                f"camera {name} batch {arr.shape[0]} != num_envs {num_envs}"
+            )
+        frames = [arr[i] for i in range(num_envs)]
+    elif arr.ndim == 3 and num_envs == 1:
+        frames = [arr]
+    else:
+        raise EvalContractError(
+            f"camera {name} output must be (N,H,W,C) or (H,W,C) only for num_envs=1, got {arr.shape}"
+        )
+    out = []
+    for frame in frames:
+        try:
+            rgb = rgb_to_uint8(frame)
+        except ValueError as exc:
+            raise EvalContractError(f"camera {name} RGB conversion failed: {exc}") from exc
+        if rgb.shape != (int(resolution), int(resolution), 3):
+            raise EvalContractError(
+                f"camera {name} resolution {rgb.shape[:2]} != {(int(resolution), int(resolution))}"
+            )
+        if rgb.dtype != np.uint8:
+            raise EvalContractError(f"camera {name} output dtype {rgb.dtype} != uint8")
+        out.append(np.ascontiguousarray(rgb))
+    return np.stack(out, axis=0)
 
 
 def _grab_drawer_cameras(env: Any, *, resolution: int) -> dict[str, np.ndarray]:
-    """Read wrist_cam/global_cam RGB frames for all envs (best-effort render, UNTESTED IN SIM)."""
+    """Read wrist_cam/global_cam RGB frames exactly as the recorder does (same keys/sensor names/RGB)."""
     try:
         env.sim.render()
-    except Exception:  # noqa: BLE001
+    except Exception:  # noqa: BLE001 - render is best-effort; sensors may already hold fresh frames
         pass
+    num_envs = int(env.num_envs)
     out: dict[str, np.ndarray] = {}
     for key, sensor_name in CAMERA_KEYS_SCENE.items():
         try:
@@ -79,67 +92,48 @@ def _grab_drawer_cameras(env: Any, *, resolution: int) -> dict[str, np.ndarray]:
                 f"drawer env has no {sensor_name!r} camera sensor: {exc}"
             ) from exc
         data = getattr(sensor, "data", None)
-        raw = None
-        if data is not None:
-            output = getattr(data, "output", None)
-            if isinstance(output, Mapping) and "rgb" in output:
-                raw = output["rgb"]
-            elif hasattr(data, "rgb"):
-                raw = data.rgb
-        if raw is None:
-            raise EvalContractError(f"camera sensor {sensor_name!r} exposes no rgb output")
-        frames = _camera_rgb_array(raw, int(env.num_envs), sensor_name)
-        if frames.shape[1:3] != (int(resolution), int(resolution)):
-            raise EvalContractError(
-                f"camera {sensor_name} resolution {frames.shape[1:3]} != {(resolution, resolution)}"
-            )
-        out[key] = frames
+        output = getattr(data, "output", None)
+        if not isinstance(output, Mapping) or "rgb" not in output:
+            raise EvalContractError(f"camera sensor {sensor_name!r} exposes no data.output['rgb']")
+        out[key] = _camera_rgb_array(
+            output["rgb"], num_envs, sensor_name, resolution=int(resolution)
+        )
+    # Verify exact enum order wrist/global (recorder CAMERA_KEYS) and sensor mapping.
+    from scripts.box_g import record_teacher_rollouts as rec
+
+    if tuple(rec.CAMERA_KEYS) != ("wrist_cam_rgb", "global_cam_rgb") or dict(rec.CAMERA_SCENE) != CAMERA_KEYS_SCENE:
+        raise EvalContractError("recorder camera keys/sensors changed; update drawer eval camera mapping")
     return out
 
 
-def _enable_drawer_cameras(env_cfg: Any, *, resolution: int, num_envs: int) -> None:
-    """Enable cw-drawer's optional camera rig on a drawer env cfg (camera recipe key or attach helper)."""
-    scene = getattr(env_cfg, "scene", None)
-    if scene is not None and hasattr(scene, "wrist_cam") and hasattr(scene, "global_cam"):
-        return
-    # cw-drawer's ArticulatedOpenEnvCfg.enable_camera_rig() (TiledCameraCfg wrist_cam/global_cam).
-    enable = getattr(env_cfg, "enable_camera_rig", None)
-    if callable(enable):
-        enable()
-        return
-    # cw-drawer camera rig helper, if the skill module exposes one.
-    for mod_name, fn_name in (
-        ("policy.manipulation.skills.articulated_open.camera_rig", "attach_drawer_cameras"),
-        ("policy.manipulation.skills.articulated_open.camera_rig", "attach_cameras"),
-        ("policy.manipulation.skills.articulated_open.env_cfg", "attach_drawer_cameras"),
-    ):
-        try:
-            mod = __import__(mod_name, fromlist=[fn_name])
-            fn = getattr(mod, fn_name)
-        except (ImportError, AttributeError):
-            continue  # optional helper absent
-        fn(env_cfg, resolution=int(resolution), num_envs=int(num_envs))
-        return
-    # Fallback: recorder's camera placeholder helper (single-env path; TiledCamera only if peer
-    # env_cfg added a recipe switch). UNTESTED IN SIMULATOR.
-    try:
-        from scripts.record_drawer_expert_demos import _attach_cameras
+def _recorder_args(eval_cfg: Mapping[str, Any], *, num_envs: int, max_steps: int, seed: int, device: str) -> Any:
+    import argparse
 
-        _attach_cameras(env_cfg, int(resolution), "fixed")
-        return
-    except Exception as exc:
-        raise EvalContractError(
-            f"could not enable drawer camera rig (recipe cameras switch missing?): {exc}"
-        ) from exc
+    return argparse.Namespace(
+        checkpoint=str(eval_cfg.get("teacher_checkpoint", "eval")),
+        out=str(eval_cfg.get("effective_hdf5", "eval_dummy.hdf5")),
+        task="drawer",
+        num_rollouts=1,
+        num_envs=int(num_envs),
+        steps=int(max_steps),
+        seed=int(seed),
+        leg_models=None,
+        teacher_config=eval_cfg.get("teacher_config"),
+        device=str(device),
+    )
 
 
 def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the drawer teacher env (pinned base, closed drawer) with camera rig enabled. UNTESTED IN SIM."""
-    from common.cerberus_compat.cfg_registry import load_env_cfg
-    from policy.manipulation.skills.articulated_open import register
-    from policy.manipulation.skills.articulated_open.teacher_env import (
-        ArticulatedOpenTeacherEnv,
-    )
+    """Build the drawer env through the recorder's exact function (cameras on, closed start, pinned base).
+
+    Reuses ``record_teacher_rollouts.prepare_effective_teacher_config`` +
+    ``record_teacher_rollouts._create_env`` so the env cfg/camera rig/initial state/teacher wrapper
+    are identical to the dataset recording. Must run only after AppLauncher has started Kit.
+    """
+    import tempfile
+
+    from policy.manipulation.skills.articulated_open.env_cfg import recipe_config
+    from scripts.box_g import record_teacher_rollouts as rec
 
     num_envs = int(eval_cfg.get("parallel_envs", _DEFAULT_EVAL["parallel_envs"]))
     max_steps = int(eval_cfg.get("max_episode_steps", _DEFAULT_EVAL["max_episode_steps"]))
@@ -148,25 +142,50 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     device = str(eval_cfg.get("device", _DEFAULT_EVAL["device"]))
     resolution = int(eval_cfg.get("resolution", _DEFAULT_EVAL["resolution"]))
 
-    register.register_all()
-    task_id = register.TASK_ID_DRAWER
-    env_cfg = load_env_cfg(task_id)
-    env_cfg.scene.num_envs = num_envs
-    env_cfg.seed = seed
-    if hasattr(env_cfg, "sim") and hasattr(env_cfg.sim, "device"):
-        env_cfg.sim.device = device
-    # Camera rig must be requested before env construction (TiledCamera sensors attach to scene cfg).
-    _enable_drawer_cameras(env_cfg, resolution=resolution, num_envs=num_envs)
-    env = ArticulatedOpenTeacherEnv(
-        env_cfg,
-        leg_models=None,
-        seed=seed,
-        staged_reset=False,
-        experiment_tag="drawer_il_eval",
+    tmp_dir = Path(eval_cfg.get("effective_config_dir") or tempfile.mkdtemp(prefix="drawer_eval_cfg_"))
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    rec_args = _recorder_args(
+        eval_cfg, num_envs=num_envs, max_steps=max_steps, seed=seed, device=device
     )
+    effective_cfg_path, effective_cfg = rec.prepare_effective_teacher_config(
+        rec_args.teacher_config, tmp_dir / "teacher_effective.yaml"
+    )
+    recipe = recipe_config(effective_cfg)
+    if not recipe["cameras"]:
+        raise EvalContractError("effective drawer teacher config does not enable cameras")
+    if recipe["switches"]["start_open_curriculum"]:
+        raise EvalContractError("effective drawer teacher config must start closed")
+    if recipe["switches"]["success_termination"]:
+        raise EvalContractError(
+            "effective drawer teacher config enables success_termination; eval needs fixed-horizon "
+            "episodes (no auto-reset before max_episode_steps)"
+        )
+    if not recipe["pin_base"]:
+        raise EvalContractError("drawer teacher recipe must pin the Go2 base (recipe.pin_base=true)")
+
+    env, env_cfg = rec._create_env(
+        rec_args,
+        num_envs=num_envs,
+        effective_cfg_path=effective_cfg_path,
+        effective_cfg=effective_cfg,
+    )
+    if not getattr(env_cfg, "cameras_enabled", False):
+        raise EvalContractError("recorder env cfg reports cameras_enabled=false")
+    if not hasattr(env_cfg.scene, "wrist_cam") or not hasattr(env_cfg.scene, "global_cam"):
+        raise EvalContractError("drawer env cfg lacks wrist_cam/global_cam camera rig")
+    # The recorder uses the episode timeout for its own episode boundaries; eval stops each slot at
+    # max_steps and resets explicitly in reset_slots. Extend the env horizon by one step so Kit does
+    # not auto-reset on the final recorded step (which would overwrite that step's obs with closed q=0).
     control_dt = float(env.step_dt)
+    if abs(control_dt - dt) > 1e-6:
+        raise EvalContractError(f"drawer env control_dt {control_dt} != contract dt {dt}")
+    horizon_s = float(max_steps + 1) * control_dt
+    env_cfg.episode_length_s = horizon_s
+    if getattr(env, "cfg", None) is not None:
+        env.cfg.episode_length_s = horizon_s
     return {
         "env": env,
+        "env_cfg": env_cfg,
         "num_envs": num_envs,
         "max_steps": max_steps,
         "dt": control_dt,
@@ -175,24 +194,30 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "image_resolution": [resolution, resolution],
         "camera_mode": "fixed",
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
-        "env_id": task_id,
+        "env_id": str(rec.TASK_ID_DRAWER),
         "scene": str(eval_cfg.get("scene", "lab_cabinet_drawer")),
         "device": device,
-        "task_id": task_id,
+        "task_id": str(rec.TASK_ID_DRAWER),
         "seed": seed,
         "contract_dt": dt,
+        "effective_teacher_config": str(effective_cfg_path),
+        "recipe": recipe,
     }
 
 
 def build_teacher_eval_policy(state: Mapping[str, Any], checkpoint: str, device: str) -> Any:
-    """Load the RL teacher checkpoint into the inference policy for the same eval harness (UNTESTED IN SIM)."""
+    """Load the RL teacher checkpoint exactly as the recorder does and wrap the inference policy."""
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 
     from common.cerberus_compat.cfg_registry import load_agent_cfg
-    from common.cerberus_compat.rsl_rl_compat import make_runner
+    from common.cerberus_compat.rsl_rl_compat import (
+        check_checkpoint_format,
+        make_runner,
+    )
 
     env = state["env"]
-    agent_cfg = load_agent_cfg(str(state["task_id"]))
+    task_id = str(state.get("task_id", "Cerberus-Go2Arx5-ArticulatedOpen-v0"))
+    agent_cfg = load_agent_cfg(task_id)
     agent_cfg.logger = "tensorboard"
     agent_cfg.device = str(device)
     agent_cfg.seed = int(state.get("seed", 0))
@@ -200,6 +225,7 @@ def build_teacher_eval_policy(state: Mapping[str, Any], checkpoint: str, device:
         agent_cfg.obs_groups = {"actor": ["policy"], "critic": ["policy"]}
     vec = RslRlVecEnvWrapper(env)
     vec.num_actions = int(env.action_dim)
+    check_checkpoint_format(str(checkpoint))
     runner = make_runner(vec, agent_cfg, log_dir=None, device=str(device))
     runner.load(str(checkpoint))
     ppo_policy = runner.get_inference_policy(device=str(device))
@@ -277,7 +303,10 @@ class IsaacDrawerEnvAdapter:
             pass
 
     def _compute_obs(self) -> Any:
-        self.env.obs_buf = self.env.observation_manager.compute()
+        try:
+            self.env.obs_buf = self.env.observation_manager.compute(update_history=True)
+        except TypeError:
+            self.env.obs_buf = self.env.observation_manager.compute()
         return self.env.obs_buf
 
     def _policy_obs(self, obs: Any) -> Any:
@@ -293,17 +322,16 @@ class IsaacDrawerEnvAdapter:
         for slot, seed in zip(slot_indices, seeds, strict=True):
             self._seed_rngs(seed)
             try:
-                self.env._reset_idx(torch.tensor([int(slot)], device=self.env.device))
+                obs, _extras = self.env.reset(
+                    env_ids=torch.tensor([int(slot)], device=self.env.device)
+                )
             except Exception as exc:
                 raise EvalContractError(
                     f"per-slot drawer reset failed for slot {slot} seed {seed}: {exc}"
                 ) from exc
-        try:
-            if hasattr(self.env, "scene"):
-                self.env.scene.update(dt=float(getattr(self.env, "physics_dt", 0.0)) or 0.0)
-        except (AttributeError, RuntimeError):
-            pass
-        self._last_obs = self._compute_obs()
+            self._last_obs = obs
+        if self._last_obs is None:
+            self._last_obs = self._compute_obs()
         return self._extract_raw(self._last_obs)
 
     def step(self, actions: np.ndarray) -> dict[str, Any]:

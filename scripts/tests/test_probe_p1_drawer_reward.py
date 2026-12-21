@@ -26,7 +26,7 @@ def _handle_quat_xyzw():
 
 
 def _pose_meta_all_reached(**overrides):
-    names = ("ideal_grasp", "front_5cm", "away_10cm", "rotated_90deg", "grasp_offset_2cm", "grasp_offset_1cm", "grasp_offset_0cm")
+    names = ("ideal_grasp", "ideal_grasp_closed", "front_5cm", "away_10cm", "rotated_90deg", "grasp_offset_2cm", "grasp_offset_1cm", "grasp_offset_0cm")
     meta = {n: {"reached": True, "status": "REACHED"} for n in names}
     meta["reset"] = {"reached": False, "status": "REFERENCE"}
     for k, v in overrides.items():
@@ -60,15 +60,19 @@ def test_orientation_candidates_include_lab_exact_and_approach_variants():
     quat, _ = _handle_quat_xyzw()
     cands = mod.orientation_candidates(quat)
     names = [c["name"] for c in cands]
-    assert names[0] == "lab_required_roll+0"
+    assert names[0] == "lab_required_pitch+0_roll+0"
     assert cands[0]["lab_exact"] is True and cands[0]["alignment_score"] == pytest.approx(1.0)
     assert any("drawer_axis" in n for n in names)
+    assert any("opposite_drawer_axis" in n for n in names)
     assert any("above" in n for n in names) and any("below" in n for n in names)
     rolls = {c["roll_deg"] for c in cands}
-    assert {0.0, 90.0, -90.0}.issubset(rolls)
-    # sorted descending by Lab alignment score
-    scores = [c["alignment_score"] for c in cands]
-    assert scores == sorted(scores, reverse=True)
+    assert {0.0, 90.0, -90.0, 330.0}.issubset(rolls)
+    pitches = {c["pitch_deg"] for c in cands if "drawer_axis" in c["label"]}
+    assert pitches == {-30.0, 0.0, 30.0}
+    # sorted with vertical-straddle candidates first, then descending Lab alignment score
+    keys = [(bool(c["straddles_vertically"]), float(c["alignment_score"])) for c in cands]
+    assert keys == sorted(keys, reverse=True)
+    assert all(c["straddles_vertically"] == bool(c["r_ee_world"][2, 0] < -1e-9) for c in cands)
     # every candidate is a proper rotation
     for c in cands:
         r = c["r_ee_world"]
@@ -224,7 +228,7 @@ def test_real_ik_converges_for_synthetic_reachable_handle_pose():
     )
     assert res["accepted"] is True and res["lab_exact_reachable"] is True
     assert res["pos_err_m"] <= mod.IK_POS_TOL_M and res["rot_err_rad"] <= mod.IK_ROT_TOL_RAD
-    assert res["orientation_name"] == "lab_required_roll+0"
+    assert res["orientation_name"] == "lab_required_pitch+0_roll+0"
 
 
 def test_solve_probe_targets_offsets_along_best_pose(monkeypatch):
@@ -254,7 +258,7 @@ def test_solve_probe_targets_offsets_along_best_pose(monkeypatch):
         solve_func=fake_solver,
     )
     assert set(targets) == {
-        "ideal_grasp", "front_5cm", "away_10cm", "rotated_90deg",
+        "ideal_grasp", "ideal_grasp_closed", "front_5cm", "away_10cm", "rotated_90deg",
         "grasp_offset_2cm", "grasp_offset_1cm", "grasp_offset_0cm",
     }
     best = targets["ideal_grasp"]
@@ -275,36 +279,48 @@ def test_evaluate_probe_criteria_requires_reached_and_ignores_velocity_terms():
     def _pose(weighted):
         return {k: {"raw": v, "weighted": v, "weight": 1.0} for k, v in weighted.items()}
 
-    ideal = {
-        "approach_ee_handle": 2.0, "align_ee_handle": 1.0, "approach_gripper_handle": 0.29,
-        "align_grasp_around_handle": 0.125, "grasp_handle": 0.029,
-        "open_drawer_bonus": 5.0, "multi_stage_open_drawer": 2.5,
+    ideal_open = {
+        "approach_ee_handle": 2.0, "align_ee_handle": 0.1875, "approach_gripper_handle": 0.0589,
+        "align_grasp_around_handle": 0.125, "grasp_handle": 0.0,
+        "open_drawer_bonus": 0.0, "multi_stage_open_drawer": 0.0,
         "joint_vel": -350.0, "joint_vel_limits": -427.0,
     }
+    ideal_closed = {
+        **ideal_open, "approach_gripper_handle": 0.0, "align_grasp_around_handle": 0.0,
+        "grasp_handle": 0.044,
+    }
     rotated = {
-        **ideal, "align_grasp_around_handle": 0.0,
-        "approach_gripper_handle": 0.0, "align_ee_handle": 0.5,
+        **ideal_open, "align_grasp_around_handle": 0.0,
+        "approach_gripper_handle": 0.0, "align_ee_handle": -0.0625,
     }
     results = {
-        "ideal_grasp": _pose(ideal),
-        "front_5cm": _pose({**ideal, "approach_ee_handle": 1.99, "align_ee_handle": 1.0, "align_grasp_around_handle": 0.125}),
-        "away_10cm": _pose({**ideal, "approach_ee_handle": 1.96, "align_ee_handle": 1.0, "align_grasp_around_handle": 0.125}),
+        "ideal_grasp": _pose(ideal_open),
+        "ideal_grasp_closed": _pose(ideal_closed),
+        "front_5cm": _pose({**ideal_open, "approach_ee_handle": 1.99, "align_ee_handle": 0.1875, "align_grasp_around_handle": 0.125}),
+        "away_10cm": _pose({**ideal_open, "approach_ee_handle": 1.96, "align_ee_handle": 0.1875, "align_grasp_around_handle": 0.125}),
         "rotated_90deg": _pose(rotated),
-        "grasp_offset_2cm": _pose({**ideal, "approach_ee_handle": 1.5}),
-        "grasp_offset_1cm": _pose({**ideal, "approach_ee_handle": 1.9}),
-        "grasp_offset_0cm": _pose({**ideal, "approach_ee_handle": 2.0}),
+        "grasp_offset_2cm": _pose({**ideal_open, "approach_ee_handle": 1.5}),
+        "grasp_offset_1cm": _pose({**ideal_open, "approach_ee_handle": 1.9}),
+        "grasp_offset_0cm": _pose({**ideal_open, "approach_ee_handle": 2.0}),
     }
     metric = _pose_meta_all_reached()
     out = mod.evaluate_probe_criteria(results, metric)
     assert out["passed"] is True and all(out["checks"].values())
     assert out["velocity_terms_excluded_from_criteria"] == ["joint_vel", "joint_vel_limits"]
+    assert out["drawer_state_terms_expected_zero_at_closed_drawer"] == [
+        "open_drawer_bonus", "multi_stage_open_drawer"
+    ]
 
-    # NOT_REACHED pose fails even if reward numbers look good.
+    # NOT_REACHED ideal fails even if reward numbers look good.
     not_reached = _pose_meta_all_reached(ideal_grasp={"reached": False, "status": "NOT_REACHED"})
     failed = mod.evaluate_probe_criteria(results, not_reached)
     assert failed["passed"] is False
     assert failed["checks"]["ideal_pose_reached_within_3cm"] is False
-    assert failed["checks"]["all_positive_lab_terms_gt0_at_ideal"] is False
+    assert failed["checks"]["all_grasp_and_approach_terms_gt0_at_ideal_open"] is False
+
+    # Closed variant missing grasp_handle positive fails.
+    no_closed = _pose_meta_all_reached(ideal_grasp_closed={"reached": False, "status": "NOT_REACHED"})
+    assert mod.evaluate_probe_criteria(results, no_closed)["checks"]["grasp_handle_fires_at_ideal_closed"] is False
 
     # Velocity penalties do not change pass/fail.
     velocity_only = {k: dict(v) for k, v in results.items()}
@@ -312,9 +328,49 @@ def test_evaluate_probe_criteria_requires_reached_and_ignores_velocity_terms():
         for term in ("joint_vel", "joint_vel_limits"):
             if term in pose:
                 pose[term] = {"raw": 1e6, "weighted": -1e6, "weight": 1.0}
-    out2 = mod.evaluate_probe_criteria(velocity_only, metric)
-    assert out2["passed"] is mod.evaluate_probe_criteria(results, metric)["passed"]
+    assert mod.evaluate_probe_criteria(velocity_only, metric)["passed"] is True
 
+
+def test_arm_base_world_uses_root_frame_not_double_counted_mount():
+    mod = _mod()
+    root = np.array([0.0, 0.0, 0.335])
+    quat = np.array([0.0, 0.0, 0.0, 1.0])
+    pos, rot = mod.arm_base_world(root, quat)
+    # load_chain already includes arm_mount_joint (+0.07 z); the solver frame is the Go2 root.
+    np.testing.assert_allclose(pos, root)
+    np.testing.assert_allclose(rot, np.eye(3))
+
+
+def test_real_geometry_reachable_vertical_straddle_configuration():
+    mod = _mod()
+    from policy.manipulation.go2_arx5_stack.place_margin import load_chain
+
+    kin = load_chain()
+    root = np.array([0.0, 0.0, 0.335])
+    handle_world = np.array([0.4435, 0.0, 0.7272])
+    handle_quat = np.array([0.5, 0.5, 0.5, 0.5])
+    res = mod.solve_position_first_pose(
+        handle_world,
+        mod.orientation_candidates(handle_quat),
+        base_pos_world=root,
+        base_rot_world=np.eye(3),
+        q_now=np.zeros(6),
+        pose_set=None,
+        kin=kin,
+        position_iterations=80,
+        pose_iterations=120,
+        max_extra_candidates_after_accept=12,
+    )
+    assert res["accepted"] is True
+    assert res["straddles_vertically"] is True
+    assert res["orientation_name"].startswith("opposite_drawer_axis_pitch+0_roll+")
+    assert res["soft_margin_rad"] > 0.0
+    tcp_world = kin.fk(res["q"])[0] + root
+    assert np.linalg.norm(tcp_world - handle_world) <= mod.IK_POS_TOL_M
+    r_ee = res["r_ee_world"]
+    left = tcp_world - mod.GRIPPER_OPEN_PROBE_Q * r_ee[:, 0]
+    right = tcp_world + mod.GRIPPER_OPEN_PROBE_Q * r_ee[:, 0]
+    assert left[2] > handle_world[2] > right[2]
 
 def test_parser_preflight_and_stateless_headers(tmp_path):
     mod = _mod()

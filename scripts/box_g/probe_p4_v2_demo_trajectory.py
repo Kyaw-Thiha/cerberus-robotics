@@ -134,7 +134,7 @@ def _patch_obs_commands(obs: Any, commands: Any, layout: Any, device: str) -> An
 
     if hasattr(obs, "keys") and "policy" in obs:
         patched = jeplo_eval._patch_obs_commands(obs["policy"], commands, layout, device)
-        out = {str(key): obs[key] for key in obs}
+        out = obs.clone() if hasattr(obs, "clone") else dict(obs)  # TensorDict iteration walks the batch dim, not keys
         out["policy"] = patched
         return out
     return jeplo_eval._patch_obs_commands(obs, commands, layout, device)

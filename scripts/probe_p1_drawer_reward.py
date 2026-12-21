@@ -31,7 +31,12 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 STATUS_LABEL = "UNTESTED_IN_SIMULATOR"
-GRIPPER_PROBE_Q = 0.015  # pad centres +-1.5 cm around the handle line at the ideal grasp
+from common.cerberus_description.go2_arx5_spec import GRIPPER_CLOSED_M, GRIPPER_OPEN_M
+
+# Ideal/open pose uses the full open gripper travel (pad centres +-GRIPPER_OPEN_M along EE x).
+GRIPPER_OPEN_PROBE_Q = float(GRIPPER_OPEN_M)
+GRIPPER_CLOSED_PROBE_Q = float(GRIPPER_CLOSED_M)
+GRIPPER_PROBE_Q = GRIPPER_OPEN_PROBE_Q  # backwards-compatible name used in reports
 REACH_DISTANCE_LIMIT_M = 0.03
 IK_POS_TOL_M = 5e-3
 IK_ROT_TOL_RAD = 5e-2
@@ -41,6 +46,7 @@ POSES = (
     "reset",
     "front_5cm",
     "ideal_grasp",
+    "ideal_grasp_closed",
     "rotated_90deg",
     "away_10cm",
     "grasp_offset_2cm",
@@ -49,16 +55,20 @@ POSES = (
 )
 GRASP_OFFSET_POSES = ("grasp_offset_2cm", "grasp_offset_1cm", "grasp_offset_0cm")
 VELOCITY_TERMS = ("joint_vel", "joint_vel_limits")
-POSITIVE_LAB_TERMS = (
+DRAWER_STATE_TERMS = ("open_drawer_bonus", "multi_stage_open_drawer")
+POSITIVE_OPEN_TERMS = (
     "approach_ee_handle",
     "align_ee_handle",
     "approach_gripper_handle",
     "align_grasp_around_handle",
-    "grasp_handle",
-    "open_drawer_bonus",
-    "multi_stage_open_drawer",
 )
-GRASP_TERMS = ("align_grasp_around_handle", "approach_gripper_handle", "grasp_handle")
+# Kept name for criteria compatibility: all positive terms that can be non-zero with drawer closed;
+# the drawer-state terms are reported separately (they require drawer_pos > 0).
+POSITIVE_LAB_TERMS = POSITIVE_OPEN_TERMS
+OPEN_GRASP_TERMS = ("align_grasp_around_handle", "approach_gripper_handle")
+GRASP_TERMS = OPEN_GRASP_TERMS
+PREFERRED_SOFT_MARGIN_RAD = 0.30
+ROTATED_90_DEG = -90.0  # chosen so the 90-deg-rotated EE x points upward (no vertical straddle)
 
 
 def _quat_mat(q_xyzw: Any) -> np.ndarray:
@@ -127,14 +137,13 @@ def finger_world_positions(
 
 
 def arm_base_world(root_pos: Any, root_quat_xyzw: Any) -> tuple[np.ndarray, np.ndarray]:
-    """World pose of the ARX5 base_link (mount origin in the Go2 base frame)."""
-    from common.cerberus_description.go2_arx5_spec import GO2_ARX5_MOUNT_XYZ
+    """World pose of the kinematics chain origin.
 
-    r_root = _quat_mat(root_quat_xyzw)
-    origin = np.asarray(root_pos, dtype=np.float64).reshape(3) + r_root @ np.asarray(
-        GO2_ARX5_MOUNT_XYZ, dtype=np.float64
-    )
-    return origin, r_root
+    ``place_margin.load_chain`` starts at the Go2 ``base`` link and includes the fixed
+    ``arm_mount_joint`` (z +0.07 m) inside the URDF chain. Adding GO2_ARX5_MOUNT_XYZ here would
+    double-count that mount (the p1_v2 0.07 m miss); so the chain origin is the Go2 root pose.
+    """
+    return np.asarray(root_pos, dtype=np.float64).reshape(3), _quat_mat(root_quat_xyzw)
 
 
 def alignment_score(r_ee_world: np.ndarray, handle_quat_xyzw: Any) -> float:
@@ -167,20 +176,63 @@ def orientation_candidates(
     drawer_axis_in_handle_frame: Any = (0.0, 0.0, -1.0),
     rolls_deg: tuple[float, ...] = (0.0, 90.0, -90.0, 180.0),
 ) -> list[dict[str, Any]]:
-    """EE orientation candidates sorted by Lab alignment score (exact Lab pose first when reachable).
+    """EE orientation candidates sorted by vertical finger straddle then Lab alignment.
 
-    Approach-axis candidates: Lab required ``-handle_x``, drawer pull axis and its opposite,
-    +/-90 deg rotations about the approach axes, and world above/below/side approaches. Each
-    approach direction is combined with rolls about its own z axis.
+    The drawer approach axis family (along +/- drawer axis, pitched -30/0/+30 deg about the lateral
+    world axis, rolled 0..355 in 5 deg steps) is generated explicitly; other approach directions
+    keep the coarse 90-deg roll set. ``straddles_vertically`` is true when EE x has a downward
+    world-z component so left (link7) pad z > handle z > right (link8) pad z at TCP=handle.
     """
     h = _quat_mat(handle_quat_xyzw)
     hx, hy, hz = h[:, 0], h[:, 1], h[:, 2]
     desired = np.column_stack([-hy, hz, -hx])
     axis_world = h @ _normalize(drawer_axis_in_handle_frame)
-    dirs: list[tuple[str, np.ndarray]] = [
-        ("lab_required", -hx),
-        ("drawer_axis", axis_world),
-        ("opposite_drawer_axis", -axis_world),
+    candidates: list[dict[str, Any]] = []
+    seen: set[bytes] = set()
+
+    def add_candidate(label: str, r: np.ndarray, *, pitch_deg: float, roll_deg: float) -> None:
+        canonical = np.where(np.abs(r) < 5e-7, 0.0, r)
+        key = np.round(canonical, 6).tobytes()
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(
+            {
+                "label": label,
+                "pitch_deg": float(pitch_deg),
+                "roll_deg": float(roll_deg),
+                "name": f"{label}_pitch{pitch_deg:+g}_roll{roll_deg:+g}",
+                "r_ee_world": r,
+                "alignment_score": alignment_score(r, handle_quat_xyzw),
+                "straddles_vertically": bool(r[2, 0] < -1e-9),
+                "lab_exact": bool(label == "lab_required" and abs(roll_deg) < 1e-9 and abs(pitch_deg) < 1e-9),
+            }
+        )
+
+    # Exact Lab-required orientation family (coarse rolls).
+    add_candidate("lab_required", desired, pitch_deg=0.0, roll_deg=0.0)
+    for roll in rolls_deg:
+        if abs(float(roll)) < 1e-9:
+            continue
+        r = desired @ _rmat_axis_angle([0.0, 0.0, 1.0], np.deg2rad(float(roll)))
+        add_candidate("lab_required", r, pitch_deg=0.0, roll_deg=float(roll))
+
+    # Drawer approach axis family: +/- drawer axis, pitch -30/0/+30 about lateral, roll 5-deg grid.
+    z_world = np.array([0.0, 0.0, 1.0])
+    for sign, label in ((1.0, "drawer_axis"), (-1.0, "opposite_drawer_axis")):
+        zdir = _normalize(sign * axis_world)
+        base0 = _frame_from_approach(zdir, -hy)
+        lateral = np.cross(zdir, z_world)
+        lateral = hx if np.linalg.norm(lateral) < 1e-6 else _normalize(lateral)
+        for pitch in (-30.0, 0.0, 30.0):
+            rp = _rmat_axis_angle(lateral, np.deg2rad(pitch)) if abs(pitch) > 1e-12 else np.eye(3)
+            base = rp @ base0
+            for roll in np.arange(0.0, 360.0, 5.0):
+                r = base @ _rmat_axis_angle([0.0, 0.0, 1.0], np.deg2rad(float(roll)))
+                add_candidate(label, r, pitch_deg=pitch, roll_deg=float(roll))
+
+    # Other approach directions (coarse rolls) for diagnostics/fallback.
+    for label, z_dir in (
         ("side_plus_y", np.array([0.0, 1.0, 0.0])),
         ("side_minus_y", np.array([0.0, -1.0, 0.0])),
         ("side_plus_x", np.array([1.0, 0.0, 0.0])),
@@ -189,36 +241,22 @@ def orientation_candidates(
         ("below", np.array([0.0, 0.0, 1.0])),
         ("handle_plus_x", hx),
         ("handle_minus_z", -hz),
-    ]
-    x_hint = -hy
-    candidates: list[dict[str, Any]] = []
-    seen: set[bytes] = set()
-    for label, z_dir in dirs:
-        if np.linalg.norm(z_dir) < 1e-9:
-            continue
-        base_rot = desired if label == "lab_required" else _frame_from_approach(z_dir, x_hint)
+    ):
+        base = _frame_from_approach(z_dir, -hy)
         for roll in rolls_deg:
-            r = base_rot @ _rmat_axis_angle([0.0, 0.0, 1.0], np.deg2rad(float(roll)))
-            key = np.round(r, 6).tobytes()
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append(
-                {
-                    "label": label,
-                    "roll_deg": float(roll),
-                    "name": f"{label}_roll{float(roll):+g}",
-                    "r_ee_world": r,
-                    "alignment_score": alignment_score(r, handle_quat_xyzw),
-                    "lab_exact": bool(label == "lab_required" and abs(float(roll)) < 1e-9),
-                }
-            )
+            r = base @ _rmat_axis_angle([0.0, 0.0, 1.0], np.deg2rad(float(roll)))
+            add_candidate(label, r, pitch_deg=0.0, roll_deg=float(roll))
+
     candidates.sort(
-        key=lambda c: (float(c["alignment_score"]), 1 if c["lab_exact"] else 0, -abs(float(c["roll_deg"]))),
+        key=lambda c: (
+            1 if c["straddles_vertically"] else 0,
+            float(c["alignment_score"]),
+            1 if c["lab_exact"] else 0,
+            -abs(float(c["roll_deg"])),
+        ),
         reverse=True,
     )
     return candidates
-
 
 def load_reachable_pose_set(path: str | Path | None) -> dict[str, Any]:
     """Load the reachable-pose-set npz if present; missing/unreadable is reported, not fatal."""
@@ -363,6 +401,28 @@ def _world_to_arx_local(
     return pos_local, r_arx_local
 
 
+def _joint_margins(kin: Any, q: Any, soft_factor: float = 0.9) -> dict[str, Any]:
+    q_arr = np.asarray(q, dtype=np.float64)
+    lo = np.asarray(kin.hard_lower, dtype=np.float64)
+    hi = np.asarray(kin.hard_upper, dtype=np.float64)
+    mid = 0.5 * (lo + hi)
+    half = 0.5 * float(soft_factor) * (hi - lo)
+    soft_lo, soft_hi = mid - half, mid + half
+    hard = np.minimum(q_arr - lo, hi - q_arr)
+    soft = np.minimum(q_arr - soft_lo, soft_hi - q_arr)
+    names = list(kin.dof_names)
+    hi_i = int(np.argmin(hard))
+    si_i = int(np.argmin(soft))
+    return {
+        "hard_margin_rad": float(hard[hi_i]),
+        "hard_min_joint": names[hi_i],
+        "soft_margin_rad": float(soft[si_i]),
+        "soft_min_joint": names[si_i],
+        "hard_margins_rad": {names[i]: float(hard[i]) for i in range(len(q_arr))},
+        "soft_margins_rad": {names[i]: float(soft[i]) for i in range(len(q_arr))},
+    }
+
+
 def _ik_attempt_summary(kin: Any, q: np.ndarray, info: dict[str, Any], *, warm_source: str) -> dict[str, Any]:
     pos_err = float(info.get("pos_err_m", np.inf))
     rot_err = float(info.get("rot_err_rad", np.inf))
@@ -372,6 +432,7 @@ def _ik_attempt_summary(kin: Any, q: np.ndarray, info: dict[str, Any], *, warm_s
         and pos_err <= IK_POS_TOL_M
         and rot_err <= IK_ROT_TOL_RAD
     )
+    margins = _joint_margins(kin, q)
     return {
         "q": np.asarray(q, dtype=np.float64),
         "accepted": accepted,
@@ -381,6 +442,7 @@ def _ik_attempt_summary(kin: Any, q: np.ndarray, info: dict[str, Any], *, warm_s
         "rot_err_rad": rot_err,
         "warm_source": warm_source,
         "saturated_joints": _saturated_joints(kin, q),
+        **margins,
     }
 
 
@@ -448,6 +510,8 @@ def solve_position_first_pose(
     position_iterations: int = 180,
     pose_iterations: int = 300,
     max_warm_seeds: int = 6,
+    min_soft_margin_rad: float = PREFERRED_SOFT_MARGIN_RAD,
+    max_extra_candidates_after_accept: int = 24,
     solve_func: Any | None = None,
 ) -> dict[str, Any]:
     """Position-first IK with approach-orientation candidates + reachable-set warm starts.
@@ -455,9 +519,11 @@ def solve_position_first_pose(
     Step 1: position-only IK from q_now, nearest reachable-pose-set poses, and deterministic
     pseudo-random starts; keep the best position solutions as warm starts and record the minimum
     achievable position distance.
-    Step 2: for orientation candidates in descending Lab alignment score, run full pose IK from
-    those warm starts; first accepted (<=5 mm, <=0.05 rad) wins. If none accepts, return the best
-    residual attempt and report min achievable distance and saturated joints.
+    Step 2: for orientation candidates ordered vertical-straddle first, then descending Lab
+    alignment score, run full pose IK from those warm starts. An accepted solution (<=5 mm,
+    <=0.05 rad) with soft joint margin >= ``min_soft_margin_rad`` wins; otherwise the first accepted
+    is kept as fallback while scanning a bounded number of further candidates. If none accepts,
+    return the best residual attempt and report min achievable distance and saturated joints.
     """
     from policy.manipulation.go2_arx5_stack.place_margin import (
         load_chain,
@@ -515,7 +581,19 @@ def solve_position_first_pose(
 
     orientation_attempts: list[dict[str, Any]] = []
     accepted_result: dict[str, Any] | None = None
-    for cand in sorted(orientations, key=lambda c: float(c["alignment_score"]), reverse=True):
+    fallback_accepted: dict[str, Any] | None = None
+    extra_after_accept = 0
+    ordered = sorted(
+        orientations,
+        key=lambda c: (
+            1 if c.get("straddles_vertically", False) else 0,
+            float(c["alignment_score"]),
+            1 if c.get("lab_exact", False) else 0,
+            -abs(float(c.get("roll_deg", 0.0))),
+        ),
+        reverse=True,
+    )
+    for cand in ordered:
         result = solve_fixed_pose(
             target_pos_world,
             cand["r_ee_world"],
@@ -530,15 +608,25 @@ def solve_position_first_pose(
             **result,
             "orientation_name": cand["name"],
             "orientation_label": cand["label"],
+            "pitch_deg": float(cand.get("pitch_deg", 0.0)),
             "roll_deg": cand["roll_deg"],
             "r_ee_world": np.asarray(cand["r_ee_world"], dtype=np.float64),
             "alignment_score": float(cand["alignment_score"]),
+            "straddles_vertically": bool(cand.get("straddles_vertically", False)),
             "lab_exact": bool(cand.get("lab_exact", False)),
         }
         orientation_attempts.append(rec)
         if result["accepted"]:
-            accepted_result = rec
-            break
+            if fallback_accepted is None:
+                fallback_accepted = rec
+            if result["soft_margin_rad"] >= float(min_soft_margin_rad) or float(min_soft_margin_rad) <= 0.0:
+                accepted_result = rec
+                break
+            extra_after_accept += 1
+            if extra_after_accept >= int(max_extra_candidates_after_accept):
+                break
+    if accepted_result is None and fallback_accepted is not None:
+        accepted_result = fallback_accepted
 
     if accepted_result is not None:
         selected = accepted_result
@@ -570,6 +658,11 @@ def solve_position_first_pose(
         "unreachable_reason": unreachable_reason,
         "candidates_total": len(orientations),
         "candidates_tried": len(orientation_attempts),
+        "preferred_soft_margin_rad": float(min_soft_margin_rad),
+        "straddles_vertically": bool(selected.get("straddles_vertically", False)),
+        "pitch_deg": float(selected.get("pitch_deg", 0.0)),
+        "hard_margin_rad": float(selected.get("hard_margin_rad", float("nan"))),
+        "soft_margin_rad": float(selected.get("soft_margin_rad", float("nan"))),
         "lab_exact_reachable": bool(reachable_any_orientation and selected.get("lab_exact", False)),
         "reachable_pose_set": {
             "available": bool(pose_set and pose_set.get("available")),
@@ -593,12 +686,15 @@ def evaluate_probe_criteria(
     results: dict[str, dict[str, dict[str, float]]],
     pose_meta: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Pass criteria from CARD_drawer item 7; requires measured poses to be REACHED (<=3 cm).
+    """Pass criteria for the reachable ideal grasp pose; velocity terms excluded.
 
-    Velocity penalty terms (``joint_vel``, ``joint_vel_limits``) are report-only and excluded from
-    pass criteria.
+    The ideal pose must be REACHED (<=3 cm): open gripper straddles the handle vertically (align
+    terms >0) and the closed-gripper variant must fire ``grasp_handle``. Drawer-state terms
+    (``open_drawer_bonus``, ``multi_stage_open_drawer``) are zero while the drawer is closed and
+    are reported separately, not required here. Velocity penalties are report-only.
     """
     ideal = results.get("ideal_grasp", {})
+    closed = results.get("ideal_grasp_closed", {})
     front = results.get("front_5cm", {})
     away = results.get("away_10cm", {})
     rotated = results.get("rotated_90deg", {})
@@ -607,18 +703,29 @@ def evaluate_probe_criteria(
         return float(pose.get(term, {}).get("weighted", 0.0))
 
     ideal_reached = _pose_reached(pose_meta, "ideal_grasp")
+    closed_reached = _pose_reached(pose_meta, "ideal_grasp_closed")
     front_reached = _pose_reached(pose_meta, "front_5cm")
     away_reached = _pose_reached(pose_meta, "away_10cm")
     rotated_reached = _pose_reached(pose_meta, "rotated_90deg")
     offsets_reached = all(_pose_reached(pose_meta, p) for p in GRASP_OFFSET_POSES)
     offsets_positive = all(
-        all(w(results.get(p, {}), term) > 0.0 for term in GRASP_TERMS)
+        all(w(results.get(p, {}), term) > 0.0 for term in OPEN_GRASP_TERMS)
         for p in GRASP_OFFSET_POSES
     )
     checks = {
         "ideal_pose_reached_within_3cm": bool(ideal_reached),
-        "all_positive_lab_terms_gt0_at_ideal": bool(
-            ideal_reached and all(w(ideal, t) > 0.0 for t in POSITIVE_LAB_TERMS)
+        "ideal_pose_straddles_vertically": bool(
+            ideal_reached and w(ideal, "align_grasp_around_handle") > 0.0
+        ),
+        "all_grasp_and_approach_terms_gt0_at_ideal_open": bool(
+            ideal_reached and all(w(ideal, t) > 0.0 for t in POSITIVE_OPEN_TERMS)
+        ),
+        "ideal_closed_variant_reached_within_3cm": bool(closed_reached),
+        "grasp_handle_fires_at_ideal_closed": bool(
+            closed_reached and w(closed, "grasp_handle") > 0.0
+        ),
+        "grasp_handle_zero_at_open_full_open_gripper": bool(
+            ideal_reached and abs(w(ideal, "grasp_handle")) <= 1e-9
         ),
         "front_5cm_and_away_10cm_reached": bool(front_reached and away_reached),
         "approach_ee_falloff_ideal_gt_5cm_gt_10cm": bool(
@@ -647,14 +754,18 @@ def evaluate_probe_criteria(
             and w(rotated, "align_ee_handle") < w(ideal, "align_ee_handle")
         ),
         "grasp_offsets_2cm_1cm_0cm_reached": bool(offsets_reached),
-        "grasp_terms_positive_at_2cm_1cm_0cm": bool(offsets_reached and offsets_positive),
+        "open_grasp_terms_positive_at_2cm_1cm_0cm": bool(offsets_reached and offsets_positive),
     }
     return {
         "checks": checks,
         "passed": all(checks.values()),
         "velocity_terms_excluded_from_criteria": list(VELOCITY_TERMS),
+        "drawer_state_terms_expected_zero_at_closed_drawer": list(DRAWER_STATE_TERMS),
+        "criteria_note": (
+            "open_drawer_bonus/multi_stage_open_drawer depend on drawer joint >0 and are reported "
+            "separately; all checks above concern the closed-drawer grasp/approach probe"
+        ),
     }
-
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description="Probe P1: Lab reward terms on synthetic drawer poses (GPU box).")
@@ -727,6 +838,8 @@ def _teleport_pose(
     grip_ids_list: list[int],
     q_arm: np.ndarray | None,
     torch: Any,
+    *,
+    gripper_q: float = GRIPPER_OPEN_PROBE_Q,
 ) -> None:
     env._reset_idx(env_ids)
     if hasattr(env, "episode_length_buf"):
@@ -736,7 +849,7 @@ def _teleport_pose(
         joint_pos[0, arm_ids_list] = torch.as_tensor(
             np.asarray(q_arm, dtype=np.float32), device=env.device
         )
-        joint_pos[0, grip_ids_list] = float(GRIPPER_PROBE_Q)
+        joint_pos[0, grip_ids_list] = float(gripper_q)
     env.robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
     env.robot.write_joint_velocity_to_sim_index(
         velocity=torch.zeros_like(joint_pos), env_ids=env_ids
@@ -752,9 +865,16 @@ def _summarize_solver(selected: dict[str, Any]) -> dict[str, Any]:
     return {
         "orientation_name": selected["orientation_name"],
         "orientation_label": selected["orientation_label"],
+        "pitch_deg": selected.get("pitch_deg", 0.0),
         "roll_deg": selected["roll_deg"],
         "alignment_score": selected["alignment_score"],
+        "straddles_vertically": selected.get("straddles_vertically", False),
         "lab_exact": selected["lab_exact"],
+        "hard_margin_rad": selected.get("hard_margin_rad", selected.get("hard_margin_rad", float("nan"))),
+        "soft_margin_rad": selected.get("soft_margin_rad", selected.get("soft_margin_rad", float("nan"))),
+        "hard_min_joint": selected.get("hard_min_joint"),
+        "soft_min_joint": selected.get("soft_min_joint"),
+        "preferred_soft_margin_rad": selected.get("preferred_soft_margin_rad", PREFERRED_SOFT_MARGIN_RAD),
         "lab_exact_reachable": selected["lab_exact_reachable"],
         "reachable_any_orientation": selected["reachable_any_orientation"],
         "unreachable_reason": selected["unreachable_reason"],
@@ -818,11 +938,18 @@ def solve_probe_targets(
         {"source": "ideal_solution", "q": ideal["q"]},
         {"source": "q_now", "q": np.asarray(q_now, dtype=np.float64)},
     ]
-    targets: dict[str, dict[str, Any]] = {"ideal_grasp": ideal}
+    targets: dict[str, dict[str, Any]] = {
+        "ideal_grasp": ideal,
+        "ideal_grasp_closed": {
+            **ideal,
+            "orientation_name": f"{ideal['orientation_name']}_closed_variant",
+            "orientation_label": f"{ideal['orientation_label']}_closed_variant",
+        },
+    }
     fixed_specs: list[tuple[str, np.ndarray, np.ndarray]] = [
         ("front_5cm", handle_pos + 0.05 * back, r_best),
         ("away_10cm", handle_pos + 0.10 * back, r_best),
-        ("rotated_90deg", handle_pos, _rotated_about_approach(r_best, 90.0)),
+        ("rotated_90deg", handle_pos, _rotated_about_approach(r_best, ROTATED_90_DEG)),
         ("grasp_offset_2cm", handle_pos + 0.02 * back, r_best),
         ("grasp_offset_1cm", handle_pos + 0.01 * back, r_best),
         ("grasp_offset_0cm", handle_pos, r_best),
@@ -843,9 +970,11 @@ def solve_probe_targets(
             "orientation_name": f"from_best({ideal['orientation_name']})"
             + ("_rotated_90deg" if name == "rotated_90deg" else ""),
             "orientation_label": "fixed_from_best_pose",
-            "roll_deg": 90.0 if name == "rotated_90deg" else 0.0,
+            "pitch_deg": 0.0,
+            "roll_deg": ROTATED_90_DEG if name == "rotated_90deg" else 0.0,
             "r_ee_world": np.asarray(r_ee, dtype=np.float64),
             "alignment_score": alignment_score(r_ee, handle_quat),
+            "straddles_vertically": bool(np.asarray(r_ee)[2, 0] < -1e-9),
             "lab_exact": False,
             "target_pos_world": np.asarray(pos, dtype=np.float64).reshape(3),
             "target_pos_local": pose_to_local(pos, base_pos, base_rot),
@@ -927,7 +1056,14 @@ def run_probe(args: argparse.Namespace, app: Any) -> int:
     velocity_zeroing: dict[str, Any] = {}
     for pose_name in POSES:
         q_target = None if pose_name == "reset" else np.asarray(pose_targets[pose_name]["q"], dtype=np.float64)
-        _teleport_pose(env, env_ids, arm_ids_list, grip_ids_list, q_target, torch)
+        gripper_q = (
+            GRIPPER_CLOSED_PROBE_Q
+            if pose_name == "ideal_grasp_closed"
+            else GRIPPER_OPEN_PROBE_Q
+        )
+        _teleport_pose(
+            env, env_ids, arm_ids_list, grip_ids_list, q_target, torch, gripper_q=gripper_q
+        )
         zero_info = _zero_robot_velocities(env, env_ids, torch)
         results[pose_name] = _evaluate_terms(env, torch)
         ee_pos = env.ee_frame.data.target_pos_w[0, 0].detach().cpu().numpy().astype(np.float64)
@@ -955,6 +1091,7 @@ def run_probe(args: argparse.Namespace, app: Any) -> int:
             "drawer_joint_pos": float(
                 env.cabinet.data.joint_pos[0, env.target_joint_id].detach().cpu().item()
             ),
+            "gripper_q_commanded": float(gripper_q) if pose_name != "reset" else None,
             "velocity_zeroing": zero_info,
         }
         if pose_name != "reset":
@@ -994,15 +1131,25 @@ def run_probe(args: argparse.Namespace, app: Any) -> int:
         "status": STATUS_LABEL,
         "ee_frame_rot_xyzw": list(EE_FRAME_ROT_XYZW),
         "gripper_probe_q": GRIPPER_PROBE_Q,
+        "gripper_open_q": GRIPPER_OPEN_PROBE_Q,
+        "gripper_closed_q": GRIPPER_CLOSED_PROBE_Q,
         "reach_distance_limit_m": REACH_DISTANCE_LIMIT_M,
+        "rotated_90_deg_about_approach": ROTATED_90_DEG,
+        "drawer_state_terms_expected_zero": list(DRAWER_STATE_TERMS),
         "poses": list(POSES),
         "grasp_offset_poses": list(GRASP_OFFSET_POSES),
         "best_orientation": {
             "name": best["orientation_name"],
             "label": best["orientation_label"],
+            "pitch_deg": best["pitch_deg"],
             "roll_deg": best["roll_deg"],
             "alignment_score": best["alignment_score"],
+            "straddles_vertically": best["straddles_vertically"],
             "lab_exact": best["lab_exact"],
+            "hard_margin_rad": best.get("hard_margin_rad"),
+            "soft_margin_rad": best.get("soft_margin_rad"),
+            "hard_min_joint": best.get("hard_min_joint"),
+            "soft_min_joint": best.get("soft_min_joint"),
             "lab_exact_reachable": best["lab_exact_reachable"],
             "reachable_any_orientation": best["reachable_any_orientation"],
             "unreachable_reason": best["unreachable_reason"],

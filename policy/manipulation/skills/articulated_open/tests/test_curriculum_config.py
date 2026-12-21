@@ -1,4 +1,4 @@
-"""CPU tests for the teacher.yaml curriculum block (arm-only / easier labelled curriculum options)."""
+"""CPU tests for the teacher.yaml lab recipe block and its independent switches."""
 
 from __future__ import annotations
 
@@ -7,61 +7,80 @@ import pytest
 from policy.manipulation.skills.articulated_open import env_cfg
 
 
-def test_committed_teacher_yaml_curriculum_is_labelled_easier():
-    cfg = env_cfg.curriculum_config()
-    assert cfg["label"].startswith("EASIER_LABELLED_CURRICULUM")
-    assert cfg["arm_only_fixed_base"] is True
-    assert cfg["drawer_init_fraction"] == pytest.approx(0.25)
-    assert cfg["handle_distance_m"] == pytest.approx(0.03)
-    assert cfg["push_or_hook_allowed"] is True
+def test_committed_teacher_yaml_is_lab_baseline_with_all_switches_off():
+    cfg = env_cfg.recipe_config()
+    assert cfg["name"] == "lab"
+    assert cfg["label"] == "LAB baseline"
+    assert cfg["pin_base"] is True
+    assert cfg["start_open_m"] == pytest.approx(0.10)
+    assert cfg["drawer_joint_range_m"] == pytest.approx(0.40)
+    assert cfg["handle_distance_m"] == pytest.approx(0.10)
+    assert cfg["switches"] == {name: False for name in env_cfg.SWITCH_NAMES}
     from policy.manipulation.skills.articulated_open.staged_reset_buffer import (
         DEFAULT_TEACHER_CONFIG,
     )
 
     text = DEFAULT_TEACHER_CONFIG.read_text(encoding="utf-8")
-    assert "arm_only_fixed_base" in text and "EASIER_LABELLED_CURRICULUM" in text
+    assert "recipe:" in text and "switches:" in text
+    assert "\ncurriculum:" not in text
 
 
-def test_missing_block_defaults_to_standard_task():
-    cfg = env_cfg.curriculum_config({})
-    assert cfg["label"] == "standard"
-    assert cfg["arm_only_fixed_base"] is False
-    assert cfg["drawer_init_fraction"] == 0.0
-    assert cfg["handle_distance_m"] == pytest.approx(env_cfg.HANDLE_DISTANCE_M)
-    assert cfg["push_or_hook_allowed"] is False
+def test_missing_recipe_block_defaults_to_lab_baseline():
+    cfg = env_cfg.recipe_config({})
+    assert cfg["name"] == "lab"
+    assert cfg["label"] == "LAB baseline"
+    assert cfg["pin_base"] is True
+    assert cfg["switches"] == {name: False for name in env_cfg.SWITCH_NAMES}
 
 
-def test_custom_curriculum_overrides_and_validation():
-    cfg = env_cfg.curriculum_config(
+def test_each_switch_is_independent_and_off_by_default():
+    for name in env_cfg.SWITCH_NAMES:
+        cfg = env_cfg.recipe_config({"recipe": {"switches": {name: True}}})
+        assert cfg["switches"][name] is True
+        assert sum(cfg["switches"].values()) == 1
+        assert cfg["label"].endswith(f"+ {name}")
+
+
+def test_custom_recipe_overrides_and_validation():
+    cfg = env_cfg.recipe_config(
         {
-            "curriculum": {
-                "label": "my easier label",
-                "arm_only_fixed_base": False,
-                "drawer_init_fraction": 0.1,
+            "recipe": {
+                "name": "custom",
+                "label": "my variant",
+                "pin_base": False,
+                "start_open_m": 0.05,
                 "drawer_joint_range_m": 0.5,
-                "handle_distance_m": 0.05,
-                "push_or_hook_allowed": False,
+                "handle_distance_m": 0.03,
+                "switches": {"stage_gating": True, "push_or_hook": True},
             }
         }
     )
-    assert cfg == {
-        "label": "my easier label",
-        "arm_only_fixed_base": False,
-        "drawer_init_fraction": 0.1,
-        "drawer_joint_range_m": 0.5,
-        "handle_distance_m": 0.05,
-        "push_or_hook_allowed": False,
-    }
-    # fraction must stay below the 33% open threshold (start condition)
-    with pytest.raises(ValueError, match="open_threshold"):
-        env_cfg.curriculum_config({"curriculum": {"drawer_init_fraction": 0.33}})
-    with pytest.raises(ValueError, match="boolean"):
-        env_cfg.curriculum_config({"curriculum": {"arm_only_fixed_base": "yes"}})
+    assert cfg["pin_base"] is False
+    assert cfg["start_open_m"] == pytest.approx(0.05)
+    assert cfg["handle_distance_m"] == pytest.approx(0.03)
+    assert cfg["switches"]["stage_gating"] is True
+    assert cfg["switches"]["push_or_hook"] is True
+    assert cfg["label"] == "my variant + stage_gating,push_or_hook"
+
+    with pytest.raises(ValueError, match="unknown keys"):
+        env_cfg.recipe_config({"recipe": {"bogus": 1}})
     with pytest.raises(ValueError, match="mapping"):
-        env_cfg.curriculum_config({"curriculum": [1, 2]})
-    with pytest.raises(ValueError, match="label"):
-        env_cfg.curriculum_config({"curriculum": {"label": "  "}})
+        env_cfg.recipe_config({"recipe": [1, 2]})
+    with pytest.raises(ValueError, match="pin_base"):
+        env_cfg.recipe_config({"recipe": {"pin_base": "yes"}})
+    with pytest.raises(ValueError, match="unknown switches"):
+        env_cfg.recipe_config({"recipe": {"switches": {"nope": True}}})
+    with pytest.raises(ValueError, match="boolean"):
+        env_cfg.recipe_config({"recipe": {"switches": {"stage_gating": 1}}})
+    with pytest.raises(ValueError, match="switches"):
+        env_cfg.recipe_config({"recipe": {"switches": []}})
+    with pytest.raises(ValueError, match="non-empty string"):
+        env_cfg.recipe_config({"recipe": {"label": "  "}})
     with pytest.raises(ValueError, match="handle_distance_m"):
-        env_cfg.curriculum_config({"curriculum": {"handle_distance_m": 0.0}})
-    with pytest.raises(ValueError, match="finite number"):
-        env_cfg.curriculum_config({"curriculum": {"drawer_joint_range_m": float("nan")}})
+        env_cfg.recipe_config({"recipe": {"handle_distance_m": 0.0}})
+    with pytest.raises(ValueError, match="drawer_joint_range_m"):
+        env_cfg.recipe_config({"recipe": {"drawer_joint_range_m": 0.0}})
+    with pytest.raises(ValueError, match="start_open_m"):
+        env_cfg.recipe_config({"recipe": {"start_open_m": -0.1}})
+    with pytest.raises(ValueError, match="open_threshold"):
+        env_cfg.recipe_config({"recipe": {"start_open_m": 0.14}})

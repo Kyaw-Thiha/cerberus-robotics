@@ -46,6 +46,10 @@ class TeacherMetricsTracker:
         self.stage_names = machine.stage_names
         self._reset_state()
 
+    def reset(self) -> None:
+        """Zero all episode counters and per-env state (per-epoch result files, never cumulative)."""
+        self._reset_state()
+
     def _reset_state(self) -> None:
         n = self.num_envs
         self.stage_idx = np.zeros(n, dtype=np.int64)

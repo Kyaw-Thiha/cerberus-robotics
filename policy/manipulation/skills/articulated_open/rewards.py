@@ -11,6 +11,9 @@ from common.cerberus_description.go2_arx5_spec import GRIPPER_OPEN_M
 
 APPROACH_THRESHOLD_M = 0.20  # Lab cabinet RewardsCfg approach_ee_handle threshold
 GRASP_THRESHOLD_M = 0.03  # Lab cabinet RewardsCfg grasp_handle threshold
+SUCCESS_THRESHOLD_M = 0.30  # Lab cabinet RewardsCfg open_drawer_bonus success_threshold
+MULTI_STAGE_OPEN_M = (0.01, 0.20, 0.30)  # Lab multi_stage_open_drawer joint thresholds
+GRIPPER_OFFSET_M = GRIPPER_OPEN_M  # Lab Franka uses its finger open travel (0.04); ARX5 geometry is 0.044
 HANDLE_DISTANCE_M = 0.10  # INFERRED stage ee_at_handle proximity (teacher_env default)
 OPEN_THRESHOLD_FALLBACK = 0.33  # skill.yaml strict_success.open_threshold
 
@@ -25,6 +28,19 @@ STAGE_TERM_NAMES = (
     "success_hold",
     "unlatch_turn",
     "handle_contact_bonus",
+)
+LAB_TERM_NAMES = (
+    "approach_ee_handle",
+    "align_ee_handle",
+    "approach_gripper_handle",
+    "align_grasp_around_handle",
+    "grasp_handle",
+    "open_drawer_bonus",
+    "multi_stage_open_drawer",
+    "action_rate_l2",
+    "joint_vel",
+    "joint_pos_limits",
+    "joint_vel_limits",
 )
 
 
@@ -52,6 +68,18 @@ def align_grasp_around_handle(handle_z, left_z, right_z):
     lz = np.asarray(left_z, dtype=np.float64)
     rz = np.asarray(right_z, dtype=np.float64)
     return (rz < hz) & (lz > hz)
+
+
+def approach_gripper_handle(
+    handle_z, left_z, right_z, offset: float = GRIPPER_OFFSET_M
+):
+    """Lab cabinet mdp.approach_gripper_handle: graspable pose * (offset distances)."""
+    hz = np.asarray(handle_z, dtype=np.float64)
+    lz = np.asarray(left_z, dtype=np.float64)
+    rz = np.asarray(right_z, dtype=np.float64)
+    graspable = (rz < hz) & (lz > hz)
+    value = (float(offset) - np.abs(lz - hz)) + (float(offset) - np.abs(rz - hz))
+    return graspable.astype(np.float64) * value
 
 
 def grasp_handle(
@@ -85,6 +113,42 @@ def action_rate_l2(action, prev_action):
     a = np.asarray(action, dtype=np.float64)
     pa = np.asarray(prev_action, dtype=np.float64)
     return np.sum(np.square(a - pa), axis=-1)
+
+
+def open_drawer_bonus(drawer_pos, align_grasp):
+    """Lab cabinet mdp.open_drawer_bonus: (align_grasp + 1) * drawer joint position."""
+    pos = np.asarray(drawer_pos, dtype=np.float64)
+    return (np.asarray(align_grasp, dtype=np.float64) + 1.0) * pos
+
+
+def multi_stage_open_drawer(drawer_pos, is_graspable):
+    """Lab cabinet mdp.multi_stage_open_drawer: >0.01 (+0.5), >0.20 and >0.30 (if graspable)."""
+    pos = np.asarray(drawer_pos, dtype=np.float64)
+    grasp = np.asarray(is_graspable, dtype=np.float64)
+    easy, medium, hard = MULTI_STAGE_OPEN_M
+    return (
+        (pos > easy).astype(np.float64) * 0.5
+        + (pos > medium).astype(np.float64) * grasp
+        + (pos > hard).astype(np.float64) * grasp
+    )
+
+
+def joint_pos_limits(joint_pos, soft_lower, soft_upper):
+    """Lab mdp.joint_pos_limits: summed distance outside the soft joint-position limits."""
+    q = np.asarray(joint_pos, dtype=np.float64)
+    low = np.asarray(soft_lower, dtype=np.float64)
+    high = np.asarray(soft_upper, dtype=np.float64)
+    below = np.clip(-(q - low), 0.0, None)
+    above = np.clip(q - high, 0.0, None)
+    return np.sum(below + above, axis=-1)
+
+
+def joint_vel_limits(joint_vel, soft_velocity_limit, soft_ratio: float = 1.0):
+    """Lab mdp.joint_vel_limits: summed excess velocity over the soft limit, clipped at 1 rad/s."""
+    v = np.asarray(joint_vel, dtype=np.float64)
+    lim = np.asarray(soft_velocity_limit, dtype=np.float64)
+    excess = np.clip(np.abs(v) - lim * float(soft_ratio), 0.0, 1.0)
+    return np.sum(excess, axis=-1)
 
 
 def hold_bonus(joint_fraction, open_threshold: float = OPEN_THRESHOLD_FALLBACK):
@@ -152,7 +216,30 @@ def term_from_inputs(term_name: str, inputs: Mapping[str, Any]):
         return unlatch_turn(inputs["turn_fraction"])
     if term_name == "handle_contact_bonus":
         return handle_contact_bonus(inputs["grasp_acquired"])
-    raise ValueError(f"unknown stage reward term {term_name!r}; known: {list(STAGE_TERM_NAMES)}")
+    if term_name == "approach_gripper_handle":
+        return approach_gripper_handle(
+            inputs["handle_z"],
+            inputs["left_z"],
+            inputs["right_z"],
+            inputs.get("offset", GRIPPER_OFFSET_M),
+        )
+    if term_name == "action_rate_l2":
+        return action_rate_l2(inputs["action"], inputs["prev_action"])
+    if term_name == "open_drawer_bonus":
+        return open_drawer_bonus(inputs["drawer_pos"], inputs["align_grasp"])
+    if term_name == "multi_stage_open_drawer":
+        return multi_stage_open_drawer(inputs["drawer_pos"], inputs["is_graspable"])
+    if term_name == "joint_vel":
+        return joint_vel_l2(inputs["joint_vel"])
+    if term_name == "joint_pos_limits":
+        return joint_pos_limits(inputs["joint_pos"], inputs["soft_lower"], inputs["soft_upper"])
+    if term_name == "joint_vel_limits":
+        return joint_vel_limits(
+            inputs["joint_vel"], inputs["soft_velocity_limit"], inputs.get("soft_ratio", 1.0)
+        )
+    raise ValueError(
+        f"unknown reward term {term_name!r}; known: {list(STAGE_TERM_NAMES + LAB_TERM_NAMES)}"
+    )
 
 
 def torch_term_value(term_name: str, inputs: Mapping[str, Any]):
@@ -199,24 +286,74 @@ def torch_term_value(term_name: str, inputs: Mapping[str, Any]):
         return torch.clamp(torch.as_tensor(inputs["turn_fraction"], dtype=torch.float32), 0.0, 1.0)
     if term_name == "handle_contact_bonus":
         return torch.as_tensor(inputs["grasp_acquired"], dtype=torch.bool).to(torch.float32)
-    raise ValueError(f"unknown stage reward term {term_name!r}; known: {list(STAGE_TERM_NAMES)}")
+    if term_name == "approach_gripper_handle":
+        hz = torch.as_tensor(inputs["handle_z"], dtype=torch.float32)
+        lz = torch.as_tensor(inputs["left_z"], dtype=torch.float32)
+        rz = torch.as_tensor(inputs["right_z"], dtype=torch.float32)
+        graspable = ((rz < hz) & (lz > hz)).to(torch.float32)
+        offset = float(inputs.get("offset", GRIPPER_OFFSET_M))
+        return graspable * ((offset - torch.abs(lz - hz)) + (offset - torch.abs(rz - hz)))
+    if term_name == "action_rate_l2":
+        a = torch.as_tensor(inputs["action"], dtype=torch.float32)
+        pa = torch.as_tensor(inputs["prev_action"], dtype=torch.float32)
+        return torch.sum(torch.square(a - pa), dim=-1)
+    if term_name == "open_drawer_bonus":
+        pos = torch.as_tensor(inputs["drawer_pos"], dtype=torch.float32)
+        align = torch.as_tensor(inputs["align_grasp"], dtype=torch.float32)
+        return (align + 1.0) * pos
+    if term_name == "multi_stage_open_drawer":
+        pos = torch.as_tensor(inputs["drawer_pos"], dtype=torch.float32)
+        grasp = torch.as_tensor(inputs["is_graspable"], dtype=torch.float32)
+        easy, medium, hard = MULTI_STAGE_OPEN_M
+        return (
+            (pos > easy).to(torch.float32) * 0.5
+            + (pos > medium).to(torch.float32) * grasp
+            + (pos > hard).to(torch.float32) * grasp
+        )
+    if term_name == "joint_vel":
+        v = torch.as_tensor(inputs["joint_vel"], dtype=torch.float32)
+        return torch.sum(torch.square(v), dim=-1)
+    if term_name == "joint_pos_limits":
+        q = torch.as_tensor(inputs["joint_pos"], dtype=torch.float32)
+        low = torch.as_tensor(inputs["soft_lower"], dtype=torch.float32)
+        high = torch.as_tensor(inputs["soft_upper"], dtype=torch.float32)
+        below = torch.clamp(-(q - low), min=0.0)
+        above = torch.clamp(q - high, min=0.0)
+        return torch.sum(below + above, dim=-1)
+    if term_name == "joint_vel_limits":
+        v = torch.as_tensor(inputs["joint_vel"], dtype=torch.float32)
+        lim = torch.as_tensor(inputs["soft_velocity_limit"], dtype=torch.float32)
+        excess = torch.clamp(torch.abs(v) - lim * float(inputs.get("soft_ratio", 1.0)), min=0.0, max=1.0)
+        return torch.sum(excess, dim=-1)
+    raise ValueError(
+        f"unknown reward term {term_name!r}; known: {list(STAGE_TERM_NAMES + LAB_TERM_NAMES)}"
+    )
 
 
 __all__ = [
     "APPROACH_THRESHOLD_M",
     "GRASP_THRESHOLD_M",
+    "GRIPPER_OFFSET_M",
     "HANDLE_DISTANCE_M",
+    "LAB_TERM_NAMES",
+    "MULTI_STAGE_OPEN_M",
     "OPEN_THRESHOLD_FALLBACK",
     "STAGE_TERM_NAMES",
+    "SUCCESS_THRESHOLD_M",
     "action_rate_l2",
     "align_ee_handle",
     "align_grasp_around_handle",
     "approach_ee_handle",
+    "approach_gripper_handle",
     "gated_value",
     "grasp_handle",
     "handle_contact_bonus",
     "hold_bonus",
+    "joint_pos_limits",
     "joint_vel_l2",
+    "joint_vel_limits",
+    "multi_stage_open_drawer",
+    "open_drawer_bonus",
     "stage_gate",
     "stage_progress",
     "success_hold",

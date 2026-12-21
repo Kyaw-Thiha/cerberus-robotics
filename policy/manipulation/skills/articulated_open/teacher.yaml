@@ -1,6 +1,37 @@
 # RL teacher configuration for articulated_open (drawer + door variants).
 # Status: CPU_PREP_UNVERIFIED — nothing here has run in a simulator.
 #
+# Lab recipe (default baseline, S19 C3): Lab's `Isaac-Open-Drawer-Franka` reward terms/weights,
+# terminations (time_out only), reset events and PPO config. Allowed diffs are the ARX5 EE/finger
+# frame mapping, the pinned Go2 base (`pin_base`), our 10-D action layout and our observation
+# layout. See outputs/s19_status/drawer/lab_vs_ours.md for the full diff table.
+#
+# Every old S18 extra is an independent switch, all OFF in the lab baseline; a variant is
+# lab + one switch:
+#   success_termination: also terminate on the pre-registered 33%-held-1s predicate.
+#   stage_gating: DoorMan-style stage-gated reward terms from `tasks` below instead of the
+#     ungated Lab reward functions/weights.
+#   staged_reset_buffer: sample DoorMan per-stage reset snapshots (capacity below) on reset;
+#     OFF uses only the Lab reset events.
+#   start_open_curriculum: spawn the drawer pre-opened at `start_open_m` (0.10 m = 25% of the
+#     0.40 m range, below the 33% open threshold so the predicate start condition holds); OFF is
+#     the Lab closed drawer (joint 0.0).
+#   push_or_hook: drawer grasp_acquired = ee_at_handle (pushing/hooking counts as contact, no
+#     physical closed-gripper requirement); OFF is the standard gripper-close gate.
+recipe:
+  name: lab
+  label: "LAB baseline"
+  pin_base: true          # allowed diff: Go2 root link fixed (fix_root_link=true), arm-only teacher
+  start_open_m: 0.10      # used only when switches.start_open_curriculum is true
+  drawer_joint_range_m: 0.40
+  handle_distance_m: 0.10 # ee-to-handle threshold for the stage/metrics ee_at_handle flag
+  switches:
+    success_termination: false
+    stage_gating: false
+    staged_reset_buffer: false
+    start_open_curriculum: false
+    push_or_hook: false
+
 # Staged-reset buffer (DoorMan arXiv 2512.01061): per stage a rolling FIFO of N state snapshots;
 # snapshots are filled by the env (joint states, object states, root pose). Capacity comes from
 # here, not from code. Paper fact (from the handoff): with 100 snapshots/stage the teacher reached
@@ -8,37 +39,12 @@
 staged_reset_buffer:
   capacity_per_stage: 100
 
-# Easier LABELLED curriculum options (Box E). Every non-default option below makes the task easier;
-# results produced with them are an EASIER LABELLED CURRICULUM, NOT the standard task. The label
-# is stamped into dry-run plans, metrics/epoch JSON, eval JSON and train_config.json.
-#   arm_only_fixed_base: pin the Go2 base (make_go2_arx5_cfg(fix_base=True)); ARM-ONLY teacher, the
-#     3-D base-velocity command is ignored. Set false for the floating-base task (Box E measured the
-#     frozen v2 leg policy toppled/drifted the base under random arm motion, root z 0.35->0.167 in
-#     100 steps; cause not isolated).
-#   drawer_init_fraction: drawer_top_joint starts at this fraction of its range (0.25 * 0.40 m = 0.10 m,
-#     below the pre-registered 33% open threshold so the success start condition holds).
-#   drawer_joint_range_m: joint travel used to convert drawer_init_fraction into a joint position.
-#   handle_distance_m: ee-to-handle threshold for ee_at_handle (stage entry + metrics); 0.03 m is the
-#     Lab cabinet grasp threshold (0.10 m entered the grasp stage too early).
-#   push_or_hook_allowed: drawer grasp_acquired = ee_at_handle (pushing/hooking counts as contact;
-#     no physical closed-gripper requirement). Set false for the standard gripper-close gate.
-curriculum:
-  label: "EASIER_LABELLED_CURRICULUM arm_only_fixed_base=true drawer_init_fraction=0.25 push_or_hook_allowed=true"
-  arm_only_fixed_base: true
-  drawer_init_fraction: 0.25
-  drawer_joint_range_m: 0.40
-  handle_distance_m: 0.03
-  push_or_hook_allowed: true
-
-# Stage reward weights (first-pass INFERRED starting values, NOT tuned; stage-gated in env_cfg.py).
-# Provenance: Isaac Lab 3.0 Isaac-Open-Drawer-Franka cabinet env RewardsCfg
-# (isaaclab_tasks/core/cabinet/cabinet_env_cfg.py lines 280-317: approach_ee_handle 2.0 /
-# threshold 0.2, align_ee_handle 0.5, align_grasp_around_handle 0.125, grasp_handle 0.5 /
-# threshold 0.03, multi_stage_open_drawer 1.0, open_drawer_bonus 7.5, action_rate_l2 -0.01,
-# joint_vel_l2 -0.0001), with DoorMan-style stage conditioning (each term pays only in its stage)
-# and a success bonus paid when the pre-registered 33%-held-1s predicate holds.
-# hold_bonus / success_hold / unlatch_turn / handle_contact_bonus numbers are INFERRED first-pass
-# choices in the same scale as the Lab cabinet terms above.
+# Stage definitions and reward weights used only when recipe.switches.stage_gating is true
+# (old S18 DoorMan-style stage conditioning). The lab baseline does NOT read these weights: it
+# wires Lab's cabinet_mdp/lab_mdp functions with the Lab Franka task weights in env_cfg.py.
+# Attribution of the legacy weights: approach 2.0/0.2, align 0.5, align_grasp 0.125, grasp 0.5/0.03,
+# multi_stage 1.0, open_drawer_bonus 7.5, action_rate_l2 -0.01, joint_vel_l2 -0.0001; hold_bonus,
+# success_hold, unlatch_turn and handle_contact_bonus are INFERRED first-pass additions.
 tasks:
   drawer:
     skill: articulated_open
@@ -103,7 +109,8 @@ tasks:
           hold_bonus: 1.0
           success_hold: 7.5
 
-# Global (ungated) penalties, Lab cabinet RewardsCfg values (action_rate_l2 -1e-2).
+# Global (ungated) penalties used only by the stage_gating switch (Lab cabinet base RewardsCfg
+# action_rate_l2 -1e-2). The lab baseline uses Lab Franka task weights from env_cfg.py.
 penalties:
   action_rate_l2: -0.01
 

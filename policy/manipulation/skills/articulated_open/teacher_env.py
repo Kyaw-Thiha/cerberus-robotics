@@ -12,9 +12,20 @@ import numpy as np
 
 from policy.manipulation.skills.articulated_open.env_cfg import (
     canonical_task,
-    curriculum_config,
     load_base_velocity_commands,
+    recipe_config,
     success_parameters,
+)
+from policy.manipulation.skills.articulated_open.leg_bridge import (
+    DEPTH_DELAY,
+    DEPTH_NUM_STACK,
+    ArmTargetRateLimiter,
+    BridgeFlags,
+    LegRateScheduler,
+    TrainingDepthBuffer,
+    apply_arm_occlusion_mask,
+    bridge_dcpc,
+    resolve_bridge_flags,
 )
 from policy.manipulation.skills.articulated_open.staged_reset_buffer import (
     StagedResetBuffer,
@@ -32,12 +43,48 @@ from policy.manipulation.skills.articulated_open.teacher_metrics import (
 TEACHER_ACTION_DIM = 10
 ARM_GRIPPER_ACTION_DIM = 7
 BASE_VELOCITY_ACTION_DIM = 3
-DEFAULT_HANDLE_DISTANCE_M = 0.10  # standard default; teacher.yaml curriculum.handle_distance_m overrides it
+DEFAULT_HANDLE_DISTANCE_M = 0.10  # standard default; teacher.yaml recipe.handle_distance_m overrides it
 SENSOR_OFFSET_POS = (0.275, 0.0, 0.148)
 SENSOR_OFFSET_QUAT_XYZW_X180 = (1.0, 0.0, 0.0, 0.0)
 
 
 # --- pure helpers (CPU-tested) ---------------------------------------------------------------------
+def leg_support_plan(
+    pin_base: bool, leg_models: str | None, *, has_mid360: bool = False
+) -> dict[str, Any]:
+    """What the teacher construction builds for the leg policy: pinned base builds none of it."""
+    if bool(pin_base):
+        return {
+            "leg_bridge": False,
+            "mid360": False,
+            "jepa_encoder": False,
+            "leg_models": None,
+        }
+    models = None if leg_models is None else str(leg_models)
+    enabled = models is not None
+    return {
+        "leg_bridge": enabled,
+        "mid360": enabled and not bool(has_mid360),
+        "jepa_encoder": enabled,
+        "leg_models": models,
+    }
+
+
+def grasp_acquired_flags(
+    at_handle: Any,
+    gripper_closed: Any,
+    *,
+    task: str,
+    push_or_hook: bool,
+) -> np.ndarray:
+    """Drawer grasp flag: push_or_hook drops the closed-gripper gate; other tasks keep it."""
+    at = np.asarray(at_handle, dtype=bool)
+    closed = np.asarray(gripper_closed, dtype=bool)
+    if str(task) == "drawer" and bool(push_or_hook):
+        return at.copy()
+    return at & closed
+
+
 def split_teacher_action(action: Any) -> tuple[np.ndarray, np.ndarray]:
     """Split a 10-D interface action into (arm+gripper 7, base velocity 3)."""
     arr = np.asarray(action, dtype=np.float64)
@@ -272,23 +319,44 @@ if _HAS_ISAACLAB:
             *,
             leg_models: str | None = None,
             seed: int = 0,
-            staged_reset: bool = True,
+            staged_reset: bool | None = None,
             handle_distance_m: float | None = None,
             experiment_tag: str = "",
+            legacy_bridge: bool = False,
+            bridge_flags: Mapping[str, Any] | None = None,
         ):
             self._experiment_tag = str(experiment_tag)
-            self._curriculum = curriculum_config()
+            env_legacy = os.environ.get("CERBERUS_LEGACY_BRIDGE", "").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
+            self.bridge_flags: BridgeFlags = resolve_bridge_flags(
+                bool(legacy_bridge) or env_legacy, bridge_flags
+            )
+            self._recipe = recipe_config()
+            self._switches = self._recipe["switches"]
             self._handle_distance_m = float(
-                self._curriculum["handle_distance_m"]
+                self._recipe["handle_distance_m"]
                 if handle_distance_m is None
                 else handle_distance_m
             )
-            self._arm_only_fixed_base = bool(self._curriculum["arm_only_fixed_base"])
-            self._push_or_hook_allowed = bool(self._curriculum["push_or_hook_allowed"])
-            if leg_models is not None and getattr(cfg.scene, "mid360", None) is None:
+            self._arm_only_fixed_base = bool(self._recipe["pin_base"])
+            self._push_or_hook_allowed = bool(self._switches["push_or_hook"])
+            if staged_reset is None:
+                staged_reset = bool(self._switches["staged_reset_buffer"])
+            plan = leg_support_plan(
+                self._recipe["pin_base"],
+                leg_models,
+                has_mid360=getattr(cfg.scene, "mid360", None) is not None,
+            )
+            self._leg_support = plan
+            if plan["mid360"]:
                 dt = float(getattr(cfg.sim, "dt", 0.01))
                 decimation = int(getattr(cfg, "decimation", 1) or 1)
                 cfg.scene.mid360 = _make_mid360_cfg(dt * decimation)
+            leg_models = plan["leg_models"]
             self.leg_models = leg_models
             super().__init__(cfg=cfg)
 
@@ -323,6 +391,11 @@ if _HAS_ISAACLAB:
 
             params = success_parameters_for_tracker()
             control_dt = float(self.step_dt)
+            self._leg_scheduler = LegRateScheduler(control_dt)
+            self._leg_tick = 0
+            self._arm_rate_limiter = None
+            self._bleg_depth_train = None
+            self._last_leg_targets = None
             self.metrics = TeacherMetricsTracker(
                 self.machine,
                 self.num_envs,
@@ -385,6 +458,7 @@ if _HAS_ISAACLAB:
                 )
                 if list(arm_names) != list(je.ARM_JOINT_NAMES):
                     raise RuntimeError(f"arm joint order mismatch: {list(arm_names)}")
+                self._arm_names_list = tuple(arm_names)
                 default_q = (
                     as_tensor(self.robot.data.default_joint_pos).detach().cpu().numpy()
                     .reshape(self.num_envs, -1)[0]
@@ -397,12 +471,21 @@ if _HAS_ISAACLAB:
                     name: float(default_q[idx])
                     for name, idx in zip(je.ARM_JOINT_NAMES, self._arm_ids)
                 }
+                if self.bridge_flags.arm_target_rate_limit:
+                    self._arm_rate_limiter = ArmTargetRateLimiter(
+                        num_envs=self.num_envs,
+                        initial=np.array(
+                            [self._default_arm_pos[n] for n in je.ARM_JOINT_NAMES],
+                            dtype=np.float64,
+                        ),
+                    )
                 self.leg_bridge = FrozenLegBridge(
                     leg_models,
                     self.num_envs,
                     default_joint_pos=self._default_joint_pos,
                     arm_default_joint_pos=self._default_arm_pos,
                     seed=seed,
+                    flags=self.bridge_flags,
                 )
                 self._bleg_ready = False
                 try:
@@ -457,6 +540,13 @@ if _HAS_ISAACLAB:
                         dtype=np.float32,
                     )
                     self._bleg_enc_seen = np.zeros(self.num_envs, dtype=bool)
+                    self._bleg_depth_train = TrainingDepthBuffer(
+                        self.num_envs,
+                        num_stack=DEPTH_NUM_STACK,
+                        delay=DEPTH_DELAY if self.bridge_flags.depth_delay else 0,
+                        height=int(je.DEPTH_H),
+                        width=int(je.DEPTH_W),
+                    )
                     self._bleg_feature = np.zeros(
                         (self.num_envs, int(je.FEATURE_DIM)), dtype=np.float32
                     )
@@ -508,11 +598,13 @@ if _HAS_ISAACLAB:
             if env_ids is not None:
                 at_handle = at_handle[env_ids]
                 closed = closed[env_ids]
-            # teacher.yaml curriculum.push_or_hook_allowed (mirrors reward_terms).
-            if self.task_key == "drawer" and self._push_or_hook_allowed:
-                grasp = at_handle
-            else:
-                grasp = at_handle & closed
+            # teacher.yaml recipe.switches.push_or_hook (mirrors reward_terms).
+            grasp = grasp_acquired_flags(
+                at_handle,
+                closed,
+                task=self.task_key,
+                push_or_hook=self._push_or_hook_allowed,
+            )
             # INFERRED: door unlatch is approximated by grasp acquired until the door model is tuned.
             unlatch = grasp if self.task_key == "door" else np.zeros_like(grasp)
             return {
@@ -577,8 +669,8 @@ if _HAS_ISAACLAB:
                 jac[:, 3:6, col] = jaxis
             return pos, jac
 
-        def _batch_depth(self, hits, root_pos, root_quat, step_counter):
-            """Project mid360 ray hits into the offset spherical grid and update the depth stack."""
+        def _project_depth(self, hits, root_pos, root_quat):
+            """Project mid360 ray hits into the normalised (N, 25, 60) spherical depth scan."""
             from deploy import lidar_to_depth_image as l2d
             from deploy.quat import quat_rotate_inverse_xyzw
 
@@ -644,21 +736,48 @@ if _HAS_ISAACLAB:
                 mask = self._depth_rng.random(scan.shape) < prob.reshape(1, vn, 1)
                 scan = np.where(mask, 1.0, scan)
             scan = scan.astype(np.float32)
+            return scan
+
+        def _push_depth_scan(self, scan, leg_tick: int, *, force_publish: bool | None = None):
+            """Update the 10-frame depth ring and publish every 5 ticks (training cadence)."""
+            from deploy import lidar_to_depth_image as l2d
+
             self._depth_hist[:, :-1] = self._depth_hist[:, 1:]
             self._depth_hist[:, -1] = scan
-            if int(step_counter) % int(l2d.UPDATE_FREQ) == 0:
+            publish = (
+                (int(leg_tick) % int(l2d.UPDATE_FREQ) == 0)
+                if force_publish is None
+                else bool(force_publish)
+            )
+            if publish:
                 self._depth_latest = np.min(self._depth_hist, axis=1).astype(np.float32)
+                if self._bleg_depth_train is not None and self.bridge_flags.depth_delay:
+                    self._bleg_depth_train.push(self._depth_latest)
             return self._depth_latest
 
+        def _mask_depth_batch(self, scan: np.ndarray, q_all: np.ndarray) -> np.ndarray:
+            """Apply the training arm-occlusion mask (arm joints mapped by name) to a depth batch."""
+            if not self.bridge_flags.arm_lidar_mask:
+                return scan
+            from deploy import jepa_encoder_infer as je
+
+            arm_by_name = {
+                str(name): q_all[:, int(j)]
+                for name, j in zip(je.ARM_JOINT_NAMES, self._arm_ids_np)
+            }
+            return apply_arm_occlusion_mask(scan, arm_by_name)
+
         def _leg_targets(
-            self, arm_goal: torch.Tensor, base_velocity: np.ndarray
+            self,
+            arm_goal: torch.Tensor,
+            base_velocity: np.ndarray,
+            *,
+            raw_arm_goal: torch.Tensor | None = None,
         ) -> torch.Tensor:
             """Frozen leg policy inference for every env (batched numpy front-end)."""
             from deploy import jepa_encoder_infer as je
             from deploy import lidar_to_depth_image as l2d
             from deploy.quat import projected_gravity_xyzw
-
-            from policy.locomotion.tasks.arm_aware_v2.dcpc import dcpc_message
 
             data = self.robot.data
             q_all = as_tensor(data.joint_pos).detach().cpu().numpy().astype(np.float64)
@@ -669,13 +788,18 @@ if _HAS_ISAACLAB:
             if ang_src is None:
                 ang_src = data.root_ang_vel_b
             base_ang_vel = as_tensor(ang_src).detach().cpu().numpy().astype(np.float32)
-            goal_q = arm_goal.detach().cpu().numpy().astype(np.float64)
             n = self.num_envs
+            goal_src = arm_goal
+            if not self.bridge_flags.dcpc_goal_commanded and raw_arm_goal is not None:
+                goal_src = raw_arm_goal
+            goal_q = goal_src.detach().cpu().numpy().astype(np.float64)
             q_arm = q_all[:, self._arm_ids_np]
             pos_cat, jac_cat = self._arm_fk_jac_batch(np.concatenate([goal_q, q_arm], axis=0))
             pos_goal, pos_cur = pos_cat[:n], pos_cat[n:]
             jac = jac_cat[n:]
-            dcpc_all = np.atleast_2d(dcpc_message(pos_cur, pos_goal, jac))
+            dcpc_all = np.atleast_2d(
+                bridge_dcpc(pos_goal, pos_cur, jac, fix_order=self.bridge_flags.fix_dcpc_order)
+            )
             pg_all = np.atleast_2d(projected_gravity_xyzw(root_quat))
             try:
                 sensor = self.scene["mid360"]
@@ -689,36 +813,110 @@ if _HAS_ISAACLAB:
                         hits = h
                 except Exception:  # noqa: BLE001
                     hits = None
+            scan = None
             if hits is not None:
-                depth_all = self._batch_depth(hits, root_pos, root_quat, int(self.common_step_counter))
-            else:
-                depth_all = self._depth_latest
-            if getattr(self, "_bleg_ready", False):
-                return self._batched_leg_targets(
-                    q_all, qd_all, base_ang_vel, pg_all, np.asarray(base_velocity), dcpc_all, depth_all
+                scan = self._project_depth(hits, root_pos, root_quat)
+                scan = self._mask_depth_batch(scan, q_all)
+
+            updates = (
+                self._leg_scheduler.updates_for_step()
+                if self.bridge_flags.leg_rate_50hz
+                else 1
+            )
+            if updates <= 0:
+                if self._last_leg_targets is not None:
+                    return self._last_leg_targets
+                return torch.as_tensor(
+                    np.tile(self._bleg_default_leg, (n, 1))
+                    if getattr(self, "_bleg_ready", False)
+                    else np.tile(
+                        np.array([self._default_joint_pos[k] for k in je.JOINT_ORDER]),
+                        (n, 1),
+                    ),
+                    device=self.device,
+                    dtype=torch.float32,
                 )
-            targets = np.zeros((n, 12), dtype=np.float32)
-            for i in range(n):
-                leg_pos = {name: float(q_all[i, j]) for name, j in zip(je.JOINT_ORDER, self._leg_ids_np)}
-                leg_vel = {name: float(qd_all[i, j]) for name, j in zip(je.JOINT_ORDER, self._leg_ids_np)}
-                arm_pos = {name: float(q_all[i, j]) for name, j in zip(je.ARM_JOINT_NAMES, self._arm_ids_np)}
-                arm_vel = {name: float(qd_all[i, j]) for name, j in zip(je.ARM_JOINT_NAMES, self._arm_ids_np)}
-                obs = leg_observation(
-                    base_ang_vel=base_ang_vel[i],
-                    projected_gravity=pg_all[i],
-                    command_xyz=base_velocity[i],
-                    leg_pos=leg_pos,
-                    leg_vel=leg_vel,
-                    arm_pos=arm_pos,
-                    arm_vel=arm_vel,
-                    dcpc=dcpc_all[i],
-                    depth=depth_all[i],
-                )
-                targets[i] = self.leg_bridge.act(i, obs)["joint_targets_array"]
-            return torch.as_tensor(targets, device=self.device, dtype=torch.float32)
+            cmd = np.asarray(base_velocity)
+            targets = None
+            for _ in range(updates):
+                self._leg_tick += 1
+                if self.bridge_flags.leg_rate_50hz:
+                    tick = self._leg_tick - 1
+                else:
+                    tick = int(self.common_step_counter)
+                if scan is not None:
+                    if self.bridge_flags.leg_rate_50hz:
+                        depth_all = self._push_depth_scan(scan, tick)
+                    else:
+                        depth_all = self._push_depth_scan(
+                            scan,
+                            tick,
+                            force_publish=(int(self.common_step_counter) % int(l2d.UPDATE_FREQ) == 0),
+                        )
+                else:
+                    depth_all = self._depth_latest
+                if getattr(self, "_bleg_ready", False):
+                    depth_stack = (
+                        self._bleg_depth_train.stack()
+                        if self.bridge_flags.depth_delay
+                        else None
+                    )
+                    targets = self._batched_leg_targets(
+                        q_all,
+                        qd_all,
+                        base_ang_vel,
+                        pg_all,
+                        cmd,
+                        dcpc_all,
+                        depth_all,
+                        depth_stack=depth_stack,
+                    )
+                else:
+                    out = np.zeros((n, 12), dtype=np.float32)
+                    for i in range(n):
+                        leg_pos = {
+                            name: float(q_all[i, j])
+                            for name, j in zip(je.JOINT_ORDER, self._leg_ids_np)
+                        }
+                        leg_vel = {
+                            name: float(qd_all[i, j])
+                            for name, j in zip(je.JOINT_ORDER, self._leg_ids_np)
+                        }
+                        arm_pos = {
+                            name: float(q_all[i, j])
+                            for name, j in zip(je.ARM_JOINT_NAMES, self._arm_ids_np)
+                        }
+                        arm_vel = {
+                            name: float(qd_all[i, j])
+                            for name, j in zip(je.ARM_JOINT_NAMES, self._arm_ids_np)
+                        }
+                        obs = leg_observation(
+                            base_ang_vel=base_ang_vel[i],
+                            projected_gravity=pg_all[i],
+                            command_xyz=cmd[i],
+                            leg_pos=leg_pos,
+                            leg_vel=leg_vel,
+                            arm_pos=arm_pos,
+                            arm_vel=arm_vel,
+                            dcpc=dcpc_all[i],
+                            depth=depth_all[i],
+                        )
+                        out[i] = self.leg_bridge.act(i, obs)["joint_targets_array"]
+                    targets = torch.as_tensor(out, device=self.device, dtype=torch.float32)
+            self._last_leg_targets = targets
+            return targets
 
         def _batched_leg_targets(
-            self, q_all, qd_all, base_ang_vel, pg_all, command, dcpc_all, depth_all
+            self,
+            q_all,
+            qd_all,
+            base_ang_vel,
+            pg_all,
+            command,
+            dcpc_all,
+            depth_all,
+            *,
+            depth_stack=None,
         ):
             """Vectorized JEPLO v2 deploy policy (dynamic-batch actor ONNX + threaded encoder)."""
             n = self.num_envs
@@ -757,22 +955,27 @@ if _HAS_ISAACLAB:
             hist = self._bleg_hist.reshape(n, -1)
             est_ids = np.flatnonzero(self._bleg_step % self._bleg_estimator_every == 0)
             if est_ids.size:
-                d = np.asarray(depth_all, dtype=np.float32)
-                ds = self._bleg_depth_stack
-                unseen = ~self._bleg_enc_seen[est_ids]
-                ds[est_ids, 0] = ds[est_ids, 1]
-                ds[est_ids, 1] = d[est_ids]
-                first = est_ids[unseen]
-                if first.size:
-                    ds[first, 0] = d[first]
-                    self._bleg_enc_seen[first] = True
+                if depth_stack is not None:
+                    ds = np.asarray(depth_stack, dtype=np.float32)
+                    ds_est = ds[est_ids]
+                else:
+                    d = np.asarray(depth_all, dtype=np.float32)
+                    ds = self._bleg_depth_stack
+                    unseen = ~self._bleg_enc_seen[est_ids]
+                    ds[est_ids, 0] = ds[est_ids, 1]
+                    ds[est_ids, 1] = d[est_ids]
+                    first = est_ids[unseen]
+                    if first.size:
+                        ds[first, 0] = d[first]
+                        self._bleg_enc_seen[first] = True
+                    ds_est = ds[est_ids]
 
                 def _enc_one(i):
                     return i, self._bleg_encoder.run(
                         None,
                         {
                             "prop_hist": hist[i : i + 1],
-                            "depth_stack": ds[i : i + 1],
+                            "depth_stack": ds_est[i : i + 1],
                             "hidden_in": self._bleg_hidden[i : i + 1],
                         },
                     )
@@ -870,6 +1073,20 @@ if _HAS_ISAACLAB:
                         self._bleg_hidden[ids] = 0.0
                         self._bleg_last_action[ids] = 0.0
                         self._bleg_step[ids] = 0
+                    if self._bleg_depth_train is not None:
+                        self._bleg_depth_train.reset(ids)
+                    if self._last_leg_targets is not None and getattr(self, "_bleg_ready", False):
+                        self._last_leg_targets[ids] = torch.as_tensor(
+                            self._bleg_default_leg, device=self.device, dtype=torch.float32
+                        )
+                    if self._arm_rate_limiter is not None and self._arm_ids is not None:
+                        self._arm_rate_limiter.reset(
+                            ids,
+                            initial=np.array(
+                                [self._default_arm_pos[n] for n in self._arm_names_list],
+                                dtype=np.float64,
+                            ),
+                        )
             self._last_gripper_closed[ids] = False
             for env_id, _stage, snap in decisions:
                 if snap is None:
@@ -893,7 +1110,7 @@ if _HAS_ISAACLAB:
             base_vel = sanitize_base_velocity(
                 actions[:, ARM_GRIPPER_ACTION_DIM:].detach().cpu().numpy(), self._commands
             )
-            # curriculum.arm_only_fixed_base: hold base velocity at zero so the teacher learns the
+            # recipe.pin_base: hold base velocity at zero so the teacher learns the
             # 7-D arm+gripper action; the 3-D base command stays in the 10-D interface.
             if self._arm_only_fixed_base:
                 base_vel = np.zeros_like(base_vel)
@@ -904,8 +1121,24 @@ if _HAS_ISAACLAB:
             if hasattr(cmd, "time_left_b"):
                 cmd.time_left_b.fill_(1e9)  # policy drives base velocity; keep resampler quiet
             self._last_gripper_closed = (arm_gripper[:, 6] < 0.0).detach().cpu().numpy()
+            arm_apply = arm_gripper
+            if self._arm_rate_limiter is not None:
+                limited = self._arm_rate_limiter.step(
+                    arm_gripper[:, :6].detach().cpu().numpy().astype(np.float64)
+                )
+                arm_apply = torch.cat(
+                    [
+                        torch.as_tensor(
+                            limited, device=arm_gripper.device, dtype=arm_gripper.dtype
+                        ).reshape(self.num_envs, 6),
+                        arm_gripper[:, 6:7],
+                    ],
+                    dim=-1,
+                )
             if self.leg_bridge is not None:
-                targets = self._leg_targets(arm_gripper[:, :6], base_vel)
+                targets = self._leg_targets(
+                    arm_apply[:, :6], base_vel, raw_arm_goal=arm_gripper[:, :6]
+                )
                 if hasattr(self.robot, "set_joint_position_target_index"):
                     self.robot.set_joint_position_target_index(
                         target=targets, joint_ids=self._leg_ids_t
@@ -917,7 +1150,7 @@ if _HAS_ISAACLAB:
             _t1 = None
             if _prof_on:
                 _t1 = _time.perf_counter()
-            obs, rew, terminated, truncated, extras = super().step(arm_gripper)
+            obs, rew, terminated, truncated, extras = super().step(arm_apply)
             _t2 = _time.perf_counter() if _prof_on else None
             frac = self._joint_fraction_numpy()
             flags = self._state_flags()
@@ -997,8 +1230,10 @@ if _HAS_ISAACLAB:
                     "interface": "structured_arm_rollpitch",
                     "staged_reset_hook": self.staged_hook is not None,
                     "frozen_leg_bridge": self.leg_bridge is not None,
-                    "curriculum": dict(self._curriculum),
-                    "curriculum_label": self._curriculum["label"],
+                    "leg_support": dict(self._leg_support),
+                    "recipe": dict(self._recipe),
+                    "recipe_label": self._recipe["label"],
+                    "switches": dict(self._switches),
                     **(dict(extra) if extra else {}),
                 },
             )
@@ -1022,6 +1257,8 @@ __all__ = [
     "TEACHER_ACTION_DIM",
     "ArticulatedOpenTeacherEnv",
     "StagedResetHook",
+    "grasp_acquired_flags",
+    "leg_support_plan",
     "reward_weight_sum",
     "reward_weights_placeholders",
     "sanitize_base_velocity",

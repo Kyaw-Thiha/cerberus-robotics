@@ -15,8 +15,18 @@ from typing import Any
 
 import yaml
 
+from common.cerberus_description.go2_arx5_spec import (
+    ARX5_FINGER_JOINT_ORIGINS_LINK6,
+    GO2_ARX5_TCP_OFFSET_XYZ,
+)
 from policy.interfaces.structured_arm_rollpitch import StructuredArmRollPitch
-from policy.manipulation.skills.articulated_open.rewards import HANDLE_DISTANCE_M
+from policy.manipulation.skills.articulated_open.rewards import (
+    APPROACH_THRESHOLD_M,
+    GRASP_THRESHOLD_M,
+    GRIPPER_OFFSET_M,
+    HANDLE_DISTANCE_M,
+    SUCCESS_THRESHOLD_M,
+)
 from policy.manipulation.skills.articulated_open.staged_reset_buffer import (
     load_teacher_config,
 )
@@ -33,6 +43,37 @@ TARGET_JOINT_BY_TASK = {"drawer": "drawer_top_joint", "door": "door_left_joint"}
 DEFAULT_ACCEPT_VERDICTS = ("openable_by_drive", "openable_by_contact")
 CABINET_USD_ENV = "CERBERUS_CABINET_USD"
 _USD_FILE_SUFFIXES = (".usd", ".usda", ".usdc", ".usdz")
+
+# Lab `Isaac-Open-Drawer-Franka` (data/ref/IsaacLab-v3.0.0 core/cabinet) reward weights.
+# Grep-verified against cabinet_env_cfg.py (base RewardsCfg) + franka joint_pos_env_cfg.py overrides.
+LAB_REWARD_WEIGHTS: dict[str, float] = {
+    "approach_ee_handle": 2.0,
+    "align_ee_handle": 0.5,
+    "approach_gripper_handle": 5.0,
+    "align_grasp_around_handle": 0.125,
+    "grasp_handle": 0.5,
+    "open_drawer_bonus": 7.5,
+    "multi_stage_open_drawer": 1.0,
+    "action_rate_l2": -0.05,
+    "joint_vel": -5.0,
+    "joint_pos_limits": -10.0,
+    "joint_vel_limits": -100.0,
+}
+# ARX5 eef/link6 -> Lab EE frame convention: EE x = -ARX5 y (finger travel), EE y = -ARX5 z, EE z = ARX5 x
+# (approach). Verified by the pure rotation check in tests/test_lab_recipe_switches.py (UNTESTED IN SIMULATOR).
+EE_FRAME_ROT_XYZW = (-0.5, 0.5, -0.5, 0.5)
+# Finger pad bodies relative to the link7/link8 URDF prim origins: pads sit on the grasp centre line
+# (TCP) when closed at q=0 (INFERRED from go2_arx5_spec origins + TCP offset; pads move with the joint).
+FINGER_FRAME_OFFSET_XYZ = {
+    "left": tuple(
+        GO2_ARX5_TCP_OFFSET_XYZ[i] - ARX5_FINGER_JOINT_ORIGINS_LINK6["joint7"][i]
+        for i in range(3)
+    ),
+    "right": tuple(
+        GO2_ARX5_TCP_OFFSET_XYZ[i] - ARX5_FINGER_JOINT_ORIGINS_LINK6["joint8"][i]
+        for i in range(3)
+    ),
+}
 
 
 def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:
@@ -291,41 +332,51 @@ def canonical_task(task: str) -> str:
     return aliases[task]
 
 
-CURRICULUM_DEFAULTS: dict[str, Any] = {
-    "label": "standard",
-    "arm_only_fixed_base": False,
-    "drawer_init_fraction": 0.0,
+SWITCH_NAMES: tuple[str, ...] = (
+    "success_termination",
+    "stage_gating",
+    "staged_reset_buffer",
+    "start_open_curriculum",
+    "push_or_hook",
+)
+RECIPE_DEFAULTS: dict[str, Any] = {
+    "name": "lab",
+    "label": "LAB baseline",
+    "pin_base": True,
+    "start_open_m": 0.10,
     "drawer_joint_range_m": 0.40,
     "handle_distance_m": HANDLE_DISTANCE_M,
-    "push_or_hook_allowed": False,
+    "switches": {name: False for name in SWITCH_NAMES},
 }
+_RECIPE_KEYS = frozenset(RECIPE_DEFAULTS) | {"switches"}
 
 
-def curriculum_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Read/validate the ``teacher.yaml`` ``curriculum`` block (easier labelled curriculum options).
+def recipe_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Read/validate the ``teacher.yaml`` ``recipe`` block (lab default + independent switches).
 
-    ``drawer_init_fraction`` must stay below the pre-registered open threshold so the predicate's start
-    condition holds; results under non-default options are an easier labelled curriculum, not the standard task.
+    All switches are OFF in the lab baseline; the effective label lists any switch turned on.
     """
     cfg = dict(teacher_cfg) if teacher_cfg is not None else load_teacher_config()
-    block = cfg.get("curriculum")
+    block = cfg.get("recipe")
     if block is None:
         block = {}
     if not isinstance(block, Mapping):
-        raise ValueError("teacher.yaml 'curriculum' must be a mapping")
-    out = dict(CURRICULUM_DEFAULTS)
-    for key in ("arm_only_fixed_base", "push_or_hook_allowed"):
+        raise ValueError("teacher.yaml 'recipe' must be a mapping")
+    unknown = sorted(set(block) - _RECIPE_KEYS)
+    if unknown:
+        raise ValueError(f"teacher.yaml recipe: unknown keys {unknown}")
+    out = {k: (dict(v) if isinstance(v, dict) else v) for k, v in RECIPE_DEFAULTS.items()}
+    for key in ("name", "label"):
         if key in block:
             value = block[key]
-            if not isinstance(value, bool):
-                raise ValueError(f"curriculum.{key} must be a boolean, got {value!r}")
-            out[key] = value
-    if "label" in block:
-        label = block["label"]
-        if not isinstance(label, str) or not label.strip():
-            raise ValueError(f"curriculum.label must be a non-empty string, got {label!r}")
-        out["label"] = label.strip()
-    for key in ("drawer_init_fraction", "drawer_joint_range_m", "handle_distance_m"):
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"recipe.{key} must be a non-empty string, got {value!r}")
+            out[key] = value.strip()
+    if "pin_base" in block:
+        if not isinstance(block["pin_base"], bool):
+            raise ValueError(f"recipe.pin_base must be a boolean, got {block['pin_base']!r}")
+        out["pin_base"] = block["pin_base"]
+    for key in ("start_open_m", "drawer_joint_range_m", "handle_distance_m"):
         if key in block:
             value = block[key]
             if (
@@ -333,26 +384,40 @@ def curriculum_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str,
                 or not isinstance(value, (int, float))
                 or not math.isfinite(float(value))
             ):
-                raise ValueError(f"curriculum.{key} must be a finite number, got {value!r}")
+                raise ValueError(f"recipe.{key} must be a finite number, got {value!r}")
             out[key] = float(value)
-    if not (0.0 <= out["drawer_init_fraction"] < 1.0):
-        raise ValueError(
-            f"curriculum.drawer_init_fraction must be in [0, 1), got {out['drawer_init_fraction']!r}"
-        )
-    open_threshold = float(success_parameters()["open_threshold"])
-    if out["drawer_init_fraction"] >= open_threshold:
-        raise ValueError(
-            "curriculum.drawer_init_fraction must stay below the pre-registered open_threshold "
-            f"({open_threshold}); got {out['drawer_init_fraction']!r}"
-        )
+    switches_block = block.get("switches")
+    if switches_block is not None:
+        if not isinstance(switches_block, Mapping):
+            raise ValueError(f"recipe.switches must be a mapping, got {type(switches_block).__name__}")
+        unknown_sw = sorted(set(switches_block) - set(SWITCH_NAMES))
+        if unknown_sw:
+            raise ValueError(
+                f"recipe.switches: unknown switches {unknown_sw}; known: {list(SWITCH_NAMES)}"
+            )
+        for name, value in switches_block.items():
+            if not isinstance(value, bool):
+                raise ValueError(f"recipe.switches.{name} must be a boolean, got {value!r}")
+            out["switches"][name] = value
+    if out["start_open_m"] < 0.0:
+        raise ValueError(f"recipe.start_open_m must be >= 0, got {out['start_open_m']!r}")
     if out["drawer_joint_range_m"] <= 0.0:
         raise ValueError(
-            f"curriculum.drawer_joint_range_m must be > 0, got {out['drawer_joint_range_m']!r}"
+            f"recipe.drawer_joint_range_m must be > 0, got {out['drawer_joint_range_m']!r}"
         )
     if out["handle_distance_m"] <= 0.0:
         raise ValueError(
-            f"curriculum.handle_distance_m must be > 0, got {out['handle_distance_m']!r}"
+            f"recipe.handle_distance_m must be > 0, got {out['handle_distance_m']!r}"
         )
+    open_threshold = float(success_parameters()["open_threshold"])
+    if out["start_open_m"] / out["drawer_joint_range_m"] >= open_threshold:
+        raise ValueError(
+            "recipe.start_open_m / drawer_joint_range_m must stay below the pre-registered "
+            f"open_threshold ({open_threshold}); got {out['start_open_m']!r}"
+        )
+    active = [name for name in SWITCH_NAMES if out["switches"][name]]
+    if active:
+        out["label"] = f"{out['label']} + " + ",".join(active)
     return out
 
 
@@ -549,7 +614,7 @@ if _HAS_ISAACLAB:
                 func=lab_mdp.joint_vel_rel,
                 params={"asset_cfg": SceneEntityCfg("robot", joint_names=list(ARX5_ARM_JOINTS))},
             )
-            actions = ObsTerm(func=lab_mdp.last_action)
+            actions = ObsTerm(func=lab_mdp.last_action, clip=(-5.0, 5.0))
             ee_pos = ObsTerm(func=cabinet_mdp.ee_pos)
             ee_quat = ObsTerm(func=cabinet_mdp.ee_quat)
             cabinet_joint_pos = ObsTerm(
@@ -571,40 +636,70 @@ if _HAS_ISAACLAB:
             rel_ee_drawer_distance = ObsTerm(func=cabinet_mdp.rel_ee_drawer_distance)
 
             def __post_init__(self):
-                self.enable_corruption = False
+                self.enable_corruption = True
                 self.concatenate_terms = True
 
         policy: PolicyCfg = PolicyCfg()
 
     @configclass
     class EventCfg:
-        reset_scene = EventTerm(
-            func=lab_mdp.reset_scene_to_default,
+        """Lab cabinet EventCfg (startup material randomization + reset events)."""
+
+        robot_physics_material = EventTerm(
+            func=lab_mdp.randomize_rigid_body_material,
+            mode="startup",
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names=".*"),
+                "static_friction_range": (0.8, 1.25),
+                "dynamic_friction_range": (0.8, 1.25),
+                "restitution_range": (0.0, 0.0),
+                "num_buckets": 16,
+            },
+        )
+        cabinet_physics_material = EventTerm(
+            func=lab_mdp.randomize_rigid_body_material,
+            mode="startup",
+            params={
+                "asset_cfg": SceneEntityCfg("cabinet", body_names="drawer_handle_top"),
+                "static_friction_range": (1.0, 1.25),
+                "dynamic_friction_range": (1.25, 1.5),
+                "restitution_range": (0.0, 0.0),
+                "num_buckets": 16,
+            },
+        )
+        reset_all = EventTerm(func=lab_mdp.reset_scene_to_default, mode="reset")
+        reset_robot_joints = EventTerm(
+            func=lab_mdp.reset_joints_by_offset,
             mode="reset",
-            params={"reset_joint_targets": True},
+            params={"position_range": (-0.1, 0.1), "velocity_range": (0.0, 0.0)},
         )
 
     @configclass
     class RewardsCfg:
-        # Populated in ArticulatedOpenEnvCfg.__post_init__ from teacher.yaml stage weights:
-        # one stage-gated RewTerm per (stage, term); non-applicable task terms stay None.
+        # Lab baseline fields populated from Lab cabinet_mdp/lab_mdp in __post_init__
+        # (stage_gating OFF); legacy stage fields used only when stage_gating is ON.
         approach_ee_handle: Any = None
         align_ee_handle: Any = None
-        grasp_handle: Any = None
+        approach_gripper_handle: Any = None
         align_grasp_around_handle: Any = None
+        grasp_handle: Any = None
+        open_drawer_bonus: Any = None
+        multi_stage_open_drawer: Any = None
+        action_rate_l2: Any = None
+        joint_vel: Any = None
+        joint_pos_limits: Any = None
+        joint_vel_limits: Any = None
         stage_progress: Any = None
         stage_joint_vel_l2: Any = None
         hold_bonus: Any = None
         success_hold: Any = None
         unlatch_turn: Any = None
         handle_contact_bonus: Any = None
-        action_rate_l2: Any = None
-        joint_vel_l2: Any = None
 
     @configclass
     class TerminationsCfg:
         time_out = DoneTerm(func=lab_mdp.time_out, time_out=True)
-        success: DoneTerm = MISSING
+        success: Any = None
 
     @configclass
     class ArticulatedOpenEnvCfg(ManagerBasedRLEnvCfg):
@@ -645,21 +740,21 @@ if _HAS_ISAACLAB:
                 if audited_joint:
                     target_joint = audited_joint
 
-            curriculum = curriculum_config(teacher_cfg)
-            # curriculum.arm_only_fixed_base: pin the Go2 base (arm-only curriculum); on the floating
-            # base the frozen leg policy toppled/drifted under random arm motion even with zero command.
-            self.scene.robot = make_go2_arx5_cfg(
-                fix_base=bool(curriculum["arm_only_fixed_base"])
-            ).replace(
+            recipe = recipe_config(teacher_cfg)
+            switches = recipe["switches"]
+            # allowed diff: pin the Go2 base (Go2 root link fixed); the frozen leg policy is not built.
+            self.scene.robot = make_go2_arx5_cfg(fix_base=bool(recipe["pin_base"])).replace(
                 prim_path="{ENV_REGEX_NS}/Robot",
                 init_state=GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS),
             )
-            # curriculum.drawer_init_fraction: easier labelled curriculum spawns the drawer
-            # pre-opened as a fraction of its range (below the open threshold so start_ok holds).
+            # Lab drawer starts closed (joint 0.0); start_open_curriculum spawns it pre-opened.
             init_joint_pos = dict(CABINET_CFG.init_state.joint_pos)
-            init_joint_pos["drawer_top_joint"] = (
-                float(curriculum["drawer_init_fraction"]) * float(curriculum["drawer_joint_range_m"])
+            start_open = (
+                float(recipe["start_open_m"])
+                if variant == "drawer" and switches["start_open_curriculum"]
+                else 0.0
             )
+            init_joint_pos["drawer_top_joint"] = start_open
             cabinet_cfg = CABINET_CFG.replace(
                 prim_path="{ENV_REGEX_NS}/Cabinet",
                 init_state=CABINET_CFG.init_state.replace(joint_pos=init_joint_pos),
@@ -686,17 +781,17 @@ if _HAS_ISAACLAB:
                     FrameTransformerCfg.FrameCfg(
                         prim_path=f"{{ENV_REGEX_NS}}/Robot/{layout.EEF_PRIM_RELATIVE_PATH}",
                         name="ee_tcp",
-                        offset=OffsetCfg(pos=(0.0, 0.0, 0.0)),
+                        offset=OffsetCfg(pos=(0.0, 0.0, 0.0), rot=EE_FRAME_ROT_XYZW),
                     ),
                     FrameTransformerCfg.FrameCfg(
                         prim_path=f"{{ENV_REGEX_NS}}/Robot/{finger_base}/link7",
                         name="tool_leftfinger",
-                        offset=OffsetCfg(pos=(0.0, 0.0, 0.0)),
+                        offset=OffsetCfg(pos=FINGER_FRAME_OFFSET_XYZ["left"]),
                     ),
                     FrameTransformerCfg.FrameCfg(
                         prim_path=f"{{ENV_REGEX_NS}}/Robot/{finger_base}/link8",
                         name="tool_rightfinger",
-                        offset=OffsetCfg(pos=(0.0, 0.0, 0.0)),
+                        offset=OffsetCfg(pos=FINGER_FRAME_OFFSET_XYZ["right"]),
                     ),
                 ],
             )
@@ -743,30 +838,101 @@ if _HAS_ISAACLAB:
                 "asset_cfg": SceneEntityCfg("cabinet", joint_names=[target_joint])
             }
             params = success_parameters()
-            self.terminations.success = DoneTerm(
-                func=ArticulatedOpenSuccessTerm,
+            if switches["success_termination"]:
+                self.terminations.success = DoneTerm(
+                    func=ArticulatedOpenSuccessTerm,
+                    params={
+                        "asset_cfg": SceneEntityCfg("cabinet", joint_names=[target_joint]),
+                        "task": variant,
+                        "open_threshold": float(params["open_threshold"]),
+                        "hold_time_s": float(params["hold_time_s"]),
+                    },
+                )
+            if switches["stage_gating"]:
+                self._wire_stage_rewards(teacher_cfg, variant, params, recipe)
+            else:
+                self._wire_lab_rewards(task=variant, target_joint=target_joint)
+
+        def _wire_lab_rewards(self, *, task: str, target_joint: str) -> None:
+            """Lab `Isaac-Open-Drawer-Franka` reward terms/weights (cabinet_mdp + lab_mdp)."""
+            arm_cfg = SceneEntityCfg("robot", joint_names=list(ARX5_ARM_JOINTS))
+            finger_cfg = SceneEntityCfg("robot", joint_names=list(GRIPPER_JOINT_NAMES))
+            cabinet_cfg = SceneEntityCfg("cabinet", joint_names=[target_joint])
+            w = LAB_REWARD_WEIGHTS
+            self.rewards.approach_ee_handle = RewTerm(
+                func=cabinet_mdp.approach_ee_handle,
+                weight=w["approach_ee_handle"],
+                params={"threshold": APPROACH_THRESHOLD_M},
+            )
+            self.rewards.align_ee_handle = RewTerm(
+                func=cabinet_mdp.align_ee_handle, weight=w["align_ee_handle"]
+            )
+            self.rewards.approach_gripper_handle = RewTerm(
+                func=cabinet_mdp.approach_gripper_handle,
+                weight=w["approach_gripper_handle"],
+                params={"offset": GRIPPER_OFFSET_M},
+            )
+            self.rewards.align_grasp_around_handle = RewTerm(
+                func=cabinet_mdp.align_grasp_around_handle,
+                weight=w["align_grasp_around_handle"],
+            )
+            self.rewards.grasp_handle = RewTerm(
+                func=cabinet_mdp.grasp_handle,
+                weight=w["grasp_handle"],
                 params={
-                    "asset_cfg": SceneEntityCfg("cabinet", joint_names=[target_joint]),
-                    "task": variant,
-                    "open_threshold": float(params["open_threshold"]),
-                    "hold_time_s": float(params["hold_time_s"]),
+                    "threshold": GRASP_THRESHOLD_M,
+                    "open_joint_pos": float(GRIPPER_OPEN_M),
+                    "asset_cfg": finger_cfg,
                 },
             )
-            self._wire_stage_rewards(teacher_cfg, variant, params)
+            self.rewards.open_drawer_bonus = RewTerm(
+                func=cabinet_mdp.open_drawer_bonus,
+                weight=w["open_drawer_bonus"],
+                params={
+                    "asset_cfg": cabinet_cfg,
+                    "success_threshold": SUCCESS_THRESHOLD_M,
+                },
+            )
+            self.rewards.multi_stage_open_drawer = RewTerm(
+                func=cabinet_mdp.multi_stage_open_drawer,
+                weight=w["multi_stage_open_drawer"],
+                params={"asset_cfg": cabinet_cfg},
+            )
+            self.rewards.action_rate_l2 = RewTerm(
+                func=lab_mdp.action_rate_l2, weight=w["action_rate_l2"]
+            )
+            self.rewards.joint_vel = RewTerm(
+                func=lab_mdp.joint_vel_l2, weight=w["joint_vel"]
+            )
+            self.rewards.joint_pos_limits = RewTerm(
+                func=lab_mdp.joint_pos_limits,
+                weight=w["joint_pos_limits"],
+                params={"asset_cfg": arm_cfg},
+            )
+            self.rewards.joint_vel_limits = RewTerm(
+                func=lab_mdp.joint_vel_limits,
+                weight=w["joint_vel_limits"],
+                params={"soft_ratio": 1.0, "asset_cfg": arm_cfg},
+            )
 
-        def _wire_stage_rewards(self, teacher_cfg, task: str, params: Mapping[str, Any]) -> None:
+        def _wire_stage_rewards(
+            self,
+            teacher_cfg,
+            task: str,
+            params: Mapping[str, Any],
+            recipe: Mapping[str, Any],
+        ) -> None:
             """Build stage-gated RewTerms from teacher.yaml (numeric first-pass values)."""
             stage_weights = stage_reward_weights(teacher_cfg, task)
             penalties = penalty_weights(teacher_cfg)
-            curriculum = curriculum_config(teacher_cfg)
             common = {
                 "task": task,
                 "open_threshold": float(params["open_threshold"]),
                 "hold_time_s": float(params["hold_time_s"]),
                 "secondary_threshold": float(params["secondary_open_threshold"]),
                 "control_dt": float(self.sim.dt) * int(self.decimation),
-                "handle_distance_m": float(curriculum["handle_distance_m"]),
-                "push_or_hook_allowed": bool(curriculum["push_or_hook_allowed"]),
+                "handle_distance_m": float(recipe["handle_distance_m"]),
+                "push_or_hook_allowed": bool(recipe["switches"]["push_or_hook"]),
             }
             field_for = {"joint_vel_l2": "stage_joint_vel_l2"}
             seen: set[str] = set()
@@ -807,7 +973,7 @@ if _HAS_ISAACLAB:
                     weight=float(penalties["action_rate_l2"]),
                 )
             if abs(float(penalties.get("joint_vel_l2", 0.0))) > 0.0:
-                self.rewards.joint_vel_l2 = RewTerm(
+                self.rewards.joint_vel = RewTerm(
                     func=lab_mdp.joint_vel_l2,
                     weight=float(penalties["joint_vel_l2"]),
                     params={"asset_cfg": SceneEntityCfg("robot")},

@@ -47,6 +47,17 @@ def test_dry_run_writes_plan_and_synthetic_metrics(tmp_path):
     assert plan["reward_weights_placeholders"] == []
     assert plan["epoch_result_pattern"].endswith("results/epoch_<iteration>.json")
     assert plan["leg_models"]["exists"] is False
+    assert plan["recipe"]["name"] == "lab"
+    assert plan["recipe_label"] == "LAB baseline"
+    assert plan["switches"] == {
+        "success_termination": False,
+        "stage_gating": False,
+        "staged_reset_buffer": False,
+        "start_open_curriculum": False,
+        "push_or_hook": False,
+    }
+    assert plan["lab_reward_weights"]["open_drawer_bonus"] == 7.5
+    assert plan["lab_reward_weights"]["action_rate_l2"] == -0.05
     assert plan["only_gpu_confirms"]
     assert len(plan["synthetic_stage_resets"]) == 2
     # synthetic metrics: half the envs held 33% for >= 1 s; one reached 75%
@@ -85,22 +96,41 @@ def test_dry_run_door_variant(tmp_path):
     ]
 
 
-def test_gpu_preconditions_refuse_missing_models_and_placeholders(monkeypatch):
-    args = teacher_cli.build_parser().parse_args(["--allow_zero_reward"])
+def test_gpu_preconditions_pinned_base_needs_no_leg_models_and_refuses_placeholders(monkeypatch):
+    from policy.manipulation.skills.articulated_open import env_cfg, teacher_env
+
+    # Lab recipe pins the base, so the frozen leg ONNX pair is not required.
+    args = teacher_cli.build_parser().parse_args([])
+    assert teacher_cli.check_gpu_preconditions(args) == []
+
+    # Floating-base recipe still refuses missing leg models.
+    unpinned = dict(env_cfg.recipe_config())
+    unpinned["pin_base"] = False
+    monkeypatch.setattr(env_cfg, "recipe_config", lambda cfg=None: unpinned)
     with pytest.raises(SystemExit, match="leg_models"):
         teacher_cli.check_gpu_preconditions(args)
+    monkeypatch.undo()
 
     # A reverted teacher.yaml with TODO_TUNE placeholders is refused (simulated via monkeypatch).
-    from policy.manipulation.skills.articulated_open import teacher_env
-
     monkeypatch.setattr(
         teacher_env,
         "reward_weights_placeholders",
         lambda cfg=None: ["drawer.approach_handle.approach_ee_handle"],
     )
-    args = teacher_cli.build_parser().parse_args([])
     with pytest.raises(SystemExit, match="TODO_TUNE"):
         teacher_cli.check_gpu_preconditions(args)
+
+
+def test_ppo_config_keeps_lab_hyperparameters_except_max_iterations():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[1] / "train_articulated_open_teacher.py").read_text()
+    assert "agent_cfg.max_iterations = int(args.max_iterations)" in source
+    assert "agent_cfg.save_interval" not in source
+    assert "agent_cfg.num_steps_per_env" not in source
+    assert "agent_cfg.experiment_name" not in source
+    assert "agent_cfg.num_learning_epochs" not in source
+    assert "agent_cfg.learning_rate" not in source
 
 
 def test_bad_args_rejected(tmp_path):

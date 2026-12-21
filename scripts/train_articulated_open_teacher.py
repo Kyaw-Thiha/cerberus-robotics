@@ -36,10 +36,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--run_name", default="drawer_boxE")
     p.add_argument("--out_dir", default=DEFAULT_OUT_DIR)
     p.add_argument("--leg_models", default=os.environ.get("JEPLO_V2_MODELS") or None,
-                   help="frozen arm-aware v2 ONNX dir (sensor_estimator.onnx + policy.onnx) or JEPLO_V2_MODELS")
-    p.add_argument("--num_steps_per_env", type=int, default=None, help="override agent_cfg.num_steps_per_env")
+                   help="frozen arm-aware v2 ONNX dir (only needed when recipe.pin_base is false)")
     p.add_argument("--handle_distance_m", type=float, default=None,
-                   help="override teacher.yaml curriculum.handle_distance_m")
+                   help="override teacher.yaml recipe.handle_distance_m")
     p.add_argument("--allow_zero_reward", action="store_true",
                    help="diagnostic only: allow training while teacher.yaml reward weights are TODO_TUNE")
     p.add_argument("--dry_run", "--dry-run", dest="dry_run", action="store_true",
@@ -56,8 +55,6 @@ def validate_args(args: argparse.Namespace) -> None:
         raise ValueError(f"--epoch_iterations must be > 0, got {args.epoch_iterations}")
     if int(args.seed) < 0:
         raise ValueError(f"--seed must be >= 0, got {args.seed}")
-    if args.num_steps_per_env is not None and int(args.num_steps_per_env) <= 0:
-        raise ValueError("--num_steps_per_env must be > 0")
     if not str(args.run_name).strip():
         raise ValueError("--run_name must be non-empty")
 
@@ -83,12 +80,17 @@ def leg_models_status(path: str | None) -> dict[str, Any]:
 
 def check_gpu_preconditions(args: argparse.Namespace) -> list[str]:
     """Fail fast before paying for Kit startup; returns warnings that are not fatal."""
-    from policy.manipulation.skills.articulated_open.env_cfg import load_teacher_config
+    from policy.manipulation.skills.articulated_open.env_cfg import (
+        load_teacher_config,
+        recipe_config,
+    )
     from policy.manipulation.skills.articulated_open.teacher_env import (
         reward_weights_placeholders,
     )
 
-    placeholders = reward_weights_placeholders(load_teacher_config())
+    teacher_cfg = load_teacher_config()
+    recipe = recipe_config(teacher_cfg)
+    placeholders = reward_weights_placeholders(teacher_cfg)
     if placeholders and not args.allow_zero_reward:
         raise SystemExit(
             "teacher.yaml reward weights are still TODO_TUNE placeholders "
@@ -96,12 +98,13 @@ def check_gpu_preconditions(args: argparse.Namespace) -> list[str]:
             "per docs/articulated_open_teacher_runbook.md §0 before training, or pass "
             "--allow_zero_reward for a zero-reward diagnostic only"
         )
-    status = leg_models_status(args.leg_models)
-    if not status["exists"]:
-        raise SystemExit(
-            "--leg_models (or JEPLO_V2_MODELS) must point to the frozen arm-aware v2 ONNX pair "
-            f"(sensor_estimator.onnx + policy.onnx); got {args.leg_models!r}"
-        )
+    if not recipe["pin_base"]:
+        status = leg_models_status(args.leg_models)
+        if not status["exists"]:
+            raise SystemExit(
+                "--leg_models (or JEPLO_V2_MODELS) must point to the frozen arm-aware v2 ONNX pair "
+                f"(sensor_estimator.onnx + policy.onnx) when recipe.pin_base is false; got {args.leg_models!r}"
+            )
     warnings = []
     if placeholders:
         warnings.append(f"zero-reward diagnostic: {len(placeholders)} TODO_TUNE reward weight terms")
@@ -132,12 +135,15 @@ def preflight_before_launcher(args: argparse.Namespace) -> None:
             "per docs/articulated_open_teacher_runbook.md §0 before training, or pass "
             "--allow_zero_reward for a zero-reward diagnostic only"
         )
-    status = leg_models_status(args.leg_models)
-    if not status["exists"]:
-        raise SystemExit(
-            "--leg_models (or JEPLO_V2_MODELS) must point to the frozen arm-aware v2 ONNX pair "
-            f"(sensor_estimator.onnx + policy.onnx); got {args.leg_models!r}"
-        )
+    recipe = teacher_cfg.get("recipe") or {}
+    pin_base = bool(recipe.get("pin_base", True)) if isinstance(recipe, dict) else True
+    if not pin_base:
+        status = leg_models_status(args.leg_models)
+        if not status["exists"]:
+            raise SystemExit(
+                "--leg_models (or JEPLO_V2_MODELS) must point to the frozen arm-aware v2 ONNX pair "
+                f"(sensor_estimator.onnx + policy.onnx) when recipe.pin_base is false; got {args.leg_models!r}"
+            )
 
 
 def _git_commit() -> str | None:
@@ -202,7 +208,7 @@ def run_dry_run(args: argparse.Namespace) -> int:
     buffer = StagedResetBuffer.from_teacher_yaml(task=task_key)
     teacher_cfg = load_teacher_config()
     placeholders = reward_weights_placeholders(teacher_cfg)
-    curriculum = env_cfg.curriculum_config(teacher_cfg)
+    recipe = env_cfg.recipe_config(teacher_cfg)
     params = success_parameters_for_tracker()
     spec = env_cfg.interface_action_spec()
     split = split_teacher_action(np.zeros((1, TEACHER_ACTION_DIM)))
@@ -263,8 +269,10 @@ def run_dry_run(args: argparse.Namespace) -> int:
         extra={
             "note": "synthetic CPU dry-run; NOT RUN in simulator",
             "simulated_envs": num_envs,
-            "curriculum": curriculum,
-            "curriculum_label": curriculum["label"],
+            "recipe": recipe,
+            "recipe_label": recipe["label"],
+            "switches": recipe["switches"],
+            "lab_reward_weights": dict(env_cfg.LAB_REWARD_WEIGHTS),
         },
     )
     plan = {
@@ -289,8 +297,11 @@ def run_dry_run(args: argparse.Namespace) -> int:
         },
         "stages": list(machine.stage_names),
         "staged_reset_buffer_capacity": buffer.capacity_per_stage,
-        "curriculum": curriculum,
+        "recipe": recipe,
+        "recipe_label": recipe["label"],
+        "switches": recipe["switches"],
         "reward_weights_ready": not placeholders,
+        "lab_reward_weights": dict(env_cfg.LAB_REWARD_WEIGHTS),
         "reward_weights_placeholders": placeholders,
         "leg_models": leg_models_status(args.leg_models),
         "synthetic_stage_resets": [
@@ -339,8 +350,8 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
     from common.cerberus_compat.rsl_rl_compat import make_runner
     from policy.manipulation.skills.articulated_open import register
     from policy.manipulation.skills.articulated_open.env_cfg import (
-        curriculum_config,
         load_teacher_config,
+        recipe_config,
     )
     from policy.manipulation.skills.articulated_open.teacher_env import (
         ArticulatedOpenTeacherEnv,
@@ -363,15 +374,12 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
 
     agent_cfg = load_agent_cfg(task_id)
+    # Lab PPO config (CabinetPPORunnerCfg) is kept unchanged except max_iterations; num_envs is
+    # set on the env cfg above. logger/seed/device/obs_groups are launch plumbing only.
     agent_cfg.logger = "tensorboard"  # wandb off
-    agent_cfg.experiment_name = str(args.experiment_name)
-    agent_cfg.run_name = ""
     agent_cfg.max_iterations = int(args.max_iterations)
     agent_cfg.seed = int(args.seed)
     agent_cfg.device = device
-    agent_cfg.save_interval = int(args.epoch_iterations)
-    if args.num_steps_per_env is not None:
-        agent_cfg.num_steps_per_env = int(args.num_steps_per_env)
     # CabinetPPORunnerCfg leaves obs_groups MISSING (sentinel); the skill env has one policy group.
     if not isinstance(getattr(agent_cfg, "obs_groups", None), dict):
         agent_cfg.obs_groups = {"actor": ["policy"], "critic": ["policy"]}
@@ -380,7 +388,7 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
         env_cfg,
         leg_models=args.leg_models,
         seed=int(args.seed),
-        staged_reset=True,
+        staged_reset=None,  # recipe.switches.staged_reset_buffer
         handle_distance_m=args.handle_distance_m,
         experiment_tag=str(args.run_name),
     )
@@ -415,7 +423,8 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
         "leg_models": args.leg_models,
         "logger": "tensorboard",
         "reward_weights_placeholders": reward_weights_placeholders(load_teacher_config()),
-        "curriculum": curriculum_config(),
+        "recipe": recipe_config(),
+        "switches": recipe_config()["switches"],
         "warnings": warnings,
         "env_cfg": _config_to_jsonable(env_cfg),
         "agent_cfg": _config_to_jsonable(agent_cfg),
@@ -425,6 +434,7 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
     iteration_done = 0
     total_wall = 0.0
     last_payload: dict[str, Any] | None = None
+    epoch_scores: dict[int, float] = {}
     try:
         while iteration_done < int(args.max_iterations):
             n = min(int(args.epoch_iterations), int(args.max_iterations) - iteration_done)
@@ -442,7 +452,7 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
                 wall_clock_s=total_wall,
                 iterations_per_sec=(n / elapsed) if elapsed > 0 else None,
                 status="MEASURED",
-                leg_models=args.leg_models,
+                leg_models=env.leg_models,
                 checkpoint_dir=str(log_dir),
                 extra={
                     "commit": _git_commit(),
@@ -453,7 +463,12 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
             )
             write_json_atomic(epoch_result_path(log_dir, iteration_done), payload)
             write_json_atomic(log_dir / PER_EPOCH_DIRNAME / "latest.json", payload)
+            score = payload.get("success_rate_33")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                epoch_scores[int(iteration_done)] = float(score)
             last_payload = payload
+            # Per-epoch result files are not cumulative: reset episode counters for the next epoch.
+            env.metrics.reset()
             ckpts = sorted(glob.glob(str(log_dir / "model_*.pt")))
             print(
                 f"[teacher] epoch iteration={iteration_done}/{args.max_iterations} "
@@ -461,11 +476,22 @@ def run_gpu(args: argparse.Namespace, app_launcher: Any) -> int:
                 f"checkpoints={len(ckpts)} results={epoch_result_path(log_dir, iteration_done)}",
                 flush=True,
             )
+        from policy.manipulation.skills.articulated_open.eval_teacher import (
+            list_checkpoint_iterations,
+            select_checkpoints,
+        )
+
+        selection = select_checkpoints(
+            epoch_scores, list_checkpoint_iterations(log_dir), final_window_frac=0.2
+        )
+        write_json_atomic(log_dir / "checkpoint_selection.json", selection)
         if last_payload is not None:
             last_payload["checkpoints"] = sorted(
                 os.path.basename(p) for p in glob.glob(str(log_dir / "model_*.pt"))
             )
+            last_payload["checkpoint_selection"] = selection
             write_json_atomic(log_dir / "metrics.json", last_payload)
+        print(f"[teacher] checkpoint_selection {selection}", flush=True)
     finally:
         try:
             env.close()

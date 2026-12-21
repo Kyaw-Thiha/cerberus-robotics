@@ -208,3 +208,12 @@ def test_drawer_chain_propagates_variant_failure(tmp_path, monkeypatch):
     assert rc == 1
     saved = json.loads((tmp_path / "variant_result_L0_lab.json").read_text())
     assert saved["failed"] is True
+
+
+def test_p4_registers_plugin_tasks_and_uses_joint_targets_and_world_force():
+    src = (Path(__file__).resolve().parents[1] / "probe_p4_v2_demo_trajectory.py").read_text()
+    assert "from policy.locomotion.plugins.jeplo_lab3.env import register" in src
+    assert "jeplo_env_register.register_all()" in src
+    assert 'env_cfg.arm_interface = "joint_targets"' in src
+    assert "is_global=True" in src
+    assert 'PLAY_TASK = "Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2"' in src

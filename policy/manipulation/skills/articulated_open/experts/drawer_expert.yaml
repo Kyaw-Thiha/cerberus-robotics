@@ -1,0 +1,38 @@
+# Scripted drawer expert tunables (S19 C4). Status: CPU-tested waypoint math; simulator/gpu UNTESTED.
+# All distances in metres, speeds in m/s, times in control steps (20 Hz, dt=0.05 s).
+status: UNTESTED_IN_SIMULATOR
+task: drawer
+data_source: scripted
+predicate_version: articulated_open_strict_v1
+# Handle frame from Lab cabinet_frame: EE z = -handle_x, EE x = -handle_y, EE y = handle_z.
+# Outward drawer axis is -handle_z in the Lab cabinet frame (drawer pulls toward the robot).
+expert:
+  approach_offset_m: 0.10   # pre-grasp stand-off outward along the drawer axis
+  grasp_height_m: 0.0       # TCP offset along handle_y at grasp/pull
+  pull_target_fraction: 0.50
+  approach_speed_m_s: 0.08
+  pull_speed_m_s: 0.05
+  close_steps: 15
+  release_steps: 10
+  max_phase_steps: 400
+  waypoint_tolerance_m: 0.008
+  max_pull_m: 0.24
+  ik_iterations: 120
+  max_joint_step_rad: 0.08
+  drawer_axis_in_handle_frame: [0.0, 0.0, -1.0]
+recording:
+  resolution: 224
+  camera_mode: fixed
+  recorder_keys: [wrist_cam_rgb, wrist_cam_depth, global_cam_rgb]
+  max_steps: 600
+  fps: 20
+  check_episodes: 10
+  check_min_strict: 8
+  record_min_strict: 100
+  max_attempts_per_success: 3
+  seed: 42
+  task: "open the top drawer"
+  created_with: drawer_expert_record
+  hdf5_name: drawer_scripted.hdf5
+  manifest_name: manifest.yaml
+  state_name: collection_state.json

@@ -106,66 +106,128 @@ def _episode_force_steps(args: argparse.Namespace, control_dt: float, condition:
     )
 
 
+def _set_ee_force(raw_env, robot, eef_body: int, forces_t: Any) -> None:
+    """Apply world-frame forces (N,1,3) at one body on every env; clear when forces are zero."""
+    import torch
+
+    env_ids = torch.arange(int(raw_env.num_envs), device=raw_env.device)
+    torques = torch.zeros_like(forces_t)
+    composer = getattr(robot, "permanent_wrench_composer", None)
+    if composer is not None and hasattr(composer, "set_forces_and_torques_index"):
+        composer.set_forces_and_torques_index(
+            forces=forces_t, torques=torques, body_ids=[int(eef_body)], env_ids=env_ids, is_global=True
+        )
+    else:
+        # Deprecated Lab 3.0 fallback; is_global=True keeps the horizontal world-frame direction.
+        robot.set_external_force_and_torque(
+            forces_t, torques, body_ids=[int(eef_body)], env_ids=env_ids, is_global=True
+        )
+    if hasattr(robot, "write_data_to_sim"):
+        robot.write_data_to_sim()
+
+
+def _patch_obs_commands(obs: Any, commands: Any, layout: Any, device: str) -> Any:
+    """Overwrite command columns in every history frame while preserving policy/depth keys."""
+    from policy.locomotion.plugins.jeplo_lab3.rl.eval import (
+        eval_jeplo_lab3 as jeplo_eval,
+    )
+
+    if hasattr(obs, "keys") and "policy" in obs:
+        patched = jeplo_eval._patch_obs_commands(obs["policy"], commands, layout, device)
+        out = {str(key): obs[key] for key in obs}
+        out["policy"] = patched
+        return out
+    return jeplo_eval._patch_obs_commands(obs, commands, layout, device)
+
+
 def _run_condition(args: argparse.Namespace, condition: str, targets: np.ndarray) -> dict[str, Any]:
     import gymnasium as gym
     import torch
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 
     import policy.locomotion
-    from common.cerberus_compat.cfg_registry import load_agent_cfg, load_env_cfg
-    from common.cerberus_compat.rsl_rl_compat import (
-        check_checkpoint_format,
-        make_runner,
-    )
+    from common.cerberus_compat.cfg_registry import load_env_cfg
+    from common.cerberus_compat.isaac_data import as_tensor
+    from common.cerberus_description.go2_arx5_spec import TCP_BODY_NAME
     from policy.locomotion.eval import arm_eval_core as core
-    from policy.locomotion.tasks.arm_aware_v2.env_cfg import configure_arm_interface
+    from policy.locomotion.jeplo_layout.layout_spec import arm_aware_layout
+    from policy.locomotion.plugins.jeplo_lab3.env import register as jeplo_env_register
+    from policy.locomotion.plugins.jeplo_lab3.rl.eval import (
+        eval_jeplo_lab3 as jeplo_eval,
+    )
+
+    # Register the JEPLO plugin tasks (same registration import P2 uses after AppLauncher).
+    if hasattr(jeplo_env_register, "register_all"):
+        jeplo_env_register.register_all()
+    try:
+        gym.spec(PLAY_TASK)
+    except Exception as exc:
+        raise RuntimeError(
+            f"Gym task id {PLAY_TASK!r} is not registered. Registered JEPLO ids: "
+            f"{getattr(jeplo_env_register, 'TASK_IDS', ())}"
+        ) from exc
 
     env_cfg = load_env_cfg(PLAY_TASK)
     num_envs = int(args.num_episodes)
-    env_cfg.scene.num_envs = num_envs
+    if hasattr(env_cfg, "scene") and hasattr(env_cfg.scene, "num_envs"):
+        env_cfg.scene.num_envs = num_envs
+    elif hasattr(env_cfg, "num_envs"):
+        env_cfg.num_envs = num_envs
+    else:
+        raise ValueError("env cfg exposes neither scene.num_envs nor num_envs")
     env_cfg.seed = int(args.seed)
     if getattr(args, "device", None):
         env_cfg.sim.device = str(args.device)
-    configure_arm_interface(env_cfg, "joint_target")
+    if not hasattr(env_cfg, "arm_interface"):
+        raise ValueError(f"{PLAY_TASK!r} env cfg has no arm_interface field")
+    env_cfg.arm_interface = "joint_targets"
+    # P4 replays demo targets into arm_goal_q every control step: disable random goal resampling.
     for event in ("arm_pose_goal_reset", "arm_pose_goal_interval"):
-        if hasattr(env_cfg.events, event):
+        if hasattr(env_cfg, "events") and hasattr(env_cfg.events, event):
             setattr(env_cfg.events, event, None)
-    env = gym.make(PLAY_TASK, cfg=env_cfg)
+
+    env = gym.make(PLAY_TASK, cfg=env_cfg, render_mode=None)
     raw_env = env.unwrapped
-    agent_cfg = load_agent_cfg(PLAY_TASK)
-    env = RslRlVecEnvWrapper(env, clip_actions=getattr(agent_cfg, "clip_actions", None))
-    device = str(raw_env.device)
-    check_checkpoint_format(str(args.checkpoint))
-    runner = make_runner(env, agent_cfg, log_dir=None, device=device)
-    runner.load(str(args.checkpoint))
-    policy = runner.get_inference_policy(device=device)
+    env = RslRlVecEnvWrapper(env, clip_actions=None)
+    layout = arm_aware_layout()
+    cfg = jeplo_eval._CONFIG.load_config()
+    cfg["observation"]["arm_aware"] = True
+    device = str(getattr(args, "device", None) or getattr(raw_env, "device", "cuda:0"))
+    if "cuda" in device and not torch.cuda.is_available():
+        print(f"[probe_p4] requested device {device} but CUDA is unavailable; using cpu", flush=True)
+        device = "cpu"
+
+    obs = env.get_observations()
+    policy_obs, _ = jeplo_eval._JepoInferencePolicy._obs_and_depth(None, obs, None)
+    if int(policy_obs.shape[1]) != int(layout.observation_space):
+        raise ValueError(
+            f"Task {PLAY_TASK!r} observation dim {policy_obs.shape[1]} != layout {layout.observation_space}"
+        )
+    policy, estimator, update_interval = jeplo_eval._load_jepo_policy(
+        str(args.checkpoint), layout, cfg, device
+    )
+    inference = jeplo_eval._JepoInferencePolicy(policy, estimator, update_interval, device)
 
     capability = core.load_capability(args.capability_config)
     command_np = core.sample_capability_commands(num_envs, capability, seed=int(args.seed))
     torch_device = getattr(raw_env, "device", device)
     commands = torch.as_tensor(command_np, device=torch_device, dtype=torch.float32)
-    command_term = raw_env.command_manager.get_term("base_velocity")
+    jeplo_eval._apply_fixed_commands(raw_env, commands)
+    obs = _patch_obs_commands(obs, commands, layout, torch_device)
 
-    def apply_commands() -> None:
-        command_term.vel_command_b[:, :3] = commands
-
-    obs = env.get_observations()
-    apply_commands()
-    obs = env.get_observations()
-
-    robot = raw_env.scene["robot"]
+    robot = raw_env._robot if hasattr(raw_env, "_robot") else raw_env.scene["robot"]
     control_dt = float(getattr(env_cfg.sim, "dt", 0.005)) * int(getattr(env_cfg, "decimation", 4))
     start_steps, end_steps, angles = _episode_force_steps(args, control_dt, condition)
     force_n = float(common.P4_CONDITIONS[condition]["force_n"])
     force_vecs = common.horizontal_force_vectors(angles, force_n)
-    body_ids, _ = robot.find_bodies(".*eef.*")
-    if not body_ids:
-        body_ids = [0]
+    body_ids, _ = robot.find_bodies(TCP_BODY_NAME)
+    if len(body_ids) != 1:
+        raise RuntimeError(f"expected one TCP body {TCP_BODY_NAME!r}, got {body_ids}")
     eef_body = int(body_ids[0])
-    zero_forces = np.zeros((num_envs, 1, 3), dtype=np.float32)
+    zero_forces = torch.zeros((num_envs, 1, 3), dtype=torch.float32, device=torch_device)
 
-    root_z = robot.data.root_pos_w[:, 2].detach().cpu().numpy().astype(np.float64)
-    root_q = robot.data.root_quat_w.detach().cpu().numpy().astype(np.float64)
+    root_z = as_tensor(robot.data.root_pos_w)[:, 2].detach().cpu().numpy().astype(np.float64)
+    root_q = as_tensor(robot.data.root_quat_w).detach().cpu().numpy().astype(np.float64)
     initial_z = root_z.copy()
     tilt = common.tilt_deg_from_quat_xyzw(root_q)
     fallen = common.fall_flags(root_z, tilt, initial_z=initial_z)
@@ -173,26 +235,23 @@ def _run_condition(args: argparse.Namespace, condition: str, targets: np.ndarray
     steps = int(args.steps)
     with torch.inference_mode():
         for step in range(steps):
-            apply_commands()
+            jeplo_eval._apply_fixed_commands(raw_env, commands)
             if step < targets.shape[0]:
-                raw_env.arm_goal_q.copy_(torch.as_tensor(targets[step], device=raw_env.device, dtype=torch.float32))
+                raw_env.arm_goal_q.copy_(
+                    torch.as_tensor(targets[step], device=raw_env.arm_goal_q.device, dtype=torch.float32)
+                )
             if force_n > 0.0:
                 active = (step >= start_steps) & (step < end_steps)
                 forces = np.where(active[:, None], force_vecs, 0.0).astype(np.float32)
-                f_t = torch.as_tensor(forces, device=raw_env.device, dtype=torch.float32).unsqueeze(1)
-                t_t = torch.zeros_like(f_t)
-                robot.set_external_force_and_torque(f_t, t_t, body_ids=[eef_body], env_ids=torch.arange(num_envs, device=raw_env.device))
-                if hasattr(robot, "write_data_to_sim"):
-                    robot.write_data_to_sim()
-            actions = policy(obs)
+                f_t = torch.as_tensor(forces, device=torch_device, dtype=torch.float32).unsqueeze(1)
+                _set_ee_force(raw_env, robot, eef_body, f_t)
+            actions = inference(obs)
             obs, _rew, dones, extras = env.step(actions)
             if force_n > 0.0:
-                # Clear external force after the physics step so it is only applied in its window.
-                f_zero = torch.as_tensor(zero_forces, device=raw_env.device, dtype=torch.float32)
-                robot.set_external_force_and_torque(f_zero, torch.zeros_like(f_zero), body_ids=[eef_body], env_ids=torch.arange(num_envs, device=raw_env.device))
-            apply_commands()
-            root_z = robot.data.root_pos_w[:, 2].detach().cpu().numpy().astype(np.float64)
-            root_q = robot.data.root_quat_w.detach().cpu().numpy().astype(np.float64)
+                _set_ee_force(raw_env, robot, eef_body, zero_forces)
+            jeplo_eval._apply_fixed_commands(raw_env, commands)
+            root_z = as_tensor(robot.data.root_pos_w)[:, 2].detach().cpu().numpy().astype(np.float64)
+            root_q = as_tensor(robot.data.root_quat_w).detach().cpu().numpy().astype(np.float64)
             tilt = common.tilt_deg_from_quat_xyzw(root_q)
             max_tilt = np.maximum(max_tilt, tilt)
             fallen |= common.fall_flags(root_z, tilt, initial_z=initial_z)

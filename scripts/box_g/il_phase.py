@@ -312,7 +312,7 @@ def _resolve_online_evals(
                 output_dir=work_dir / "online_evals" / f"{cfg['name']}_{threshold}",
                 cell_id=f"{cfg['name']}__online_{threshold}",
                 episodes=common.ONLINE_EVAL_EPISODES, policy="learned",
-                checkpoint=model_dir, algo="act", n_demos=int(cfg["n_demos"]), steps=steps,
+                checkpoint=model_dir or Path("CHECKPOINT_PLACEHOLDER"), algo="act", n_demos=int(cfg["n_demos"]), steps=steps,
                 train_log=work_dir / "logs" / f"train_{cfg['name']}.log",
             ),
         })

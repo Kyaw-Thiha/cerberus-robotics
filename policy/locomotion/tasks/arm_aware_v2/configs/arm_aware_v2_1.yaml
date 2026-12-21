@@ -1,0 +1,95 @@
+# Arm-aware v2.1 widened leg-policy arm sampler (CPU-prep config; SAMPLER only, no reward/obs change).
+# STATUS: CPU_PREP_NOT_RUN. Nothing here has been trained or run in the simulator.
+# Mixture of (a) reachable-pose IK goals, (b) scripted-demo arm joint-target replay,
+# (c) random end-effector pushes and (d) rate-limited joint-target jumps.
+
+meta:
+  name: arm_aware_v2_1_widened_sampler
+  schema: 1
+  status: CPU_PREP_NOT_RUN
+  extends: arm_aware_v2
+  note: sampler-only recipe change on top of arm-aware v2 (observation/action/reward/PPO unchanged)
+
+# Config only: no training entry consumes this block yet (see outputs/s19_status/v21/status.md).
+warm_start:
+  policy: arm_aware_v2
+  iteration: 18965
+  not_v1: true
+  checkpoint_glob: "policy/locomotion/checkpoints/arm_aware_v2/**/model_18965.pt"
+  note: "warm start from v2 iteration 18965 (not v1); resume wiring is the training entry's job"
+
+sampler:
+  seed: 43
+  control_dt_s: 0.02              # training control rate 50 Hz (decimation 4, sim dt 1/200)
+  initial_joint_pos_rad: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  joint_limits_source: common/cerberus_description/go2_arx5_spec.py:ARX5_JOINT_LIMITS_RAD
+
+mixture:
+  # Exclusive per-episode mode weights; must sum to 1.0.
+  weights:
+    ik_goals: 0.45
+    demo_replay: 0.35
+    joint_target_jumps: 0.10
+    ee_pushes: 0.10
+
+ik_goals:
+  # Existing v2 reachable pose set (arm_aware_v2 reachable_pose_set.py output).
+  npz_path: outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz
+  resample_interval_s: [3.0, 6.0]
+
+demo_replay:
+  demo_dt_s: 0.05                 # S18 demos recorded at 20 Hz control (dt 0.05 s)
+  obs_path: obs/joint_pos         # HDF5 data/demo_N/obs/joint_pos, (T, 20) fused runtime order
+  expected_joint_width: 20
+  # RUNTIME_JOINT_ORDER positions of joint1..joint6 (outputs/s19_status/il/inventory.md):
+  # 8=joint1, 13=joint2, 14=joint3, 15=joint4, 16=joint5, 17=joint6.
+  arm_joint_indices: [8, 13, 14, 15, 16, 17]
+  rate_limited: true              # pass replayed targets through ArmTargetRateLimiter
+  sources:
+    - name: pick_place_scripted
+      hdf5_path: data/demos/pick_place_scripted/pick_place_scripted.hdf5
+      weight: 1.0
+      optional: false
+      note: "card says 205 scripted demos; merged HDF5 measured 200 episodes (il inventory §1); loads all present"
+    - name: drawer_demos
+      hdf5_path: data/demos/drawer_teacher_rollouts.hdf5
+      weight: 1.0
+      optional: true              # "plus drawer demos when they exist": skipped while file is absent
+      note: "expected same RecorderManager layout data/demo_N/obs/joint_pos; enable by supplying the file"
+
+joint_target_jumps:
+  # Target jumps within the v2 narrowed joint ranges (inside ARX5_JOINT_LIMITS_RAD); every step toward
+  # the active target goes through ArmTargetRateLimiter (leg_bridge DEFAULT_ARM_STEP_LIMIT_RAD).
+  jump_interval_s: [0.5, 2.0]
+  joint_ranges_rad:
+    joint1: [-1.57, 1.57]
+    joint2: [0.10, 2.40]
+    joint3: [0.10, 2.40]
+    joint4: [-1.20, 1.20]
+    joint5: [-1.40, 1.40]
+    joint6: [-1.30, 1.30]
+  step_limits_rad: null           # null -> policy/manipulation/skills/articulated_open/leg_bridge.py DEFAULT_ARM_STEP_LIMIT_RAD
+
+ee_pushes:
+  interval_s: [2.0, 4.0]          # one random push every 2-4 s
+  magnitude_n: [0.0, 20.0]        # 0-20 N
+  direction: unit_sphere_uniform  # random direction (base frame)
+  duration_s: 0.10                # force held for 0.10 s then zero (50 Hz steps)
+  frame: base
+  body: eef_link
+  torque_nm: [0.0, 0.0, 0.0]
+  base_goal_mode: ik_goals        # pushes are layered on the existing IK-goal resampling
+
+sources:
+  mixture.weights: ours
+  ik_goals.npz_path: "arm_aware_v2 reachable_pose_set"
+  demo_replay.obs_path: "S18 pick_place HDF5 layout (outputs/s19_status/il/inventory.md)"
+  demo_replay.arm_joint_indices: "RUNTIME_JOINT_ORDER (docs/arena_spike/go2_arx5_arena_embodiment.py)"
+  demo_replay.demo_dt_s: "il inventory: dt 0.01 decimation 5"
+  demo_replay.rate_limited: "leg_bridge.py ArmTargetRateLimiter"
+  joint_target_jumps.step_limits_rad: "leg_bridge.py DEFAULT_ARM_STEP_LIMIT_RAD"
+  joint_target_jumps.joint_ranges_rad: "arm_aware_v2 narrowed_joint_ranges"
+  ee_pushes.interval_s: "card c6 item (c)"
+  ee_pushes.magnitude_n: "card c6 item (c)"
+  ee_pushes.duration_s: ours
+  warm_start.iteration: "card c6 warm start"

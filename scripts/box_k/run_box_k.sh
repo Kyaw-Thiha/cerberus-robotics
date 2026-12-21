@@ -603,7 +603,7 @@ item_k1_4() {
   fi
   local rollout_hdf5="$BOXK_DATA_CONT/rollouts/drawer_rl_teacher_400.hdf5"
   run_container K1.4 14400 1 "$(quote_cmd bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/box_g/record_teacher_rollouts.py --checkpoint "$ROLLOUT_TEACHER_CKPT" --out "$rollout_hdf5" --task drawer --num-rollouts 200 --num-envs 0 --steps 600 --seed 42 --device cuda:0 --headless --enable_cameras)" || return $?
-  run_container K1.4 7200 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/convert_drawer_vision.py --hdf5 "$rollout_hdf5" --out-dir "$BOXK_DATA_CONT/lerobot" --repo-id drawer_rl_teacher --report "$WORK_CONT/K1.4/conversion_report.json" --subset-counts 25,50,100,200)" || return $?
+  run_container K1.4 7200 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/convert_drawer_vision.py --hdf5 "$rollout_hdf5" --out-dir "$BOXK_DATA_CONT/lerobot" --repo-id drawer_rl_teacher --video-codec libx264 --report "$WORK_CONT/K1.4/conversion_report.json" --subset-counts 25,50,100,200)" || return $?
   upload_dir K1.4 "$(to_host_path "$BOXK_DATA_CONT/lerobot/drawer_rl_teacher")" "$R2_PREFIX/datasets/drawer_rl_teacher"
   echo "[note] K1.4 uploads converted LeRobot dataset only; raw HDF5 is intentionally not uploaded."
 }

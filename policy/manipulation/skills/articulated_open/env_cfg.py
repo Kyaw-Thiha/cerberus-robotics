@@ -412,6 +412,7 @@ RECIPE_DEFAULTS: dict[str, Any] = {
     "handle_distance_m": HANDLE_DISTANCE_M,
     "arm_joint_velocity_limit": LAB_ARM_JOINT_VELOCITY_LIMIT_RAD_S,
     "cameras": False,
+    "free_base_obs_mode": "raw",
     "switches": {name: False for name in SWITCH_NAMES},
 }
 _RECIPE_KEYS = frozenset(RECIPE_DEFAULTS) | {"switches"}
@@ -458,6 +459,14 @@ def recipe_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any
                 f"recipe.cameras must be a boolean, got {block['cameras']!r}"
             )
         out["cameras"] = block["cameras"]
+    if "free_base_obs_mode" in block:
+        mode = block["free_base_obs_mode"]
+        if mode not in ("raw", "pinned_distribution"):
+            raise ValueError(
+                "recipe.free_base_obs_mode must be 'raw' or 'pinned_distribution', "
+                f"got {mode!r}"
+            )
+        out["free_base_obs_mode"] = mode
     if "arm_joint_velocity_limit" in block:
         value = block["arm_joint_velocity_limit"]
         if (

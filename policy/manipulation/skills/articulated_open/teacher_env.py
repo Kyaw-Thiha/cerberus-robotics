@@ -10,6 +10,7 @@ from typing import Any
 
 import numpy as np
 
+from common.cerberus_description.go2_arx5_spec import GO2_LEG_JOINTS
 from policy.manipulation.skills.articulated_open.env_cfg import (
     canonical_task,
     load_base_velocity_commands,
@@ -131,6 +132,59 @@ def effective_base_velocity_command(
     if bool(pin_base) or bool(hold_base_velocity_zero):
         return np.zeros_like(vel)
     return vel
+
+
+def pinned_distribution_policy_obs(
+    obs: Any,
+    leg_joint_ids: Sequence[int],
+    *,
+    num_joints: int = 20,
+) -> Any:
+    """Project a free-base teacher policy obs onto the pinned-training invariants.
+
+    Opt-in eval-only projection: pinned training always had zero base velocity/acceleration, upright
+    projected gravity and unactuated (default-pose) legs, while arm/ee/cabinet terms stay real.
+    """
+    out = obs.clone() if hasattr(obs, "clone") else np.array(obs, copy=True)
+    n = int(num_joints)
+    expected = 2 * n + 43
+    if not hasattr(out, "shape") or len(out.shape) != 2 or int(out.shape[1]) != expected:
+        raise ValueError(
+            f"policy observation must be (batch, {expected}) for {n} joints, "
+            f"got {getattr(out, 'shape', None)}"
+        )
+    ids = [int(i) for i in leg_joint_ids]
+    if len(ids) != len(GO2_LEG_JOINTS) or any(i < 0 or i >= n for i in ids):
+        raise ValueError(
+            f"leg_joint_ids must be the 12 Go2 leg indices in [0, {n}), got {ids}"
+        )
+    out[:, 0:3] = 0.0
+    out[:, 3:6] = 0.0
+    gravity = [0.0, 0.0, -1.0]
+    if hasattr(out, "new_tensor"):
+        out[:, 6:9] = out.new_tensor(gravity, dtype=out.dtype)
+    else:
+        out[:, 6:9] = gravity
+    vel_start = 12 + n
+    for joint_id in ids:
+        out[:, 12 + joint_id] = 0.0
+        out[:, vel_start + joint_id] = 0.0
+    return out
+
+
+def leg_encoder_feed(
+    prop_hist: np.ndarray,
+    depth_stack: np.ndarray,
+    hidden: np.ndarray,
+    env_id: int,
+) -> dict[str, np.ndarray]:
+    """Batch-1 estimator feed for one env id sliced from full-batch arrays."""
+    i = int(env_id)
+    return {
+        "prop_hist": prop_hist[i : i + 1],
+        "depth_stack": depth_stack[i : i + 1],
+        "hidden_in": hidden[i : i + 1],
+    }
 
 
 def snapshot_from_arrays(
@@ -352,6 +406,7 @@ if _HAS_ISAACLAB:
                 bool(legacy_bridge) or env_legacy, bridge_flags
             )
             self._recipe = recipe_config()
+            self._free_base_obs_mode = str(self._recipe.get("free_base_obs_mode", "raw"))
             self._switches = self._recipe["switches"]
             self._handle_distance_m = float(
                 self._recipe["handle_distance_m"]
@@ -377,6 +432,12 @@ if _HAS_ISAACLAB:
             super().__init__(cfg=cfg)
 
             self.robot = self.scene["robot"]
+            self._obs_leg_joint_ids: tuple[int, ...] = ()
+            if self._free_base_obs_mode == "pinned_distribution" and not self._arm_only_fixed_base:
+                ids, names = self.robot.find_joints(list(GO2_LEG_JOINTS), preserve_order=True)
+                if tuple(str(name) for name in names) != tuple(GO2_LEG_JOINTS):
+                    raise RuntimeError(f"leg joint order mismatch for obs projection: {names}")
+                self._obs_leg_joint_ids = tuple(int(i) for i in ids)
             self.cabinet = self.scene["cabinet"]
             self.ee_frame = self.scene["ee_frame"]
             self.cabinet_frame = self.scene["cabinet_frame"]
@@ -978,7 +1039,6 @@ if _HAS_ISAACLAB:
             if est_ids.size:
                 if depth_stack is not None:
                     ds = np.asarray(depth_stack, dtype=np.float32)
-                    ds_est = ds[est_ids]
                 else:
                     d = np.asarray(depth_all, dtype=np.float32)
                     ds = self._bleg_depth_stack
@@ -989,19 +1049,18 @@ if _HAS_ISAACLAB:
                     if first.size:
                         ds[first, 0] = d[first]
                         self._bleg_enc_seen[first] = True
-                    ds_est = ds[est_ids]
+                if ds.shape[0] != n:
+                    raise ValueError(f"leg depth stack batch {ds.shape[0]} != num_envs {n}")
+                est_pairs = [
+                    (i, leg_encoder_feed(hist, ds, self._bleg_hidden, i))
+                    for i in est_ids.tolist()
+                ]
 
-                def _enc_one(i):
-                    return i, self._bleg_encoder.run(
-                        None,
-                        {
-                            "prop_hist": hist[i : i + 1],
-                            "depth_stack": ds_est[i : i + 1],
-                            "hidden_in": self._bleg_hidden[i : i + 1],
-                        },
-                    )
+                def _enc_one(pair):
+                    i, feed = pair
+                    return i, self._bleg_encoder.run(None, feed)
 
-                for i, out in self._bleg_pool.map(_enc_one, est_ids.tolist()):
+                for i, out in self._bleg_pool.map(_enc_one, est_pairs):
                     feat = np.asarray(out[0], dtype=np.float32).reshape(1, -1)
                     hid = np.asarray(out[1], dtype=np.float32).reshape(1, -1)
                     if not (np.isfinite(feat).all() and np.isfinite(hid).all()):
@@ -1174,6 +1233,22 @@ if _HAS_ISAACLAB:
             if _prof_on:
                 _t1 = _time.perf_counter()
             obs, rew, terminated, truncated, extras = super().step(arm_apply)
+            if self._free_base_obs_mode == "pinned_distribution" and not self._arm_only_fixed_base:
+                projected = pinned_distribution_policy_obs(
+                    obs["policy"] if hasattr(obs, "keys") and "policy" in obs else obs,
+                    self._obs_leg_joint_ids,
+                    num_joints=int(self.robot.num_joints),
+                )
+                if hasattr(obs, "keys") and "policy" in obs:
+                    if hasattr(obs, "clone"):
+                        obs = obs.clone()
+                    elif hasattr(obs, "copy"):
+                        obs = obs.copy()
+                    else:
+                        obs = dict(obs)
+                    obs["policy"] = projected
+                else:
+                    obs = projected
             _t2 = _time.perf_counter() if _prof_on else None
             frac = self._joint_fraction_numpy()
             flags = self._state_flags()
@@ -1282,7 +1357,9 @@ __all__ = [
     "StagedResetHook",
     "effective_base_velocity_command",
     "grasp_acquired_flags",
+    "leg_encoder_feed",
     "leg_support_plan",
+    "pinned_distribution_policy_obs",
     "reward_weight_sum",
     "reward_weights_placeholders",
     "sanitize_base_velocity",

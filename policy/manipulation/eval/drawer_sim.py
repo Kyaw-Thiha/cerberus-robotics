@@ -6,6 +6,7 @@ contract assertions, observation building, rollout queues and predicate scoring 
 
 from __future__ import annotations
 
+import os
 import random
 from collections.abc import Mapping
 from pathlib import Path
@@ -24,6 +25,9 @@ _DEFAULT_EVAL = {
     "resolution": 224,
 }
 CAMERA_KEYS_SCENE = {"wrist_cam_rgb": "wrist_cam", "global_cam_rgb": "global_cam"}
+BASE_MODES = ("pinned", "free")
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+FREE_BASE_EVAL_CONFIG = _REPO_ROOT / "policy" / "manipulation" / "skills" / "articulated_open" / "eval_free_base.yaml"
 TEACHER_ACTION_DIM = 10
 ARM_GRIPPER_ACTION_DIM = 7
 
@@ -106,6 +110,19 @@ def _grab_drawer_cameras(env: Any, *, resolution: int) -> dict[str, np.ndarray]:
     return out
 
 
+def _leg_models_exists(path: str | Path | None) -> bool:
+    if not str(path or "").strip():
+        return False
+    p = Path(str(path))
+    if p.is_dir():
+        return (p / "policy.onnx").is_file() and (p / "sensor_estimator.onnx").is_file()
+    return p.is_file() and p.name == "sensor_estimator.onnx" and p.with_name("policy.onnx").is_file()
+
+
+def _legacy_bridge_env_set() -> bool:
+    return os.environ.get("CERBERUS_LEGACY_BRIDGE", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 def _recorder_args(eval_cfg: Mapping[str, Any], *, num_envs: int, max_steps: int, seed: int, device: str) -> Any:
     import argparse
 
@@ -117,18 +134,18 @@ def _recorder_args(eval_cfg: Mapping[str, Any], *, num_envs: int, max_steps: int
         num_envs=int(num_envs),
         steps=int(max_steps),
         seed=int(seed),
-        leg_models=None,
+        leg_models=eval_cfg.get("leg_models"),
         teacher_config=eval_cfg.get("teacher_config"),
         device=str(device),
     )
 
 
 def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
-    """Build the drawer env through the recorder's exact function (cameras on, closed start, pinned base).
+    """Build the drawer env through the recorder's exact function (cameras on, closed start).
 
-    Reuses ``record_teacher_rollouts.prepare_effective_teacher_config`` +
-    ``record_teacher_rollouts._create_env`` so the env cfg/camera rig/initial state/teacher wrapper
-    are identical to the dataset recording. Must run only after AppLauncher has started Kit.
+    Pinned mode (default) keeps the fixed base and grader recipe unchanged; free mode uses
+    eval_free_base.yaml + --leg_models so the teacher env builds the v2 leg bridge (all C2 fixes ON).
+    Reuses ``prepare_effective_teacher_config`` + ``_create_env``; run only after AppLauncher starts Kit.
     """
     import tempfile
 
@@ -141,14 +158,34 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     seed = int(eval_cfg.get("seed", _DEFAULT_EVAL["seed"]))
     device = str(eval_cfg.get("device", _DEFAULT_EVAL["device"]))
     resolution = int(eval_cfg.get("resolution", _DEFAULT_EVAL["resolution"]))
+    base_mode = str(eval_cfg.get("base_mode", "pinned"))
+    if base_mode not in BASE_MODES:
+        raise EvalContractError(f"base_mode must be one of {list(BASE_MODES)}, got {base_mode!r}")
+    leg_models = None
+    if base_mode == "free":
+        if not _leg_models_exists(eval_cfg.get("leg_models")):
+            raise EvalContractError(
+                "free base mode requires --leg_models pointing to the frozen arm-aware v2 ONNX pair "
+                "(policy.onnx + sensor_estimator.onnx)"
+            )
+        if _legacy_bridge_env_set():
+            raise EvalContractError(
+                "free base mode requires all C2 bridge fixes ON; unset CERBERUS_LEGACY_BRIDGE"
+            )
+        leg_models = str(eval_cfg["leg_models"])
+    teacher_config = eval_cfg.get("teacher_config")
+    if base_mode == "free" and not teacher_config:
+        teacher_config = str(FREE_BASE_EVAL_CONFIG)
 
     tmp_dir = Path(eval_cfg.get("effective_config_dir") or tempfile.mkdtemp(prefix="drawer_eval_cfg_"))
     tmp_dir.mkdir(parents=True, exist_ok=True)
     rec_args = _recorder_args(
         eval_cfg, num_envs=num_envs, max_steps=max_steps, seed=seed, device=device
     )
+    rec_args.teacher_config = teacher_config
+    rec_args.leg_models = leg_models
     effective_cfg_path, effective_cfg = rec.prepare_effective_teacher_config(
-        rec_args.teacher_config, tmp_dir / "teacher_effective.yaml"
+        teacher_config, tmp_dir / "teacher_effective.yaml"
     )
     recipe = recipe_config(effective_cfg)
     if not recipe["cameras"]:
@@ -160,8 +197,13 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
             "effective drawer teacher config enables success_termination; eval needs fixed-horizon "
             "episodes (no auto-reset before max_episode_steps)"
         )
-    if not recipe["pin_base"]:
-        raise EvalContractError("drawer teacher recipe must pin the Go2 base (recipe.pin_base=true)")
+    if base_mode == "pinned":
+        if not recipe["pin_base"]:
+            raise EvalContractError("drawer teacher recipe must pin the Go2 base (recipe.pin_base=true)")
+    elif recipe["pin_base"]:
+        raise EvalContractError(
+            "free base mode requires recipe.pin_base=false (use eval_free_base.yaml)"
+        )
 
     env, env_cfg = rec._create_env(
         rec_args,
@@ -183,7 +225,25 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     env_cfg.episode_length_s = horizon_s
     if getattr(env, "cfg", None) is not None:
         env.cfg.episode_length_s = horizon_s
+    bridge_flags = None
+    if base_mode == "free":
+        from policy.manipulation.skills.articulated_open.leg_bridge import (
+            resolve_bridge_flags,
+        )
+
+        actual_flags = getattr(env, "bridge_flags", None)
+        expected_flags = resolve_bridge_flags(False)
+        if actual_flags is not None:
+            off = [name for name in vars(expected_flags) if not bool(getattr(actual_flags, name, False))]
+            if off:
+                raise EvalContractError(f"free base requires all C2 bridge fixes ON; off={off}")
+            bridge_flags = {name: bool(getattr(actual_flags, name)) for name in vars(expected_flags)}
+        else:
+            bridge_flags = {name: bool(getattr(expected_flags, name)) for name in vars(expected_flags)}
     return {
+        "base_mode": base_mode,
+        "leg_models": leg_models,
+        "bridge_flags": bridge_flags,
         "env": env,
         "env_cfg": env_cfg,
         "num_envs": num_envs,
@@ -280,6 +340,7 @@ class IsaacDrawerEnvAdapter:
         self._last_obs: Any = None
         self._warned = False
         self._gripper_ids = None
+        self._initial_root_z: dict[int, float] = {}
 
     def runtime_contract(self) -> dict[str, Any]:
         return {
@@ -329,6 +390,13 @@ class IsaacDrawerEnvAdapter:
                 raise EvalContractError(
                     f"per-slot drawer reset failed for slot {slot} seed {seed}: {exc}"
                 ) from exc
+            try:
+                from common.cerberus_compat.isaac_data import as_tensor
+
+                root_z = _to_numpy(as_tensor(self.env.robot.data.root_pos_w))
+                self._initial_root_z[int(slot)] = float(root_z[int(slot), 2])
+            except Exception:  # noqa: BLE001 - fall initial z falls back to the first step root z
+                pass
             self._last_obs = obs
         if self._last_obs is None:
             self._last_obs = self._compute_obs()
@@ -380,6 +448,16 @@ class IsaacDrawerEnvAdapter:
         drawer_q = _to_numpy(as_tensor(cabinet.data.joint_pos))[:, int(env.target_joint_id)].astype(
             np.float32
         )
+        root_pos = _to_numpy(as_tensor(robot.data.root_pos_w)).astype(np.float64)
+        root_quat = _to_numpy(as_tensor(robot.data.root_quat_w)).astype(np.float64)
+        root_z = root_pos[:, 2].astype(np.float32)
+        from scripts.box_g import boxg_common
+
+        base_tilt_deg = boxg_common.tilt_deg_from_quat_xyzw(root_quat).astype(np.float32)
+        initial_root_z = np.asarray(
+            [self._initial_root_z.get(i, float(root_z[i])) for i in range(self.num_envs)],
+            dtype=np.float32,
+        )
         raw: dict[str, Any] = {
             "joint_pos": joint_pos,
             "gripper_pos": gripper_pos,
@@ -388,6 +466,9 @@ class IsaacDrawerEnvAdapter:
             "drawer_joint_pos": drawer_q,
             "joint_lower": float(env.joint_lower),
             "joint_upper": float(env.joint_upper),
+            "root_z": root_z,
+            "base_tilt_deg": base_tilt_deg,
+            "initial_root_z": initial_root_z,
             "teacher_obs": self._policy_obs(obs),
             "images": _grab_drawer_cameras(env, resolution=int(self.state["resolution"])),
         }

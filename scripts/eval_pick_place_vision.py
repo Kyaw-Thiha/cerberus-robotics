@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -29,12 +30,18 @@ from policy.manipulation.eval.contract import (
     load_dataset_contract,
 )
 from policy.manipulation.eval.rollout import (
+    build_episode_json,
     results_row,
     run_rollout,
     upsert_results_row,
-    write_episode_records,
 )
 from policy.manipulation.eval.videos import VideoCollector
+from policy.manipulation.eval.vision_sim import (
+    BASE_MODES,
+    P4_FALL_DROP_M,
+    P4_FALL_TILT_DEG,
+    ZERO_BASE_VELOCITY_COMMAND,
+)
 
 DEFAULT_CONFIG = _REPO_ROOT / "policy" / "manipulation" / "eval" / "config.yaml"
 
@@ -82,6 +89,81 @@ def expert_health(successes: int, n_eval: int, min_rate: float = 0.90) -> dict[s
     return {"rate": rate, "ok": bool(n_eval > 0 and rate >= min_rate), "min_rate": float(min_rate)}
 
 
+def resolve_base_mode_args(base_mode: str, leg_models: str | None) -> tuple[str, str | None]:
+    """Validate CLI base-mode flags: pinned (default, unchanged) or free (needs --leg_models)."""
+    if base_mode not in BASE_MODES:
+        raise EvalCliError(f"--base_mode must be one of {list(BASE_MODES)}, got {base_mode!r}")
+    if base_mode == "free":
+        if leg_models is None or not str(leg_models).strip():
+            raise EvalCliError("--leg_models is required with --base_mode free")
+        return "free", str(leg_models).strip()
+    return "pinned", None
+
+
+def episode_fall_fields(
+    adapter: Any, *, base_mode: str, seed: int, steps: int
+) -> dict[str, Any]:
+    """Per-episode P4 fall fields; pinned-base runs report nulls and never query robot pose."""
+    if base_mode != "free":
+        return {
+            "base_mode": base_mode,
+            "fallen": False,
+            "fall_step": None,
+            "initial_tilt_deg": None,
+            "max_tilt_deg": None,
+            "final_tilt_deg": None,
+            "steps_observed": None,
+        }
+    stats = adapter.episode_fall_stats(int(seed), steps=int(steps))
+    if stats is None:
+        raise EvalContractError(f"free-base adapter returned no fall stats for seed {seed}")
+    return {"base_mode": base_mode, **stats}
+
+
+def attach_fall_report(records: list[dict[str, Any]], adapter: Any, *, base_mode: str) -> None:
+    for record in records:
+        record["fall"] = episode_fall_fields(
+            adapter, base_mode=base_mode, seed=int(record["seed"]), steps=int(record["steps"])
+        )
+
+
+def write_episode_records_with_fall(
+    out_dir: str | Path, cell_id: str, records: list[dict[str, Any]]
+) -> list[Path]:
+    """Write episode JSONs with the existing schema plus the per-episode fall block."""
+    dir_path = Path(out_dir) / cell_id
+    dir_path.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for record in records:
+        doc = build_episode_json(record, cell_id=cell_id, seed=int(record["seed"]))
+        doc.update(record.get("fall", {}))
+        path = dir_path / f"episode_{int(record['seed'])}.json"
+        path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        paths.append(path)
+    return paths
+
+
+def fall_report(records: list[dict[str, Any]], *, base_mode: str) -> dict[str, Any] | None:
+    if base_mode != "free":
+        return None
+    from scripts.box_g import boxg_common as bg
+
+    n_eval = len(records)
+    falls = sum(1 for record in records if bool(record["fall"]["fallen"]))
+    summary = bg.wilson_summary(n_eval - falls, n_eval)
+    tilts = [float(record["fall"]["max_tilt_deg"]) for record in records]
+    return {
+        "fall_definition": {"tilt_deg": P4_FALL_TILT_DEG, "drop_m": P4_FALL_DROP_M},
+        "falls": int(falls),
+        "no_fall_rate": float(summary["rate"]),
+        "no_fall_wilson_ci_95": [float(summary["wilson_lo"]), float(summary["wilson_hi"])],
+        "max_tilt_percentiles_deg": bg.tilt_percentiles(tilts),
+        "fall_steps_by_seed": {
+            str(int(record["seed"])): record["fall"]["fall_step"] for record in records
+        },
+    }
+
+
 def _git_commit() -> str:
     try:
         return subprocess.run(
@@ -104,7 +186,7 @@ def _expected_runtime_from_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dataset", required=True, help="converted LeRobot v3 dataset root")
     ap.add_argument("--policy", choices=("learned", "scripted_expert", "replay"), default="learned")
@@ -130,7 +212,40 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-videos", dest="save_videos", action="store_false")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
     ap.add_argument("--commit", default="")
-    args = ap.parse_args(argv)
+    ap.add_argument(
+        "--temporal-ensemble-coeff",
+        type=float,
+        default=None,
+        help="ACT temporal ensembling coefficient (e.g. 0.01; sets n_action_steps=1 before loading; off by default)",
+    )
+    # K1.6 pick_place free-base flags (separate block; default pinned keeps the pinned run unchanged).
+    ap.add_argument(
+        "--base_mode",
+        "--base-mode",
+        dest="base_mode",
+        choices=BASE_MODES,
+        default="pinned",
+        help="pick_place base mode: pinned (default) or free (v2 legs, zero base velocity command)",
+    )
+    ap.add_argument(
+        "--leg_models",
+        "--leg-models",
+        dest="leg_models",
+        default=None,
+        help="frozen arm-aware v2 ONNX model directory (required with --base_mode free)",
+    )
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    base_mode, leg_models = resolve_base_mode_args(args.base_mode, args.leg_models)
+
+    if args.temporal_ensemble_coeff is not None:
+        if args.policy != "learned":
+            raise EvalCliError("--temporal-ensemble-coeff is only supported with --policy learned")
+        if not math.isfinite(args.temporal_ensemble_coeff):
+            raise EvalCliError("--temporal-ensemble-coeff must be finite")
 
     cfg = load_config(args.config)
     ev = cfg.get("eval", {})
@@ -147,6 +262,10 @@ def main(argv: list[str] | None = None) -> int:
     seeds = fixed_seeds(episodes, seed_base)
     spec = load_observation_spec()
     deviations = [args.deviations] if args.deviations else []
+    if args.leg_models and base_mode == "pinned":
+        deviations.append("leg_models_ignored_with_pinned_base")
+    if base_mode == "free":
+        deviations.append("base_mode_free_with_v2_legs")
 
     # Contract checks happen before building the simulator.
     contract = load_dataset_contract(args.dataset, args.obs_variant)
@@ -170,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
             obs_variant,
             device=str(ev.get("device", "cuda:0" if args.policy == "learned" else "cpu")),
             task=str(contract.get("task", "pick up the cube and place it on the plate")),
+            temporal_ensemble_coeff=args.temporal_ensemble_coeff,
         )
         pretrained_flag = bool(policy.pretrained_backbone_loaded)
         if args.train_log:
@@ -246,6 +366,8 @@ def main(argv: list[str] | None = None) -> int:
         "dt": contract["control_dt_s"],
         "seed": seeds[0],
         "device": str(ev.get("device", "cuda:0")),
+        "base_mode": base_mode,
+        "leg_models": leg_models,
     }
     state = build_vision_eval_env(eval_cfg)
     adapter = IsaacPickPlaceEnvAdapter(state, initial_states_by_seed=initial_states)
@@ -274,7 +396,9 @@ def main(argv: list[str] | None = None) -> int:
         on_reset=collector.on_reset if collector is not None else None,
     )
     records = result["episodes"]
-    write_episode_records(out_dir, cell_id, records)
+    attach_fall_report(records, adapter, base_mode=base_mode)
+    write_episode_records_with_fall(out_dir, cell_id, records)
+    fall_summary = fall_report(records, base_mode=base_mode)
     n_eval = len(records)
     successes = sum(1 for r in records if r["success"])
     if args.policy == "scripted_expert":
@@ -317,6 +441,13 @@ def main(argv: list[str] | None = None) -> int:
         )},
         "videos": collector.written if collector is not None else [],
         "videos_skipped": collector.skipped if collector is not None else [],
+        "base_mode": base_mode,
+        "leg_models": leg_models,
+        "base_velocity_command": (
+            [float(v) for v in ZERO_BASE_VELOCITY_COMMAND] if base_mode == "free" else None
+        ),
+        "fall_definition": {"tilt_deg": P4_FALL_TILT_DEG, "drop_m": P4_FALL_DROP_M},
+        "fall_report": fall_summary,
     }
     (out_dir / cell_id / "summary.json").write_text(json.dumps(summary, indent=2, default=str) + "\n")
     print(json.dumps({"cell_id": cell_id, "successes": successes, "n_eval": n_eval,

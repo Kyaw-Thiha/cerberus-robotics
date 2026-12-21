@@ -622,3 +622,236 @@ def test_env_adapter_reset_slots_converts_numpy_initial_state_to_torch():
     )
     assert raw["cube_pos"].shape == (1, 3)
     assert env.scene.writes == 1 and env.sim.forwards == 1 and env.observation_manager.calls == 1
+
+
+def _quat_tilt_deg(deg: float) -> list[float]:
+    half = math.radians(deg) / 2.0
+    return [0.0, math.sin(half), 0.0, math.cos(half)]
+
+
+def _free_base_state(
+    *,
+    poses: list[tuple[float, list[float]]],
+    base_mode: str = "free",
+    leg_models: str | None = "/tmp/legs_v2",
+    base_cmd: tuple[float, float, float] = (0.0, 0.0, 0.0),
+):
+    torch = pytest.importorskip("torch")
+
+    class _AssetData:
+        def __init__(self) -> None:
+            self.root_pos_w = torch.zeros((1, 3), dtype=torch.float32)
+            self.root_lin_vel_w = torch.zeros((1, 3), dtype=torch.float32)
+            self.root_quat_w = torch.tensor([[0.0, 0.0, 0.0, 1.0]], dtype=torch.float32)
+
+    class _RobotData:
+        def __init__(self) -> None:
+            self.root_pos_w = torch.tensor([[1.5, -2.6, 0.33]], dtype=torch.float32)
+            self.root_quat_w = torch.tensor([[0.0, 0.0, 0.0, 1.0]], dtype=torch.float32)
+
+    class _Asset:
+        def __init__(self, pos: list[float], quat: list[float]) -> None:
+            self.data = _AssetData()
+            self.data.root_pos_w = torch.tensor([pos], dtype=torch.float32)
+            self.data.root_quat_w = torch.tensor([quat], dtype=torch.float32)
+
+    robot_data = _RobotData()
+
+    class _Robot:
+        data = robot_data
+
+    class _Scene:
+        def __init__(self) -> None:
+            self.env_origins = torch.zeros((1, 3), dtype=torch.float32)
+            self._assets = {
+                "dex_cube": _Asset([1.84, -2.50, 0.324], [0.0, 0.0, 0.0, 1.0]),
+                "go2_arx5_plate": _Asset([1.84, -2.60, 0.306], [0.0, 0.0, 0.0, 1.0]),
+                "robot": _Robot(),
+            }
+            self.writes = 0
+
+        def __getitem__(self, key: str):
+            return self._assets[key]
+
+        def write_data_to_sim(self) -> None:
+            self.writes += 1
+
+    class _Sim:
+        def __init__(self) -> None:
+            self.forwards = 0
+
+        def forward(self) -> None:
+            self.forwards += 1
+
+    class _ObservationManager:
+        def compute(self):
+            return {
+                "policy": {
+                    "joint_pos": torch.zeros((1, 20), dtype=torch.float32),
+                    "gripper_pos": torch.zeros((1, 2), dtype=torch.float32),
+                    "eef_pos": torch.tensor([[1.7, -2.6, 0.56]], dtype=torch.float32),
+                    "eef_quat": torch.tensor([[0.0, 0.0, 0.0, 1.0]], dtype=torch.float32),
+                }
+            }
+
+    class _Probe:
+        def contact(self, i: int) -> bool:
+            return False
+
+    class _Env:
+        def __init__(self) -> None:
+            self.device = torch.device("cpu")
+            self.scene = _Scene()
+            self.sim = _Sim()
+            self.observation_manager = _ObservationManager()
+            self.probe = _Probe()
+            self.step_idx = 0
+
+        def _reset_idx(self, ids) -> None:
+            self.step_idx = 0
+
+        def step(self, action) -> dict:
+            index = min(self.step_idx, len(poses) - 1)
+            z, quat = poses[index]
+            self.step_idx += 1
+            robot_data.root_pos_w = torch.tensor([[0.0, 0.0, float(z)]], dtype=torch.float32)
+            robot_data.root_quat_w = torch.tensor([quat], dtype=torch.float32)
+            return self.observation_manager.compute()
+
+    env = _Env()
+    return {
+        "num_envs": 1,
+        "env": env,
+        "pick_name": "dex_cube",
+        "plate_name": "go2_arx5_plate",
+        "plate_half_extents": [0.05, 0.05],
+        "plate_thickness_m": 0.01,
+        "env_id": "go2_arx5_kitchen_pick_and_place",
+        "scene": "lightwheel:1:1",
+        "camera_mode": "fixed",
+        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "image_resolution": [224, 224],
+        "control_rate_hz": 20.0,
+        "dt": 0.05,
+        "probe": env.probe,
+        "base_mode": base_mode,
+        "leg_models": leg_models,
+        "base_velocity_command": list(base_cmd),
+    }
+
+
+def test_pick_place_cli_base_mode_flags_and_validation():
+    parser = eval_cli.build_parser()
+    default = parser.parse_args(["--dataset", "ds"])
+    assert default.base_mode == "pinned" and default.leg_models is None
+    free = parser.parse_args(
+        ["--dataset", "ds", "--base_mode", "free", "--leg_models", "/models/v2"]
+    )
+    assert free.base_mode == "free" and free.leg_models == "/models/v2"
+    alias = parser.parse_args(
+        ["--dataset", "ds", "--base-mode", "free", "--leg-models", "/models/v2"]
+    )
+    assert alias.base_mode == "free" and alias.leg_models == "/models/v2"
+    assert eval_cli.resolve_base_mode_args("pinned", "/models/v2") == ("pinned", None)
+    assert eval_cli.resolve_base_mode_args("free", "/models/v2") == ("free", "/models/v2")
+    with pytest.raises(eval_cli.EvalCliError, match="leg_models"):
+        eval_cli.resolve_base_mode_args("free", None)
+    with pytest.raises(eval_cli.EvalCliError, match="leg_models"):
+        eval_cli.resolve_base_mode_args("free", "   ")
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "ds", "--base_mode", "bogus"])
+
+
+def test_effective_eval_spec_free_base_config_zero_command_and_gap():
+    pinned = vision_sim.effective_eval_spec({})
+    assert pinned["base_mode"] == "pinned"
+    assert pinned["leg_models"] is None
+    assert pinned["base_velocity_command"] is None
+    assert pinned["fall_definition"] == {"tilt_deg": 45.0, "drop_m": 0.15}
+    free = vision_sim.effective_eval_spec(
+        {"base_mode": "free", "leg_models": "/models/v2", "parallel_envs": 4}
+    )
+    assert free["base_mode"] == "free" and free["leg_models"] == "/models/v2"
+    assert free["base_velocity_command"] == [0.0, 0.0, 0.0]
+    assert free["parallel_envs"] == 4
+    with pytest.raises(contract.EvalContractError, match="leg_models"):
+        vision_sim.effective_eval_spec({"base_mode": "free"})
+    with pytest.raises(contract.EvalContractError, match="leg_models"):
+        vision_sim.build_vision_eval_env({"base_mode": "free"})
+    with pytest.raises(contract.EvalContractError, match="NOT RUN-ready"):
+        vision_sim.build_vision_eval_env({"base_mode": "free", "leg_models": "/models/v2"})
+
+
+def test_pick_place_adapter_free_base_tracks_fall_step_tilt_and_episode_json(tmp_path):
+    poses = [
+        (0.33, _quat_tilt_deg(20.0)),
+        (0.33, _quat_tilt_deg(60.0)),
+        (0.10, [0.0, 0.0, 0.0, 1.0]),
+    ]
+    adapter = vision_sim.IsaacPickPlaceEnvAdapter(_free_base_state(poses=poses))
+    assert adapter.base_mode == "free" and adapter.leg_models == "/tmp/legs_v2"
+    assert adapter.base_velocity_command.tolist() == [0.0, 0.0, 0.0]
+    adapter.reset_slots([0], [1000])
+    for _ in range(3):
+        adapter.step(np.zeros((1, 7), dtype=np.float32))
+
+    stats = adapter.episode_fall_stats(1000, steps=3)
+    assert stats is not None and stats["fallen"] is True
+    assert stats["fall_step"] == 2
+    assert stats["initial_tilt_deg"] == pytest.approx(0.0, abs=1e-4)
+    assert stats["max_tilt_deg"] == pytest.approx(60.0, abs=1e-3)
+    assert stats["final_tilt_deg"] == pytest.approx(0.0, abs=1e-4)
+    assert stats["steps_observed"] == 3
+    early = adapter.episode_fall_stats(1000, steps=1)
+    assert early is not None and early["fallen"] is False and early["fall_step"] is None
+    assert early["max_tilt_deg"] == pytest.approx(20.0, abs=1e-3)
+
+    drop_adapter = vision_sim.IsaacPickPlaceEnvAdapter(
+        _free_base_state(poses=[(0.17, [0.0, 0.0, 0.0, 1.0])])
+    )
+    drop_adapter.reset_slots([0], [1001])
+    drop_adapter.step(np.zeros((1, 7), dtype=np.float32))
+    drop = drop_adapter.episode_fall_stats(1001, steps=1)
+    assert drop is not None and drop["fallen"] is True and drop["fall_step"] == 1
+    assert drop["max_tilt_deg"] == pytest.approx(0.0, abs=1e-6)
+
+    records = [{
+        "seed": 1000, "success": False, "failure_tag": "no_grasp", "step_first_grasp": None,
+        "step_first_drop": None, "steps": 3, "reason": "",
+    }]
+    eval_cli.attach_fall_report(records, adapter, base_mode="free")
+    paths = eval_cli.write_episode_records_with_fall(tmp_path, "cell_free", records)
+    doc = json.loads(paths[0].read_text())
+    assert doc["seed"] == 1000 and doc["base_mode"] == "free"
+    assert doc["fallen"] is True and doc["fall_step"] == 2
+    assert doc["max_tilt_deg"] == pytest.approx(60.0, abs=1e-3)
+    assert doc["final_tilt_deg"] == pytest.approx(0.0, abs=1e-4)
+    report = eval_cli.fall_report(records, base_mode="free")
+    assert report is not None and report["falls"] == 1
+    assert report["no_fall_rate"] == 0.0
+    assert report["fall_steps_by_seed"] == {"1000": 2}
+    assert report["fall_definition"] == {"tilt_deg": 45.0, "drop_m": 0.15}
+
+    pinned_records = [{
+        "seed": 1000, "success": True, "failure_tag": "success", "step_first_grasp": 1,
+        "step_first_drop": None, "steps": 3, "reason": "",
+    }]
+    eval_cli.attach_fall_report(pinned_records, adapter, base_mode="pinned")
+    pinned_doc_fields = pinned_records[0]["fall"]
+    assert pinned_doc_fields["fallen"] is False and pinned_doc_fields["fall_step"] is None
+    assert pinned_doc_fields["max_tilt_deg"] is None
+    assert eval_cli.fall_report(pinned_records, base_mode="pinned") is None
+    pinned_adapter = vision_sim.IsaacPickPlaceEnvAdapter(
+        _free_base_state(poses=poses, base_mode="pinned", leg_models=None)
+    )
+    assert pinned_adapter.episode_fall_stats(1000, steps=1) is None
+
+
+def test_pick_place_adapter_free_base_requires_leg_models_and_zero_base_command():
+    poses = [(0.33, [0.0, 0.0, 0.0, 1.0])]
+    with pytest.raises(contract.EvalContractError, match="leg_models"):
+        vision_sim.IsaacPickPlaceEnvAdapter(_free_base_state(poses=poses, leg_models=None))
+    with pytest.raises(contract.EvalContractError, match="zero base velocity"):
+        vision_sim.IsaacPickPlaceEnvAdapter(
+            _free_base_state(poses=poses, base_cmd=(0.1, 0.0, 0.0))
+        )

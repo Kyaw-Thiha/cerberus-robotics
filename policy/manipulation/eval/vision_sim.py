@@ -24,6 +24,20 @@ _DEFAULT_EVAL = {
     "device": "cuda:0",
     "seed": 1,
 }
+BASE_MODES = ("pinned", "free")
+ZERO_BASE_VELOCITY_COMMAND = (0.0, 0.0, 0.0)
+P4_FALL_TILT_DEG = 45.0
+P4_FALL_DROP_M = 0.15
+FREE_BASE_PICK_PLACE_GAP = (
+    "pick_place free-base eval is NOT RUN-ready: the pick_place env "
+    "(Arena go2_arx5_kitchen_pick_and_place / Cerberus-Go2-Arx5-Stack-Cube-IK-Rel-v0 family) "
+    "has no free-base config: it fixes the Go2 root (make_go2_arx5_cfg(fix_base=True)), disables "
+    "robot gravity, exposes only the 7-D arm+gripper action (no leg action term/bridge), and has "
+    "no base_velocity command, mid360 raycaster, JEPA leg estimator or arm-aware v2 observation; "
+    "the Arena reset also restores the fixed default leg pose. Needs a new pick_place env config "
+    "with pin_base=false, base_velocity command held at zero, leg_support_plan/FrozenLegBridge "
+    "with all C2 bridge fixes ON, mid360+JEPA legs, and P4 fall/termination reporting."
+)
 
 
 def _to_numpy(value: Any) -> np.ndarray:
@@ -54,6 +68,21 @@ def _file_md5(path: str | Path) -> str | None:
         return digest.hexdigest()
     except OSError:
         return None
+
+
+def resolve_base_config(eval_cfg: Mapping[str, Any]) -> tuple[str, str | None]:
+    """Resolve base_mode/leg_models: default pinned; free requires a frozen v2 leg model dir."""
+    mode = eval_cfg.get("base_mode", "pinned")
+    if not isinstance(mode, str) or mode not in BASE_MODES:
+        raise EvalContractError(
+            f"base_mode must be one of {list(BASE_MODES)}, got {mode!r}"
+        )
+    if mode == "pinned":
+        return mode, None
+    leg_models = eval_cfg.get("leg_models")
+    if not isinstance(leg_models, str) or not leg_models.strip():
+        raise EvalContractError("base_mode='free' requires leg_models (frozen arm-aware v2 ONNX dir)")
+    return mode, leg_models.strip()
 
 
 def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
@@ -87,6 +116,7 @@ def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     from policy.manipulation.eval.baselines import DEFAULT_PRE_SETTLE_STEPS
     from policy.manipulation.skills.pick_place.success import load_strict_success
 
+    base_mode, leg_models = resolve_base_config(eval_cfg)
     strict = load_strict_success()
     rec = cfg.get("recorder", {}) or {}
     cam = cfg.get("camera", {}) or {}
@@ -128,6 +158,12 @@ def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "dt": float(eval_cfg.get("dt", _DEFAULT_EVAL["dt"])),
         "seed": int(eval_cfg.get("seed", _DEFAULT_EVAL["seed"])),
         "device": str(eval_cfg.get("device", _DEFAULT_EVAL["device"])),
+        "base_mode": base_mode,
+        "leg_models": leg_models,
+        "base_velocity_command": (
+            [float(v) for v in ZERO_BASE_VELOCITY_COMMAND] if base_mode == "free" else None
+        ),
+        "fall_definition": {"tilt_deg": P4_FALL_TILT_DEG, "drop_m": P4_FALL_DROP_M},
     }
 
 
@@ -140,6 +176,8 @@ def format_effective_spec_line(eff: Mapping[str, Any]) -> str:
 
 def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     """Build the same kitchen pick_place env as demo collection, with cameras enabled (UNTESTED IN SIM)."""
+    if resolve_base_config(eval_cfg)[0] == "free":
+        raise EvalContractError(FREE_BASE_PICK_PLACE_GAP)
     import sys
 
     import yaml
@@ -249,6 +287,9 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "scene": plan["scene_id"],
         "device": env.device,
         "effective_spec": effective_spec,
+        "base_mode": effective_spec["base_mode"],
+        "leg_models": effective_spec["leg_models"],
+        "base_velocity_command": effective_spec["base_velocity_command"],
     }
 
 
@@ -262,6 +303,21 @@ class IsaacPickPlaceEnvAdapter:
         self.initial_states_by_seed = dict(initial_states_by_seed or {})
         self._last_obs: Any = None
         self._warning_printed = False
+        self.base_mode, self.leg_models = resolve_base_config(self.state)
+        self.base_velocity_command: np.ndarray | None = None
+        if self.base_mode == "free":
+            command = np.asarray(
+                self.state.get("base_velocity_command", ZERO_BASE_VELOCITY_COMMAND),
+                dtype=np.float64,
+            ).reshape(-1)
+            if command.shape != (3,) or not np.allclose(command, 0.0):
+                raise EvalContractError(
+                    "free-base pick_place requires zero base velocity command, got "
+                    f"{command.tolist()}"
+                )
+            self.base_velocity_command = command.copy()
+        self._slot_stats: dict[int, dict[str, Any]] = {}
+        self._fall_stats_by_seed: dict[int, dict[str, Any]] = {}
 
     def runtime_contract(self) -> dict[str, Any]:
         return {
@@ -288,6 +344,110 @@ class IsaacPickPlaceEnvAdapter:
         self.env.obs_buf = self.env.observation_manager.compute()
         return self.env.obs_buf
 
+    def _read_base_pose(self) -> tuple[np.ndarray, np.ndarray] | None:
+        robot = self.state.get("robot")
+        if robot is None:
+            scene = getattr(self.env, "scene", None)
+            try:
+                robot = scene["robot"]
+            except Exception:  # noqa: BLE001
+                return None
+        data = getattr(robot, "data", None)
+        if data is None or not hasattr(data, "root_pos_w") or not hasattr(data, "root_quat_w"):
+            return None
+        pos = _to_numpy(data.root_pos_w).astype(np.float64)
+        quat = _to_numpy(data.root_quat_w).astype(np.float64)
+        if pos.shape != (self.num_envs, 3) or quat.shape != (self.num_envs, 4):
+            raise EvalContractError(
+                "free-base robot root pose must be "
+                f"({self.num_envs}, 3)/({self.num_envs}, 4), got {pos.shape}/{quat.shape}"
+            )
+        return pos, quat
+
+    def _start_slot_tracking(self, slot_indices: list[int], seeds: list[int]) -> None:
+        if self.base_mode != "free":
+            return
+        pose = self._read_base_pose()
+        if pose is None:
+            raise EvalContractError(
+                "free-base fall tracking requires robot.data.root_pos_w/root_quat_w"
+            )
+        from scripts.box_g import boxg_common as bg
+
+        pos, quat = pose
+        tilt = bg.tilt_deg_from_quat_xyzw(quat)
+        for slot, seed in zip(slot_indices, seeds, strict=True):
+            stats = {
+                "seed": int(seed),
+                "initial_z": float(pos[int(slot), 2]),
+                "initial_tilt_deg": float(tilt[int(slot)]),
+                "z_history": [],
+                "tilt_history": [],
+            }
+            self._fall_stats_by_seed[int(seed)] = stats
+            self._slot_stats[int(slot)] = stats
+
+    def _record_slot_tracking(self) -> None:
+        if self.base_mode != "free":
+            return
+        pose = self._read_base_pose()
+        if pose is None:
+            raise EvalContractError(
+                "free-base fall tracking requires robot.data.root_pos_w/root_quat_w"
+            )
+        from scripts.box_g import boxg_common as bg
+
+        pos, quat = pose
+        tilt = bg.tilt_deg_from_quat_xyzw(quat)
+        for slot, stats in self._slot_stats.items():
+            stats["z_history"].append(float(pos[slot, 2]))
+            stats["tilt_history"].append(float(tilt[slot]))
+
+    def episode_fall_stats(self, seed: int, *, steps: int | None = None) -> dict[str, Any] | None:
+        """P4 fall info for one free-base episode (tilt>45 deg or root z drop>0.15 m, 1-based fall step).
+
+        Pinned-base episodes return None; free-base stats are sliced to the episode's executed steps.
+        """
+        if self.base_mode != "free":
+            return None
+        stats = self._fall_stats_by_seed.get(int(seed))
+        if stats is None:
+            raise EvalContractError(f"no free-base fall stats recorded for seed {seed}")
+        from scripts.box_g import boxg_common as bg
+
+        def _fallen(z: float, tilt_deg: float) -> bool:
+            return bool(
+                bg.fall_flags(
+                    z,
+                    tilt_deg,
+                    initial_z=stats["initial_z"],
+                    max_tilt_deg=P4_FALL_TILT_DEG,
+                    max_drop_m=P4_FALL_DROP_M,
+                )
+            )
+
+        zs = stats["z_history"]
+        tilts = stats["tilt_history"]
+        n_steps = len(zs) if steps is None else min(max(int(steps), 0), len(zs))
+        fallen = _fallen(stats["initial_z"], stats["initial_tilt_deg"])
+        fall_step = 0 if fallen else None
+        max_tilt = float(stats["initial_tilt_deg"])
+        final_tilt = float(stats["initial_tilt_deg"])
+        for index in range(n_steps):
+            z, tilt = float(zs[index]), float(tilts[index])
+            max_tilt = max(max_tilt, tilt)
+            final_tilt = tilt
+            if not fallen and _fallen(z, tilt):
+                fallen = True
+                fall_step = index + 1
+        return {
+            "fallen": fallen,
+            "fall_step": fall_step,
+            "initial_tilt_deg": float(stats["initial_tilt_deg"]),
+            "max_tilt_deg": max_tilt,
+            "final_tilt_deg": final_tilt,
+            "steps_observed": n_steps,
+        }
     def reset_slots(self, slot_indices: list[int], seeds: list[int]) -> Any:
         initial = self.initial_states_by_seed
         for slot, seed in zip(slot_indices, seeds, strict=True):
@@ -314,6 +474,7 @@ class IsaacPickPlaceEnvAdapter:
                 sim.forward()
         except Exception as exc:
             raise EvalContractError(f"post-reset sim forward failed: {exc}") from exc
+        self._start_slot_tracking(slot_indices, seeds)
         self._last_obs = self._compute_obs()
         return self._extract_raw(self._last_obs)
 
@@ -323,6 +484,7 @@ class IsaacPickPlaceEnvAdapter:
         action = torch.as_tensor(np.asarray(actions, dtype=np.float32), dtype=torch.float32, device=self.env.device)
         out = self.env.step(action)
         obs = out[0] if isinstance(out, tuple) else out
+        self._record_slot_tracking()
         self._last_obs = obs
         return self._extract_raw(obs)
 

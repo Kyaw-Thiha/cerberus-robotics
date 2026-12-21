@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections import deque
 from collections.abc import Mapping, Sequence
@@ -76,6 +77,15 @@ def check_pretrained_backbone_log(log_path: str | Path, expected: str = EXPECTED
     }
 
 
+def validate_temporal_ensemble_coeff(value: float | None) -> float | None:
+    """Validate the optional ACT temporal-ensembling coefficient (None = off)."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"temporal_ensemble_coeff must be a finite number or None, got {value!r}")
+    return float(value)
+
+
 class LeRobotEvalPolicy:
     """Eval wrapper around a LeRobot checkpoint: select_action and stateless-per-slot chunk prediction."""
 
@@ -87,12 +97,14 @@ class LeRobotEvalPolicy:
         device: str = "cpu",
         task: str = "pick up the cube and place it on the plate",
         robot_type: str = "go2_arx5",
+        temporal_ensemble_coeff: float | None = None,
     ) -> None:
         self.checkpoint = str(checkpoint)
         self.obs_variant = obs_variant
         self.device = device
         self.task = task
         self.robot_type = robot_type
+        self.temporal_ensemble_coeff = validate_temporal_ensemble_coeff(temporal_ensemble_coeff)
         self._loaded = False
         self._policy: Any = None
         self._preprocessor: Any = None
@@ -101,6 +113,7 @@ class LeRobotEvalPolicy:
         self._n_obs_steps = 1
         self._n_action_steps = 1
         self._history: dict[int, deque[dict[str, Any]]] = {}
+        self._temporal_ensemblers: dict[int, Any] = {}
 
     @property
     def pretrained_backbone_loaded(self) -> bool:
@@ -116,11 +129,25 @@ class LeRobotEvalPolicy:
 
         try:
             cfg = PreTrainedConfig.from_pretrained(self.checkpoint)
+            if self.temporal_ensemble_coeff is not None:
+                # LeRobot ACT builds its temporal ensembler in __init__ only when the coeff is set, and
+                # requires n_action_steps == 1; both must be applied to the config before construction.
+                cfg.temporal_ensemble_coeff = self.temporal_ensemble_coeff
+                cfg.n_action_steps = 1
             policy_cls = get_policy_class(cfg.type)
             policy = policy_cls.from_pretrained(self.checkpoint, config=cfg)
         except Exception as exc:
             raise PolicyLoadError(f"could not load LeRobot policy from {self.checkpoint}: {exc}") from exc
         policy.eval()
+        if self.temporal_ensemble_coeff is not None:
+            if getattr(policy.config, "temporal_ensemble_coeff", None) is None:
+                raise PolicyLoadError("temporal_ensemble_coeff was not applied to the loaded policy config")
+            if int(getattr(policy.config, "n_action_steps", 1)) != 1:
+                raise PolicyLoadError("temporal ensembling requires policy.config.n_action_steps == 1")
+            if getattr(policy, "temporal_ensembler", None) is None:
+                raise PolicyLoadError("temporal_ensemble_coeff requires an ACT policy with temporal_ensembler")
+            if int(getattr(policy.config, "chunk_size", 0)) < 1:
+                raise PolicyLoadError("temporal ensembling requires a positive policy.config.chunk_size")
         try:
             pre, post = load_pretrained_policy_processors(self.checkpoint)
         except Exception as exc:
@@ -167,7 +194,47 @@ class LeRobotEvalPolicy:
 
     def reset_slots(self, slot_indices: Sequence[int], seeds: Sequence[int] | None = None) -> None:
         for idx in slot_indices:
-            self._history.pop(int(idx), None)
+            slot = int(idx)
+            self._history.pop(slot, None)
+            ensembler = self._temporal_ensemblers.get(slot)
+            if ensembler is not None:
+                ensembler.reset()
+
+    @staticmethod
+    def _batch_size(obs_batch: Mapping[str, Any]) -> int:
+        for value in obs_batch.values():
+            shape = getattr(value, "shape", None)
+            if shape is not None and len(shape) > 0:
+                return int(shape[0])
+        raise ValueError("observation batch is empty")
+
+    def _temporal_ensembler_for(self, slot: int) -> Any:
+        ensembler = self._temporal_ensemblers.get(slot)
+        if ensembler is None:
+            template = self._policy.temporal_ensembler
+            coeff = float(self._policy.config.temporal_ensemble_coeff)
+            chunk_size = int(self._policy.config.chunk_size)
+            ensembler = type(template)(coeff, chunk_size)
+            self._temporal_ensemblers[slot] = ensembler
+        return ensembler
+
+    def _temporal_action(self, processed: Mapping[str, Any], batch_size: int) -> np.ndarray:
+        """One temporally ensembled action per slot, with an independent ensembler state per slot."""
+        import torch
+
+        with torch.inference_mode():
+            raw_chunk = self._policy.predict_action_chunk(processed)
+        if raw_chunk.ndim == 2:
+            raw_chunk = raw_chunk[:, None, :]
+        actions = []
+        for slot in range(batch_size):
+            ensembler = self._temporal_ensembler_for(slot)
+            actions.append(ensembler.update(raw_chunk[slot : slot + 1]))
+        if torch.is_tensor(actions[0]):
+            raw_action = torch.cat(actions, dim=0)
+        else:
+            raw_action = np.concatenate([np.asarray(a) for a in actions], axis=0)
+        return self._postprocess_action(raw_action)
 
     def select_action(self, obs_batch: Mapping[str, Any]) -> np.ndarray:
         """Single-step action for a batched eval-side observation dict (B, ...) -> (B, action_dim)."""
@@ -175,6 +242,8 @@ class LeRobotEvalPolicy:
 
         self._ensure_loaded()
         processed = self._preprocess(obs_batch)
+        if self.temporal_ensemble_coeff is not None:
+            return self._temporal_action(processed, self._batch_size(obs_batch))
         with torch.inference_mode():
             out = self._policy.select_action(processed)
         return self._postprocess_action(out)
@@ -185,6 +254,9 @@ class LeRobotEvalPolicy:
 
         self._ensure_loaded()
         processed = self._preprocess(obs_batch)
+        if self.temporal_ensemble_coeff is not None:
+            action = self._temporal_action(processed, self._batch_size(obs_batch))
+            return action[:, None, :].astype(np.float32)
         if self._policy_type == "diffusion":
             batch_size = int(next(iter(obs_batch.values())).shape[0])
             tensor_keys = [k for k, v in processed.items() if torch.is_tensor(v)]

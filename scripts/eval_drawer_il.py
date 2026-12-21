@@ -19,6 +19,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +80,132 @@ def validate_teacher_checkpoint(path: str | Path) -> Path:
     if "best" in [part.lower() for part in p.parts]:
         raise EvalCliError(f"teacher checkpoint must be explicit, never a 'best' checkpoint: {p}")
     return p
+
+
+def validate_leg_models(path: str | Path | None) -> str:
+    """Validate the frozen arm-aware v2 ONNX pair required by --base_mode free."""
+    if not str(path or "").strip():
+        raise EvalCliError("--leg_models is required for --base_mode free")
+    p = Path(str(path))
+    if p.is_dir():
+        ok = (p / "policy.onnx").is_file() and (p / "sensor_estimator.onnx").is_file()
+    else:
+        ok = p.is_file() and p.name == "sensor_estimator.onnx" and p.with_name("policy.onnx").is_file()
+    if not ok:
+        raise EvalCliError(
+            "--leg_models must point to the frozen arm-aware v2 ONNX pair "
+            f"(policy.onnx + sensor_estimator.onnx); got {path!r}"
+        )
+    return str(p)
+
+
+FALL_EPISODE_FIELDS: tuple[str, ...] = (
+    "fall", "fall_step", "no_fall", "base_tilt_max_deg", "base_tilt_p50_deg", "base_tilt_p95_deg",
+)
+
+
+class FallTracker:
+    """Per-slot fall tracking with the same definition as P4 (boxg_common.fall_flags defaults)."""
+
+    def __init__(self) -> None:
+        self._state: dict[int, dict[str, Any]] = {}
+        self._all_tilts: list[float] = []
+        self._episode_max_tilts: list[float] = []
+
+    def reset_slots(self, slot_indices: list[int]) -> None:
+        for idx in slot_indices:
+            self._state.pop(int(idx), None)
+
+    @staticmethod
+    def _raw_scalar(raw: Mapping[str, Any], key: str, idx: int, default: float) -> float:
+        value = raw.get(key)
+        if value is None:
+            return float(default)
+        arr = np.asarray(value, dtype=np.float64).reshape(-1)
+        if arr.size <= idx:
+            return float(default)
+        return float(arr[idx])
+
+    def on_step(self, idx: int, step: int, raw: Mapping[str, Any]) -> None:
+        from scripts.box_g import boxg_common as common
+
+        i = int(idx)
+        state = self._state.setdefault(i, {"tilts": [], "fallen": False, "fall_step": None})
+        tilt = self._raw_scalar(raw, "base_tilt_deg", i, 0.0)
+        root_z = self._raw_scalar(raw, "root_z", i, 0.0)
+        init_z = self._raw_scalar(raw, "initial_root_z", i, root_z)
+        state["tilts"].append(tilt)
+        fallen_now = bool(
+            common.fall_flags(
+                np.array([root_z], dtype=np.float64),
+                np.array([tilt], dtype=np.float64),
+                initial_z=np.array([init_z], dtype=np.float64),
+            )[0]
+        )
+        if fallen_now and not state["fallen"]:
+            state["fallen"] = True
+            state["fall_step"] = int(step)
+
+    def on_episode_end(self, idx: int, record: dict[str, Any]) -> None:
+        from scripts.box_g import boxg_common as common
+
+        state = self._state.pop(int(idx), {"tilts": [], "fallen": False, "fall_step": None})
+        tilts = np.asarray(state["tilts"], dtype=np.float64)
+        pct = common.tilt_percentiles(tilts, percentiles=(50, 95, 100))
+        fallen = bool(state["fallen"])
+        record.update({
+            "fall": fallen,
+            "fall_step": state["fall_step"],
+            "no_fall": not fallen,
+            "base_tilt_max_deg": float(pct["p100"]),
+            "base_tilt_p50_deg": float(pct["p50"]),
+            "base_tilt_p95_deg": float(pct["p95"]),
+        })
+        if tilts.size:
+            self._all_tilts.extend(float(v) for v in tilts)
+        self._episode_max_tilts.append(float(pct["p100"]))
+
+    def summary(self, records: list[Mapping[str, Any]], *, base_mode: str, leg_models: str | None) -> dict[str, Any]:
+        from policy.manipulation.eval.harness import wilson_interval
+        from scripts.box_g import boxg_common as common
+
+        n = len(records)
+        no_fall_count = sum(1 for r in records if bool(r.get("no_fall", True)))
+        lo, hi = wilson_interval(no_fall_count, n) if n else (0.0, 1.0)
+        defaults = common.fall_flags.__kwdefaults__ or {}
+        return {
+            "base_mode": base_mode,
+            "leg_policy": "v2_onnx" if base_mode == "free" else "none",
+            "leg_models": leg_models,
+            "no_fall_count": int(no_fall_count),
+            "no_fall_rate": (float(no_fall_count) / float(n)) if n else 0.0,
+            "no_fall_wilson_lo": float(lo),
+            "no_fall_wilson_hi": float(hi),
+            "fall_count": int(n - no_fall_count),
+            "fall_step_by_seed": {str(r["seed"]): r.get("fall_step") for r in records},
+            "tilt_deg_percentiles": common.tilt_percentiles(self._all_tilts),
+            "episode_max_tilt_deg_percentiles": common.tilt_percentiles(self._episode_max_tilts),
+            "fall_definition": {
+                "max_tilt_deg": defaults.get("max_tilt_deg", 45.0),
+                "max_drop_m": defaults.get("max_drop_m", 0.15),
+                "source": "scripts/box_g/boxg_common.py:fall_flags (same as P4)",
+            },
+        }
+
+
+def write_drawer_episode_records_with_falls(
+    out_dir: str | Path, cell_id: str, records: list[Mapping[str, Any]]
+) -> tuple[list[Path], list[dict[str, Any]]]:
+    """Write drawer episode JSONs and add fall/tilt fields to each episode file."""
+    paths = write_drawer_episode_records(out_dir, cell_id, records)
+    docs: list[dict[str, Any]] = []
+    for rec, path in zip(records, paths, strict=True):
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        for field in FALL_EPISODE_FIELDS:
+            doc[field] = rec.get(field)
+        path.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        docs.append(doc)
+    return paths, docs
 
 
 def assert_predicate_parity(contract: Mapping[str, Any]) -> None:
@@ -152,6 +279,10 @@ def build_parser(*, add_launcher: bool = False) -> argparse.ArgumentParser:
     ap.add_argument("--deviations", default="")
     ap.add_argument("--train-log", default="", help="optional lerobot-train log for pretrained backbone check")
     ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--base_mode", choices=("pinned", "free"), default="pinned",
+                    help="pinned: original fixed-base harness (default); free: v2 legs via --leg_models")
+    ap.add_argument("--leg_models", default=os.environ.get("JEPLO_V2_MODELS") or "",
+                    help="frozen arm-aware v2 ONNX pair (policy.onnx + sensor_estimator.onnx); free only")
     ap.add_argument("--save-videos", action="store_true", default=True)
     ap.add_argument("--no-videos", dest="save_videos", action="store_false")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
@@ -205,6 +336,8 @@ def _preflight(args: argparse.Namespace) -> dict[str, Any]:
         if not args.checkpoint:
             raise EvalCliError("--checkpoint is required for --policy teacher")
         checkpoint = validate_teacher_checkpoint(args.checkpoint)
+    base_mode = str(args.base_mode)
+    leg_models = validate_leg_models(args.leg_models) if base_mode == "free" else None
     return {
         "cfg": cfg,
         "ev": ev,
@@ -217,6 +350,8 @@ def _preflight(args: argparse.Namespace) -> dict[str, Any]:
         "contract": contract,
         "n_demos": n_demos,
         "checkpoint": checkpoint,
+        "base_mode": base_mode,
+        "leg_models": leg_models,
         "commit": args.commit or _git_commit(),
     }
 
@@ -267,6 +402,8 @@ def _run_after_launch(args: argparse.Namespace, ctx: Mapping[str, Any]) -> int:
         "device": device,
         "resolution": int(contract["image_resolution"][0]),
         "scene": contract["scene"],
+        "base_mode": ctx["base_mode"],
+        "leg_models": ctx["leg_models"],
     }
     state = build_drawer_eval_env(eval_cfg)
     adapter = IsaacDrawerEnvAdapter(state)
@@ -277,6 +414,8 @@ def _run_after_launch(args: argparse.Namespace, ctx: Mapping[str, Any]) -> int:
         policy = build_teacher_eval_policy(state, str(ctx["checkpoint"]), device)
 
     algo = args.algo or ("teacher" if args.policy == "teacher" else "act")
+    if ctx["base_mode"] == "free":
+        deviations.extend(["base_mode=free", "leg_policy=v2_onnx"])
     cell_id = args.cell_id or f"{algo}__{OBS_VARIANT}__n{n_demos}__steps{args.steps}__{args.policy}"
     out_dir = Path(args.output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -291,6 +430,23 @@ def _run_after_launch(args: argparse.Namespace, ctx: Mapping[str, Any]) -> int:
             max_failures=int(ev.get("video_failures", 5)),
             order=("wrist", "global"),
         )
+    fall_tracker = FallTracker()
+
+    def _on_reset(slots: list[int]) -> None:
+        fall_tracker.reset_slots(slots)
+        if collector is not None:
+            collector.on_reset(slots)
+
+    def _on_step(idx: int, step: int, raw: Mapping[str, Any]) -> None:
+        fall_tracker.on_step(idx, step, raw)
+        if collector is not None:
+            collector.on_step(idx, step, raw)
+
+    def _on_episode_end(idx: int, record: dict[str, Any]) -> None:
+        fall_tracker.on_episode_end(idx, record)
+        if collector is not None:
+            collector.on_episode_end(idx, record)
+
     result = run_drawer_rollout(
         adapter,
         policy,
@@ -300,12 +456,12 @@ def _run_after_launch(args: argparse.Namespace, ctx: Mapping[str, Any]) -> int:
         spec=spec,
         obs_variant=OBS_VARIANT,
         task="drawer",
-        on_step=collector.on_step if collector is not None else None,
-        on_episode_end=collector.on_episode_end if collector is not None else None,
-        on_reset=collector.on_reset if collector is not None else None,
+        on_step=_on_step,
+        on_episode_end=_on_episode_end,
+        on_reset=_on_reset,
     )
     records = result["episodes"]
-    write_drawer_episode_records(out_dir, cell_id, records)
+    write_drawer_episode_records_with_falls(out_dir, cell_id, records)
     n_eval = len(records)
     successes = sum(1 for r in records if r["success"])
     successes_75 = sum(1 for r in records if r.get("reached_75"))
@@ -337,9 +493,15 @@ def _run_after_launch(args: argparse.Namespace, ctx: Mapping[str, Any]) -> int:
         deviations="; ".join(d for d in deviations if d),
     )
     upsert_drawer_results_row(out_dir / "results.csv", row)
+    fall_metrics = fall_tracker.summary(
+        records, base_mode=ctx["base_mode"], leg_models=ctx["leg_models"]
+    )
     summary = {
         "cell_id": cell_id,
         "row": row,
+        "base_mode": ctx["base_mode"],
+        "leg_models": ctx["leg_models"],
+        "fall_metrics": fall_metrics,
         "seeds": seeds,
         "episodes": records,
         "contract": {k: contract.get(k) for k in (

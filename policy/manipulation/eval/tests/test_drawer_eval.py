@@ -556,3 +556,212 @@ def test_drawer_build_env_reuses_recorder_construction(monkeypatch, tmp_path):
             "teacher_config": str(bad), "effective_config_dir": tmp_path / "bad_eff",
         })
     assert not seen
+
+
+def test_drawer_build_env_free_mode_builds_leg_bridge_and_pinned_unchanged(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from policy.manipulation.skills.articulated_open.leg_bridge import (
+        resolve_bridge_flags,
+    )
+    from scripts.box_g import record_teacher_rollouts as rec
+
+    leg_dir = tmp_path / "leg_v2"
+    leg_dir.mkdir()
+    (leg_dir / "policy.onnx").write_bytes(b"p")
+    (leg_dir / "sensor_estimator.onnx").write_bytes(b"s")
+    seen = {}
+
+    class _FakeEnv:
+        step_dt = 0.05
+
+        def __init__(self, bridge_flags=None):
+            self.cfg = SimpleNamespace(episode_length_s=0.0)
+            if bridge_flags is not None:
+                self.bridge_flags = bridge_flags
+
+    class _FakeCfg:
+        cameras_enabled = True
+        scene = SimpleNamespace(wrist_cam=object(), global_cam=object())
+        episode_length_s = 0.0
+
+    def fake_create_env(args, *, num_envs, effective_cfg_path, effective_cfg):
+        seen.update(args=args, num_envs=num_envs, effective_cfg_path=Path(effective_cfg_path),
+                    effective_cfg=effective_cfg)
+        if args.leg_models:
+            return _FakeEnv(resolve_bridge_flags(False)), _FakeCfg()
+        return _FakeEnv(), _FakeCfg()
+
+    monkeypatch.setattr(rec, "_create_env", fake_create_env)
+    monkeypatch.delenv("CERBERUS_LEGACY_BRIDGE", raising=False)
+    state = drawer_sim.build_drawer_eval_env({
+        "parallel_envs": 4, "max_episode_steps": 600, "dt": 0.05, "seed": 1000,
+        "device": "cuda:0", "resolution": 224, "scene": "lab_cabinet_drawer",
+        "effective_config_dir": tmp_path / "free_eff",
+        "base_mode": "free", "leg_models": str(leg_dir),
+    })
+    assert seen["args"].leg_models == str(leg_dir)
+    assert seen["args"].teacher_config == str(drawer_sim.FREE_BASE_EVAL_CONFIG)
+    eff = __import__("yaml").safe_load(seen["effective_cfg_path"].read_text())
+    assert eff["recipe"]["pin_base"] is False
+    assert eff["recipe"]["cameras"] is True and eff["recipe"]["switches"]["start_open_curriculum"] is False
+    assert state["base_mode"] == "free" and state["leg_models"] == str(leg_dir)
+    assert state["bridge_flags"] and all(state["bridge_flags"].values())
+    assert set(state["bridge_flags"]) == {
+        "fix_dcpc_order", "dcpc_goal_commanded", "leg_rate_50hz",
+        "arm_lidar_mask", "arm_target_rate_limit", "depth_delay",
+    }
+    assert state["env_id"] == rec.TASK_ID_DRAWER
+    assert state["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert state["env_cfg"].episode_length_s == pytest.approx(601 * 0.05)
+
+    # Pinned default stays unchanged (no leg models, pin_base true).
+    seen.clear()
+    pinned = drawer_sim.build_drawer_eval_env({
+        "parallel_envs": 2, "max_episode_steps": 600, "dt": 0.05, "seed": 1000,
+        "device": "cuda:0", "resolution": 224, "scene": "lab_cabinet_drawer",
+        "effective_config_dir": tmp_path / "pinned_eff",
+    })
+    assert seen["args"].leg_models is None
+    assert pinned["base_mode"] == "pinned" and pinned["leg_models"] is None
+    assert pinned["bridge_flags"] is None
+    eff_p = __import__("yaml").safe_load(seen["effective_cfg_path"].read_text())
+    assert eff_p["recipe"]["pin_base"] is True
+
+    # Free mode refuses missing/invalid leg models, legacy bridge env, and a pinned recipe.
+    for bad_leg in (None, "", str(tmp_path / "missing")):
+        with pytest.raises(contract.EvalContractError, match="leg_models"):
+            drawer_sim.build_drawer_eval_env({
+                "base_mode": "free", "leg_models": bad_leg,
+                "effective_config_dir": tmp_path / "bad_free",
+            })
+    monkeypatch.setenv("CERBERUS_LEGACY_BRIDGE", "1")
+    with pytest.raises(contract.EvalContractError, match="C2 bridge fixes ON"):
+        drawer_sim.build_drawer_eval_env({
+            "base_mode": "free", "leg_models": str(leg_dir),
+            "effective_config_dir": tmp_path / "bad_free2",
+        })
+    monkeypatch.delenv("CERBERUS_LEGACY_BRIDGE", raising=False)
+    pinned_teacher = ROOT / "policy/manipulation/skills/articulated_open/teacher.yaml"
+    with pytest.raises(contract.EvalContractError, match="pin_base=false"):
+        drawer_sim.build_drawer_eval_env({
+            "base_mode": "free", "leg_models": str(leg_dir), "teacher_config": str(pinned_teacher),
+            "effective_config_dir": tmp_path / "bad_free3",
+        })
+    with pytest.raises(contract.EvalContractError, match="base_mode"):
+        drawer_sim.build_drawer_eval_env({"base_mode": "floating"})
+
+
+def test_eval_drawer_cli_base_mode_and_leg_models_validation(tmp_path):
+    parser = eval_cli.build_parser(add_launcher=False)
+    defaults = parser.parse_args(["--dataset", "d", "--policy", "learned", "--checkpoint", "c"])
+    assert defaults.base_mode == "pinned"
+    leg_dir = tmp_path / "legs"
+    leg_dir.mkdir()
+    (leg_dir / "policy.onnx").write_bytes(b"p")
+    (leg_dir / "sensor_estimator.onnx").write_bytes(b"s")
+    args = parser.parse_args([
+        "--dataset", "d", "--policy", "learned", "--checkpoint", "c",
+        "--base_mode", "free", "--leg_models", str(leg_dir),
+    ])
+    assert args.base_mode == "free" and args.leg_models == str(leg_dir)
+    assert eval_cli.validate_leg_models(leg_dir) == str(leg_dir)
+    assert eval_cli.validate_leg_models(leg_dir / "sensor_estimator.onnx") == str(
+        leg_dir / "sensor_estimator.onnx"
+    )
+    with pytest.raises(eval_cli.EvalCliError, match="leg_models"):
+        eval_cli.validate_leg_models("")
+    with pytest.raises(eval_cli.EvalCliError, match="leg_models"):
+        eval_cli.validate_leg_models(tmp_path / "absent")
+    (leg_dir / "policy.onnx").unlink()
+    with pytest.raises(eval_cli.EvalCliError, match="leg_models"):
+        eval_cli.validate_leg_models(leg_dir)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "d", "--base_mode", "bad"])
+
+
+class _FallFakeDrawerEnv:
+    """Fake drawer env with root z and base tilt streams for FallTracker."""
+
+    def __init__(self, num_envs: int, tilt_by_seed: dict[int, list[float]]) -> None:
+        self.num_envs = num_envs
+        self.tilt_by_seed = tilt_by_seed
+        self.slot = [{"seed": 0, "step": 0, "q": 0.0, "done": True} for _ in range(num_envs)]
+
+    def _obs(self) -> dict:
+        raw = _drawer_raw(self.num_envs, q=np.asarray([s["q"] for s in self.slot], np.float32),
+                          frames=True, frame_size=224)
+        root_z = np.zeros(self.num_envs, dtype=np.float32)
+        tilt = np.zeros(self.num_envs, dtype=np.float32)
+        for i, s in enumerate(self.slot):
+            raw["joint_pos"][i, 8] = float(s["seed"]) * 0.01
+            tilts = self.tilt_by_seed.get(int(s["seed"]), [0.0])
+            tilt[i] = float(tilts[min(s["step"], len(tilts) - 1)])
+            root_z[i] = 0.40
+        raw["root_z"] = root_z
+        raw["initial_root_z"] = np.full(self.num_envs, 0.40, dtype=np.float32)
+        raw["base_tilt_deg"] = tilt
+        raw["done"] = np.zeros(self.num_envs, dtype=bool)
+        return raw
+
+    def reset_slots(self, slot_indices, seeds):
+        for slot, seed in zip(slot_indices, seeds, strict=True):
+            self.slot[slot] = {"seed": int(seed), "step": 0, "q": 0.0, "done": False}
+        return self._obs()
+
+    def step(self, actions):
+        for i, s in enumerate(self.slot):
+            if not s["done"]:
+                s["q"] = min(0.4, s["q"] + max(0.0, float(actions[i, 0])))
+                s["step"] += 1
+        return self._obs()
+
+
+def test_fall_tracker_with_fake_env_writes_episode_fields_and_summary(tmp_path):
+    seeds = [1000, 1001]
+    env = _FallFakeDrawerEnv(2, {1000: [1.0, 2.0, 60.0, 70.0], 1001: [2.0, 3.0, 4.0, 5.0]})
+    policy = _DummyDrawerChunkPolicy()
+    tracker = eval_cli.FallTracker()
+
+    def on_step(idx, step, raw):
+        tracker.on_step(idx, step, raw)
+
+    def on_episode_end(idx, record):
+        tracker.on_episode_end(idx, record)
+
+    res = drawer_rollout.run_drawer_rollout(
+        env, policy, seeds, max_episode_steps=4, dt=0.05, task="drawer",
+        on_step=on_step, on_episode_end=on_episode_end, on_reset=tracker.reset_slots,
+    )
+    records = res["episodes"]
+    assert records[0]["seed"] == 1000 and records[1]["seed"] == 1001
+    assert records[0]["fall"] is True and records[0]["fall_step"] == 2
+    assert records[0]["no_fall"] is False
+    assert records[0]["base_tilt_max_deg"] == pytest.approx(70.0)
+    assert records[1]["fall"] is False and records[1]["fall_step"] is None
+    assert records[1]["no_fall"] is True
+    assert records[1]["base_tilt_max_deg"] == pytest.approx(5.0)
+    paths, docs = eval_cli.write_drawer_episode_records_with_falls(tmp_path, "fall_cell", records)
+    assert len(paths) == 2
+    for doc in docs:
+        for key in ("fall", "fall_step", "no_fall", "base_tilt_max_deg",
+                    "base_tilt_p50_deg", "base_tilt_p95_deg"):
+            assert key in doc, key
+    assert docs[0]["fall_step"] == 2 and docs[0]["base_tilt_max_deg"] == pytest.approx(70.0)
+    assert docs[1]["fall_step"] is None and docs[1]["no_fall"] is True
+    summary = tracker.summary(records, base_mode="free", leg_models="/legs/v2")
+    assert summary["no_fall_count"] == 1 and summary["fall_count"] == 1
+    assert summary["no_fall_rate"] == pytest.approx(0.5)
+    assert summary["fall_step_by_seed"] == {"1000": 2, "1001": None}
+    assert 0.0 <= summary["no_fall_wilson_lo"] <= 0.5 <= summary["no_fall_wilson_hi"] <= 1.0
+    assert summary["tilt_deg_percentiles"]["p100"] == pytest.approx(70.0)
+    assert summary["episode_max_tilt_deg_percentiles"]["p100"] == pytest.approx(70.0)
+    assert summary["leg_policy"] == "v2_onnx" and summary["leg_models"] == "/legs/v2"
+    assert summary["fall_definition"]["max_tilt_deg"] == pytest.approx(45.0)
+    assert summary["fall_definition"]["max_drop_m"] == pytest.approx(0.15)
+    # Root drop alone also triggers the P4 fall definition.
+    drop = eval_cli.FallTracker()
+    drop.on_step(0, 1, {"root_z": [0.20], "initial_root_z": [0.40], "base_tilt_deg": [0.0]})
+    rec = {"seed": 7}
+    drop.on_episode_end(0, rec)
+    assert rec["fall"] is True and rec["fall_step"] == 1

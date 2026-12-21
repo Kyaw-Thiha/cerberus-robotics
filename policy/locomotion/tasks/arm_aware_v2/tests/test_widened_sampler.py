@@ -119,10 +119,11 @@ def _fake_h5py(monkeypatch, groups_by_path: dict[str, _Group]):
 def test_config_contract_and_warm_start():
     ws.validate_config(CONFIG)
     assert CONFIG["mixture"]["weights"] == {
-        "ik_goals": 0.45,
-        "demo_replay": 0.35,
+        "ik_goals": 0.35,
+        "demo_replay": 0.25,
         "joint_target_jumps": 0.10,
         "ee_pushes": 0.10,
+        "carry": 0.20,
     }
     assert abs(sum(CONFIG["mixture"]["weights"].values()) - 1.0) < 1e-12
     warm = CONFIG["warm_start"]
@@ -147,6 +148,11 @@ def test_config_contract_and_warm_start():
         (lambda c: c["warm_start"].update(policy="arm_aware_v1"), "warm_start.policy"),
         (lambda c: c["warm_start"].update(iteration=15000), "warm_start.iteration"),
         (lambda c: c["warm_start"].update(not_v1=False), "not_v1"),
+        (lambda c: c["carry"].update(arm_joint_pos_rad=[0.0, 1.0]), "carry.arm_joint_pos_rad"),
+        (lambda c: c["carry"].update(arm_joint_pos_rad=[0.0, 0.05, 1.3, -0.95, 0.0, 0.28]), "narrowed"),
+        (lambda c: c["carry"].update(object_held=False), "object_held"),
+        (lambda c: c["carry"].update(capability_config="configs/capabilities/absent.yaml"), "not found"),
+        (lambda c: c["carry"].update(speed_names=["min", "max"]), "speed_names"),
         (lambda c: c["ee_pushes"].update(magnitude_n=[0.0, 25.0]), "magnitude_n"),
         (lambda c: c["ee_pushes"].update(interval_s=[1.0, 4.0]), "interval_s"),
         (lambda c: c["ee_pushes"].update(duration_s=-0.1), "duration_s"),
@@ -255,13 +261,18 @@ def test_mode_mixture_selection_and_determinism():
     for i, name in enumerate(ws.MODE_NAMES):
         freq = float(np.mean(out_a["mode_id"] == i))
         assert freq == pytest.approx(CONFIG["mixture"]["weights"][name], abs=0.03), (name, freq)
-    assert set(out_a) == {"arm_goal_q", "mode", "mode_id", "ee_push_active", "ee_push_force_n"}
+    assert set(out_a) == {
+        "arm_goal_q", "mode", "mode_id", "ee_push_active", "ee_push_force_n", "base_vel_cmd",
+    }
     assert out_a["arm_goal_q"].shape == (n, 6)
     assert out_a["ee_push_force_n"].shape == (n, 3)
+    assert out_a["base_vel_cmd"].shape == (n, 3)
+    non_carry = out_a["mode"] != "carry"
+    np.testing.assert_array_equal(out_a["base_vel_cmd"][non_carry], 0.0)
 
 
 def test_reset_subset_does_not_change_other_envs():
-    s = _sampler(_cfg({"ik_goals": 1.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0}), num_envs=3)
+    s = _sampler(_cfg({"ik_goals": 1.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0, "carry": 0.0}), num_envs=3)
     first = s.reset(now_s=0.0)
     s.step(0.02)
     only = s.reset([1], now_s=0.04)
@@ -274,7 +285,7 @@ def test_reset_subset_does_not_change_other_envs():
 
 
 def test_ik_mode_uses_pose_set_and_resamples_in_3_to_6_seconds():
-    cfg = _cfg({"ik_goals": 1.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0})
+    cfg = _cfg({"ik_goals": 1.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0, "carry": 0.0})
     poses = _poses(6)
     s = _sampler(cfg, poses=poses)
     out = s.reset(now_s=0.0)
@@ -294,7 +305,7 @@ def test_ik_mode_uses_pose_set_and_resamples_in_3_to_6_seconds():
 
 
 def test_demo_replay_holds_20hz_trajectory_and_rate_limits_by_default():
-    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 1.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0})
+    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 1.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0, "carry": 0.0})
     demo = _demos()[0]
     # Un-rate-limited replay: 50 Hz samples hold the 20 Hz demo frame (hold at 0.05 s steps).
     cfg_raw = copy.deepcopy(cfg)
@@ -337,7 +348,7 @@ def test_demo_replay_holds_20hz_trajectory_and_rate_limits_by_default():
 
 
 def test_joint_target_jumps_within_ranges_and_rate_limited():
-    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 0.0, "joint_target_jumps": 1.0, "ee_pushes": 0.0})
+    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 0.0, "joint_target_jumps": 1.0, "ee_pushes": 0.0, "carry": 0.0})
     s = _sampler(cfg)
     out = s.reset(now_s=0.0)
     assert out["mode"][0] == "joint_target_jumps"
@@ -363,7 +374,7 @@ def test_joint_target_jumps_within_ranges_and_rate_limited():
 
 
 def test_ee_push_mode_schedule_force_bounds_and_duration():
-    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 1.0})
+    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 1.0, "carry": 0.0})
     s = _sampler(cfg)
     s.reset(now_s=0.0)
     st = s._states[0]
@@ -422,7 +433,7 @@ def test_invalid_reset_and_step_inputs():
     s2 = _sampler(poses=_poses(4), demos=[])
     with pytest.raises(ValueError):
         # force demo mode with no demos
-        cfg = _cfg({"ik_goals": 0.0, "demo_replay": 1.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0})
+        cfg = _cfg({"ik_goals": 0.0, "demo_replay": 1.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0, "carry": 0.0})
         ws.WidenedArmSampler(cfg, num_envs=1, poses=_poses(), seed=1, demos=[]).reset()
 
 
@@ -437,3 +448,50 @@ def test_manifest_reports_sources_limits_and_no_sim_claim():
     assert m["warm_start"]["iteration"] == 18965
     assert set(m["joint_ranges_rad"]) == {"joint1", "joint2", "joint3", "joint4", "joint5", "joint6"}
     assert {d["name"] for d in m["demo_sources"]} == {"pick_place_scripted", "drawer_demos"}
+
+
+def test_carry_speeds_match_capability_and_carry_pose_in_narrowed_ranges():
+    speeds = ws.capability_carry_speeds(CONFIG["carry"]["capability_config"])
+    assert speeds == pytest.approx({"min": 0.5, "midpoint": 0.75, "max": 1.0})
+    pose = np.asarray(CONFIG["carry"]["arm_joint_pos_rad"], dtype=float)
+    low, high = ws.spec_limits_rad()
+    assert pose.shape == (6,) and np.all(pose >= low) and np.all(pose <= high)
+    s = _sampler()
+    lo, hi = s._jump_low, s._jump_high
+    assert np.all(pose >= lo - 1e-12) and np.all(pose <= hi + 1e-12)
+
+
+def test_carry_mode_folds_arm_rate_limited_holds_pose_and_commands_speeds():
+    cfg = _cfg({"ik_goals": 0.0, "demo_replay": 0.0, "joint_target_jumps": 0.0, "ee_pushes": 0.0, "carry": 1.0})
+    s = _sampler(cfg, num_envs=64, seed=5)
+    out = s.reset(now_s=0.0)
+    assert set(out["mode"]) == {"carry"}
+    carry_pose = np.asarray(cfg["carry"]["arm_joint_pos_rad"], dtype=float)
+    speeds = ws.capability_carry_speeds(cfg["carry"]["capability_config"])
+    allowed = {round(speeds[k], 12) for k in ws.CARRY_SPEED_NAMES}
+    seen_speeds = {round(float(v), 12) for v in out["base_vel_cmd"][:, 0]}
+    assert seen_speeds <= allowed and len(seen_speeds) >= 2
+    np.testing.assert_array_equal(out["base_vel_cmd"][:, 1:], 0.0)
+    prev = out["arm_goal_q"].copy()
+    assert np.all(np.abs(prev - np.asarray(cfg["sampler"]["initial_joint_pos_rad"])) <= LIMITS + 1e-9)
+    t = 0.0
+    for _ in range(400):  # 8 s at 50 Hz
+        t = round(t + 0.02, 10)
+        cur = s.step(t)
+        q = cur["arm_goal_q"]
+        assert np.all(np.abs(q - prev) <= LIMITS + 1e-9), "carry target step exceeded limiter"
+        np.testing.assert_array_equal(cur["base_vel_cmd"][:, 0], out["base_vel_cmd"][:, 0])
+        prev = q
+    np.testing.assert_allclose(prev, np.tile(carry_pose, (64, 1)), atol=1e-12)
+    # Reset re-samples the episode speed per env.
+    again = s.reset([0, 1], now_s=9.0)
+    assert set(again["mode"]) == {"carry"}
+
+
+def test_manifest_reports_carry_configuration():
+    s = _sampler(num_envs=2)
+    carry = s.manifest()["carry"]
+    assert carry["object_held"] is True
+    assert carry["arm_joint_pos_rad"] == [0.0, 1.94, 1.3, -0.95, 0.0, 0.28]
+    assert carry["speeds_mps"] == {"min": 0.5, "midpoint": 0.75, "max": 1.0}
+    assert carry["capability_config"] == "configs/capabilities/jeplo_adapted.yaml"

@@ -1,9 +1,10 @@
 """Widened arm sampler for arm-aware v2.1 leg-policy training (pure numpy; human calls only via adapters).
 
-Mixture over four per-episode arm modes: existing reachable-pose IK goals, replayed scripted-demo
-joint-target trajectories, rate-limited joint-target jumps, and IK goals with random end-effector
-pushes.  Pure CPU module; the Isaac Lab training env calls these methods from its events/step loop
-(integration points in ``outputs/s19_status/v21/status.md``); UNTESTED IN SIMULATOR.
+Mixture over five per-episode arm modes: existing reachable-pose IK goals, replayed scripted-demo
+joint-target trajectories, rate-limited joint-target jumps, IK goals with random end-effector
+pushes, and a carry configuration (arm folded holding the cube at the carry-test speeds).  Pure CPU
+module; the Isaac Lab training env calls these methods from its events/step loop (integration points
+in ``outputs/s19_status/v21/status.md``); UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations
@@ -23,7 +24,8 @@ SPEC_PATH = _REPO_ROOT / "common/cerberus_description/go2_arx5_spec.py"
 
 CONFIG_PATH = Path(__file__).with_name("configs") / "arm_aware_v2_1.yaml"
 LEG_BRIDGE_PATH = _REPO_ROOT / "policy/manipulation/skills/articulated_open/leg_bridge.py"
-MODE_NAMES: tuple[str, ...] = ("ik_goals", "demo_replay", "joint_target_jumps", "ee_pushes")
+MODE_NAMES: tuple[str, ...] = ("ik_goals", "demo_replay", "joint_target_jumps", "ee_pushes", "carry")
+CARRY_SPEED_NAMES: tuple[str, ...] = ("min", "midpoint", "max")
 WARM_START_POLICY = "arm_aware_v2"
 WARM_START_ITERATION = 18965
 
@@ -113,9 +115,37 @@ def _ranges_from_config(config: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarr
     return np.array(lows), np.array(highs)
 
 
+def resolve_repo_path(path: str | Path) -> Path:
+    p = Path(path)
+    return p if p.is_absolute() else _REPO_ROOT / p
+
+
+def capability_carry_speeds(capability_config: str | Path) -> dict[str, float]:
+    """Carry-test speeds from a capabilities YAML: min, midpoint, max forward speed (m/s)."""
+    path = resolve_repo_path(capability_config)
+    if not path.is_file():
+        raise FileNotFoundError(f"capability config not found: {path}")
+    with open(path, encoding="utf-8") as f:
+        cap = yaml.safe_load(f) or {}
+    try:
+        lo = float(cap["min_nonzero_speed"])
+        hi = float(cap["max_speed"]["vx"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"{path}: missing min_nonzero_speed or max_speed.vx") from exc
+    if not (np.isfinite(lo) and np.isfinite(hi)) or lo <= 0.0 or hi <= lo:
+        raise ValueError(f"{path}: invalid carry speed bounds min={lo}, max={hi}")
+    return {"min": lo, "midpoint": 0.5 * (lo + hi), "max": hi}
+
+
+def carry_pose_from_config(config: Mapping[str, Any]) -> np.ndarray:
+    """Validated 6-D folded carry arm pose from the ``carry`` config block."""
+    pose = np.asarray(config["carry"]["arm_joint_pos_rad"], dtype=np.float64).reshape(-1)
+    return pose
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     """Raise ValueError on malformed v2.1 sampler config or contract violations."""
-    for block in ("sampler", "mixture", "ik_goals", "demo_replay", "joint_target_jumps", "ee_pushes"):
+    for block in ("sampler", "mixture", "ik_goals", "demo_replay", "joint_target_jumps", "ee_pushes", "carry"):
         if not isinstance(config.get(block), Mapping):
             raise ValueError(f"config missing mapping block {block!r}")
     ws = config.get("warm_start")
@@ -204,6 +234,29 @@ def validate_config(config: Mapping[str, Any]) -> None:
     torque = np.asarray(pushes.get("torque_nm", (0.0, 0.0, 0.0)), dtype=float).reshape(-1)
     if torque.shape != (3,) or not np.isfinite(torque).all():
         raise ValueError("ee_pushes.torque_nm must be 3 finite values")
+
+    carry = config["carry"]
+    pose = carry_pose_from_config(config)
+    if pose.shape != (6,) or not np.isfinite(pose).all():
+        raise ValueError(f"carry.arm_joint_pos_rad must be 6 finite values, got {pose}")
+    spec_low, spec_high = spec_limits_rad()
+    if (pose < spec_low - 1e-12).any() or (pose > spec_high + 1e-12).any():
+        raise ValueError("carry.arm_joint_pos_rad outside ARX5 spec limits")
+    jump_low, jump_high = _ranges_from_config(config)
+    if (pose < jump_low - 1e-12).any() or (pose > jump_high + 1e-12).any():
+        raise ValueError("carry.arm_joint_pos_rad outside the v2 narrowed joint ranges")
+    if carry.get("object_held", True) is not True:
+        raise ValueError("carry.object_held must be true (carry holds the cube)")
+    if list(carry.get("speed_names", CARRY_SPEED_NAMES)) != list(CARRY_SPEED_NAMES):
+        raise ValueError(f"carry.speed_names must be {list(CARRY_SPEED_NAMES)}")
+    if not str(carry.get("capability_config", "")).strip():
+        raise ValueError("carry.capability_config must be non-empty")
+    try:
+        speeds = capability_carry_speeds(str(carry["capability_config"]))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"carry.capability_config invalid: {exc}") from exc
+    if not (0.0 < speeds["min"] < speeds["midpoint"] < speeds["max"]):
+        raise ValueError(f"carry speeds must be strictly increasing and positive, got {speeds}")
 
 
 def load_pose_set(npz_path: str | Path) -> tuple[np.ndarray, np.ndarray]:
@@ -420,6 +473,7 @@ class _EnvState:
     demo_t0_s: float = 0.0
     jump_target: np.ndarray | None = None
     next_jump_s: float = float("inf")
+    carry_speed_mps: float = 0.0
 
 
 class WidenedArmSampler:
@@ -450,6 +504,9 @@ class WidenedArmSampler:
             self.config["sampler"]["initial_joint_pos_rad"], dtype=np.float64
         )
         self._jump_low, self._jump_high = _ranges_from_config(self.config)
+        self._carry_pose = carry_pose_from_config(self.config)
+        speeds = capability_carry_speeds(str(self.config["carry"]["capability_config"]))
+        self._carry_speeds = np.array([speeds[k] for k in CARRY_SPEED_NAMES], dtype=np.float64)
         if step_limits_rad is None:
             configured = self.config["joint_target_jumps"].get("step_limits_rad")
             self.step_limits = (
@@ -653,6 +710,11 @@ class WidenedArmSampler:
                     if bool(self.config["demo_replay"].get("rate_limited", True))
                     else raw.copy()
                 )
+            elif mode == "carry":
+                st.goal_q = st.limiter.step(self._carry_pose)
+                st.carry_speed_mps = float(
+                    self._carry_speeds[int(rng.integers(0, self._carry_speeds.shape[0]))]
+                )
             else:  # joint_target_jumps
                 target = rng.uniform(self._jump_low, self._jump_high)
                 st.jump_target = target
@@ -670,17 +732,21 @@ class WidenedArmSampler:
         goals = np.stack([self._states[i].goal_q for i in ids], axis=0).astype(np.float64)
         active = np.zeros(k, dtype=bool)
         force = np.zeros((k, 3), dtype=np.float64)
+        base_cmd = np.zeros((k, 3), dtype=np.float64)
         for pos, i in enumerate(ids):
             st = self._states[i]
             if st.mode == "ee_pushes" and st.push_start_s <= float(self._now_s) < st.push_end_s:
                 active[pos] = True
                 force[pos] = st.push_force_n
+            if st.mode == "carry":
+                base_cmd[pos, 0] = st.carry_speed_mps
         return {
             "arm_goal_q": goals,
             "mode": modes,
             "mode_id": mode_ids,
             "ee_push_active": active,
             "ee_push_force_n": force,
+            "base_vel_cmd": base_cmd,
         }
 
     def _resample_push(self, st: _EnvState, rng: np.random.Generator, now_s: float) -> None:
@@ -743,6 +809,8 @@ class WidenedArmSampler:
                     idx = start
                 raw = st.demo_traj[idx]
                 st.goal_q = st.limiter.step(raw) if demo_rate_limited else raw.copy()
+            elif st.mode == "carry":
+                st.goal_q = st.limiter.step(self._carry_pose)
             else:  # joint_target_jumps
                 if now >= st.next_jump_s:
                     st.jump_target = rng.uniform(self._jump_low, self._jump_high)
@@ -770,17 +838,30 @@ class WidenedArmSampler:
                 name: [float(self._jump_low[i]), float(self._jump_high[i])]
                 for i, name in enumerate(arm_joint_names())
             },
+            "carry": {
+                "arm_joint_pos_rad": [float(v) for v in self._carry_pose],
+                "object_held": True,
+                "capability_config": str(self.config["carry"]["capability_config"]),
+                "speeds_mps": {
+                    name: float(value)
+                    for name, value in zip(CARRY_SPEED_NAMES, self._carry_speeds)
+                },
+                "base_vel_output": "base_vel_cmd (E,3) = [speed, 0, 0] in carry mode, else zeros",
+            },
             "warm_start": dict(self.config.get("warm_start", {})),
             "note": "pure CPU sampler; UNTESTED IN SIMULATOR",
         }
 
 
 __all__ = [
+    "CARRY_SPEED_NAMES",
     "CONFIG_PATH",
     "MODE_NAMES",
     "WARM_START_ITERATION",
     "WARM_START_POLICY",
     "WidenedArmSampler",
+    "capability_carry_speeds",
+    "carry_pose_from_config",
     "default_step_limits_rad",
     "load_config",
     "load_demo_sources",

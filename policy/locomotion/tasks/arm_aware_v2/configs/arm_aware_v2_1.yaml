@@ -1,7 +1,8 @@
 # Arm-aware v2.1 widened leg-policy arm sampler (CPU-prep config; SAMPLER only, no reward/obs change).
 # STATUS: CPU_PREP_NOT_RUN. Nothing here has been trained or run in the simulator.
 # Mixture of (a) reachable-pose IK goals, (b) scripted-demo arm joint-target replay,
-# (c) random end-effector pushes and (d) rate-limited joint-target jumps.
+# (c) random end-effector pushes, (d) rate-limited joint-target jumps and (e) carry
+# (arm folded with object held at the three measured carry-test speeds).
 
 meta:
   name: arm_aware_v2_1_widened_sampler
@@ -27,10 +28,11 @@ sampler:
 mixture:
   # Exclusive per-episode mode weights; must sum to 1.0.
   weights:
-    ik_goals: 0.45
-    demo_replay: 0.35
+    ik_goals: 0.35
+    demo_replay: 0.25
     joint_target_jumps: 0.10
     ee_pushes: 0.10
+    carry: 0.20
 
 ik_goals:
   # Existing v2 reachable pose set (arm_aware_v2 reachable_pose_set.py output).
@@ -70,6 +72,16 @@ joint_target_jumps:
     joint6: [-1.30, 1.30]
   step_limits_rad: null           # null -> policy/manipulation/skills/articulated_open/leg_bridge.py DEFAULT_ARM_STEP_LIMIT_RAD
 
+carry:
+  # Arm folded with the cube held, held for the whole episode while the base is commanded at a
+  # carry-test speed. Pose = median scripted-demo lift/carry pose (gripper closed, eef z > 0.04 m
+  # above grasp, n=7396 frames from s18/box_d/il_grid datasets/scripted_n200).
+  arm_joint_pos_rad: [0.0, 1.94, 1.30, -0.95, 0.0, 0.28]
+  object_held: true
+  # Speeds from the pre-registered carry test: min_nonzero_speed, midpoint, max_speed.vx.
+  capability_config: configs/capabilities/jeplo_adapted.yaml
+  speed_names: [min, midpoint, max]
+
 ee_pushes:
   interval_s: [2.0, 4.0]          # one random push every 2-4 s
   magnitude_n: [0.0, 20.0]        # 0-20 N
@@ -92,4 +104,6 @@ sources:
   ee_pushes.interval_s: "card c6 item (c)"
   ee_pushes.magnitude_n: "card c6 item (c)"
   ee_pushes.duration_s: ours
+  carry.arm_joint_pos_rad: "MEASURED demo lift/carry median (scripted_n200 parquet, 7396 frames)"
+  carry.capability_config: "carry-test pre-registration: min_nonzero_speed / midpoint / max_speed.vx"
   warm_start.iteration: "card c6 warm start"

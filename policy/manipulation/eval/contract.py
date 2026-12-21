@@ -57,6 +57,23 @@ def load_dataset_contract(
     return contract
 
 
+def normalize_scene_ref(ref: Any) -> str:
+    """Canonicalize a scene ref through the existing Arena backend normalizer (pure, lazy import).
+
+    Dataset metadata may record a CLI-style ref (``lightwheel:1:1``) while the simulator reports the
+    resolved Arena scene id (``lightwheel_kitchen_one_wall_coastal``); both normalize to the latter.
+    Non-Arena scene labels (e.g. the drawer's ``lab_cabinet_drawer``) are already canonical and are
+    returned unchanged when the Arena normalizer does not recognize them.
+    """
+    text = str(ref)
+    try:
+        from common.cerberus_worlds.backends.arena_backend import ArenaBackend
+
+        return str(ArenaBackend().normalize_scene_ref(text))
+    except (ImportError, ValueError):
+        return text
+
+
 def assert_runtime_contract(contract: Mapping[str, Any], runtime: Mapping[str, Any]) -> None:
     """Assert env id, scene, camera config, image resolution and control rate equal dataset metadata."""
     mismatches: list[str] = []
@@ -76,6 +93,12 @@ def assert_runtime_contract(contract: Mapping[str, Any], runtime: Mapping[str, A
         elif key in ("control_rate_hz", "control_dt_s"):
             if abs(float(got) - float(want)) > 1e-6:
                 mismatches.append(f"{key} {got!r} != {want!r}")
+        elif key == "scene":
+            if normalize_scene_ref(got) != normalize_scene_ref(want):
+                mismatches.append(
+                    f"scene {normalize_scene_ref(got)!r} != {normalize_scene_ref(want)!r} "
+                    f"(raw contract={want!r}, runtime={got!r})"
+                )
         elif key == "camera_sensors":
             if isinstance(got, Mapping) and isinstance(want, Mapping):
                 if dict(got) != dict(want):

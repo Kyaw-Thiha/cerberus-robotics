@@ -100,7 +100,8 @@ def test_drawer_contract_load_predicate_parity_and_abort(tmp_path):
         "control_dt_s": 0.05,
     }
     contract.assert_runtime_contract(loaded, runtime)
-    for key, badval in (("env_id", "other"), ("camera_sensors", {"wrist": "wrist_cam"}),
+    for key, badval in (("env_id", "other"), ("scene", "other_scene"),
+                        ("camera_sensors", {"wrist": "wrist_cam"}),
                         ("image_resolution", [128, 128]), ("control_rate_hz", 10.0)):
         bad = dict(runtime)
         bad[key] = badval

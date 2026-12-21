@@ -109,6 +109,16 @@ def test_contract_assertions_and_abort():
     bad3["control_rate_hz"] = 10.0
     with pytest.raises(contract.EvalContractError, match="control_rate_hz"):
         contract.assert_runtime_contract(contract_obj, bad3)
+    # Dataset metadata stores the CLI ref while vision_sim reports the resolved Arena scene id.
+    resolved = dict(runtime)
+    resolved["scene"] = "lightwheel_kitchen_one_wall_coastal"
+    assert contract_obj["scene"] == "lightwheel:1:1"
+    contract.assert_runtime_contract(contract_obj, resolved)
+    contract.assert_runtime_contract(resolved, contract_obj)  # both sides normalized
+    real_mismatch = dict(resolved)
+    real_mismatch["scene"] = "lightwheel_kitchen_one_wall_farmhouse1"
+    with pytest.raises(contract.EvalContractError, match="scene"):
+        contract.assert_runtime_contract(contract_obj, real_mismatch)
 
 
 def test_load_dataset_contract_from_converted_dataset(tmp_path):

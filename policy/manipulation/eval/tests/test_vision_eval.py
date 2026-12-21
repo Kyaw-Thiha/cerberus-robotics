@@ -483,3 +483,142 @@ def test_offset_targets_forward_matches_recorder_helper():
     ux, uy = 0.34 / norm, 0.10 / norm
     assert pick == pytest.approx([1.84 - 0.01 * ux, -2.50 - 0.01 * uy, 0.32])
     assert place == pytest.approx([1.84 - 0.03 * ux, -2.60 - 0.03 * uy, 0.291])
+
+
+def test_env_adapter_reset_slots_converts_numpy_initial_state_to_torch():
+    torch = pytest.importorskip("torch")
+
+    class _Data:
+        def __init__(self, pos, quat):
+            self.root_pos_w = torch.tensor([pos], dtype=torch.float32)
+            self.root_lin_vel_w = torch.zeros((1, 3), dtype=torch.float32)
+            self.root_quat_w = torch.tensor([quat], dtype=torch.float32)
+
+    class _Asset:
+        def __init__(self, pos, quat):
+            self.data = _Data(pos, quat)
+
+    class _Scene:
+        def __init__(self):
+            self.env_origins = torch.zeros((1, 3), dtype=torch.float32)
+            self._assets = {
+                "dex_cube": _Asset([1.84, -2.50, 0.324], [0.0, 0.0, 0.0, 1.0]),
+                "go2_arx5_plate": _Asset([1.84, -2.60, 0.306], [0.0, 0.0, 0.0, 1.0]),
+            }
+            self.writes = 0
+
+        def __getitem__(self, key):
+            return self._assets[key]
+
+        def write_data_to_sim(self):
+            self.writes += 1
+
+    class _Sim:
+        def __init__(self):
+            self.forwards = 0
+
+        def forward(self):
+            self.forwards += 1
+
+    class _ObservationManager:
+        def __init__(self):
+            self.calls = 0
+
+        def compute(self):
+            self.calls += 1
+            return {
+                "policy": {
+                    "joint_pos": torch.zeros((1, 20), dtype=torch.float32),
+                    "gripper_pos": torch.zeros((1, 2), dtype=torch.float32),
+                    "eef_pos": torch.tensor([[1.7, -2.6, 0.56]], dtype=torch.float32),
+                    "eef_quat": torch.tensor([[0.0, 0.0, 0.0, 1.0]], dtype=torch.float32),
+                }
+            }
+
+    class _Probe:
+        def contact(self, i):
+            return False
+
+    class _Env:
+        """Mimics IsaacLab scene.reset_to: every state leaf is cloned as a tensor."""
+
+        def __init__(self):
+            self.device = torch.device("cpu")
+            self.scene = _Scene()
+            self.sim = _Sim()
+            self.observation_manager = _ObservationManager()
+            self.resets = []
+
+        def reset_to(self, state, env_ids, is_relative=False):
+            seen = {}
+
+            def walk(node, path=""):
+                if isinstance(node, dict):
+                    for key, value in node.items():
+                        walk(value, f"{path}/{key}")
+                    return
+                cloned = node.clone()  # raises AttributeError for numpy leaves
+                assert torch.is_tensor(cloned) and cloned.device == self.device
+                seen[path] = cloned
+
+            walk(state)
+            self.resets.append((seen, env_ids.tolist(), is_relative))
+
+    env = _Env()
+    state = {
+        "num_envs": 1,
+        "env": env,
+        "pick_name": "dex_cube",
+        "plate_name": "go2_arx5_plate",
+        "plate_half_extents": [0.05, 0.05],
+        "plate_thickness_m": 0.01,
+        "env_id": "go2_arx5_kitchen_pick_and_place",
+        "scene": "lightwheel:1:1",
+        "camera_mode": "fixed",
+        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "image_resolution": [224, 224],
+        "control_rate_hz": 20.0,
+        "dt": 0.05,
+        "probe": _Probe(),
+    }
+    initial = {
+        "articulation": {
+            "robot": {
+                "root_pose": np.asarray([[1.5, -2.6, 0.329, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32),
+                "root_velocity": np.zeros((1, 6), dtype=np.float32),
+                "joint_position": np.zeros((1, 20), dtype=np.float32),
+                "joint_velocity": np.zeros((1, 20), dtype=np.float32),
+            }
+        },
+        "rigid_object": {
+            "dex_cube": {
+                "root_pose": np.asarray([[1.842, -2.501, 0.324, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32),
+                "root_velocity": np.zeros((1, 6), dtype=np.float32),
+            },
+            "go2_arx5_plate": {
+                "root_pose": np.asarray([[1.825, -2.686, 0.306, 0.0, 0.0, 0.0, 1.0]], dtype=np.float32),
+                "root_velocity": np.zeros((1, 6), dtype=np.float32),
+            },
+        },
+    }
+    adapter = vision_sim.IsaacPickPlaceEnvAdapter(state, initial_states_by_seed={1000: initial})
+    raw = adapter.reset_slots([0], [1000])
+    assert len(env.resets) == 1
+    seen, env_ids, is_relative = env.resets[0]
+    assert env_ids == [0] and is_relative is True
+    assert set(seen) == {
+        "/articulation/robot/root_pose",
+        "/articulation/robot/root_velocity",
+        "/articulation/robot/joint_position",
+        "/articulation/robot/joint_velocity",
+        "/rigid_object/dex_cube/root_pose",
+        "/rigid_object/dex_cube/root_velocity",
+        "/rigid_object/go2_arx5_plate/root_pose",
+        "/rigid_object/go2_arx5_plate/root_velocity",
+    }
+    assert torch.allclose(
+        seen["/rigid_object/dex_cube/root_pose"],
+        torch.tensor([[1.842, -2.501, 0.324, 0.0, 0.0, 0.0, 1.0]]),
+    )
+    assert raw["cube_pos"].shape == (1, 3)
+    assert env.scene.writes == 1 and env.sim.forwards == 1 and env.observation_manager.calls == 1

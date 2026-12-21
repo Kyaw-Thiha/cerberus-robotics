@@ -324,6 +324,25 @@ def load_replay_episodes(hdf5_path: str | Path, spec: Mapping[str, Any] | None =
     return episodes
 
 
+def select_initial_states(
+    episodes: Sequence[Mapping[str, Any]],
+    demo_indices: Sequence[int],
+    seeds: Sequence[int],
+) -> dict[int, Any]:
+    """Map each seed to the recorded initial_state of the matching demo index."""
+    if len(demo_indices) != len(seeds):
+        raise ValueError(f"need one demo index per seed: got {len(demo_indices)} demos for {len(seeds)} seeds")
+    selected: dict[int, Any] = {}
+    for seed, demo_idx in zip(seeds, demo_indices, strict=True):
+        idx = int(demo_idx)
+        if idx < 0 or idx >= len(episodes):
+            raise ValueError(f"demo index {idx} out of range for {len(episodes)} episodes")
+        initial_state = episodes[idx].get("initial_state")
+        if initial_state is not None:
+            selected[int(seed)] = initial_state
+    return selected
+
+
 def replay_maps(
     episodes: Sequence[Mapping[str, Any]],
     seeds: Sequence[int],

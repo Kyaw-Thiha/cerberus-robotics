@@ -56,6 +56,13 @@ def fixed_seeds(n_episodes: int, seed_base: int) -> list[int]:
     return [seed_base + i for i in range(n_episodes)]
 
 
+def parse_demo_indices(text: str) -> list[int]:
+    try:
+        return [int(tok.strip()) for tok in str(text).split(",") if tok.strip()]
+    except ValueError as exc:
+        raise EvalCliError(f"demo indices must be comma-separated ints, got {text!r}") from exc
+
+
 def validate_checkpoint_path(path: str | Path) -> Path:
     """Checkpoint is always an explicit path; reject auto-selection names such as 'best'/'last'."""
     p = Path(path)
@@ -117,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--expert-successes", default="")
     ap.add_argument("--deviations", default="")
     ap.add_argument("--train-log", default="", help="optional lerobot-train log for pretrained backbone check")
-    ap.add_argument("--hdf5", default="", help="source HDF5 for --policy replay")
+    ap.add_argument("--hdf5", default="", help="source HDF5 for --policy replay or --init-demos")
+    ap.add_argument("--init-demos", default="", help="comma demo indices in --hdf5 whose initial_state resets each seed")
     ap.add_argument("--save-videos", action="store_true", default=True)
     ap.add_argument("--no-videos", dest="save_videos", action="store_false")
     ap.add_argument("--config", default=str(DEFAULT_CONFIG))
@@ -147,6 +155,7 @@ def main(argv: list[str] | None = None) -> int:
     commit = args.commit or _git_commit()
     pretrained_flag: bool | str = "n/a"
     expert_successes: int | str = args.expert_successes
+    initial_states: dict[int, Any] | None = None
     if args.policy == "learned":
         if not args.checkpoint:
             raise EvalCliError("--checkpoint is required for --policy learned")
@@ -195,6 +204,31 @@ def main(argv: list[str] | None = None) -> int:
         if not initial_by_seed:
             raise EvalCliError("replay requested but HDF5 stores no initial_state for any episode")
         policy = ReplayPolicy(actions_by_seed)
+        initial_states = initial_by_seed
+
+    if args.init_demos:
+        if args.policy == "replay":
+            raise EvalCliError("--init-demos is only for learned/scripted_expert; replay already maps episodes")
+        if not args.hdf5:
+            raise EvalCliError("--hdf5 is required with --init-demos")
+        from policy.manipulation.eval.baselines import (
+            load_replay_episodes,
+            select_initial_states,
+        )
+
+        demo_ids = parse_demo_indices(args.init_demos)
+        if len(demo_ids) != len(seeds):
+            raise EvalCliError(f"--init-demos needs one demo per seed: got {len(demo_ids)} for {len(seeds)} seeds")
+        replay_eps = load_replay_episodes(args.hdf5, spec)
+        try:
+            initial_states = select_initial_states(replay_eps, demo_ids, seeds)
+        except ValueError as exc:
+            raise EvalCliError(str(exc)) from exc
+        if len(initial_states) < len(seeds):
+            deviations.append(f"init_states_missing_for_{len(seeds) - len(initial_states)}_seeds")
+        if not initial_states:
+            raise EvalCliError("--init-demos requested but HDF5 stores no initial_state for those episodes")
+        deviations.append("init_states_from_hdf5_demos_" + "_".join(str(i) for i in demo_ids))
 
     algo = args.algo or (args.policy if args.policy != "learned" else "act")
     cell_id = args.cell_id or f"{algo}__{obs_variant}__n{args.n_demos}__steps{args.steps}__{args.policy}"
@@ -214,7 +248,6 @@ def main(argv: list[str] | None = None) -> int:
         "device": str(ev.get("device", "cuda:0")),
     }
     state = build_vision_eval_env(eval_cfg)
-    initial_states = initial_by_seed if args.policy == "replay" else None
     adapter = IsaacPickPlaceEnvAdapter(state, initial_states_by_seed=initial_states)
     # Snapshot the actual built env contract and abort on any mismatch with dataset metadata.
     assert_runtime_contract(contract, adapter.runtime_contract())

@@ -32,6 +32,17 @@ def _to_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
+def _initial_state_tensors(state: Any, device: Any) -> Any:
+    """Convert recorded numpy initial_state leaves to tensors for IsaacLab scene.reset_to."""
+    if isinstance(state, Mapping):
+        return {key: _initial_state_tensors(value, device) for key, value in state.items()}
+    import torch
+
+    if torch.is_tensor(state):
+        return state.to(device)
+    return torch.as_tensor(np.asarray(state), dtype=torch.float32, device=device)
+
+
 def _file_md5(path: str | Path) -> str | None:
     import hashlib
 
@@ -285,7 +296,8 @@ class IsaacPickPlaceEnvAdapter:
                 import torch
 
                 if seed in initial and hasattr(self.env, "reset_to"):
-                    self.env.reset_to(initial[seed], torch.tensor([int(slot)], device=self.env.device),
+                    state = _initial_state_tensors(initial[seed], self.env.device)
+                    self.env.reset_to(state, torch.tensor([int(slot)], device=self.env.device),
                                       is_relative=True)
                 else:
                     self.env._reset_idx(torch.tensor([int(slot)], device=self.env.device))

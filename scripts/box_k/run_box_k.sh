@@ -504,9 +504,9 @@ item_k0b() {
   wait_for_hdf5_fetch K0b || return $?
   local out_dir="$BOXK_DATA_CONT/lerobot"
   local work="$WORK_CONT/K0b"
-  run_container K0b 7200 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/convert_pick_place_vision.py --hdf5 "$HDF5" --out-dir "$out_dir" --repo-id pick_place_scripted_vision --obs-variant vision --fps 20 --subset-counts 25,50,100,200 --report "$work/conversion_report_vision.json")" || return $?
+  run_container K0b 7200 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/convert_pick_place_vision.py --hdf5 "$HDF5" --out-dir "$out_dir" --repo-id pick_place_scripted_vision --obs-variant vision --fps 20 --video-codec libx264 --subset-counts 25,50,100,200 --report "$work/conversion_report_vision.json")" || return $?
   run_container K0b 3600 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/dataset_check.py --lerobot "$out_dir/pick_place_scripted_vision" --obs-variant vision --contact-sheet "$work/contact_sheet_vision.png" --variation-json "$work/variation_vision.json")" || return $?
-  run_container K0b 7200 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/convert_pick_place_vision.py --hdf5 "$HDF5" --out-dir "$out_dir" --repo-id pick_place_scripted_privileged --obs-variant privileged --fps 20 --subset-counts 25,50,100,200 --report "$work/conversion_report_privileged.json")" || return $?
+  run_container K0b 7200 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/convert_pick_place_vision.py --hdf5 "$HDF5" --out-dir "$out_dir" --repo-id pick_place_scripted_privileged --obs-variant privileged --fps 20 --video-codec libx264 --subset-counts 25,50,100,200 --report "$work/conversion_report_privileged.json")" || return $?
   run_container K0b 3600 0 "$(quote_cmd /workspace/isaaclab/isaaclab.sh -p scripts/dataset_check.py --lerobot "$out_dir/pick_place_scripted_privileged" --obs-variant privileged --contact-sheet "$work/contact_sheet_privileged.png" --variation-json "$work/variation_privileged.json")" || return $?
   upload_rclone_dir "pick-vision" "$(to_host_path "$out_dir/pick_place_scripted_vision")" "s20/box_k/lerobot/pick_place_scripted_vision" || return $?
   upload_rclone_dir "pick-privileged" "$(to_host_path "$out_dir/pick_place_scripted_privileged")" "s20/box_k/lerobot/pick_place_scripted_privileged" || return $?

@@ -5,7 +5,7 @@ set -euo pipefail
 PYDEPS=/workspace/cerberus-data/pydeps
 TMP=/workspace/cerberus-data/pydeps_tmp
 rm -rf "$TMP"
-/isaac-sim/python.sh -m pip install -q --target "$TMP" "lerobot[dataset]==0.7.1"
+/isaac-sim/python.sh -m pip install -q --target "$TMP" "lerobot[dataset,training]==0.7.1"
 SP=$(/isaac-sim/python.sh -c "import numpy,os;print(os.path.dirname(os.path.dirname(numpy.__file__)))")
 # Keep only packages the image lacks, so numpy/torch stay the image's.
 for d in $(ls "$TMP"); do

@@ -1,0 +1,382 @@
+"""CPU tests for the vision eval harness: contract, obs builder, parallel rollout, baselines, videos."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from policy.manipulation.datasets import obs_spec, vision_dataset
+from policy.manipulation.datasets.tests.synthetic_hdf5 import write_synthetic_hdf5
+from policy.manipulation.eval import (
+    baselines,
+    contract,
+    obs_builder,
+    policy_loader,
+    rollout,
+    videos,
+)
+from scripts import eval_pick_place_vision as eval_cli
+
+
+def _raw_obs_batch(batch: int, base: float = 0.0, frames: bool = False) -> dict:
+    raw = {
+        "joint_pos": np.zeros((batch, 20), dtype=np.float32),
+        "gripper_pos": np.zeros((batch, 2), dtype=np.float32),
+        "eef_pos": np.tile(np.asarray([base, 0.1, 0.3], dtype=np.float32), (batch, 1)),
+        "eef_quat": np.tile(np.asarray([0.0, 0.0, 0.0, 1.0], dtype=np.float32), (batch, 1)),
+        "cube_pos": np.tile(np.asarray([1.84, -2.50, 0.32], dtype=np.float32), (batch, 1)),
+        "cube_vel": np.zeros((batch, 3), dtype=np.float32),
+        "eef_pos_full": np.tile(np.asarray([1.84, -2.50, 0.32], dtype=np.float32), (batch, 1)),
+        "plate_center": np.tile(np.asarray([1.82, -2.68, 0.311], dtype=np.float32), (batch, 1)),
+        "plate_half_extents": np.tile(np.asarray([0.05, 0.05], dtype=np.float32), (batch, 1)),
+        "gripper_contact": np.zeros(batch, dtype=bool),
+        "cube_quat": np.tile(np.asarray([0.0, 0.0, 0.0, 1.0], dtype=np.float32), (batch, 1)),
+        "cube_pose": np.tile(np.asarray([1.84, -2.50, 0.32, 0, 0, 0, 1], dtype=np.float32), (batch, 1)),
+        "plate_pose": np.tile(np.asarray([1.82, -2.68, 0.306, 0, 0, 0, 1], dtype=np.float32), (batch, 1)),
+    }
+    raw["joint_pos"][:, 8] = base
+    if frames:
+        imgs = {}
+        for key, shift in (("wrist_cam_rgb", 0), ("global_cam_rgb", 10)):
+            arr = np.zeros((batch, 224, 224, 3), dtype=np.uint8)
+            arr[..., 0] = 10 + shift
+            arr[..., 1] = 20 + shift
+            arr[..., 2] = 30 + shift
+            imgs[key] = arr
+        raw["images"] = imgs
+    return raw
+
+
+def test_obs_builder_vision_shapes_rgb_order_and_range():
+    spec = obs_spec.load_observation_spec()
+    raw = _raw_obs_batch(2, base=0.5, frames=True)
+    obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
+    assert set(obs) == {"observation.state", "observation.images.wrist", "observation.images.global"}
+    assert obs["observation.state"].shape == (2, 15)
+    assert obs["observation.state"].dtype == np.float32
+    wrist = obs["observation.images.wrist"]
+    assert wrist.shape == (2, 3, 224, 224) and wrist.dtype == np.float32
+    # RGB order preserved: R=10/255, G=20/255, B=30/255 (no BGR swap), range in [0,1]
+    assert wrist[0, 0, 0, 0] == pytest.approx(10 / 255.0, abs=1e-6)
+    assert wrist[0, 1, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
+    assert wrist[0, 2, 0, 0] == pytest.approx(30 / 255.0, abs=1e-6)
+    assert float(wrist.min()) >= 0.0 and float(wrist.max()) <= 1.0
+    assert obs["observation.images.global"][0, 0, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
+    assert obs_builder.assert_eval_observation(obs, spec=spec, obs_variant="vision") == []
+
+
+def test_obs_builder_privileged_env_state_base_frame():
+    spec = obs_spec.load_observation_spec()
+    raw = _raw_obs_batch(1)
+    obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="privileged")
+    assert set(obs) == {"observation.state", "observation.environment_state"}
+    env_state = obs["observation.environment_state"]
+    assert env_state.shape == (1, 14)
+    assert env_state[0, :3] == pytest.approx([0.34, 0.10, -0.015], abs=1e-5)
+    assert env_state[0, 7:10] == pytest.approx([0.32, -0.08, -0.029], abs=1e-5)
+    assert obs_builder.assert_eval_observation(obs, spec=spec, obs_variant="privileged") == []
+
+
+def test_obs_builder_rejects_bad_dtype_and_resolution():
+    spec = obs_spec.load_observation_spec()
+    raw = _raw_obs_batch(1, frames=True)
+    raw["images"]["wrist_cam_rgb"] = raw["images"]["wrist_cam_rgb"].astype(np.float32)
+    with pytest.raises(obs_builder.ObservationBuilderError, match="uint8"):
+        obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
+
+
+def test_contract_assertions_and_abort():
+    spec = obs_spec.load_observation_spec()
+    runtime = eval_cli._expected_runtime_from_spec(spec)
+    text = json.dumps(runtime)
+    contract_obj = dict(json.loads(text))
+    contract_obj["dataset_id"] = "ds"
+    contract_obj["predicate_version"] = "pick_place_strict_v1"
+    contract.assert_runtime_contract(contract_obj, runtime)
+    bad = dict(runtime)
+    bad["image_resolution"] = [128, 128]
+    with pytest.raises(contract.EvalContractError, match="image_resolution"):
+        contract.assert_runtime_contract(contract_obj, bad)
+    bad2 = dict(runtime)
+    bad2["env_id"] = "other_env"
+    with pytest.raises(contract.EvalContractError, match="env_id"):
+        contract.assert_runtime_contract(contract_obj, bad2)
+    bad3 = dict(runtime)
+    bad3["control_rate_hz"] = 10.0
+    with pytest.raises(contract.EvalContractError, match="control_rate_hz"):
+        contract.assert_runtime_contract(contract_obj, bad3)
+
+
+def test_load_dataset_contract_from_converted_dataset(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    pytest.importorskip("pyarrow")
+    hdf5 = write_synthetic_hdf5(tmp_path / "demos.hdf5")
+    root = tmp_path / "out" / "pick_place_privileged"
+    eps = vision_dataset.iter_hdf5_episodes(hdf5, obs_variant="privileged")
+    vision_dataset.write_vision_dataset(
+        eps, root, repo_id="pick_place_privileged", obs_variant="privileged",
+        fps=20.0, source_hdf5=str(hdf5),
+    )
+    loaded = contract.load_dataset_contract(root)
+    assert loaded["obs_variant"] == "privileged"
+    assert loaded["env_id"] == "go2_arx5_kitchen_pick_and_place"
+    assert loaded["scene"] == "lightwheel:1:1"
+    assert loaded["control_rate_hz"] == 20
+    assert loaded["image_resolution"] == [224, 224]
+    assert loaded["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert loaded["predicate_version"] == "pick_place_strict_v1"
+
+
+class _FakeEnv:
+    """Deterministic tiny env: state evolves from seed + action; some seeds finish early."""
+
+    def __init__(self, num_envs: int, early_done: dict[int, int] | None = None) -> None:
+        self.num_envs = num_envs
+        self.early_done = early_done or {}
+        self.slot: list[dict] = [
+            {"seed": 0, "step": 0, "done": True, "applied": []} for _ in range(num_envs)
+        ]
+        self.history: dict[int, list[np.ndarray]] = {}
+
+    def _obs(self) -> dict:
+        b = self.num_envs
+        raw = _raw_obs_batch(b)
+        done = np.zeros(b, dtype=bool)
+        for i, s in enumerate(self.slot):
+            seed = s["seed"]
+            raw["joint_pos"][i, 8] = float(seed) * 0.01 + 0.001 * s["step"]
+            raw["eef_pos"][i] = [float(seed) * 0.1, 0.2, 0.3 + 0.01 * s["step"]]
+            raw["cube_pos"][i] = [float(seed) * 0.1, 0.2, 0.3 + 0.01 * s["step"]]
+            raw["cube_pose"][i, :3] = raw["cube_pos"][i]
+            limit = self.early_done.get(seed)
+            if not s["done"] and limit is not None and s["step"] >= limit:
+                s["done"] = True
+            if s["done"]:
+                done[i] = True
+        raw["done"] = done
+        return raw
+
+    def reset_slots(self, slot_indices, seeds):
+        for slot, seed in zip(slot_indices, seeds, strict=True):
+            self.slot[slot] = {"seed": int(seed), "step": 0, "done": False, "applied": []}
+            self.history[int(seed)] = []
+        return self._obs()
+
+    def step(self, actions):
+        for i, s in enumerate(self.slot):
+            if s["done"]:
+                continue
+            act = np.asarray(actions[i], dtype=np.float32).copy()
+            s["applied"].append(act)
+            self.history[s["seed"]].append(act)
+            s["step"] += 1
+        return self._obs()
+
+
+class _DummyChunkPolicy:
+    """Chunk policy: chunk value derives from the current observation (seed encoded in state[0])."""
+
+    chunk = 4
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def __call__(self, obs):
+        self.calls += 1
+        state = obs["observation.state"]
+        batch = state.shape[0]
+        out = np.zeros((batch, self.chunk, 7), dtype=np.float32)
+        for t in range(self.chunk):
+            out[:, t, 0] = state[:, 0] * 100.0 + t
+            out[:, t, 6] = 1.0
+        return out
+
+
+def test_parallel_rollout_matches_sequential_and_no_stale_queue_after_early_finish():
+    seeds = [1, 2, 3, 4, 5, 6, 7, 8]
+    early = {2: 3, 5: 2}  # slots finish early and pick up the next seed mid-run
+    max_steps = 6
+
+    def run(parallel: int, early_map: dict[int, int]):
+        env = _FakeEnv(parallel, early_done=early_map)
+        policy = _DummyChunkPolicy()
+        res = rollout.run_rollout(
+            env, policy, seeds, max_episode_steps=max_steps, obs_variant="privileged",
+        )
+        applied = {seed: [a.copy() for a in arrs] for seed, arrs in env.history.items()}
+        return res, applied
+
+    res8, applied8 = run(8, early)
+    # sequential: one env, run all seeds with same early-done map
+    res1_list = []
+    applied1: dict[int, list] = {}
+    for seed in seeds:
+        env = _FakeEnv(1, early_done=early)
+        policy = _DummyChunkPolicy()
+        res = rollout.run_rollout(env, policy, [seed], max_episode_steps=max_steps, obs_variant="privileged")
+        res1_list.extend(res["episodes"])
+        applied1[seed] = [a.copy() for a in env.slot[0]["applied"]]
+    assert len(res8["episodes"]) == len(seeds)
+    assert [r["seed"] for r in res8["episodes"]] == seeds
+    assert [r["seed"] for r in res1_list] == seeds
+    for seed in seeds:
+        n_steps = early.get(seed, max_steps)
+        assert len(applied8[seed]) == n_steps
+        assert len(applied1[seed]) == n_steps
+        for a8, a1 in zip(applied8[seed], applied1[seed], strict=True):
+            assert np.allclose(a8, a1), (seed, a8, a1)
+        # first action after reset must be derived from the new seed's obs (x=seed/10 -> *100 = seed*10)
+        assert applied1[seed][0][0] == pytest.approx(float(seed), abs=1e-4)
+    for r8, r1 in zip(res8["episodes"], res1_list, strict=True):
+        assert r8 == r1
+
+
+def test_action_queue_per_env_clear_and_chunk():
+    q = rollout.ActionQueue()
+    q.push_chunk(np.arange(14, dtype=np.float32).reshape(2, 7))
+    assert len(q) == 2
+    assert q.pop()[0] == 0.0
+    assert q.pop()[6] == 13.0
+    assert q.pop() is None
+    q.push_chunk(np.ones(7, dtype=np.float32))
+    q.clear()
+    assert len(q) == 0
+
+
+def test_failure_tags_from_predicate_subflags():
+    from types import SimpleNamespace
+
+    def res(**kw):
+        base = {
+            "strict_success": False, "picked": True, "held_through": True, "released": True,
+            "rests_on_plate": False, "lifted": True, "transported": True, "descended": True,
+        }
+        base.update(kw)
+        return SimpleNamespace(**base)
+
+    assert rollout._failure_tag(res(strict_success=True, rests_on_plate=True)) == "success"
+    assert rollout._failure_tag(res(picked=False)) == "no_grasp"
+    assert rollout._failure_tag(res(held_through=False)) == "dropped"
+    assert rollout._failure_tag(res(rests_on_plate=False)) == "placed_outside"
+    assert rollout._failure_tag(res(lifted=False, rests_on_plate=True)) == "other"
+    assert rollout._failure_tag(res(released=False)) == "timeout"
+
+
+def test_score_trajectory_grasp_and_drop_steps():
+    slot = rollout._Slot(0)
+    slot.cube_pos = [np.asarray([0.0, 0.0, 0.0])] * 4
+    slot.cube_vel = [np.zeros(3)] * 4
+    slot.ee_pos = [np.asarray([0.0, 0.0, 0.0])] * 4
+    slot.closed = [False, True, True, True]
+    slot.contact = [False, True, False, False]
+    slot.step = 4
+    # manually simulate first grasp index 1 and drop index 2 via helper semantics
+    slot.first_grasp = 1
+    slot.first_drop = 2
+    out = rollout.score_trajectory(
+        slot, np.asarray([0.0, 0.0, 0.0]), np.asarray([0.05, 0.05]), 0.05,
+        predicate_fn=lambda traj: type("R", (), {
+            "strict_success": False, "picked": True, "held_through": False, "released": False,
+            "rests_on_plate": False, "lifted": False, "transported": False, "descended": False,
+            "reason": "x",
+        })(),
+    )
+    assert out["failure_tag"] == "dropped"
+    assert out["step_first_grasp"] == 1 and out["step_first_drop"] == 2
+
+
+def test_results_row_and_episode_json(tmp_path):
+    row = rollout.results_row(
+        cell_id="c1", algo="act", obs_variant="vision", data_source="scripted", n_demos=100,
+        steps=100000, seed=1000, n_eval=50, successes=20, expert_successes=50,
+        env_id="go2_arx5_kitchen_pick_and_place", scene="lightwheel:1:1", dataset_id="ds",
+        predicate_version="pick_place_strict_v1", commit="abc123", pretrained_backbone_loaded=True,
+        deviations="",
+    )
+    assert list(row.keys()) == list(rollout.RESULTS_COLUMNS)
+    assert row["wilson_lo"] < 0.4 < row["wilson_hi"]
+    csv_path = rollout.upsert_results_row(tmp_path / "results.csv", row)
+    row2 = dict(row, cell_id="c2", successes=30)
+    rollout.upsert_results_row(csv_path, row2)
+    lines = csv_path.read_text().strip().splitlines()
+    assert len(lines) == 3
+    paths = rollout.write_episode_records(tmp_path, "c1", [
+        {"seed": 1000, "success": True, "failure_tag": "success", "step_first_grasp": 10,
+         "step_first_drop": None, "steps": 600, "reason": "ok"}
+    ])
+    doc = json.loads(paths[0].read_text())
+    assert doc["seed"] == 1000 and doc["success"] is True
+    assert doc["step_first_grasp"] == 10 and doc["step_first_drop"] is None
+
+
+def test_checkpoint_path_validation_and_backbone_checks(tmp_path):
+    with pytest.raises(eval_cli.EvalCliError, match="best"):
+        eval_cli.validate_checkpoint_path(tmp_path / "checkpoints" / "best" / "pretrained_model")
+    ckpt = tmp_path / "ckpt" / "pretrained_model"
+    ckpt.mkdir(parents=True)
+    (ckpt / "config.json").write_text(json.dumps({"pretrained_backbone_weights": "ResNet18_Weights.IMAGENET1K_V1"}))
+    assert eval_cli.validate_checkpoint_path(ckpt) == ckpt
+    assert policy_loader.checkpoint_pretrained_backbone_loaded(ckpt) is True
+    log = tmp_path / "train.log"
+    log.write_text("Creating policy\n'pretrained_backbone_weights': 'ResNet18_Weights.IMAGENET1K_V1'\n")
+    check = policy_loader.check_pretrained_backbone_log(log)
+    assert check["loaded"] is True
+    assert check["predicted_backbone"] == "ResNet18_Weights.IMAGENET1K_V1"
+    assert eval_cli.expert_health(45, 50) == {"rate": 0.9, "ok": True, "min_rate": 0.9}
+    assert eval_cli.expert_health(44, 50)["ok"] is False
+
+
+def test_baselines_replay_and_scripted_expert_action_shape():
+    actions_by_seed = {7: np.arange(21, dtype=np.float32).reshape(3, 7)}
+    replay = baselines.ReplayPolicy(actions_by_seed)
+    replay.reset_slots([0], [7])
+    raw = _raw_obs_batch(1)
+    assert np.allclose(replay(raw)[0], actions_by_seed[7][0])
+    assert np.allclose(replay(raw)[0], actions_by_seed[7][1])
+    assert np.allclose(replay(raw)[0], actions_by_seed[7][2])
+    hold = replay(raw)[0]
+    assert hold[6] == 1.0 and np.allclose(hold[:6], 0.0)
+
+    expert = baselines.ScriptedExpertPolicy()
+    raw = _raw_obs_batch(1)
+    raw["plate_center"][0] = [1.82, -2.68, 0.311]
+    raw["eef_pos"][0] = [1.5, -2.6, 0.5]
+    out = expert(raw)
+    assert out.shape == (1, 7)
+    assert out[0, 6] == 1.0  # ABOVE_PICK holds gripper open
+    expert.reset_slots([0], [1])
+    assert baselines.axis_angle_from_quat(np.asarray([0.0, 0.0, 0.0, 1.0])).tolist() == [0.0, 0.0, 0.0]
+
+
+def test_video_collector_quota_and_side_by_side(tmp_path):
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg not installed")
+    collector = videos.VideoCollector(tmp_path, "cell0", fps=20, max_successes=3, max_failures=5)
+    successes = 0
+    failures = 0
+    for ep in range(12):
+        slot = ep % 2
+        raw = _raw_obs_batch(1, frames=True)
+        for _ in range(3):
+            collector.on_step(slot, 1, raw)
+        record = {"seed": 1000 + ep, "success": ep % 3 == 0, "failure_tag": "no_grasp"}
+        if record["success"]:
+            successes += 1
+        else:
+            failures += 1
+        collector.on_episode_end(slot, record)
+    assert collector.successes_written == min(3, successes)
+    assert collector.failures_written == min(5, failures)
+    assert len(collector.written) == collector.successes_written + collector.failures_written
+    assert all(Path(p).is_file() and Path(p).stat().st_size > 0 for p in collector.written)
+    selected = videos.select_video_episodes(
+        [{"seed": 1, "success": True, "failure_tag": "success"},
+         {"seed": 2, "success": False, "failure_tag": "no_grasp"},
+         {"seed": 3, "success": True, "failure_tag": "success"}],
+        max_successes=1, max_failures=1,
+    )
+    assert [r["seed"] for r in selected] == [1, 2]

@@ -1,0 +1,268 @@
+"""Closed-loop vision eval sim adapter for the Lightwheel kitchen pick_place env.
+
+All simulator glue here is UNTESTED IN SIMULATOR on the CPU laptop (Isaac Sim/Isaac Lab absent); its pure
+pieces (contract assertions, observation building, rollout queues) are CPU-tested separately.
+"""
+
+from __future__ import annotations
+
+import os
+import random
+import tempfile
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from policy.manipulation.eval.contract import EvalContractError
+
+_DEFAULT_EVAL = {
+    "parallel_envs": 8,
+    "max_episode_steps": 600,
+    "dt": 0.05,
+    "device": "cuda:0",
+    "seed": 1,
+}
+
+
+def _to_numpy(value: Any) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
+    """Build the same kitchen pick_place env as demo collection, with cameras enabled (UNTESTED IN SIM)."""
+    import sys
+
+    import yaml
+
+    from policy.manipulation.eval import sim_runner as sr
+
+    repo = Path(__file__).resolve().parents[3]
+    q4 = repo / "docs" / "arena_spike" / "q4"
+    q3 = repo / "docs" / "arena_spike" / "q3"
+    for p in (str(repo), str(q4), str(q3)):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    cfg = yaml.safe_load((repo / "configs" / "pick_place_demos.yaml").read_text())
+    from scripts.collect_scripted_demos import build_place_spec
+
+    spec = build_place_spec(cfg)
+    import q4_physics
+
+    asset = q4_physics.asset_for(spec)
+    if asset:
+        os.environ["CERBERUS_GO2_ARX5_USD"] = str(asset)
+        os.environ["CERBERUS_FUSED_USD"] = str(asset)
+    sr._install_offline_floorplan_fallback()
+    import scripts.arena_mimic_go2_arx5 as rec
+
+    num_envs = int(eval_cfg.get("parallel_envs", _DEFAULT_EVAL["parallel_envs"]))
+    max_steps = int(eval_cfg.get("max_episode_steps", _DEFAULT_EVAL["max_episode_steps"]))
+    dt = float(eval_cfg.get("dt", _DEFAULT_EVAL["dt"]))
+    seed = int(eval_cfg.get("seed", _DEFAULT_EVAL["seed"]))
+    device = str(eval_cfg.get("device", _DEFAULT_EVAL["device"]))
+    resolution = int(cfg.get("camera", {}).get("resolution", 224))
+    data_root = os.environ.get("DATA")
+    if data_root:
+        out_dir = Path(data_root) / "il_grid_red" / "eval_tmp"
+        out_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        out_dir = Path(tempfile.mkdtemp(prefix="cerberus-eval-"))
+    argv = [
+        "record", "--headless", "--overwrite", "--pick_kind", "arena", "--pick_object", "dex_cube",
+        "--num_envs", str(num_envs), "--num_demos", "1", "--max_attempts", "1",
+        "--output", str(out_dir / "eval_dummy.hdf5"), "--seed", str(seed), "--device", device,
+        "--enable_cameras", "--camera_mode", "fixed", "--camera_resolution", str(resolution),
+        "--hold_mode", str(spec.get("hold", "as_run")),
+        "--lift_speed_m_s", str(float(spec.get("lift_speed_m_s", 0.10))),
+        "--lift_speed_scale", str(float(spec.get("lift_speed_scale", 1.0))),
+        "--settle_delay_s", str(float(spec.get("settle_delay_s", 0.0))),
+        "--pick_center_dz", str(float(spec.get("pick_center_dz", 0.0) or 0.0)),
+        "--grasp_yaw_deg", str(float(spec.get("grasp_yaw_deg", 0.0))),
+        "--grasp_pitch_deg", str(float(spec.get("grasp_pitch_deg", 90.0))),
+        "--grasp_forward_offset_m", str(float(spec.get("grasp_forward_offset_m", 0.0))),
+        "--place_forward_offset_m", str(float(spec.get("place_forward_offset_m", 0.0))),
+        "--descend_place_speed_scale", str(float(spec.get("descend_place_speed_scale", 1.0))),
+        "--place_hold_steps", str(int(spec.get("place_hold_steps", 0))),
+        "--max_episode_steps", str(max_steps),
+    ]
+    rec_args = rec.build_parser().parse_args(argv)
+    plan = rec.resolve_plan(rec_args)
+    rec.registry.get_backend(rec.BACKEND).prepare_scene_env(plan["scene_id"])
+    sr._EVAL_APP = rec._launch_app(rec_args)
+    rec._purge_leaked_isaaclab_assets()
+    rec.registry.get_backend(rec.BACKEND).register_embodiment(rec.GO2_ARX5_EMBODIMENT)
+    name, env_cfg, _kwargs = rec._compose_env(rec_args, mimic=True)
+    q4_physics.apply_physics_overrides(env_cfg, spec)
+    env_cfg.terminations.success = env_cfg.terminations.success.replace(func=rec._never_terminate, params={})
+    if getattr(env_cfg.terminations, "time_out", None) is not None:
+        env_cfg.terminations.time_out = None
+    env_cfg.observations.policy.concatenate_terms = False
+    env_cfg.episode_length_s = float(max_steps) * dt
+    import gymnasium as gym
+
+    env = gym.make(name, cfg=env_cfg).unwrapped
+    opts = rec.emb.options_from_namespace(rec_args)
+    pick_name = rec.emb.pick_entity_name(opts)
+    random.seed(seed)
+    try:
+        import torch
+
+        torch.manual_seed(seed)
+    except Exception:  # noqa: BLE001
+        pass
+    probe = sr._PadCubeContacts(env, pick_name, num_envs)
+    scoring = cfg.get("scoring") or {}
+    plate_size = scoring.get("plate_size_m", [0.10, 0.10])
+    sim_dt = float(getattr(env.cfg.sim, "dt", 0.01))
+    decimation = int(getattr(env.cfg, "decimation", 5))
+    control_rate_hz = 1.0 / (sim_dt * decimation)
+    return {
+        "env": env,
+        "probe": probe,
+        "pick_name": pick_name,
+        "plate_name": rec.emb.PLATE_NAME,
+        "plate_half_extents": [float(plate_size[0]) / 2.0, float(plate_size[1]) / 2.0],
+        "plate_thickness_m": float(scoring.get("plate_thickness_m", 0.01)),
+        "object_height_m": float(scoring.get("object_height_m", 0.04)),
+        "num_envs": num_envs,
+        "max_steps": max_steps,
+        "dt": dt,
+        "control_rate_hz": control_rate_hz,
+        "image_resolution": [resolution, resolution],
+        "camera_mode": "fixed",
+        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "env_id": name,
+        "scene": plan["scene_id"],
+        "device": env.device,
+    }
+
+
+class IsaacPickPlaceEnvAdapter:
+    """Adapter exposing reset_slots/step/number-of-envs raw observation protocol to rollout.run_rollout."""
+
+    def __init__(self, state: Mapping[str, Any], *, initial_states_by_seed: Mapping[int, Any] | None = None) -> None:
+        self.state = dict(state)
+        self.env = self.state["env"]
+        self.num_envs = int(self.state["num_envs"])
+        self.initial_states_by_seed = dict(initial_states_by_seed or {})
+        self._last_obs: Any = None
+        self._warning_printed = False
+
+    def runtime_contract(self) -> dict[str, Any]:
+        return {
+            "env_id": self.state["env_id"],
+            "scene": self.state["scene"],
+            "camera_mode": self.state["camera_mode"],
+            "camera_sensors": self.state["camera_sensors"],
+            "image_resolution": self.state["image_resolution"],
+            "control_rate_hz": self.state["control_rate_hz"],
+            "control_dt_s": self.state["dt"],
+        }
+
+    def _seed_rngs(self, seed: int) -> None:
+        random.seed(int(seed))
+        np.random.seed(int(seed) % (2**32 - 1))
+        try:
+            import torch
+
+            torch.manual_seed(int(seed))
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _compute_obs(self) -> Any:
+        self.env.obs_buf = self.env.observation_manager.compute()
+        return self.env.obs_buf
+
+    def reset_slots(self, slot_indices: list[int], seeds: list[int]) -> Any:
+        initial = self.initial_states_by_seed
+        for slot, seed in zip(slot_indices, seeds, strict=True):
+            self._seed_rngs(seed)
+            try:
+                import torch
+
+                if seed in initial and hasattr(self.env, "reset_to"):
+                    self.env.reset_to(initial[seed], torch.tensor([int(slot)], device=self.env.device),
+                                      is_relative=True)
+                else:
+                    self.env._reset_idx(torch.tensor([int(slot)], device=self.env.device))
+            except Exception as exc:
+                raise EvalContractError(f"per-slot reset failed for slot {slot} seed {seed}: {exc}") from exc
+        self._last_obs = self._compute_obs()
+        return self._extract_raw(self._last_obs)
+
+    def step(self, actions: np.ndarray) -> dict[str, Any]:
+        import torch
+
+        action = torch.as_tensor(np.asarray(actions, dtype=np.float32), dtype=torch.float32, device=self.env.device)
+        out = self.env.step(action)
+        obs = out[0] if isinstance(out, tuple) else out
+        self._last_obs = obs
+        return self._extract_raw(obs)
+
+    def _extract_raw(self, obs: Any) -> dict[str, Any]:
+        from common.cerberus_compat.isaac_data import as_tensor
+
+        pol = obs["policy"] if isinstance(obs, Mapping) and "policy" in obs else obs
+        joint_pos = _to_numpy(pol["joint_pos"]).astype(np.float32)
+        gripper_pos = _to_numpy(pol["gripper_pos"]).astype(np.float32)
+        eef_pos = _to_numpy(pol["eef_pos"]).astype(np.float32)
+        eef_quat = _to_numpy(pol["eef_quat"]).astype(np.float32)
+        env_origins = as_tensor(self.env.scene.env_origins)
+        cube = self.env.scene[self.state["pick_name"]].data
+        cube_pos = _to_numpy(as_tensor(cube.root_pos_w) - env_origins).astype(np.float32)
+        cube_vel = _to_numpy(as_tensor(cube.root_lin_vel_w)).astype(np.float32)
+        cube_quat = _to_numpy(as_tensor(cube.root_quat_w)).astype(np.float32)
+        plate = self.env.scene[self.state["plate_name"]].data
+        plate_pos = _to_numpy(as_tensor(plate.root_pos_w) - env_origins).astype(np.float32)
+        plate_quat = _to_numpy(as_tensor(plate.root_quat_w)).astype(np.float32)
+        plate_center = plate_pos.copy()
+        plate_center[:, 2] += float(self.state["plate_thickness_m"]) / 2.0
+        contact = np.zeros(self.num_envs, dtype=bool)
+        for i in range(self.num_envs):
+            try:
+                contact[i] = bool(self.state["probe"].contact(i))
+            except Exception:  # noqa: BLE001
+                contact[i] = False
+        raw: dict[str, Any] = {
+            "joint_pos": joint_pos,
+            "gripper_pos": gripper_pos,
+            "eef_pos": eef_pos,
+            "eef_quat": eef_quat,
+            "cube_pos": cube_pos,
+            "cube_vel": cube_vel,
+            "cube_quat": cube_quat,
+            "cube_pose": np.concatenate([cube_pos, cube_quat], axis=1),
+            "plate_pose": np.concatenate([plate_pos, plate_quat], axis=1),
+            "plate_center": plate_center,
+            "plate_half_extents": np.broadcast_to(
+                np.asarray(self.state["plate_half_extents"], dtype=np.float32), (self.num_envs, 2)
+            ).copy(),
+            "gripper_contact": contact,
+        }
+        cam = None
+        if isinstance(obs, Mapping):
+            cam = obs.get("camera_obs")
+        if cam is None:
+            cam = getattr(self.env, "obs_buf", {}).get("camera_obs") if hasattr(self.env, "obs_buf") else None
+        if cam is not None:
+            images: dict[str, np.ndarray] = {}
+            for key in ("wrist_cam_rgb", "global_cam_rgb"):
+                if key not in cam:
+                    continue
+                arr = _to_numpy(cam[key])
+                if arr.ndim == 5 and arr.shape[2] == 1:
+                    arr = arr[:, 0]
+                if arr.dtype != np.uint8:
+                    arr = arr.astype(np.float32)
+                    if arr.size and float(arr.max()) <= 1.0:
+                        arr = arr * 255.0
+                    arr = np.clip(np.rint(arr), 0, 255).astype(np.uint8)
+                while arr.ndim == 4 and arr.shape[0] == 1 and self.num_envs > 1:
+                    arr = np.repeat(arr, self.num_envs, axis=0)
+                images[key] = arr
+            raw["images"] = images
+        return raw

@@ -1,0 +1,97 @@
+"""Dataset/env contract assertions for closed-loop eval (pure Python, no sim imports)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+from policy.manipulation.datasets.obs_spec import (
+    all_dataset_features,
+    load_observation_spec,
+    resolve_variant,
+    validate_feature_compatibility,
+)
+
+
+class EvalContractError(ValueError):
+    """Raised when the eval env does not match the dataset metadata; aborts before any episode."""
+
+
+def load_dataset_contract(dataset_root: str | Path, obs_variant: str | None = None) -> dict[str, Any]:
+    """Read and validate a converted dataset's env contract against the observation spec."""
+    root = Path(dataset_root)
+    info_path = root / "meta" / "info.json"
+    if not info_path.is_file():
+        raise EvalContractError(f"{info_path} not found; not a LeRobot dataset root")
+    info = json.loads(info_path.read_text())
+    contract_path = root / "meta" / "cerberus_contract.json"
+    if not contract_path.is_file():
+        raise EvalContractError(f"{contract_path} not found; dataset has no env contract metadata")
+    contract = json.loads(contract_path.read_text())
+    spec = load_observation_spec()
+    variant = obs_variant or contract.get("obs_variant")
+    if variant not in ("vision", "privileged"):
+        raise EvalContractError(f"unknown obs_variant {variant!r} in dataset contract")
+    problems = validate_feature_compatibility(info.get("features", {}), spec, variant)
+    if problems:
+        raise EvalContractError("dataset features mismatch obs spec: " + "; ".join(problems))
+    if float(info.get("fps")) != float(contract.get("fps")):
+        raise EvalContractError(f"info.json fps {info.get('fps')} != contract fps {contract.get('fps')}")
+    for key in ("env_id", "scene", "camera_mode", "camera_sensors", "image_resolution",
+                "control_rate_hz", "control_dt_s", "obs_variant", "action_dim", "state_dim"):
+        if key not in contract:
+            raise EvalContractError(f"dataset contract lacks {key!r}")
+    contract = dict(contract)
+    contract["obs_variant"] = variant
+    contract["fps"] = float(info.get("fps"))
+    contract["features"] = info.get("features", {})
+    contract["dataset_root"] = str(root)
+    return contract
+
+
+def assert_runtime_contract(contract: Mapping[str, Any], runtime: Mapping[str, Any]) -> None:
+    """Assert env id, scene, camera config, image resolution and control rate equal dataset metadata."""
+    mismatches: list[str] = []
+    for key in ("env_id", "scene", "camera_mode", "camera_sensors", "image_resolution",
+                "control_rate_hz", "control_dt_s"):
+        if key not in runtime:
+            mismatches.append(f"runtime lacks {key!r}")
+            continue
+        want = contract.get(key)
+        got = runtime[key]
+        if key == "image_resolution":
+            try:
+                if [int(v) for v in got] != [int(v) for v in want]:
+                    mismatches.append(f"image_resolution {list(got)!r} != {list(want)!r}")
+            except TypeError:
+                mismatches.append(f"image_resolution {got!r} unreadable")
+        elif key in ("control_rate_hz", "control_dt_s"):
+            if abs(float(got) - float(want)) > 1e-6:
+                mismatches.append(f"{key} {got!r} != {want!r}")
+        elif key == "camera_sensors":
+            if isinstance(got, Mapping) and isinstance(want, Mapping):
+                if dict(got) != dict(want):
+                    mismatches.append(f"camera_sensors {dict(got)!r} != {dict(want)!r}")
+            elif got != want:
+                mismatches.append(f"camera_sensors {got!r} != {want!r}")
+        elif got != want:
+            mismatches.append(f"{key} {got!r} != {want!r}")
+    if mismatches:
+        raise EvalContractError("eval env does not match dataset contract: " + "; ".join(mismatches))
+
+
+def dataset_metadata_summary(contract: Mapping[str, Any]) -> dict[str, Any]:
+    """Compact metadata used in results.csv rows."""
+    return {
+        "env_id": contract.get("env_id"),
+        "scene": contract.get("scene"),
+        "dataset_id": contract.get("dataset_id", contract.get("repo_id")),
+        "predicate_version": contract.get("predicate_version"),
+        "obs_variant": contract.get("obs_variant"),
+        "control_rate_hz": contract.get("control_rate_hz"),
+        "image_resolution": contract.get("image_resolution"),
+        "feature_keys": list(resolve_variant(load_observation_spec(), contract.get("obs_variant"))["features"]),
+        "expected_features": all_dataset_features(load_observation_spec(), contract.get("obs_variant")),
+    }

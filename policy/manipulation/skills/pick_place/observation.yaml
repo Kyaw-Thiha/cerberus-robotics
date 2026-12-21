@@ -1,0 +1,129 @@
+# Observation and action specification for the pick_place skill (config switch obs_variant).
+# The predicate in skill.yaml / success.py is pre-registered and frozen; this file only describes observations.
+# All vectors are in the dataset/env frame unless noted. Quaternions are xyzw (Isaac Lab 3.0).
+version: "0.1.0"
+skill: pick_place
+obs_variant: vision            # config switch: vision | privileged
+
+# Dataset / env contract (asserted by the eval harness against dataset metadata before any episode).
+env:
+  env_id: go2_arx5_kitchen_pick_and_place
+  scene: "lightwheel:1:1"
+  robot: go2_arx5
+  base: fixed                 # pinned fixed-base Go2 + ARX5; legs parked, no leg actions
+  camera_mode: fixed
+  camera_sensors: {wrist: wrist_cam, global: global_cam}
+  image_resolution: [224, 224]
+  control_rate_hz: 20
+  control_dt_s: 0.05
+  max_episode_steps: 600
+
+# Action is recorded verbatim from the env (dim 7, float32).
+action:
+  dim: 7
+  dtype: float32
+  definition: >-
+    action[0:6] = raw relative-IK pose delta (dx,dy,dz,rx,ry,rz) on the ARX5 TCP pad-mid point in the robot
+    root frame (DifferentialInverseKinematicsActionCfg, relative pose, DLS); action[6] = binary gripper
+    command, +1 open / -1 close (threshold 0.5). No leg action term.
+  rate_hz: 20
+  gripper:
+    open_value: 1.0
+    close_value: -1.0
+    closed_if_below: 0.0
+
+# Recorded HDF5 observation terms and runtime joint order (name-indexed, never positional by convention).
+hdf5_terms:
+  joint_pos: obs/joint_pos          # (T, 20) joint_pos_rel in fused runtime joint order
+  joint_vel: obs/joint_vel          # (T, 20) unused by vision/privileged state
+  eef_pos: obs/eef_pos             # (T, 3)
+  eef_quat: obs/eef_quat           # (T, 4) xyzw
+  gripper_pos: obs/gripper_pos     # (T, 2) absolute fingers joint7/joint8
+  camera_obs:
+    wrist: camera_obs/wrist_cam_rgb        # (T, 224, 224, 3) uint8 RGB
+    wrist_depth: camera_obs/wrist_cam_depth # (T, 224, 224, 1) float32, recorded but UNUSED
+    global: camera_obs/global_cam_rgb      # (T, 224, 224, 3) uint8 RGB
+  initial_state: initial_state     # Isaac Lab scene state dict (robot, dex_cube, go2_arx5_plate)
+  states: states                   # per-step scene state dict
+runtime_joint_order:
+  - FL_hip_joint
+  - FR_hip_joint
+  - RL_hip_joint
+  - RR_hip_joint
+  - FL_thigh_joint
+  - FR_thigh_joint
+  - RL_thigh_joint
+  - RR_thigh_joint
+  - joint1
+  - FL_calf_joint
+  - FR_calf_joint
+  - RL_calf_joint
+  - RR_calf_joint
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+  - joint7
+  - joint8
+arm_joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+gripper_joint_names: [joint7, joint8]
+
+base_frame:
+  robot_base_pos: [1.5, -2.6, 0.335]   # DEFAULT_ROBOT_XY + layout.ROBOT_BASE_Z
+  robot_base_quat: [0.0, 0.0, 0.0, 1.0] # identity yaw
+  cube_asset: dex_cube
+  plate_asset: go2_arx5_plate
+
+variants:
+  vision:
+    label: headline
+    description: >-
+      Two 224x224 RGB cameras (wrist + global) plus arm proprioception. No leg joints, no velocities,
+      no object/plate pose. Depth is recorded in the HDF5 but not converted (unused).
+    features:
+      observation.images.wrist:
+        source: camera_obs/wrist_cam_rgb
+        dtype: uint8
+        shape: [224, 224, 3]
+        color_order: RGB
+        lerobot_dtype: video
+      observation.images.global:
+        source: camera_obs/global_cam_rgb
+        dtype: uint8
+        shape: [224, 224, 3]
+        color_order: RGB
+        lerobot_dtype: video
+      observation.state:
+        dtype: float32
+        shape: [15]
+        components:
+          - {name: arm_joint_pos, dims: 6, source: obs/joint_pos, joints: [joint1, joint2, joint3, joint4, joint5, joint6]}
+          - {name: gripper_pos, dims: 2, source: obs/gripper_pos}
+          - {name: eef_pos, dims: 3, source: obs/eef_pos}
+          - {name: eef_quat, dims: 4, source: obs/eef_quat, order: xyzw}
+    environment_state: null
+  privileged:
+    label: debug / upper bound (J2)
+    description: >-
+      Same 15-d proprioceptive state plus observation.environment_state = cube pose and plate pose (pos+quat)
+      in the robot base frame; no images. Debug/upper-bound variant, not the headline vision policy.
+    features:
+      observation.state:
+        dtype: float32
+        shape: [15]
+        components:
+          - {name: arm_joint_pos, dims: 6, source: obs/joint_pos, joints: [joint1, joint2, joint3, joint4, joint5, joint6]}
+          - {name: gripper_pos, dims: 2, source: obs/gripper_pos}
+          - {name: eef_pos, dims: 3, source: obs/eef_pos}
+          - {name: eef_quat, dims: 4, source: obs/eef_quat, order: xyzw}
+      observation.environment_state:
+        dtype: float32
+        shape: [14]
+        frame: robot_base
+        components:
+          - {name: cube_pos, dims: 3, source: states/dex_cube/root_pos}
+          - {name: cube_quat, dims: 4, source: states/dex_cube/root_quat, order: xyzw}
+          - {name: plate_pos, dims: 3, source: states/go2_arx5_plate/root_pos}
+          - {name: plate_quat, dims: 4, source: states/go2_arx5_plate/root_quat, order: xyzw}
+    images: []

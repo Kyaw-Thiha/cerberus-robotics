@@ -3,3 +3,13 @@
 wilson_z_95: 1.96
 # Cell result filename pattern (format fields: algorithm, data_source, n_demos, n_eval_episodes).
 cell_filename: "{algorithm}__{data_source}__n{n_demos}__e{n_eval_episodes}.json"
+# Closed-loop vision eval defaults (S19).
+eval:
+  episodes: 50
+  seed_base: 1000
+  parallel_envs: 8
+  max_episode_steps: 600
+  dt: 0.05
+  video_successes: 3
+  video_failures: 5
+  expert_health_min: 0.90

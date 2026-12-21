@@ -1,0 +1,50 @@
+train:
+  seed: 1000
+  steps: 100000
+  log_freq: 200
+  save_checkpoint: true
+  save_freq: 20000
+  batch_size: 8
+  num_workers: 4
+  eval_steps: 0
+  save_checkpoint_to_hub: false
+dataset:
+  repo_id: local/go2_arx5
+  episodes: null
+  use_imagenet_stats: true
+  video_backend: pyav
+  return_uint8: false
+  streaming: false
+  eval_split: 0.0
+act:
+  chunk_size: 100
+  n_action_steps: 100
+  n_obs_steps: 1
+  vision_backbone: resnet18
+  pretrained_backbone_weights: ResNet18_Weights.IMAGENET1K_V1
+  dim_model: 512
+  n_heads: 8
+  dim_feedforward: 3200
+  n_encoder_layers: 4
+  n_decoder_layers: 1
+  use_vae: true
+  latent_dim: 32
+  kl_weight: 10.0
+  optimizer_lr: 1.0e-05
+  optimizer_weight_decay: 0.0001
+diffusion:
+  n_obs_steps: 2
+  horizon: 64
+  n_action_steps: 32
+  drop_n_last_frames: 7
+  vision_backbone: resnet18
+  pretrained_backbone_weights: ResNet18_Weights.IMAGENET1K_V1
+  down_dims:
+  - 512
+  - 1024
+  - 2048
+  num_train_timesteps: 100
+  num_inference_steps: null
+  optimizer_lr: 0.0001
+  scheduler_name: cosine
+  scheduler_warmup_steps: 500

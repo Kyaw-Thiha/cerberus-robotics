@@ -176,7 +176,26 @@ def load_combinations_config(source: Mapping[str, Any] | str | Path | None) -> d
         cleaned.append(
             {"skills": list(skills), "algorithms": list(algs), "data_sources": list(sources)}
         )
-    return {"combinations": cleaned}
+    raw_pending = data.get("pending_rows", [])
+    if not isinstance(raw_pending, list):
+        raise ValueError("support matrix combinations config 'pending_rows' must be a list")
+    pending = []
+    for idx, entry in enumerate(raw_pending):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"pending_rows[{idx}] must be a mapping")
+        fields = {key: entry.get(key) for key in ("component", "algorithm", "data_source", "variant")}
+        bad = [key for key, value in fields.items() if not isinstance(value, str) or not value]
+        if bad:
+            raise ValueError(f"pending_rows[{idx}] missing non-empty string field(s) {bad}")
+        if fields["algorithm"] not in known:
+            raise ValueError(f"pending_rows[{idx}] references unknown algorithm {fields['algorithm']}")
+        if fields["data_source"] not in DATA_SOURCES:
+            raise ValueError(f"pending_rows[{idx}] references unknown data_source {fields['data_source']}")
+        note = entry.get("note", "")
+        if not isinstance(note, str):
+            raise ValueError(f"pending_rows[{idx}].note must be a string")
+        pending.append({**fields, "note": note})
+    return {"combinations": cleaned, "pending_rows": pending}
 
 
 def allowed_combinations(
@@ -379,6 +398,7 @@ def build_matrix_rows(
     flags = load_contract_flags(contract_flags, algorithms=algo_names)
     pinned = load_pinned_configs(pinned_configs)
     cells = load_cell_results(results_dir)
+    pending_rows: list[dict[str, Any]] = []
     if combinations_config is _DEFAULT_COMBINATIONS:
         combinations_config = load_combinations_config(DEFAULT_COMBINATIONS_CONFIG)
     if combinations_config is None:
@@ -389,8 +409,10 @@ def build_matrix_rows(
             for source in sources
         ]
     else:
+        loaded = load_combinations_config(combinations_config)
+        pending_rows = loaded.get("pending_rows", [])
         combos = allowed_combinations(
-            load_combinations_config(combinations_config),
+            loaded,
             skills=skill_names,
             algorithms=algo_names,
             data_sources=sources,
@@ -403,6 +425,27 @@ def build_matrix_rows(
                 "component": skill,
                 "algorithm": algorithm,
                 "data_source": source,
+                "variant": "-",
+                "status": status,
+                "evidence": evidence,
+            }
+        )
+    for entry in pending_rows:
+        if (
+            entry["component"] not in skill_names
+            or entry["algorithm"] not in algo_names
+            or entry["data_source"] not in sources
+        ):
+            continue
+        status, evidence = _status_and_evidence([], entry["algorithm"], entry["data_source"], flags, pinned)
+        if entry["note"]:
+            evidence = f"{evidence}; {entry['note']}"
+        rows.append(
+            {
+                "component": entry["component"],
+                "algorithm": entry["algorithm"],
+                "data_source": entry["data_source"],
+                "variant": entry["variant"],
                 "status": status,
                 "evidence": evidence,
             }
@@ -414,6 +457,7 @@ def build_matrix_rows(
                 "component": component,
                 "algorithm": "-",
                 "data_source": "-",
+                "variant": "-",
                 "status": status,
                 "evidence": evidence,
             }
@@ -452,11 +496,13 @@ def render_support_matrix(
         "`policy/manipulation/eval/support_matrix.yaml` are emitted. Cells with evidence in the YAML are labelled",
         "MEASURED, NOT SOLVED or FAILED; everything else is NOT RUN.",
         "",
-        "| Component | Algorithm | Data source | Status | Evidence |",
-        "|---|---|---|---|---|",
+        "| Component | Algorithm | Data source | Variant | Status | Evidence |",
+        "|---|---|---|---|---|---|",
     ]
     for row in rows:
         lines.append(
-            "| {component} | {algorithm} | {data_source} | {status} | {evidence} |".format(**row)
+            "| {component} | {algorithm} | {data_source} | {variant} | {status} | {evidence} |".format(
+                **row
+            )
         )
     return "\n".join(lines) + "\n"

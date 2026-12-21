@@ -8,15 +8,15 @@ Only the meaningful (skill, algorithm, data_source) combinations in
 `policy/manipulation/eval/support_matrix.yaml` are emitted. Cells with evidence in the YAML are labelled
 MEASURED, NOT SOLVED or FAILED; everything else is NOT RUN.
 
-| Component | Algorithm | Data source | Status | Evidence |
-|---|---|---|---|---|
-| articulated_open | act | scripted | VALIDATED | MEASURED 4/5 (0.800, Wilson 95% CI 0.3755-0.9637), config_hash=hash-act |
-| articulated_open | act | external | NOT RUN | no MEASURED reference run |
-| articulated_open | bc | scripted | NOT RUN | contract test not passed |
-| articulated_open | bc | external | NOT RUN | contract test not passed; no MEASURED reference run |
-| pick_place | act | scripted | VALIDATED | MEASURED 4/5 (0.800, Wilson 95% CI 0.3755-0.9637), config_hash=hash-act |
-| pick_place | act | external | NOT RUN | no MEASURED reference run |
-| pick_place | bc | scripted | NOT RUN | contract test not passed |
-| pick_place | bc | external | NOT RUN | contract test not passed; no MEASURED reference run |
-| leg_policy_v2 | - | - | VALIDATED | MEASURED 9/10 (0.900, Wilson 95% CI 0.5956-0.9822), config_hash=hash-leg |
-| place | - | - | NOT RUN | contract test not passed; no MEASURED reference run; no pinned config hash |
+| Component | Algorithm | Data source | Variant | Status | Evidence |
+|---|---|---|---|---|---|
+| articulated_open | act | scripted | - | VALIDATED | MEASURED 4/5 (0.800, Wilson 95% CI 0.3755-0.9637), config_hash=hash-act |
+| articulated_open | act | external | - | NOT RUN | no MEASURED reference run |
+| articulated_open | bc | scripted | - | NOT RUN | contract test not passed |
+| articulated_open | bc | external | - | NOT RUN | contract test not passed; no MEASURED reference run |
+| pick_place | act | scripted | - | VALIDATED | MEASURED 4/5 (0.800, Wilson 95% CI 0.3755-0.9637), config_hash=hash-act |
+| pick_place | act | external | - | NOT RUN | no MEASURED reference run |
+| pick_place | bc | scripted | - | NOT RUN | contract test not passed |
+| pick_place | bc | external | - | NOT RUN | contract test not passed; no MEASURED reference run |
+| leg_policy_v2 | - | - | - | VALIDATED | MEASURED 9/10 (0.900, Wilson 95% CI 0.5956-0.9822), config_hash=hash-leg |
+| place | - | - | - | NOT RUN | contract test not passed; no MEASURED reference run; no pinned config hash |

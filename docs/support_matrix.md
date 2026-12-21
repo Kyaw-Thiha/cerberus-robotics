@@ -8,37 +8,42 @@ Only the meaningful (skill, algorithm, data_source) combinations in
 `policy/manipulation/eval/support_matrix.yaml` are emitted. Cells with evidence in the YAML are labelled
 MEASURED, NOT SOLVED or FAILED; everything else is NOT RUN.
 
-| Component | Algorithm | Data source | Status | Evidence |
-|---|---|---|---|---|
-| articulated_open | dagger_student | external | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | dagger_student | human_teleop | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | dagger_student | mimic | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | dagger_student | rl_teacher | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | dagger_student | scripted | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | ppo_teacher | external | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | ppo_teacher | human_teleop | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | ppo_teacher | mimic | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | ppo_teacher | rl_teacher | NOT RUN | no MEASURED reference run; no pinned config hash |
-| articulated_open | ppo_teacher | scripted | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | external | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | human_teleop | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | mimic | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | rl_teacher | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | scripted | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | bc | external | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | bc | human_teleop | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | bc | mimic | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | bc | rl_teacher | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | bc | scripted | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | diffusion_policy | external | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | diffusion_policy | human_teleop | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | diffusion_policy | mimic | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | diffusion_policy | rl_teacher | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | diffusion_policy | scripted | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | groot | external | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | groot | human_teleop | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | groot | mimic | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | groot | rl_teacher | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | groot | scripted | NOT RUN | no MEASURED reference run; no pinned config hash |
-| leg_policy_v2 | - | - | NOT RUN | contract test not passed; no MEASURED reference run; no pinned config hash |
-| place | - | - | NOT RUN | contract test not passed; no MEASURED reference run; no pinned config hash |
+| Component | Algorithm | Data source | Variant | Status | Evidence |
+|---|---|---|---|---|---|
+| articulated_open | dagger_student | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | dagger_student | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | dagger_student | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | dagger_student | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | dagger_student | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | ppo_teacher | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | ppo_teacher | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | ppo_teacher | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | ppo_teacher | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| articulated_open | ppo_teacher | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | act | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | act | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | act | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | act | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | act | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | bc | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | bc | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | bc | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | bc | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | bc | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | diffusion_policy | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | diffusion_policy | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | diffusion_policy | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | diffusion_policy | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | diffusion_policy | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | groot | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | groot | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | groot | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | groot | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | groot | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
+| pick_place | act | scripted | obs_variant=vision | NOT RUN | no MEASURED reference run; no pinned config hash; J1, n_demos 100, steps 100000; CPU contract/parity tests only |
+| pick_place | act | scripted | obs_variant=privileged | NOT RUN | no MEASURED reference run; no pinned config hash; J2, n_demos 100, steps 100000; CPU contract/parity tests only |
+| pick_place | diffusion_policy | scripted | obs_variant=vision | NOT RUN | no MEASURED reference run; no pinned config hash; n_demos 100, steps 100000; CPU contract/parity tests only |
+| pick_place | diffusion_policy | scripted | obs_variant=privileged | NOT RUN | no MEASURED reference run; no pinned config hash; n_demos 100, steps 100000; CPU contract/parity tests only |
+| articulated_open | ppo_teacher | scripted | recipe=lab | NOT RUN | no MEASURED reference run; no pinned config hash; Lab-default teacher recipe (S19 C3); CPU tests only (UNTESTED IN SIMULATOR) |
+| leg_policy_v2 | - | - | - | NOT RUN | contract test not passed; no MEASURED reference run; no pinned config hash |
+| place | - | - | - | NOT RUN | contract test not passed; no MEASURED reference run; no pinned config hash |

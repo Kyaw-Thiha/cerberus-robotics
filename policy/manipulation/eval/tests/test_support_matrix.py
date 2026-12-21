@@ -99,10 +99,18 @@ def test_initial_matrix_all_not_run_without_results(tmp_path):
         algorithms=["act", "bc", "diffusion_policy", "groot", "ppo_teacher", "dagger_student"],
         results_dir=tmp_path / "empty",
     )
-    # pick_place x 4 (bc/act/dp/groot) x 5 + articulated_open x 2 (ppo/dagger) x 5 + 2 extra rows
-    assert len(rows) == 32
+    # pick_place x 4 (bc/act/dp/groot) x 5 + articulated_open x 2 (ppo/dagger) x 5 + 5 pending + 2 extra
+    assert len(rows) == 37
     assert all(row["status"] == sm.NOT_RUN for row in rows)
     assert {row["component"] for row in rows} >= {"pick_place", "articulated_open", "leg_policy_v2", "place"}
+    variants = {(r["component"], r["algorithm"], r["variant"]) for r in rows if r["variant"] != "-"}
+    assert variants == {
+        ("pick_place", "act", "obs_variant=vision"),
+        ("pick_place", "act", "obs_variant=privileged"),
+        ("pick_place", "diffusion_policy", "obs_variant=vision"),
+        ("pick_place", "diffusion_policy", "obs_variant=privileged"),
+        ("articulated_open", "ppo_teacher", "recipe=lab"),
+    }
     assert not any(r["component"] == "articulated_open" and r["algorithm"] == "act" for r in rows)
     assert not any(r["component"] == "pick_place" and r["algorithm"] == "ppo_teacher" for r in rows)
     all_rows = sm.build_matrix_rows(
@@ -232,6 +240,13 @@ def test_combinations_config_rejects_unknown_algorithm_or_source(tmp_path):
         )
     with pytest.raises(ValueError, match="combinations"):
         sm.load_combinations_config({"nope": []})
+    with pytest.raises(ValueError, match="pending_rows"):
+        sm.load_combinations_config(
+            {
+                "combinations": [{"skills": ["pick_place"], "algorithms": ["act"], "data_sources": ["scripted"]}],
+                "pending_rows": [{"component": "pick_place", "algorithm": "act"}],
+            }
+        )
 
 
 JUNIT_XML = """<?xml version="1.0" encoding="utf-8"?>

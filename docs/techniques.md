@@ -21,6 +21,8 @@ Licence values are copied from COMMON.md where it states one; otherwise the cell
 | Open-success threshold | Arena openness threshold | design reference for open-success semantics | not checked | reference; NOT RUN |
 | Teacher -> student distillation | RSL-RL `Distillation` / `StudentTeacher` (`isaaclab_rl.rsl_rl.distillation_cfg`), DAgger-style BC | dependency / template for distillation config | RSL-RL licence not checked | NOT RUN (other track) |
 | Imitation-learning algorithms | LeRobot (ACT, Diffusion Policy, VQ-BeT, pi0, SmolVLA, LeRobotDataset), thin adapters over `lerobot-train` | dependency / adapter target; no homemade training loops | not checked | NOT RUN (other track) |
+| Vision imitation-learning training | LeRobot 0.7.1 (PyPI wheel `lerobot-0.7.1-py3-none-any.whl`; ACT / Diffusion Policy / LeRobotDataset) | dependency + config defaults source for the four S19 IL configs; thin eval wrapper in `policy/manipulation/eval/policy_loader.py`; no homemade training loop | not checked | **MEASURED (CPU parity only)**: 2-step CPU train/save/load/select_action on a synthetic dataset (ACT vision, ACT privileged, DP vision) with the installed 0.7.1 wheel; **NOT RUN** in simulator/GPU |
+| Video dataset encoding (LeRobot v3) | ffmpeg CLI (libsvtav1 default / libx264 / mpeg4) invoked by `policy/manipulation/datasets/vision_dataset.py`; LeRobot v3.0 layout (`meta/info.json`, `data/chunk-*/file-*.parquet`, `videos/<key>/chunk-*/file-*.mp4`) | direct pyarrow writer + streaming ffmpeg stdin pipes for wrist/global RGB video columns; host ffmpeg is the system tool on the box | ffmpeg/FFmpeg licence not checked; LeRobot licence not checked | **MEASURED (CPU)**: synthetic 3-episode HDF5 -> LeRobot v3.0 vision dataset loads in LeRobot 0.7.1; real 200-episode HDF5 conversion **NOT RUN** |
 | Plain BC fallback | Isaac Lab robomimic workflow (if present), else ACT chunk_size=1 (labelled) | dependency if present | not checked (Isaac Lab headers BSD-3-Clause per COMMON.md; robomimic licence not checked) | NOT RUN (other track) |
 | VLA fine-tuning | Isaac-GR00T branch n1.6-release (pin what Arena 0.4.0 documents); needs LeRobot v2 layout | dependency / pinned branch | NVIDIA licences not checked | NOT RUN (other track) |
 | Scripted demo generation | Existing scripted pick (`scripts/scene_pick_place.py` + `policy/manipulation/go2_arx5_stack`) | in-repo expert/data source (scripted, never a learned arm) | project code | **MEASURED** earlier: strict pick 3/3 at n=3 (older box session, not re-run by this track) |
@@ -88,3 +90,74 @@ Joint6 margin analysis and optional place waypoints (`place_margin.py`,
 its soft limit during the plate approach. What was searched / why nothing fit: not searched by the
 agent, planner decision — existing `waypoints.py` already implements the scripted pick/place, and
 only the place-phase joint-limit avoidance is new.
+
+### Vision/privileged dataset writer and evaluation observation contract
+
+`policy/manipulation/datasets/vision_dataset.py` + `scripts/convert_pick_place_vision.py` write the
+LeRobot v3.0 dataset with video-encoded `observation.images.wrist` / `observation.images.global`
+(vision) or `observation.environment_state` (privileged, cube+plate pose in robot base frame) from
+the S18 recorder HDF5, and add `policy/manipulation/skills/pick_place/observation.yaml` as the
+obs/action spec/config switch (`obs_variant: vision|privileged`).
+`policy/manipulation/eval/{obs_builder,contract,rollout,baselines,policy_loader,videos}.py` +
+`scripts/eval_pick_place_vision.py` add the eval-side observation builder, metadata contract
+assertions, per-env action-queue batched rollout, scripted-expert/replay baselines, and
+result/video outputs. What was searched / why nothing fit: no web search was performed by this
+track; we read the installed LeRobot 0.7.1 wheel and the repo code. Arena's
+`convert_hdf5_to_lerobot.py` was rejected as the primary path because it emits LeRobot v2.1
+(refused by 0.7.1) and reads only actions + flat state terms, with no path for our `camera_obs`
+keys; LeRobot's own writer does not run in the CPU image (no lerobot), so the direct v3 writer is
+the minimum glue. `lerobot-train` has no per-env action-queue vector-env rollout for our Isaac
+env, so the rollout controller is project-specific glue.
+
+### Training-config allowlist validator
+
+`policy/manipulation/algorithms/training_configs.py` + `lerobot071_defaults.yaml` + the four
+configs (`act/j1_vision.yaml`, `act/j2_privileged.yaml`, `diffusion_policy/dp_vision.yaml`,
+`diffusion_policy/dp_privileged.yaml`) pin the LeRobot 0.7.1 defaults and reject any change outside
+the card's allowlist (feature keys, chunk_size/n_action_steps = 40 steps = 2 s at 20 Hz, episode
+list, steps). No third-party code was copied; defaults were read from the 0.7.1 wheel source and
+documented in `outputs/s19_status/il/lerobot_defaults.md`.
+
+### Lab-default articulated_open teacher recipe (S19 C3)
+
+`policy/manipulation/skills/articulated_open/teacher.yaml` (`recipe` block) and `env_cfg.py` wire
+Isaac Lab's registered `Isaac-Open-Drawer-Franka` cabinet recipe as the default teacher baseline:
+Lab `cabinet_mdp`/`lab_mdp` reward functions with Lab Franka task weights (approach 2.0/0.2, align
+0.5, approach_gripper 5.0/0.044 ARX5 travel, align_grasp 0.125, grasp 0.5/0.03, open_drawer_bonus
+7.5/0.30, multi_stage_open_drawer 1.0, action_rate_l2 -0.05, joint_vel -5.0, joint_pos_limits
+-10.0, joint_vel_limits -100.0), time-out-only terminations, Lab reset events and Lab
+`CabinetPPORunnerCfg` unchanged except `max_iterations`/`num_envs`. Allowed embodiment diffs:
+pinned Go2 base (`fix_root_link=true`), ARX5 10-D action/observation layout, ARX5 EE/finger frame
+mapping. Legacy DoorMan-style extras are independent switches all OFF in the baseline:
+`success_termination`, `stage_gating`, `staged_reset_buffer`, `start_open_curriculum`,
+`push_or_hook`. What was searched / why nothing fit: not searched by the agent, planner decision —
+the installed Lab cabinet task is the reference and already ships these terms; no external library
+was added. Status: CPU tests only (**MEASURED** CPU reward formulas, tests green); simulator/GPU
+**NOT RUN / UNTESTED IN SIMULATOR** (probe P1 + eval_teacher are prepared for the box).
+
+### Leg-policy bridge parity fixes (S19 C2)
+
+`policy/manipulation/skills/articulated_open/leg_bridge.py` (wired in `teacher_env.py`) defaults to
+training-parity behaviour for six independent flags; `legacy_bridge=True` (or
+`CERBERUS_LEGACY_BRIDGE=1`) restores the old path (see `docs/leg_bridge_flags.md`). One line per
+deviation (what / why / default):
+
+- `fix_dcpc_order`: DCPC built as `dcpc_message(ee_goal_pos, ee_pos, jacobian)` / matches training
+  `dcpc.py:29` (old bridge swapped goal and current, negating the delta) / default `True`.
+- `dcpc_goal_commanded`: DCPC goal from FK of the commanded (rate-limited) arm joint targets /
+  joint-target-interface rule (INFERRED) / default `True`.
+- `leg_rate_50hz`: leg policy runs at 50 Hz (decimation 4, dt 1/200) inside the 20 Hz teacher
+  outer step with arm targets and base command held (updates alternate 2,3,2,3...) / frozen leg
+  policy training rate / default `True`.
+- `arm_lidar_mask`: arm LiDAR occlusion mask (`dynamic_mask.py` ray-capsule geometry) applied
+  before the JEPA sensor estimator / matches arm-aware v2 training (`arm_occlusion_mask=True`) /
+  default `True`.
+- `arm_target_rate_limit`: per-joint absolute arm joint-target delta clamped to the 99th
+  percentile per-50 Hz-step change from the training-side sampler/DLS chain (INFERRED, limits in
+  `leg_bridge.py`, derivation in `outputs/s19_status/bridge/rate_limit_stats.md`) / training-parity
+  limits / default `True`.
+- `depth_delay`: 2-frame stack of the oldest 2 of a 3-frame buffer (`depth_delay_frames=1` /
+  `TrainingDepthBuffer`) on the 10 Hz publish / matches training delay / default `True`.
+- Known remaining difference: teacher leg actuators are stock Go2 DCMotor (kp 25/kd 0.5, friction
+  0.01) instead of JEPLO `UnitreeActuatorCfg_Go2HV` (torque-speed + friction + 0-4 step delay), see
+  `outputs/s19_status/bridge/diff_table.md` row 7. Simulator behaviour is **UNTESTED IN SIMULATOR**.

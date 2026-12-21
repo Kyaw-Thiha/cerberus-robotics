@@ -9,6 +9,35 @@ combinations:
     algorithms: [ppo_teacher, dagger_student]
     data_sources: [scripted, rl_teacher, mimic, external, human_teleop]
 
+# Explicit variant rows (S19), emitted as NOT RUN until a matching result JSON + pinned hash exist.
+# `variant` labels the config inside its (component, algorithm, data_source) cell.
+pending_rows:
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: obs_variant=vision
+    note: "J1, n_demos 100, steps 100000; CPU contract/parity tests only"
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: obs_variant=privileged
+    note: "J2, n_demos 100, steps 100000; CPU contract/parity tests only"
+  - component: pick_place
+    algorithm: diffusion_policy
+    data_source: scripted
+    variant: obs_variant=vision
+    note: "n_demos 100, steps 100000; CPU contract/parity tests only"
+  - component: pick_place
+    algorithm: diffusion_policy
+    data_source: scripted
+    variant: obs_variant=privileged
+    note: "n_demos 100, steps 100000; CPU contract/parity tests only"
+  - component: articulated_open
+    algorithm: ppo_teacher
+    data_source: scripted
+    variant: recipe=lab
+    note: "Lab-default teacher recipe (S19 C3); CPU tests only (UNTESTED IN SIMULATOR)"
+
 # MEASURED evidence pointers from the S18 wave-2 run (2026-12-17/18).
 # This section is documentation/source-of-record for the annotated rows in docs/support_matrix.md;
 # the generator currently consumes only `combinations` above, so it is ignored by gen_support_matrix.py.

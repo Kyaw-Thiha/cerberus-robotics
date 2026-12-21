@@ -1,0 +1,98 @@
+"""CPU dry-run/plan tests for probes P2/P3/P4 and the G4 drawer chain driver."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+_REPO = Path(__file__).resolve().parents[3]
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+from scripts.box_g import boxg_common as c
+from scripts.box_g import probe_p2_v1_arm_motion as p2
+from scripts.box_g import probe_p3_bridge_isolation as p3
+from scripts.box_g import probe_p4_v2_demo_trajectory as p4
+from scripts.box_g import run_drawer_chain as chain
+
+
+def test_p2_dry_run_plan(capsys, tmp_path):
+    rc = p2.main([
+        "--dry-run", "--checkpoint", "ckpt.pt", "--baseline-json", "baseline.json",
+        "--out-dir", str(tmp_path),
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["probe"] == "P2" and out["status"] == "DRY_RUN"
+    assert out["runner_mode"]["episodes"] == 1024
+    assert out["runner_mode"]["extend_to"] == 4096
+    assert out["runner_mode"]["policy_mode"] == "v1"
+    assert "Play-v2" in out["runner_mode"]["task"]
+    assert out["s18_eval_script"] == c.S18_EVAL_SCRIPT
+    assert "0.9790" in out["s18_eval_script_evidence"]
+    assert "--policy-mode v1" in " ".join(out["command"])
+
+
+def test_p3_plan_and_pure_helpers(tmp_path):
+    rc = p3.main(["--dry-run", "--leg_models", str(tmp_path / "onnx"), "--out_dir", str(tmp_path)])
+    assert rc == 0
+    plan = json.loads((tmp_path / "p3_plan.json").read_text()) if (tmp_path / "p3_plan.json").exists() else None
+    # dry-run prints plan to stdout and returns 0 without touching the filesystem
+    assert plan is None
+    table = p3.build_condition_table()
+    assert len(table) == 6 and table[0]["condition"] == "A_legacy"
+    assert all(table[1]["effective_flags"].values())
+    actions = p3.sample_untrained_arm_policy(42, 8, 20, std=1.0)
+    assert actions.shape == (20, 8, 10)
+    assert np.all(actions[..., 7:] == 0.0)
+    assert set(np.unique(actions[..., 6]).tolist()) <= {-1.0, 1.0}
+    assert float(actions[..., :6].std()) > 0.5
+    assert np.array_equal(actions, p3.sample_untrained_arm_policy(42, 8, 20, std=1.0))
+    variant = p3.write_base_free_teacher_config(tmp_path)
+    import yaml
+
+    cfg = yaml.safe_load(variant.read_text(encoding="utf-8"))
+    assert cfg["recipe"]["pin_base"] is False
+    assert all(v is False for v in cfg["recipe"]["switches"].values())
+
+
+def test_p4_plan_and_trajectory_helpers(tmp_path, capsys):
+    rc = p4.main(["--dry-run", "--checkpoint", "ckpt.pt", "--hdf5", "demos.hdf5",
+                  "--out_dir", str(tmp_path)])
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["probe"] == "P4" and plan["arm_interface"] == "joint_target"
+    assert set(plan["conditions"]) == {"cond1_no_force", "cond2_20n_2s"}
+    assert plan["conditions"]["cond2_20n_2s"]["force_n"] == 20.0
+    assert plan["conditions"]["cond2_20n_2s"]["start_s"] == [5.0, 15.0]
+    raw = np.arange(20 * 30, dtype=np.float64).reshape(30, 20)
+    traj = p4.extract_arm_joint_trajectory(raw)
+    assert traj.shape == (30, 6)
+    assert traj[0].tolist() == [float(raw[0, i]) for i in p4.ARM_JOINT_INDICES]
+    with pytest.raises(ValueError):
+        p4.extract_arm_joint_trajectory(np.zeros((5, 10)))
+    tiled = p4.tile_trajectories([traj, traj[:5]], num_envs=3, steps=35)
+    assert tiled.shape == (35, 3, 6)
+    # env 0 cycles demo 0 and holds its last row; env 1 uses the 5-row demo and holds row 4
+    assert np.allclose(tiled[29, 0], traj[-1])
+    assert np.allclose(tiled[34, 0], traj[-1])
+    assert np.allclose(tiled[34, 1], traj[4])
+
+
+def test_drawer_dry_run_plan(tmp_path, capsys):
+    rc = chain.main(["--dry-run", "--out_dir", str(tmp_path)])
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    variants = plan["variants"]
+    assert [v["variant"] for v in variants] == list(c.DRAWER_VARIANT_ORDER)
+    assert variants[0]["switches"]["success_termination"] is False
+    assert variants[1]["switches"]["success_termination"] is True
+    assert variants[2]["switches"]["stage_gating"] is True
+    assert variants[3]["switches"]["staged_reset_buffer"] is True
+    assert all(v["eval_every_iterations"] == 50 for v in variants)
+    assert all(v["usable_threshold"] == 0.5 for v in variants)
+    assert "500" in " ".join(variants[0]["rollout_command"])

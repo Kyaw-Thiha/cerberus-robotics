@@ -24,6 +24,7 @@ from policy.manipulation.datasets.vision_dataset import (
     VisionDatasetError,
     iter_hdf5_episodes,
     nested_episode_lists,
+    recompute_dataset_stats,
     verify_root,
     write_vision_dataset,
 )
@@ -38,8 +39,15 @@ def parse_counts(value: str) -> list[int] | None:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--hdf5", required=True)
-    ap.add_argument("--out-dir", required=True, help="parent directory; dataset is written to <out-dir>/<repo-id>")
+    ap.add_argument("--hdf5", default="")
+    ap.add_argument("--out-dir", default="", help="parent directory; dataset is written to <out-dir>/<repo-id>")
+    ap.add_argument(
+        "--recompute-stats",
+        default="",
+        metavar="DATASET_ROOT",
+        help="rewrite only meta/stats.json for an existing converted LeRobot v3 dataset (no HDF5 needed)",
+    )
+    ap.add_argument("--image-samples", type=int, default=256, help="frame subsample per video for recompute-stats")
     ap.add_argument("--repo-id", default="pick_place_scripted")
     ap.add_argument("--obs-variant", choices=OBS_VARIANTS, default="vision")
     ap.add_argument("--fps", type=float, default=20.0)
@@ -53,6 +61,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--report", default="")
     args = ap.parse_args(argv)
 
+    if args.recompute_stats:
+        try:
+            summary = recompute_dataset_stats(Path(args.recompute_stats), max_image_samples=args.image_samples)
+            if args.report:
+                rp = Path(args.report)
+                rp.parent.mkdir(parents=True, exist_ok=True)
+                rp.write_text(json.dumps({"status": "done", **summary}, indent=2) + "\n")
+            print(json.dumps({"status": "done", **summary}, indent=2))
+            return 0
+        except (VisionDatasetError, ValueError, OSError, RuntimeError) as exc:
+            print(f"recompute-stats failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return 1
+    if not args.hdf5 or not args.out_dir:
+        ap.error("--hdf5 and --out-dir are required unless --recompute-stats is used")
     report: dict = {"status": "running", "hdf5": args.hdf5, "obs_variant": args.obs_variant}
     report_path = Path(args.report) if args.report else Path(args.out_dir) / (
         f"conversion_report_{args.repo_id}_{args.obs_variant}.json"

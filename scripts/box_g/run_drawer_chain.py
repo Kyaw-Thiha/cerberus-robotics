@@ -200,9 +200,11 @@ def run_variant(args: argparse.Namespace, variant: str) -> dict[str, Any]:
     if args.leg_models:
         train_cmd.extend(["--leg_models", str(args.leg_models)])
     t_start = time.time()
+    failed = False
     with open(train_log, "a", encoding="utf-8") as fh:
         fh.write("\n[argv] " + " ".join(train_cmd) + "\n")
         fh.flush()
+        train_offset = common.log_offset(train_log)
         proc = subprocess.Popen(train_cmd, stdout=fh, stderr=subprocess.STDOUT)
         evaluated: set[str] = set()
         evals: list[dict[str, Any]] = []
@@ -228,7 +230,18 @@ def run_variant(args: argparse.Namespace, variant: str) -> dict[str, Any]:
                         time.sleep(10.0)
                     eval_log = log_dir / f"eval_{variant}_{ckpt.name}.log"
                     with open(eval_log, "a", encoding="utf-8") as efh:
-                        subprocess.run(eval_cmd, stdout=efh, stderr=subprocess.STDOUT, check=False)
+                        efh.write("\n[argv] " + " ".join(eval_cmd) + "\n")
+                        efh.flush()
+                        eval_offset = common.log_offset(eval_log)
+                        eval_rc = subprocess.run(
+                            eval_cmd, stdout=efh, stderr=subprocess.STDOUT, check=False
+                        ).returncode
+                    eval_traceback = common.log_has_traceback_since(eval_log, eval_offset)
+                    eval_failed = bool(eval_rc != 0 or eval_traceback)
+                    if eval_failed:
+                        failed = True
+                        print(f"[drawer_chain] {variant} eval failed rc={eval_rc} "
+                              f"traceback={eval_traceback}: {eval_log}", file=sys.stderr, flush=True)
                     summary_path = eval_out / "eval_teacher.json"
                     payload: dict[str, Any] = {}
                     if summary_path.is_file():
@@ -236,8 +249,11 @@ def run_variant(args: argparse.Namespace, variant: str) -> dict[str, Any]:
                             payload = json.loads(summary_path.read_text(encoding="utf-8"))
                         except ValueError:
                             payload = {}
-                    usable = common.drawer_usable(payload)
-                    evals.append({"checkpoint": str(ckpt), "eval_json": str(summary_path), "usable": usable})
+                    usable = (not eval_failed) and common.drawer_usable(payload)
+                    evals.append({
+                        "checkpoint": str(ckpt), "eval_json": str(summary_path), "usable": usable,
+                        "eval_rc": eval_rc, "traceback_detected": eval_traceback,
+                    })
                     if usable:
                         usable_ckpt = ckpt
                         break
@@ -250,8 +266,17 @@ def run_variant(args: argparse.Namespace, variant: str) -> dict[str, Any]:
         if proc.poll() is None:
             _stop_process(proc)
         returncode = proc.poll()
+    train_traceback = common.log_has_traceback_since(train_log, train_offset)
+    if returncode == 0 and train_traceback:
+        failed = True
+        print(f"[drawer_chain] {variant} train traceback detected despite rc=0: {train_log}",
+              file=sys.stderr, flush=True)
+    elif returncode not in (0, None) and not timed_out:
+        failed = True
     result: dict[str, Any] = {
         "variant": variant,
+        "failed": failed,
+        "traceback_detected": bool(train_traceback),
         "minutes": (time.time() - t_start) / 60.0,
         "timed_out": timed_out,
         "train_returncode": returncode,
@@ -275,8 +300,17 @@ def run_variant(args: argparse.Namespace, variant: str) -> dict[str, Any]:
         with open(rollout_log, "a", encoding="utf-8") as rfh:
             rfh.write("\n[argv] " + " ".join(rollout_cmd) + "\n")
             rfh.flush()
-            rc_rollout = subprocess.run(rollout_cmd, stdout=rfh, stderr=subprocess.STDOUT, check=False).returncode
+            rollout_offset = common.log_offset(rollout_log)
+            rc_rollout = subprocess.run(
+                rollout_cmd, stdout=rfh, stderr=subprocess.STDOUT, check=False
+            ).returncode
+        rollout_traceback = common.log_has_traceback_since(rollout_log, rollout_offset)
+        if (rc_rollout == 0 and rollout_traceback) or rc_rollout != 0:
+            result["failed"] = True
+            print(f"[drawer_chain] {variant} rollouts failed rc={rc_rollout} "
+                  f"traceback={rollout_traceback}: {rollout_log}", file=sys.stderr, flush=True)
         result.update({"rollouts_hdf5": str(rollout_out), "rollouts_rc": rc_rollout,
+                       "rollouts_traceback_detected": bool(rollout_traceback),
                        "rollouts_log": str(rollout_log)})
     return result
 
@@ -312,6 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     print(f"[drawer_chain] variants={variants}; {l3_status}", flush=True)
     (out / "variants").mkdir(parents=True, exist_ok=True)
+    any_failed = False
     for variant in variants:
         result_path = out / f"variant_result_{variant}.json"
         if result_path.is_file() and not args.force:
@@ -322,11 +357,13 @@ def main(argv: list[str] | None = None) -> int:
             continue
         result = run_variant(args, variant)
         result["l3_status"] = l3_status
+        if result.get("failed"):
+            any_failed = True
         common.write_json(result_path, result)
         print(json.dumps(result, indent=2, sort_keys=True), flush=True)
         if result.get("usable"):
             break
-    return 0
+    return 1 if any_failed else 0
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import subprocess
 import sys
 from pathlib import Path
 
@@ -180,3 +181,28 @@ def test_drawer_variants_and_usable(tmp_path):
     (run / "model_100.pt").write_text("b")
     nxt = c.next_checkpoint_file(run, ["model_50.pt"])
     assert nxt is not None and nxt.name == "model_100.pt"
+
+
+def test_host_import_without_numpy_and_gpu_guard(tmp_path):
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); sys.modules['numpy'] = None; "
+        "from scripts.box_g import boxg_common as c; "
+        "d = c.gpu_guard_decision(1000, 49140, 1); "
+        "print('ok' if d['ok'] else 'wait:' + d['reason'])"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(_REPO)], capture_output=True, text=True, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout.strip() == "ok"
+
+
+def test_log_traceback_since_offset(tmp_path):
+    log = tmp_path / "x.log"
+    log.write_text("old Traceback (most recent call last):\n")
+    offset = c.log_offset(log)
+    assert not c.log_has_traceback_since(log, offset)
+    with open(log, "a", encoding="utf-8") as fh:
+        fh.write("new line\nTraceback (most recent call last):\n")
+    assert c.log_has_traceback_since(log, offset)
+    assert not c.log_has_traceback_since(tmp_path / "missing.log", 0)

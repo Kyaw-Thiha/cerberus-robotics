@@ -11,9 +11,10 @@ import math
 import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import numpy as np
+if TYPE_CHECKING:
+    import numpy as np
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -164,6 +165,8 @@ P3_CONDITION_ORDER = tuple(P3_CONDITIONS)
 
 def apply_p3_arm_action(actions: Any, condition: Mapping[str, Any]) -> np.ndarray:
     """Return (steps, envs, 10) P3 actions; arm joints zeroed for conditions with arm_action zero."""
+    import numpy as np
+
     arr = np.array(actions, dtype=np.float32, copy=True)
     if arr.ndim < 1 or arr.shape[-1] != 10:
         raise ValueError(f"P3 actions must have last dim 10, got {arr.shape}")
@@ -213,6 +216,8 @@ def p2_extend_decision(elapsed_minutes: float) -> bool:
 # --- base tilt / fall detection -----------------------------------------------------------------
 def tilt_deg_from_quat_xyzw(quat: Any) -> np.ndarray:
     """Angle between the body z-axis and world up for xyzw quaternions, in degrees."""
+    import numpy as np
+
     q = np.asarray(quat, dtype=np.float64)
     if q.shape[-1] != 4:
         raise ValueError(f"quaternion last dim must be 4, got {q.shape}")
@@ -230,6 +235,8 @@ def fall_flags(
     max_drop_m: float = 0.15,
 ) -> np.ndarray:
     """Per-step boolean fall mask: tilt above threshold or root dropped below initial - drop."""
+    import numpy as np
+
     rz = np.asarray(root_z, dtype=np.float64)
     tilt = np.asarray(tilt_deg, dtype=np.float64)
     if rz.shape != tilt.shape:
@@ -239,6 +246,8 @@ def fall_flags(
 
 def tilt_percentiles(values: Any, percentiles: Sequence[float] = (50, 90, 95, 99, 100)) -> dict[str, float]:
     """Percentiles of per-episode tilt values (degrees); empty input -> zeros."""
+    import numpy as np
+
     arr = np.asarray(values, dtype=np.float64).ravel()
     if arr.size == 0:
         return {f"p{int(p)}": 0.0 for p in percentiles}
@@ -261,6 +270,8 @@ def force_windows(
     lo, hi = float(start_s[0]), float(start_s[1])
     if lo < 0.0 or hi < lo:
         raise ValueError(f"invalid start_s range {start_s!r}")
+    import numpy as np
+
     rng = np.random.default_rng(int(seed))
     starts_s = rng.uniform(lo, hi, size=int(num_episodes))
     start_steps = np.floor(starts_s / float(control_dt)).astype(np.int64)
@@ -272,6 +283,8 @@ def force_windows(
 
 def horizontal_force_vectors(angles: np.ndarray, force_n: float) -> np.ndarray:
     """World-frame horizontal force vectors (n, 3) with zero z component."""
+    import numpy as np
+
     a = np.asarray(angles, dtype=np.float64)
     return np.stack([float(force_n) * np.cos(a), float(force_n) * np.sin(a), np.zeros_like(a)], axis=-1)
 
@@ -288,6 +301,26 @@ def find_pretrained_model_dir(root: Path) -> Path | None:
         reverse=True,
     )
     return candidates[0] if candidates else None
+
+
+TRACEBACK_MARKER = "Traceback (most recent call last)"
+
+
+def log_offset(path: Path) -> int:
+    """Current byte size of a log file (0 if absent), for checking new output only."""
+    path = Path(path)
+    return path.stat().st_size if path.is_file() else 0
+
+
+def log_has_traceback_since(path: Path, offset: int) -> bool:
+    """True when bytes appended after ``offset`` contain a Python traceback marker."""
+    path = Path(path)
+    if not path.is_file():
+        return False
+    with open(path, "rb") as fh:
+        fh.seek(max(0, int(offset)))
+        data = fh.read()
+    return TRACEBACK_MARKER.encode("utf-8") in data
 
 
 def parse_steps_from_log_line(line: str) -> int | None:

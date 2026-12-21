@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -106,11 +107,18 @@ def _run_once(args: argparse.Namespace, episodes: int, output: Path) -> float:
     t0 = time.monotonic()
     try:
         rc = module._run(ns, capability, None)
+        if rc != 0:
+            raise RuntimeError(f"arm_motion_stability_eval returned rc={rc}")
+        elapsed = time.monotonic() - t0
+    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
+        import traceback
+
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
-    elapsed = time.monotonic() - t0
-    if rc != 0:
-        raise RuntimeError(f"arm_motion_stability_eval returned rc={rc}")
     return elapsed
 
 

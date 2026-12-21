@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -46,6 +47,15 @@ STATE_AXIS_NAMES = (
     + ["eef_quat_x", "eef_quat_y", "eef_quat_z", "eef_quat_w"]
 )
 POSE_AXIS_NAMES = ["x", "y", "z", "qx", "qy", "qz", "qw"]
+
+
+def _ffmpeg_exe() -> str:
+    """Host ffmpeg, else the static binary from imageio-ffmpeg (container images lack ffmpeg)."""
+    if shutil.which("ffmpeg"):
+        return "ffmpeg"
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
 
 
 def _axis_stats(values: np.ndarray | None, names: list[str]) -> dict[str, Any]:
@@ -235,6 +245,11 @@ def check_hdf5(path: Path, obs_variant: str, contact_sheet: Path) -> dict[str, A
         "obs_variant": obs_variant,
         "n_demos": len(demo_names),
         "missing_initial_pose": missing_pose,
+        "pose_source": {
+            "cube_plate": f"hdf5:{path} (initial_state cube/plate in robot base frame)",
+            "robot_start": f"hdf5:{path} (first obs frame)",
+            "explicit_pose_source": None,
+        },
         "variation": variation,
         "cameras": cam_results,
         "contact_sheet": str(contact_sheet) if tiles else None,
@@ -249,7 +264,7 @@ def _decode_frames_stream(video_path: Path, width: int, height: int):
     """Yield RGB uint8 frames decoded from an mp4 via ffmpeg stdout."""
     frame_bytes = width * height * 3
     proc = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-i", str(video_path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        [_ffmpeg_exe(), "-v", "error", "-i", str(video_path), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
     )
@@ -269,38 +284,172 @@ def _decode_frames_stream(video_path: Path, width: int, height: int):
 
 
 def _decode_selected_frames(video_path: Path, width: int, height: int, indices: list[int]) -> dict[int, np.ndarray]:
-    """Decode selected frame indices using ffmpeg's select filter."""
-    if not indices:
+    """Decode selected frame indices using ffmpeg's select filter.
+
+    Uses ``-fps_mode passthrough`` (modern ffmpeg; ``-vsync`` was removed in ffmpeg 8/9 and made every
+    decode fail silently, producing all-black contact-sheet tiles) with an old-ffmpeg fallback.
+    """
+    wanted = sorted({int(i) for i in indices if int(i) >= 0})
+    if not wanted:
         return {}
-    expr = "+".join(f"eq(n\\,{int(i)})" for i in sorted(set(indices)))
+    expr = "select=" + "+".join(f"eq(n\\,{i})" for i in wanted)
     frame_bytes = width * height * 3
-    proc = subprocess.Popen(
-        [
-            "ffmpeg", "-v", "error", "-i", str(video_path), "-vf", f"select='{expr}'",
-            "-vsync", "0", "-f", "rawvideo", "-pix_fmt", "rgb24", "-",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    out: dict[int, np.ndarray] = {}
+    base = [_ffmpeg_exe(), "-v", "error", "-i", str(video_path), "-vf", expr]
+    tail = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
     try:
-        assert proc.stdout is not None
-        data = proc.stdout.read()
-    finally:
-        if proc.stdout is not None:
-            proc.stdout.close()
-        if proc.stderr is not None:
-            proc.stderr.close()
-        proc.wait()
+        proc = subprocess.run(
+            base + ["-fps_mode", "passthrough"] + tail,
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0 and b"Unrecognized option 'fps_mode'" in (proc.stderr or b""):
+            proc = subprocess.run(
+                base + ["-vsync", "0"] + tail,
+                capture_output=True,
+                check=False,
+            )
+    except OSError as exc:
+        raise RuntimeError(f"ffmpeg decode of {video_path} failed: {exc}") from exc
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace")[:500]
+        raise RuntimeError(f"ffmpeg selected-frame decode of {video_path} failed (rc={proc.returncode}): {err}")
+    data = proc.stdout or b""
     n_frames = len(data) // frame_bytes
     arr = np.frombuffer(data[: n_frames * frame_bytes], dtype=np.uint8).reshape(n_frames, height, width, 3)
-    for pos, idx in enumerate(sorted(set(indices))):
+    out: dict[int, np.ndarray] = {}
+    for pos, idx in enumerate(wanted):
         if pos < n_frames:
             out[idx] = arr[pos]
     return out
 
 
-def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> dict[str, Any]:
+def _hdf5_pose_rows(
+    path: Path,
+    spec: dict[str, Any],
+) -> dict[str, Any]:
+    """Successful-episode cube/plate/robot-start rows from an HDF5 in converted-dataset order."""
+    import h5py
+
+    cube: list[list[float] | None] = []
+    plate: list[list[float] | None] = []
+    robot: list[np.ndarray | None] = []
+    missing = 0
+    with h5py.File(path, "r") as f:
+        data = f["data"]
+        names = sorted((k for k in data if k.startswith("demo")), key=_demo_sort_key)
+        for name in names:
+            episode = data[name]
+            if not bool(_attr(episode, "success", True)):
+                continue
+            init = initial_pose_from_episode(episode, spec)
+            if init is None:
+                cube.append(None)
+                plate.append(None)
+                missing += 1
+            else:
+                cube.append(init["cube_pos"] + init["cube_quat"])
+                plate.append(init["plate_pos"] + init["plate_quat"])
+            terms = _leaf_terms(episode["obs"]) if "obs" in episode else {}
+            needed = ("joint_pos", "gripper_pos", "eef_pos", "eef_quat")
+            if all(k in terms for k in needed):
+                row = build_state(
+                    spec,
+                    _dataset_array(terms["joint_pos"])[0:1],
+                    _dataset_array(terms["gripper_pos"])[0:1],
+                    _dataset_array(terms["eef_pos"])[0:1],
+                    _dataset_array(terms["eef_quat"])[0:1],
+                )
+                robot.append(row[0])
+            else:
+                robot.append(None)
+    return {"cube": cube, "plate": plate, "robot": robot, "missing": missing, "n": len(cube)}
+
+
+def _lerobot_first_rows(root: Path, n_demos: int, spec: dict[str, Any]) -> dict[str, Any]:
+    """First-frame state and environment_state per episode across a LeRobot dataset's data parquet files."""
+    import pyarrow.parquet as pq
+
+    data_files = sorted(root.glob("data/chunk-*/file-*.parquet"))
+    states: dict[int, np.ndarray] = {}
+    env_states: dict[int, np.ndarray] = {}
+    if not data_files:
+        return {"robot": [None] * n_demos, "env": [None] * n_demos}
+    env_key = "observation.environment_state"
+    for data_file in data_files:
+        cols = set(pq.read_schema(data_file).names)
+        want = ["episode_index"]
+        if STATE_KEY in cols:
+            want.append(STATE_KEY)
+        if env_key in cols:
+            want.append(env_key)
+        if len(want) == 1:
+            continue
+        table = pq.read_table(data_file, columns=want)
+        eps = np.asarray(table.column("episode_index").to_pylist(), dtype=np.int64)
+        state_col = table.column(STATE_KEY).to_pylist() if STATE_KEY in cols else None
+        env_col = table.column(env_key).to_pylist() if env_key in cols else None
+        for i, ep in enumerate(eps):
+            ep = int(ep)
+            if 0 <= ep < n_demos:
+                if state_col is not None and ep not in states:
+                    states[ep] = np.asarray(state_col[i], dtype=np.float32)
+                if env_col is not None and ep not in env_states:
+                    env_states[ep] = np.asarray(env_col[i], dtype=np.float32)
+    return {
+        "robot": [states.get(ep) for ep in range(n_demos)],
+        "env": [env_states.get(ep) for ep in range(n_demos)],
+    }
+
+
+def _lerobot_pose_rows(
+    root: Path,
+    n_demos: int,
+    spec: dict[str, Any],
+) -> dict[str, Any]:
+    """Cube/plate/robot-start rows from a LeRobot dataset (metadata, else environment_state column)."""
+    cube: list[list[float] | None] = [None] * n_demos
+    plate: list[list[float] | None] = [None] * n_demos
+    sources: set[str] = set()
+    pose_path = root / "meta/initial_object_poses.json"
+    if pose_path.is_file():
+        per_ep = json.loads(pose_path.read_text()).get("per_episode", [])
+        by_index = {int(row.get("episode_index", i)): row for i, row in enumerate(per_ep)}
+        for ep in range(n_demos):
+            row = by_index.get(ep, {})
+            if "cube_pos" in row and "cube_quat" in row and "plate_pos" in row and "plate_quat" in row:
+                cube[ep] = list(row["cube_pos"]) + list(row["cube_quat"])
+                plate[ep] = list(row["plate_pos"]) + list(row["plate_quat"])
+        if any(row is not None for row in cube):
+            sources.add(f"lerobot_metadata:{pose_path}")
+    rows = _lerobot_first_rows(root, n_demos, spec)
+    env_source = f"lerobot_environment_state:{root}"
+    for ep in range(n_demos):
+        if cube[ep] is None and rows["env"][ep] is not None:
+            env = np.asarray(rows["env"][ep], dtype=np.float64)
+            if env.size >= 14:
+                cube[ep] = env[0:7].astype(float).tolist()
+                plate[ep] = env[7:14].astype(float).tolist()
+                sources.add(env_source)
+    robot = rows["robot"]
+    robot_sources = {f"lerobot_state:{root}"} if any(r is not None for r in robot) else set()
+    missing = sum(1 for ep in range(n_demos) if cube[ep] is None or plate[ep] is None)
+    return {
+        "cube": cube,
+        "plate": plate,
+        "robot": robot,
+        "sources": sorted(sources),
+        "robot_sources": sorted(robot_sources),
+        "missing": missing,
+    }
+
+
+def check_lerobot(
+    root: Path,
+    obs_variant: str | None,
+    contact_sheet: Path,
+    *,
+    pose_source: Path | None = None,
+) -> dict[str, Any]:
     import pyarrow.parquet as pq
 
     spec = load_observation_spec()
@@ -323,33 +472,39 @@ def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> d
     from_indices = ep_table.column("dataset_from_index").to_pylist() if ep_table is not None else []
     n_demos = len(lengths)
     selected = _sample_episode_positions(n_demos, 5)
-    # data parquet for robot start states
-    data_files = sorted(root.glob("data/chunk-*/file-*.parquet"))
-    robot_starts: list[np.ndarray] = []
-    if data_files and STATE_KEY in pq.read_schema(data_files[0]).names:
-        table = pq.read_table(data_files[0], columns=["episode_index", STATE_KEY])
-        eps = np.asarray(table.column("episode_index").to_pylist())
-        states = np.asarray(table.column(STATE_KEY).to_pylist(), dtype=np.float64)
+
+    # Variation audit: cube/plate/robot-start rows with their actual provenance.
+    own = _lerobot_pose_rows(root, n_demos, spec)
+    poses_cube: list[list[float] | None] = list(own["cube"])
+    poses_plate: list[list[float] | None] = list(own["plate"])
+    robot_rows: list[np.ndarray | None] = list(own["robot"])
+    pose_sources: set[str] = set(own["sources"])
+    robot_sources: set[str] = set(own["robot_sources"])
+    if pose_source is not None:
+        if pose_source.is_file():
+            fallback = _hdf5_pose_rows(pose_source, spec)
+            fallback_label = f"hdf5:{pose_source}"
+            fallback_robot_label = f"hdf5:{pose_source} (robot_start_pose from first obs frame)"
+        elif pose_source.is_dir():
+            fallback = _lerobot_pose_rows(pose_source, n_demos, spec)
+            fallback_label = "; ".join(fallback["sources"]) or f"lerobot:{pose_source} (no poses found)"
+            fallback_robot_label = "; ".join(fallback["robot_sources"]) or f"lerobot:{pose_source} (no state found)"
+        else:
+            raise FileNotFoundError(f"pose source {pose_source} does not exist")
         for ep in range(n_demos):
-            idx = np.flatnonzero(eps == ep)
-            if len(idx):
-                robot_starts.append(states[int(idx[0])].astype(np.float32))
-    pose_path = root / "meta/initial_object_poses.json"
-    poses_cube: list[list[float]] = []
-    poses_plate: list[list[float]] = []
-    missing_pose = 0
-    if pose_path.is_file():
-        per_ep = json.loads(pose_path.read_text()).get("per_episode", [])
-        by_index = {int(row.get("episode_index", i)): row for i, row in enumerate(per_ep)}
-        for ep in range(n_demos):
-            row = by_index.get(ep, {})
-            if "cube_pos" in row and "cube_quat" in row:
-                poses_cube.append(list(row["cube_pos"]) + list(row["cube_quat"]))
-                poses_plate.append(list(row["plate_pos"]) + list(row["plate_quat"]))
-            else:
-                missing_pose += 1
-    else:
-        missing_pose = n_demos
+            if poses_cube[ep] is None and ep < len(fallback["cube"]) and fallback["cube"][ep] is not None:
+                poses_cube[ep] = fallback["cube"][ep]
+                poses_plate[ep] = fallback["plate"][ep]
+                pose_sources.add(fallback_label)
+            if robot_rows[ep] is None and ep < len(fallback["robot"]) and fallback["robot"][ep] is not None:
+                robot_rows[ep] = fallback["robot"][ep]
+                robot_sources.add(fallback_robot_label)
+    filled_cube = [row for row in poses_cube if row is not None]
+    filled_plate = [row for row in poses_plate if row is not None]
+    robot_starts = [np.asarray(row, dtype=np.float32) for row in robot_rows if row is not None]
+    missing_pose = sum(1 for ep in range(n_demos) if poses_cube[ep] is None or poses_plate[ep] is None)
+    pose_source_summary = "; ".join(sorted(pose_sources)) if pose_sources else "none"
+    robot_source_summary = "; ".join(sorted(robot_sources)) if robot_sources else "none"
     # cameras: stream all video frames for checks, decode selected for contact sheet
     cam_results: dict[str, Any] = {}
     tiles: list[list[np.ndarray]] = []
@@ -368,12 +523,11 @@ def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> d
         for vkey in video_keys:
             cs = CameraStats(vkey)
             file_keys: set[tuple[int, int]] = set()
-            if True:
-                c_col = f"videos/{vkey}/chunk_index"
-                f_col = f"videos/{vkey}/file_index"
-                if ep_table is not None and c_col in ep_table.column_names and f_col in ep_table.column_names:
-                    for c, f in zip(ep_table.column(c_col).to_pylist(), ep_table.column(f_col).to_pylist(), strict=True):
-                        file_keys.add((int(c), int(f)))
+            c_col = f"videos/{vkey}/chunk_index"
+            f_col = f"videos/{vkey}/file_index"
+            if ep_table is not None and c_col in ep_table.column_names and f_col in ep_table.column_names:
+                for c, f in zip(ep_table.column(c_col).to_pylist(), ep_table.column(f_col).to_pylist(), strict=True):
+                    file_keys.add((int(c), int(f)))
             if not file_keys:
                 pattern = video_pattern.format(video_key=vkey, chunk_index=0, file_index=0) if video_pattern else ""
                 paths = [root / pattern] if pattern else []
@@ -386,13 +540,21 @@ def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> d
             for vid_path in paths:
                 if not vid_path.is_file():
                     continue
+                file_start = global_idx
+                file_frames = 0
                 for frame in _decode_frames_stream(vid_path, width, height):
                     cs.update(frame, new_episode=(global_idx in ep_starts))
                     global_idx += 1
-                if wanted:
-                    decoded.update(_decode_selected_frames(vid_path, width, height, wanted))
+                    file_frames += 1
+                if wanted and file_frames:
+                    local_indices = [
+                        idx - file_start for idx in wanted if file_start <= idx < file_start + file_frames
+                    ]
+                    for local_idx, frame in _decode_selected_frames(
+                        vid_path, width, height, local_indices
+                    ).items():
+                        decoded[file_start + local_idx] = frame
             cam_results[vkey] = cs.result()
-            # assemble tiles after all videos decoded
             sheet_indices[vkey] = decoded  # type: ignore[assignment]
         if all(video_keys):
             for ep in selected:
@@ -414,8 +576,8 @@ def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> d
         if tiles:
             _contact_sheet(tiles, labels, contact_sheet)
     variation = {
-        "cube_pose": _axis_stats(np.asarray(poses_cube) if poses_cube else None, POSE_AXIS_NAMES),
-        "plate_pose": _axis_stats(np.asarray(poses_plate) if poses_plate else None, POSE_AXIS_NAMES),
+        "cube_pose": _axis_stats(np.asarray(filled_cube) if filled_cube else None, POSE_AXIS_NAMES),
+        "plate_pose": _axis_stats(np.asarray(filled_plate) if filled_plate else None, POSE_AXIS_NAMES),
         "robot_start_pose": _axis_stats(np.asarray(robot_starts) if robot_starts else None, STATE_AXIS_NAMES),
     }
     return {
@@ -424,6 +586,11 @@ def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> d
         "obs_variant": obs_variant,
         "n_demos": n_demos,
         "missing_initial_pose": missing_pose,
+        "pose_source": {
+            "cube_plate": pose_source_summary,
+            "robot_start": robot_source_summary,
+            "explicit_pose_source": str(pose_source) if pose_source is not None else None,
+        },
         "variation": variation,
         "cameras": cam_results,
         "contact_sheet": str(contact_sheet) if tiles else None,
@@ -436,9 +603,13 @@ def check_lerobot(root: Path, obs_variant: str | None, contact_sheet: Path) -> d
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    src = ap.add_mutually_exclusive_group(required=True)
-    src.add_argument("--hdf5")
-    src.add_argument("--lerobot", help="converted LeRobot v3 dataset root")
+    ap.add_argument("--hdf5", help="source HDF5 (primary, or pose audit source with --lerobot)")
+    ap.add_argument("--lerobot", help="converted LeRobot v3 dataset root")
+    ap.add_argument(
+        "--pose-source",
+        default="",
+        help="optional HDF5 file or privileged LeRobot root for cube/plate/robot-start variation audit",
+    )
     ap.add_argument("--obs-variant", choices=("vision", "privileged"), default=None)
     ap.add_argument("--contact-sheet", default="outputs/s19_status/il/contact_sheet.png")
     ap.add_argument("--variation-json", default="outputs/s19_status/il/variation.json")
@@ -447,14 +618,27 @@ def main(argv: list[str] | None = None) -> int:
     contact_sheet = Path(args.contact_sheet)
     variation_path = Path(args.variation_json)
     try:
-        if args.hdf5:
+        if args.lerobot:
+            pose_source: Path | None = Path(args.pose_source) if args.pose_source else None
+            if args.hdf5:
+                if pose_source is not None:
+                    ap.error("pass either --hdf5 or --pose-source for pose audit, not both")
+                pose_source = Path(args.hdf5)
+            result = check_lerobot(Path(args.lerobot), args.obs_variant, contact_sheet, pose_source=pose_source)
+        elif args.hdf5:
+            if args.pose_source:
+                ap.error("--pose-source is only used with --lerobot")
             result = check_hdf5(Path(args.hdf5), args.obs_variant or "vision", contact_sheet)
         else:
-            result = check_lerobot(Path(args.lerobot), args.obs_variant, contact_sheet)
+            ap.error("one of --hdf5 or --lerobot is required")
         result["contact_sheet_requested_episodes"] = int(args.episodes)
         variation_path.parent.mkdir(parents=True, exist_ok=True)
         variation_path.write_text(json.dumps(result, indent=2) + "\n")
-        print(json.dumps({k: result[k] for k in ("source", "obs_variant", "n_demos", "contact_sheet", "checks")}, indent=2))
+        print(json.dumps({
+            k: result[k]
+            for k in ("source", "obs_variant", "n_demos", "contact_sheet", "checks")
+        }, indent=2))
+        print("pose_source:", json.dumps(result.get("pose_source"), indent=2))
         return 0 if result["checks"].get("cameras_passed", True) is not False else 1
     except Exception as exc:  # noqa: BLE001 - report failure as JSON
         variation_path.parent.mkdir(parents=True, exist_ok=True)

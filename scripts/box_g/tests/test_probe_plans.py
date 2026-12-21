@@ -197,3 +197,14 @@ def test_probe_runner_parsers_have_no_device_conflict_and_cameras_false(monkeypa
             else:
                 sys.modules[key] = value
         sys.modules.pop("_boxg_p2_arm_eval", None)
+
+
+def test_drawer_chain_propagates_variant_failure(tmp_path, monkeypatch):
+    def fake_run_variant(args, variant):
+        return {"variant": variant, "failed": True, "usable": False, "train_returncode": 0}
+
+    monkeypatch.setattr(chain, "run_variant", fake_run_variant)
+    rc = chain.main(["--out_dir", str(tmp_path), "--variants", "L0_lab"])
+    assert rc == 1
+    saved = json.loads((tmp_path / "variant_result_L0_lab.json").read_text())
+    assert saved["failed"] is True

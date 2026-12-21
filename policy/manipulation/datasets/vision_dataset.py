@@ -296,21 +296,25 @@ def vector_feature_stats(array: np.ndarray) -> dict[str, np.ndarray]:
     return stats
 
 
-def image_feature_stats(frames: np.ndarray) -> dict[str, np.ndarray]:
-    """Per-channel (3,) stats of sampled RGB frames, normalized to [0,1] like LeRobot stats."""
+def image_feature_stats(frames: np.ndarray, *, count: int | None = None) -> dict[str, np.ndarray]:
+    """Per-channel RGB stats normalized to [0,1] with LeRobot v3 shapes: (3,1,1) + count (1,).
+
+    ``count`` is the episode/frame count used for weighted aggregation (LeRobot uses the full episode
+    frame count even when only a frame subsample is measured).
+    """
     arr = np.asarray(frames)
     if arr.ndim != 4 or arr.shape[-1] != 3:
         raise VisionDatasetError(f"image sample tensor must be (S,H,W,3), got {arr.shape}")
     flat = arr.reshape(-1, 3).astype(np.float64) / 255.0
     stats = {
-        "min": flat.min(axis=0),
-        "max": flat.max(axis=0),
-        "mean": flat.mean(axis=0),
-        "std": flat.std(axis=0),
-        "count": np.array([arr.shape[0]], dtype=np.float64),
+        "min": flat.min(axis=0).reshape(3, 1, 1),
+        "max": flat.max(axis=0).reshape(3, 1, 1),
+        "mean": flat.mean(axis=0).reshape(3, 1, 1),
+        "std": flat.std(axis=0).reshape(3, 1, 1),
+        "count": np.array([arr.shape[0] if count is None else int(count)], dtype=np.float64),
     }
     for q in QUANTILES:
-        stats[f"q{round(q * 100):02d}"] = np.quantile(flat, q, axis=0)
+        stats[f"q{round(q * 100):02d}"] = np.quantile(flat, q, axis=0).reshape(3, 1, 1)
     return stats
 
 
@@ -336,14 +340,239 @@ def aggregate_feature_stats(stats_list: Sequence[Mapping[str, np.ndarray]]) -> d
         else:
             out[name] = arrs[0]
     # variance combination for std: Var = sum(w_i * (std_i^2 + mean_i^2))/W - mean^2
+    # means has shape (n_episodes, *feature_shape); counts must broadcast as (n_episodes, 1, ...).
     if "std" in keys and "mean" in keys:
         means = np.stack([np.asarray(s["mean"], dtype=np.float64) for s in stats_list])
         stds = np.stack([np.asarray(s["std"], dtype=np.float64) for s in stats_list])
-        w = counts.reshape((-1,) + (1,) * means.ndim)
+        w = counts.reshape((-1,) + (1,) * (means.ndim - 1))
         second = (stds**2 + means**2) * w
         var = second.sum(axis=0) / total - out["mean"] ** 2
         out["std"] = np.sqrt(np.maximum(var, 0.0))
     return out
+
+
+def expected_stat_shape(feature: Mapping[str, Any], stat: str) -> tuple[int, ...]:
+    """Expected loaded NumPy shape of a stats entry for a LeRobot feature."""
+    if stat == "count":
+        return (1,)
+    dtype = str(feature.get("dtype", ""))
+    shape = tuple(int(v) for v in feature.get("shape", []))
+    if dtype in ("video", "image"):
+        names = feature.get("names") or []
+        if names == ["height", "width", "channels"] and len(shape) == 3:
+            channels = shape[2]
+        elif names and names[0] in ("channels", "channel") and shape:
+            channels = shape[0]
+        elif len(shape) == 3:
+            channels = shape[-1] if shape[-1] in (1, 3, 4) else shape[0]
+        else:
+            channels = 3
+        return (int(channels), 1, 1)
+    return shape or (1,)
+
+
+def image_wh_from_feature(feature: Mapping[str, Any]) -> tuple[int, int]:
+    """Return (width, height) for a video/image feature stored as HWC or CHW."""
+    shape = [int(v) for v in feature.get("shape", [])]
+    names = feature.get("names") or []
+    if len(shape) != 3:
+        raise VisionDatasetError(f"image/video feature shape must have 3 dims, got {shape}")
+    if names == ["height", "width", "channels"]:
+        return shape[1], shape[0]
+    if names and names[0] in ("channels", "channel"):
+        return shape[2], shape[1]
+    height, width, channels = shape
+    return width, height
+
+
+def validate_stats_shapes(stats: Mapping[str, Any], features: Mapping[str, Any]) -> list[str]:
+    """Return problems when any stats entry has a shape that does not match its feature dim."""
+    problems: list[str] = []
+    for key, feature in features.items():
+        dtype = str(feature.get("dtype", ""))
+        if dtype in ("string", "language"):
+            continue
+        for stat in ("min", "max", "mean", "std", "count", *[f"q{round(q * 100):02d}" for q in QUANTILES]):
+            stat_key = f"{key}/{stat}"
+            if stat_key not in stats:
+                problems.append(f"stats lacks {stat_key}")
+                continue
+            arr = np.asarray(stats[stat_key], dtype=np.float64)
+            want = expected_stat_shape(feature, stat)
+            if arr.shape != want:
+                problems.append(f"{stat_key}: shape {arr.shape} != {want}")
+    return problems
+
+
+def _stats_json_ready(stats: Mapping[str, Mapping[str, np.ndarray]]) -> dict[str, Any]:
+    """Flatten per-feature stats dicts to the meta/stats.json key form, preserving nested shapes."""
+    return {
+        f"{key}/{name}": np.asarray(value, dtype=np.float32).tolist()
+        for key, per_stat in stats.items()
+        for name, value in per_stat.items()
+    }
+
+
+def _ffmpeg_decode_exe() -> str:
+    if shutil.which("ffmpeg"):
+        return "ffmpeg"
+    import imageio_ffmpeg
+
+    return imageio_ffmpeg.get_ffmpeg_exe()
+
+
+def decode_selected_video_frames(
+    video_path: str | Path,
+    width: int,
+    height: int,
+    indices: Sequence[int],
+) -> dict[int, np.ndarray]:
+    """Decode selected 0-based frame indices from an mp4 to RGB uint8 arrays."""
+    wanted = sorted({int(i) for i in indices if int(i) >= 0})
+    if not wanted:
+        return {}
+    expr = "select=" + "+".join(f"eq(n\\,{i})" for i in wanted)
+    frame_bytes = int(width) * int(height) * 3
+    base = [_ffmpeg_decode_exe(), "-v", "error", "-i", str(video_path), "-vf", expr]
+    tail = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+    proc = subprocess.run(base + ["-fps_mode", "passthrough"] + tail, capture_output=True, check=False)
+    if proc.returncode != 0 and b"Unrecognized option 'fps_mode'" in (proc.stderr or b""):
+        proc = subprocess.run(base + ["-vsync", "0"] + tail, capture_output=True, check=False)
+    if proc.returncode != 0:
+        err = (proc.stderr or b"").decode("utf-8", "replace")[:500]
+        raise VisionDatasetError(f"ffmpeg decode of {video_path} failed: {err}")
+    data = proc.stdout or b""
+    n_frames = len(data) // frame_bytes
+    arr = np.frombuffer(data[: n_frames * frame_bytes], dtype=np.uint8).reshape(
+        n_frames, int(height), int(width), 3
+    )
+    return {idx: arr[pos] for pos, idx in enumerate(wanted) if pos < n_frames}
+
+
+def _sample_indices_global(total_frames: int, max_samples: int) -> list[int]:
+    if total_frames <= 0 or max_samples <= 0:
+        return []
+    if total_frames <= max_samples:
+        return list(range(total_frames))
+    return sorted({round(float(x)) for x in np.linspace(0, total_frames - 1, max_samples)})
+
+
+def _video_sampled_frames(
+    root: Path,
+    info: Mapping[str, Any],
+    episodes_table: Any,
+    vkey: str,
+    width: int,
+    height: int,
+    max_samples: int,
+) -> list[np.ndarray]:
+    """Decode an evenly spread global-frame subsample of one video feature via ffmpeg."""
+    total_frames = int(info.get("total_frames", 0))
+    if total_frames <= 0:
+        raise VisionDatasetError("info.json total_frames must be > 0 for image stats")
+    wanted = _sample_indices_global(total_frames, max_samples)
+    c_col = f"videos/{vkey}/chunk_index"
+    f_col = f"videos/{vkey}/file_index"
+    if episodes_table is None or c_col not in episodes_table.column_names:
+        raise VisionDatasetError(f"episodes metadata lacks {c_col}")
+    chunks = episodes_table.column(c_col).to_pylist()
+    files = episodes_table.column(f_col).to_pylist()
+    froms = episodes_table.column("dataset_from_index").to_pylist()
+    # Group contiguous frames by video file; local index = global index - first dataset_from_index.
+    file_starts: dict[tuple[int, int], int] = {}
+    for c, f, start in zip(chunks, files, froms, strict=True):
+        key = (int(c), int(f))
+        file_starts[key] = min(file_starts.get(key, int(start)), int(start))
+    video_path_pattern = info.get("video_path") or VIDEO_PATH
+    frames_by_global: dict[int, np.ndarray] = {}
+    for (c, f), file_start in sorted(file_starts.items()):
+        path = root / video_path_pattern.format(video_key=vkey, chunk_index=c, file_index=f)
+        if not path.is_file():
+            raise VisionDatasetError(f"video file missing for {vkey}: {path}")
+        ep_lengths = [
+            int(length) for cc, ff, length in zip(
+                chunks, files, episodes_table.column("length").to_pylist(), strict=True
+            ) if int(cc) == c and int(ff) == f
+        ]
+        file_frames = int(sum(ep_lengths))
+        local = [g - file_start for g in wanted if file_start <= g < file_start + file_frames]
+        if not local:
+            continue
+        decoded = decode_selected_video_frames(path, width, height, local)
+        for local_idx, frame in decoded.items():
+            frames_by_global[file_start + local_idx] = frame
+    missing = [g for g in wanted if g not in frames_by_global]
+    if missing:
+        raise VisionDatasetError(f"could not decode {len(missing)} sampled frames for {vkey}")
+    return [frames_by_global[g] for g in wanted]
+
+
+def recompute_dataset_stats(
+    root: str | Path,
+    *,
+    max_image_samples: int = 256,
+    write: bool = True,
+) -> dict[str, Any]:
+    """Recompute meta/stats.json for an existing LeRobot v3 dataset (only that file is rewritten).
+
+    Vector features are aggregated per episode from the data parquet exactly like the converter;
+    video/image features are estimated from an evenly spaced frame subsample decoded via ffmpeg,
+    weighted by total frame count, and stored with LeRobot shapes ((C,1,1) per channel).
+    """
+    import pyarrow.parquet as pq
+
+    root = Path(root)
+    info_path = root / INFO_PATH
+    if not info_path.is_file():
+        raise VisionDatasetError(f"{info_path} not found; not a LeRobot dataset root")
+    info = json.loads(info_path.read_text())
+    features = info.get("features", {})
+    data_files = sorted(root.glob("data/chunk-*/file-*.parquet"))
+    if not data_files:
+        raise VisionDatasetError("no data parquet files under data/chunk-*")
+    vector_keys = [
+        k for k, ft in features.items()
+        if ft.get("dtype") not in ("string", "language", "video", "image")
+    ]
+    video_keys = [k for k, ft in features.items() if ft.get("dtype") in ("video", "image")]
+    columns = sorted({"episode_index", *vector_keys})
+    table = pq.read_table(data_files, columns=columns)
+    episode_col = np.asarray(table.column("episode_index").to_pylist(), dtype=np.int64)
+    global_stats: dict[str, dict[str, np.ndarray]] = {}
+    for key in vector_keys:
+        values = np.asarray(table.column(key).to_pylist(), dtype=np.float64)
+        if values.ndim == 1:
+            values = values[:, None]
+        per_ep_stats: list[dict[str, np.ndarray]] = []
+        for ep in sorted({int(v) for v in episode_col}):
+            rows = values[episode_col == ep]
+            if len(rows):
+                per_ep_stats.append(vector_feature_stats(rows))
+        if not per_ep_stats:
+            raise VisionDatasetError(f"no rows for feature {key}")
+        global_stats[key] = aggregate_feature_stats(per_ep_stats)
+    if video_keys:
+        ep_files = sorted(root.glob("meta/episodes/chunk-*/file-*.parquet"))
+        ep_table = pq.read_table(ep_files[0]) if ep_files else None
+        width, height = image_wh_from_feature(info["features"][video_keys[0]])
+        total_frames = int(info.get("total_frames", 0))
+        for vkey in video_keys:
+            frames = _video_sampled_frames(root, info, ep_table, vkey, width, height, max_image_samples)
+            global_stats[vkey] = image_feature_stats(
+                np.stack(frames), count=total_frames
+            )
+    stats_json = _stats_json_ready(global_stats)
+    problems = validate_stats_shapes(stats_json, features)
+    if problems:
+        raise VisionDatasetError("recomputed stats shape validation failed: " + "; ".join(problems))
+    if write:
+        (root / STATS_PATH).write_text(json.dumps(stats_json, indent=4) + "\n")
+    return {
+        "dataset_root": str(root),
+        "written": str(root / STATS_PATH) if write else None,
+        "features": {k: sorted(v.keys()) for k, v in global_stats.items()},
+        "stats_shape_ok": True,
+    }
 
 
 class FfmpegVideoWriter:
@@ -620,7 +849,7 @@ def write_vision_dataset(
                 writer = video_writers[vkey]
                 for frame in images:
                     writer.write(frame)
-                video_stats[vkey] = image_feature_stats(images[sample_indices(n)])
+                video_stats[vkey] = image_feature_stats(images[sample_indices(n)], count=n)
                 start_s = video_cum_frames[vkey] / float(fps)
                 video_cum_frames[vkey] += n
                 end_s = video_cum_frames[vkey] / float(fps)
@@ -724,12 +953,14 @@ def write_vision_dataset(
     (root / INFO_PATH).parent.mkdir(parents=True, exist_ok=True)
     (root / INFO_PATH).write_text(json.dumps(video_info, indent=4) + "\n")
     _write_tasks_parquet(root / TASKS_PATH, tasks)
-    # stats.json
-    global_stats = {
-        f"{key}/{name}": np.asarray(value, dtype=np.float32).reshape(-1).tolist()
-        for key, per_ep in global_feature_stats.items()
-        for name, value in aggregate_feature_stats(per_ep).items()
+    # stats.json (validated per-feature shapes; never flatten image (C,1,1) or std across episodes)
+    aggregated_stats = {
+        key: aggregate_feature_stats(per_ep) for key, per_ep in global_feature_stats.items()
     }
+    global_stats = _stats_json_ready(aggregated_stats)
+    stats_problems = validate_stats_shapes(global_stats, features)
+    if stats_problems:
+        raise VisionDatasetError("stats shape validation failed: " + "; ".join(stats_problems))
     (root / STATS_PATH).write_text(json.dumps(global_stats, indent=4) + "\n")
     # custom metadata (ignored by LeRobot): env contract + initial poses + episode lists
     contract = make_contract(
@@ -844,5 +1075,12 @@ def verify_root(root: str | Path, spec: Mapping[str, Any] | None = None, obs_var
         failures.append("no meta/tasks.parquet")
     if not (root / STATS_PATH).is_file():
         failures.append("no meta/stats.json")
+    else:
+        try:
+            stats = json.loads((root / STATS_PATH).read_text())
+        except Exception as exc:  # noqa: BLE001
+            failures.append(f"meta/stats.json unreadable: {exc}")
+        else:
+            failures.extend(validate_stats_shapes(stats, info.get("features", {})))
     checks.append(f"obs_variant={obs_variant}")
     return {"ok": not failures, "checks": checks, "failures": failures}

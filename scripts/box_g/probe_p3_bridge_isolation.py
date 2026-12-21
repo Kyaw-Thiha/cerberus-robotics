@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -205,11 +206,13 @@ def main(argv: list[str] | None = None) -> int:
             common.write_json(out_dir / f"p3_{name}.json", row)
             print(f"[probe_p3] {name}: no_fall={row['no_fall_rate']:.4f} "
                   f"CI={row['wilson_ci_95']}", flush=True)
-    except BaseException:  # noqa: BLE001 - preserve traceback as the only failure evidence
+    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
         import traceback
 
         traceback.print_exc()
-        rc = 1
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
     summary = {"probe": "P3", "status": "MEASURED" if rc == 0 else "FAILED",

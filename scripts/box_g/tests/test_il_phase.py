@@ -93,3 +93,15 @@ def test_plan_steps_decision(tmp_path, capsys):
                     "--steps", "60000"]) == 0
     d = json.loads((tmp_path / "step_decision.json").read_text())
     assert d["steps"] == 60000 and d["deviation"] is True
+
+
+def test_run_treats_traceback_with_rc0_as_failure(tmp_path, capsys):
+    log = tmp_path / "sub.log"
+    log.write_text("Traceback (most recent call last):\nold failure\n")
+    # Old traceback in the log must not poison a later successful command.
+    assert il._run([sys.executable, "-c", "print('fine')"], log) == 0
+    rc = il._run(
+        [sys.executable, "-c", "print('Traceback (most recent call last):'); print('boom')"], log
+    )
+    assert rc == 1
+    assert "traceback detected" in capsys.readouterr().err

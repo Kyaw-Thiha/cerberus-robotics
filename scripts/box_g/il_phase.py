@@ -48,7 +48,13 @@ def _run(argv: list[str], log_path: Path | None = None) -> int:
     with open(log_path, "a", encoding="utf-8") as fh:
         fh.write("\n[argv] " + " ".join(str(a) for a in argv) + "\n")
         fh.flush()
-        return subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, check=False).returncode
+        offset = common.log_offset(log_path)
+        rc = subprocess.run(argv, stdout=fh, stderr=subprocess.STDOUT, check=False).returncode
+    if rc == 0 and common.log_has_traceback_since(log_path, offset):
+        print(f"[il_phase] traceback detected in {log_path} despite rc=0; treating as failure",
+              file=sys.stderr, flush=True)
+        return 1
+    return rc
 
 
 def dataset_root(data_dir: Path, obs_variant: str) -> Path:
@@ -345,6 +351,7 @@ def cmd_train(args: argparse.Namespace) -> int:
         with open(train_log, "a", encoding="utf-8") as fh:
             fh.write("\n[argv] " + " ".join(str(a) for a in run_argv) + "\n")
             fh.flush()
+            train_offset = common.log_offset(train_log)
             proc = subprocess.Popen(run_argv, stdout=fh, stderr=subprocess.STDOUT)
             while proc.poll() is None:
                 for threshold, item in pending.items():
@@ -370,6 +377,10 @@ def cmd_train(args: argparse.Namespace) -> int:
                         evaluated.add(threshold)
                 time.sleep(5.0)
             rc = int(proc.returncode or 0)
+        if rc == 0 and common.log_has_traceback_since(train_log, train_offset):
+            print(f"[il_phase] traceback detected in {train_log} despite rc=0; treating as failure",
+                  file=sys.stderr, flush=True)
+            rc = 1
         wall = time.monotonic() - t0
         if rc == 0:
             _write_plan(work_dir, f"train_done/{cfg['name']}.json",

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -171,11 +172,13 @@ def main(argv: list[str] | None = None) -> int:
     app = launcher.app
     try:
         return _run(args)
-    except BaseException:  # noqa: BLE001 - traceback is the only failure evidence after Kit exits 0
+    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
         import traceback
 
         traceback.print_exc()
-        return 1
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         app.close()
 

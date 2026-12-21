@@ -1,0 +1,164 @@
+# Randomized-drawer teacher config (S20 A5b): SAME Lab recipe/rewards as `teacher.yaml`
+# (reward weights, terminations, events, PPO and all five additions OFF; drawer closed at start),
+# plus a `randomization` block. Config + CPU config-load only; runtime jitter/asset-swap wiring is
+# UNTESTED IN SIMULATOR.
+#
+# Cabinet position/yaw jitter and base start-pose jitter relative to the drawer use the brief's
+# stated ranges (+-0.05 m, +-10 deg); the cabinet jitter reuses the same range because no separate
+# source value exists (INFERRED). pin_base is false because base start-pose jitter needs a free
+# base: pass --leg_models (v2 ONNX pair), bridge fixes default ON, arm limit 0.3 rad/s applies.
+#
+# Held-out drawer assets: docs/articulation_audit_summary.json has no Lightwheel fixture entries
+# (docs/articulation_audit.md: Arena Lightwheel fixtures are NOT RUN / asset not local). The
+# held_out entries are the audited candidate_openable GRScenes drawer assets with protruding
+# graspable handles from the per-asset CPU audit (outputs/s18_status/art_outputs_v2/scenes/*.json).
+# handle_height_m is that asset's selected target-joint handle bbox center z in the composed audit
+# scene (INFERRED CPU usd-core, floor assumed z=0; UNTESTED IN SIMULATOR).
+recipe:
+  name: lab_randomized_drawer
+  label: "LAB baseline randomized drawer (free base, v2 legs, all bridge fixes)"
+  pin_base: false
+  start_open_m: 0.10
+  drawer_joint_range_m: 0.40
+  handle_distance_m: 0.10
+  arm_joint_velocity_limit: 0.3
+  cameras: false
+  switches:
+    success_termination: false
+    stage_gating: false
+    staged_reset_buffer: false
+    start_open_curriculum: false
+    push_or_hook: false
+
+randomization:
+  enabled: true
+  drawer_closed_at_start: true
+  cabinet:
+    position_jitter_m: 0.05
+    yaw_jitter_deg: 10.0
+  base_start_pose:
+    relative_to: drawer_handle
+    position_jitter_m: 0.05
+    yaw_jitter_deg: 10.0
+  drawer_assets:
+    primary:
+      asset_id: isaac_lab_cabinet_drawer
+      kind: cabinet
+      source: "Lab CABINET_CFG (Isaac-Open-Drawer-Franka-v0)"
+      target_joint: drawer_top_joint
+      drawer_range_m: 0.40
+      handle_height_m: 0.7272
+      handle_height_source: "P1 probe handle world z, floor z=0 (outputs/s19_status/probes/p1/p1_v2.json)"
+    held_out:
+      - asset_id: grscenes/chestofdrawers/1c296d3a1adccab89252893cd989a939
+        kind: chestofdrawers
+        source_usd: data/scenes/grscenes/commercial/models/object/articulated/chestofdrawers/1c296d3a1adccab89252893cd989a939/instance.usd
+        audit_scene: outputs/s18_status/art_outputs_v2/scenes/0018_commercial__scenes__MWF4WLIKTIFZIAABAAAAABY8_usd__start_result_interaction.usd.json
+        target_joint: Constraint_210
+        drawer_range_m: 0.07978
+        handle_height_m: 0.9827
+        pull_direction_world: [-1.0, 0.0, 0.0]
+        verdict: candidate_openable
+      - asset_id: grscenes/nightstand/cd5b9b5e22e75a0793cef771acea0638
+        kind: nightstand
+        source_usd: data/scenes/grscenes/commercial/models/object/articulated/nightstand/cd5b9b5e22e75a0793cef771acea0638/instance.usd
+        audit_scene: outputs/s18_status/art_outputs_v2/scenes/0018_commercial__scenes__MWF4WLIKTIFZIAABAAAAABY8_usd__start_result_interaction.usd.json
+        target_joint: Constraint_150
+        drawer_range_m: 0.12619
+        handle_height_m: 0.35243
+        pull_direction_world: [1.0, 0.0, 0.0]
+        verdict: candidate_openable
+      - asset_id: grscenes/desk/7c669b9f3cb426e0e768244e7907990b
+        kind: desk
+        source_usd: data/scenes/grscenes/commercial/models/object/articulated/desk/7c669b9f3cb426e0e768244e7907990b/instance.usd
+        audit_scene: outputs/s18_status/art_outputs_v2/scenes/0018_commercial__scenes__MWF4WLIKTIFZIAABAAAAABY8_usd__start_result_interaction.usd.json
+        target_joint: Constraint_120
+        drawer_range_m: 0.15014
+        handle_height_m: 0.61183
+        pull_direction_world: [0.0, -1.0, 0.0]
+        verdict: candidate_openable
+      - asset_id: grscenes/cabinet/40ccdcf4217643137ec18c87eba2a6bb
+        kind: cabinet
+        source_usd: data/scenes/grscenes/commercial/models/layout/articulated/cabinet/40ccdcf4217643137ec18c87eba2a6bb/instance.usd
+        audit_scene: outputs/s18_status/art_outputs_v2/scenes/0026_commercial__scenes__MWF4WLIKTIFZIAABAAAAAEA8_usd__start_result_interaction.usd.json
+        target_joint: Constraint_9b752a90_c6ac_437e_8fea_86273b805d1d
+        drawer_range_m: 0.3255
+        handle_height_m: 0.6135
+        pull_direction_world: [0.0, 1.0, 0.0]
+        verdict: candidate_openable
+
+staged_reset_buffer:
+  capacity_per_stage: 100
+
+tasks:
+  drawer:
+    skill: articulated_open
+    variant: drawer
+    stages:
+      - name: approach_handle
+        description: Move the end-effector to the drawer handle.
+        entry_condition: always
+        reward_weights:
+          approach_ee_handle: 2.0
+          align_ee_handle: 0.5
+      - name: grasp_handle
+        description: Grasp the handle (pinch) or engage a hook.
+        entry_condition: ee_at_handle
+        reward_weights:
+          grasp_handle: 0.5
+          align_grasp_around_handle: 0.125
+      - name: pull_to_33pct
+        description: Pull the drawer until the target joint reaches 33% of its range.
+        entry_condition: grasp_acquired
+        reward_weights:
+          stage_progress: 5.0
+          joint_vel_l2: -0.0001
+      - name: hold_1s
+        description: Hold the joint at or above 33% of range for 1 s (success predicate).
+        entry_condition: reached_open_fraction
+        reward_weights:
+          hold_bonus: 1.0
+          success_hold: 7.5
+  door:
+    skill: articulated_open
+    variant: cabinet_door
+    stages:
+      - name: approach
+        description: Move the end-effector to the door handle.
+        entry_condition: always
+        reward_weights:
+          approach_ee_handle: 2.0
+          align_ee_handle: 0.5
+      - name: grasp_handle
+        description: Grasp the door handle.
+        entry_condition: ee_at_handle
+        reward_weights:
+          grasp_handle: 0.5
+          align_grasp_around_handle: 0.125
+      - name: unlatch_turn
+        description: Unlatch the door or turn the handle/knob.
+        entry_condition: grasp_acquired
+        reward_weights:
+          unlatch_turn: 0.5
+          handle_contact_bonus: 0.25
+      - name: swing_to_33pct
+        description: Swing the door until the target joint reaches 33% of its range.
+        entry_condition: unlatched
+        reward_weights:
+          stage_progress: 5.0
+          joint_vel_l2: -0.0001
+      - name: hold_1s
+        description: Hold the joint at or above 33% of range for 1 s (success predicate).
+        entry_condition: reached_open_fraction
+        reward_weights:
+          hold_bonus: 1.0
+          success_hold: 7.5
+
+penalties:
+  action_rate_l2: -0.01
+
+objects:
+  articulation_audit:
+    enabled: false
+    audit_json: null
+    accept_verdicts: [openable_by_drive, openable_by_contact]

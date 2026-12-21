@@ -1,0 +1,101 @@
+# Free-base integrated eval config for articulated_open drawer (S20 A5a).
+# Same Lab recipe/rewards as `teacher.yaml` (all five additions OFF, drawer closed at start) and
+# the same eval harness/seeds as the pinned run: scripts/eval_teacher.py --task drawer
+# --num_envs 256 --steps 600 --seed 42 --mode deterministic. Only the allowed base diff is
+# lifted here: `recipe.pin_base: false` so the Go2 base floats on the v2 leg policy. Pass
+# --leg_models (or JEPLO_V2_MODELS) with the frozen arm-aware v2 ONNX pair; leg_support_plan
+# then builds the bridge, mid360 raycaster and JEPA encoder. Bridge flags: all C2 fixes ON by
+# default (resolve_bridge_flags(legacy_bridge=False)); do not set CERBERUS_LEGACY_BRIDGE=1.
+# recipe.arm_joint_velocity_limit (0.3 rad/s) is applied to the ARX5 arm actuator groups by
+# env_cfg.__post_init__ for both pin_base values; it is config-driven, not pinned-base-gated.
+recipe:
+  name: lab_free_base_eval
+  label: "LAB baseline free-base eval (v2 legs, all bridge fixes)"
+  pin_base: false
+  start_open_m: 0.10
+  drawer_joint_range_m: 0.40
+  handle_distance_m: 0.10
+  arm_joint_velocity_limit: 0.3
+  cameras: false
+  switches:
+    success_termination: false
+    stage_gating: false
+    staged_reset_buffer: false
+    start_open_curriculum: false
+    push_or_hook: false
+
+staged_reset_buffer:
+  capacity_per_stage: 100
+
+tasks:
+  drawer:
+    skill: articulated_open
+    variant: drawer
+    stages:
+      - name: approach_handle
+        description: Move the end-effector to the drawer handle.
+        entry_condition: always
+        reward_weights:
+          approach_ee_handle: 2.0
+          align_ee_handle: 0.5
+      - name: grasp_handle
+        description: Grasp the handle (pinch) or engage a hook.
+        entry_condition: ee_at_handle
+        reward_weights:
+          grasp_handle: 0.5
+          align_grasp_around_handle: 0.125
+      - name: pull_to_33pct
+        description: Pull the drawer until the target joint reaches 33% of its range.
+        entry_condition: grasp_acquired
+        reward_weights:
+          stage_progress: 5.0
+          joint_vel_l2: -0.0001
+      - name: hold_1s
+        description: Hold the joint at or above 33% of range for 1 s (success predicate).
+        entry_condition: reached_open_fraction
+        reward_weights:
+          hold_bonus: 1.0
+          success_hold: 7.5
+  door:
+    skill: articulated_open
+    variant: cabinet_door
+    stages:
+      - name: approach
+        description: Move the end-effector to the door handle.
+        entry_condition: always
+        reward_weights:
+          approach_ee_handle: 2.0
+          align_ee_handle: 0.5
+      - name: grasp_handle
+        description: Grasp the door handle.
+        entry_condition: ee_at_handle
+        reward_weights:
+          grasp_handle: 0.5
+          align_grasp_around_handle: 0.125
+      - name: unlatch_turn
+        description: Unlatch the door or turn the handle/knob.
+        entry_condition: grasp_acquired
+        reward_weights:
+          unlatch_turn: 0.5
+          handle_contact_bonus: 0.25
+      - name: swing_to_33pct
+        description: Swing the door until the target joint reaches 33% of its range.
+        entry_condition: unlatched
+        reward_weights:
+          stage_progress: 5.0
+          joint_vel_l2: -0.0001
+      - name: hold_1s
+        description: Hold the joint at or above 33% of range for 1 s (success predicate).
+        entry_condition: reached_open_fraction
+        reward_weights:
+          hold_bonus: 1.0
+          success_hold: 7.5
+
+penalties:
+  action_rate_l2: -0.01
+
+objects:
+  articulation_audit:
+    enabled: false
+    audit_json: null
+    accept_verdicts: [openable_by_drive, openable_by_contact]

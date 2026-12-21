@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -67,6 +68,26 @@ def spec_limits_rad() -> tuple[np.ndarray, np.ndarray]:
     lows = np.array([limits[n][0] for n in names], dtype=np.float64)
     highs = np.array([limits[n][1] for n in names], dtype=np.float64)
     return lows, highs
+
+
+def sampler_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """True when the plugin training env is switched to the v2.1 widened sampler."""
+    env = os.environ if environ is None else environ
+    raw = str(env.get("CERBERUS_ARM_SAMPLER", "")).strip().lower()
+    return raw in ("1", "true", "yes", "on", "v21", "v2.1", "arm_aware_v2_1")
+
+
+def resolve_config_path(path: str | Path | None = None, environ: Mapping[str, str] | None = None) -> Path:
+    """Resolve the sampler YAML, honoring CERBERUS_V21_SAMPLER_CONFIG for box-local overrides."""
+    env = os.environ if environ is None else environ
+    override = str(env.get("CERBERUS_V21_SAMPLER_CONFIG", "")).strip()
+    if override:
+        p = Path(override)
+    elif path is not None and str(path).strip():
+        p = Path(path)
+    else:
+        p = CONFIG_PATH
+    return p if p.is_absolute() else _REPO_ROOT / p
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
@@ -857,6 +878,8 @@ __all__ = [
     "load_demo_sources",
     "load_demo_trajectories_hdf5",
     "load_pose_set",
+    "resolve_config_path",
+    "sampler_enabled",
     "spec_limits_rad",
     "validate_config",
 ]

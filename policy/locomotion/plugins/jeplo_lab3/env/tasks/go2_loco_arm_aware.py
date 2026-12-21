@@ -54,16 +54,51 @@ class ArmAwareEnvCfg(Go2LocoEnvCfg):
     arm_aware: bool = True
     arm_occlusion_mask: bool = True
     arm_config: dict | None = None
+    # v2.1 widened sampler switch (default off keeps the v2 pose-set events/IK controller).
+    arm_sampler: bool = False
+    arm_sampler_config_path: str = (
+        "policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2_1.yaml"
+    )
 
     def __post_init__(self):
+        from policy.locomotion.tasks.arm_aware_v2 import widened_sampler
         from policy.locomotion.tasks.arm_aware_v2.config import resolve_repo_path
 
+        if widened_sampler.sampler_enabled():
+            self.arm_sampler = True
+            self.arm_interface = "joint_targets"
         arm_cfg = _arm_aware_v2_config()
         self.arm_config = arm_cfg
         super().__post_init__()
         layout = layout_for(True)
         assert layout is ARM_AWARE_V2_LAYOUT
         assert self.observation_space == layout.observation_space
+
+        if self.arm_sampler:
+            sampler_path = widened_sampler.resolve_config_path(self.arm_sampler_config_path)
+            if not sampler_path.is_file():
+                raise FileNotFoundError(f"v2.1 sampler config not found: {sampler_path}")
+            sampler_cfg = widened_sampler.load_config(sampler_path)
+            widened_sampler.validate_config(sampler_cfg)
+            npz_path = str(resolve_repo_path(sampler_cfg["ik_goals"]["npz_path"]))
+            if not Path(npz_path).is_file():
+                raise FileNotFoundError(
+                    f"reachable pose set npz not found: {npz_path}. Generate it on the GPU box with "
+                    "policy/locomotion/tasks/arm_aware_v2/reachable_pose_set.py (Box A step in the runbook)."
+                )
+            for source in sampler_cfg["demo_replay"]["sources"]:
+                if bool(source.get("optional", False)):
+                    continue
+                src_path = Path(str(source["hdf5_path"]))
+                if not src_path.is_absolute():
+                    src_path = resolve_repo_path(src_path)
+                if not src_path.is_file():
+                    raise FileNotFoundError(
+                        f"v2.1 sampler required demo HDF5 not found: {src_path} "
+                        f"(source {source.get('name')!r})"
+                    )
+            self.arm_sampler_config_path = str(sampler_path)
+            return
 
         # Arm goal resampling events: reset + per-env interval every 3-6 s (same helpers as v2).
         from policy.locomotion.tasks.arm_aware_v2 import env_terms
@@ -98,6 +133,9 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
     cfg: ArmAwareEnvCfg
 
     def __init__(self, cfg: ArmAwareEnvCfg, render_mode: str | None = None, **kwargs):
+        self._v21_sampler = None
+        self._v21_manifest = None
+        self._v21_time_s = 0.0
         super().__init__(cfg, render_mode, **kwargs)
         from isaaclab.controllers.differential_ik_cfg import DifferentialIKControllerCfg
         from isaaclab.envs.mdp.actions.actions_cfg import (
@@ -156,6 +194,23 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
                 body_offset=None,
             )
         self._arm_action = instantiate(self._arm_action_term_cfg, self)
+
+        if bool(getattr(cfg, "arm_sampler", False)):
+            if self._arm_interface != "joint_targets":
+                raise ValueError("arm_sampler requires arm_interface='joint_targets'")
+            from policy.locomotion.tasks.arm_aware_v2 import widened_sampler
+
+            sampler_path = widened_sampler.resolve_config_path(
+                getattr(cfg, "arm_sampler_config_path", None)
+            )
+            sampler_cfg = widened_sampler.load_config(sampler_path)
+            self._v21_sampler = widened_sampler.WidenedArmSampler(
+                sampler_cfg,
+                num_envs=self.num_envs,
+                seed=int(sampler_cfg["sampler"]["seed"]),
+            )
+            self._v21_manifest = self._v21_sampler.manifest()
+            print(f"[v21-sampler] enabled config={sampler_path} modes={self._v21_manifest['mixture_weights']}")
 
     # ---- reward hooks ---------------------------------------------------
     def _extra_reward_weights(self) -> dict:
@@ -248,11 +303,61 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
         return torch.cat([arm_block, contact], dim=-1)
 
     # ---- arm action hooks -----------------------------------------------
+    def _apply_v21_base_command(self, base_vel_cmd):
+        import torch
+
+        cmd = torch.as_tensor(base_vel_cmd, device=self.device, dtype=torch.float32)
+        carry = cmd[:, 0] != 0.0
+        if bool(carry.any()):
+            self._cmd_lin_vel[carry, 0] = cmd[carry, 0]
+            self._cmd_lin_vel[carry, 1] = 0.0
+            self._cmd_ang_vel[carry, 0] = 0.0
+
+    def _apply_v21_ee_pushes(self, active, force_base):
+        import torch
+
+        n = self.num_envs
+        active_t = torch.as_tensor(active, device=self.device, dtype=torch.bool)
+        force_base_t = torch.as_tensor(force_base, device=self.device, dtype=torch.float32)
+        root_quat = _to_torch(self._robot.data.root_quat_w).to(torch.float32)
+        root_rot = self._torch_ops.quat_to_matrix(root_quat)
+        world = torch.einsum("nij,nj->ni", root_rot, force_base_t)
+        world = torch.where(active_t.unsqueeze(-1), world, torch.zeros_like(world))
+        forces = world.reshape(n, 1, 3)
+        torques = torch.zeros_like(forces)
+        env_ids = torch.arange(n, device=self.device)
+        robot = self._robot
+        composer = getattr(robot, "permanent_wrench_composer", None)
+        if composer is not None and hasattr(composer, "set_forces_and_torques_index"):
+            composer.set_forces_and_torques_index(
+                forces=forces,
+                torques=torques,
+                body_ids=[int(self._eef_body_idx)],
+                env_ids=env_ids,
+                is_global=True,
+            )
+        else:
+            robot.set_external_force_and_torque(
+                forces, torques, body_ids=[int(self._eef_body_idx)], env_ids=env_ids, is_global=True
+            )
+        if hasattr(robot, "write_data_to_sim"):
+            robot.write_data_to_sim()
+
     def _arm_pre_physics_step(self):
         import torch
 
         torch_ops = self._torch_ops
         robot = self._robot
+        if getattr(self, "_v21_sampler", None) is not None:
+            self._v21_time_s += float(self.step_dt)
+            out = self._v21_sampler.step(self._v21_time_s)
+            goal = torch.as_tensor(out["arm_goal_q"], device=self.device, dtype=torch.float32)
+            self.arm_goal_q.copy_(goal)
+            goal_pos, goal_rot = torch_ops.forward_kinematics(goal)
+            self.arm_goal_pos_b.copy_(goal_pos.to(self.arm_goal_pos_b.dtype))
+            self.arm_goal_rot_b.copy_(goal_rot.to(self.arm_goal_rot_b.dtype))
+            self._apply_v21_base_command(out["base_vel_cmd"])
+            self._apply_v21_ee_pushes(out["ee_push_active"], out["ee_push_force_n"])
         root_pos_w = _to_torch(robot.data.root_pos_w).to(torch.float32)
         root_quat_w = _to_torch(robot.data.root_quat_w).to(torch.float32)
         eef_pos_w = _to_torch(robot.data.body_pos_w)[:, self._eef_body_idx].to(torch.float32)
@@ -290,6 +395,26 @@ class Go2LocoArmAwareEnv(Go2LocoEnv):
             self._arm_action.reset(env_ids)
         except Exception:  # noqa: BLE001 - optional term state reset
             pass
+        if getattr(self, "_v21_sampler", None) is not None:
+            import torch
+
+            ids = env_ids.detach().cpu().numpy().astype("int64")
+            default_q = _to_torch(self._robot.data.default_joint_pos)[
+                :, self._arm_joint_ids_t
+            ].detach().cpu().numpy().astype("float64")
+            out = self._v21_sampler.reset(ids, now_s=self._v21_time_s, initial_q=default_q)
+            goal = torch.as_tensor(out["arm_goal_q"], device=self.device, dtype=torch.float32)
+            self.arm_goal_q[env_ids] = goal
+            goal_pos, goal_rot = self._torch_ops.forward_kinematics(goal)
+            self.arm_goal_pos_b[env_ids] = goal_pos.to(self.arm_goal_pos_b.dtype)
+            self.arm_goal_rot_b[env_ids] = goal_rot.to(self.arm_goal_rot_b.dtype)
+            cmd = torch.as_tensor(out["base_vel_cmd"], device=self.device, dtype=torch.float32)
+            carry = cmd[:, 0] != 0.0
+            if bool(carry.any()):
+                target_ids = env_ids[carry]
+                self._cmd_lin_vel[target_ids, 0] = cmd[carry, 0]
+                self._cmd_lin_vel[target_ids, 1] = 0.0
+                self._cmd_ang_vel[target_ids, 0] = 0.0
         # Joint state reset for ALL non-leg joints (arm 1..6 + gripper fingers) happens in the
         # base Go2LocoEnv._reset_non_leg_joints (called from _reset_idx).
 

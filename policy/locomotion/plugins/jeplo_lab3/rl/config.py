@@ -262,6 +262,7 @@ def apply_cli_overrides(
     reproduction_mode: bool = False,
     resume_checkpoint: str | None = None,
     reset_iteration_counters_on_warm_start: bool | None = None,
+    save_interval: int | None = None,
 ) -> dict:
     """Return a deep-copied config with runtime flags applied (does not mutate input)."""
     out = copy.deepcopy(cfg)
@@ -291,6 +292,8 @@ def apply_cli_overrides(
         out["run"]["resume_checkpoint"] = str(resume_checkpoint)
     if reset_iteration_counters_on_warm_start is not None:
         out["run"]["reset_iteration_counters_on_warm_start"] = bool(reset_iteration_counters_on_warm_start)
+    if save_interval is not None:
+        out["training"]["save_interval"] = _positive_int("training.save_interval", save_interval)
     if reproduction_mode:
         # Reproduction run mode: flat arm-stowed task, JEPLO v1 layout (45-D frames, 845 obs),
         # no arm payload events. Same script/config; this flag is the only switch.

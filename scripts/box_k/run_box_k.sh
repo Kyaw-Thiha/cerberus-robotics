@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Resumable Box K orchestrator: K0/K0b fetch+smoke, K1 items, K3 teacher lane, K4 teardown.
-# Usage: run_box_k.sh [--dry-run] [--detach] [--phase K0|K0b|K1|K3|K4|all] [--item K1.1..K1.6] [--data-dir DIR]
+# Usage: run_box_k.sh [--dry-run] [--detach] [--phase K0|K0b|K0c|K1|K3|K4|all] [--item K1.1..K1.6] [--data-dir DIR]
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -36,6 +36,8 @@ J1_CKPT="${BOX_K_J1_CKPT:-$DATA_CONT/box_g/il/j1_act_vision/checkpoints/100000/p
 J2_CKPT="${BOX_K_J2_CKPT:-$DATA_CONT/box_g/il/j2_act_privileged/checkpoints/100000/pretrained_model}"
 DRAWER_DATASET="${BOX_K_DRAWER_DATASET:-$DATA_CONT/lerobot/drawer_rl_teacher_vision}"
 REACHABLE_DEST="${BOX_K_REACHABLE_DEST:-$REPO_ROOT/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz}"
+PADBOXES_DEST="${BOX_K_PADBOXES_USD:-$REPO_ROOT/data/assets/go2_arx5/go2_arx5_padboxes.usd}"
+PADBOXES_MD5="54ff359dc7b03235abf98e22434606e8"
 R2_REMOTE="cerberus_r2"
 R2_V2_CKPT_REL="s18/leg/box_b/final_ckpt/model_18965.pt"
 R2_LEG_ONNX_REL="s18/leg/box_b/final_ckpt/exported"
@@ -46,6 +48,7 @@ R2_J1_REL="s19/box_g/il/j1_act_vision/checkpoints/100000/pretrained_model"
 R2_J2_REL="s19/box_g/il/j2_act_privileged/checkpoints/100000/pretrained_model"
 R2_PICK_LEROBOT_REL="s19/box_g/lerobot"
 R2_REACHABLE_REL="s18/box_a2/reachable_pose_set.npz"
+R2_PADBOXES_REL="s20/worktree_salvage/cerberus-q2/data/assets/go2_arx5/go2_arx5_padboxes.usd"
 R2_HDF5_REL="s18/box_d/demos/pick_place_scripted/pick_place_scripted.hdf5"
 R2_MANIFEST_REL="s18/box_d/demos/pick_place_scripted/manifest.yaml"
 R2_HDF5_PID_FILE="$WORK_DIR/state/hdf5_fetch.pid"
@@ -80,7 +83,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 BOX_DATA_HOST="$HOST_DATA/box_k"
-case "$PHASE" in K0|K0b|K1|K3|K4|all) ;; *) echo "run_box_k: --phase must be K0|K0b|K1|K3|K4|all" >&2; exit 2 ;; esac
+case "$PHASE" in K0|K0b|K0c|K1|K3|K4|all) ;; *) echo "run_box_k: --phase must be K0|K0b|K0c|K1|K3|K4|all" >&2; exit 2 ;; esac
 case "$ITEM" in ""|K1.1|K1.2|K1.3|K1.4|K1.5|K1.6) ;; *) echo "run_box_k: --item must be K1.1..K1.6" >&2; exit 2 ;; esac
 if [[ -n "$PACKAGE_COMMIT" && ! "$PACKAGE_COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
   echo "run_box_k: --package-commit / BOX_K_PACKAGE_COMMIT must be a full 40-char git sha" >&2
@@ -121,9 +124,10 @@ plan_header() {
     drawer student / J1 / J2 checkpoints ($R2_DRAWER_STUDENT_REL, $R2_J1_REL, $R2_J2_REL) -> $(to_host_path "$DRAWER_STUDENT"), $(to_host_path "$J1_CKPT"), $(to_host_path "$J2_CKPT")
     LeRobot datasets $R2_PICK_LEROBOT_REL -> $(to_host_path "$S19_LEROBOT_DEST")
     reachable_pose_set $R2_REACHABLE_REL -> $REACHABLE_DEST
+  k0c v2.1 assets: reachable_pose_set $R2_REACHABLE_REL -> $REACHABLE_DEST; go2_arx5_padboxes $R2_PADBOXES_REL -> $PADBOXES_DEST (md5 $PADBOXES_MD5 verified)
   k0b regenerate pick-place LeRobot datasets: fetch HDF5+manifest $R2_HDF5_REL + $R2_MANIFEST_REL -> $(to_host_path "$HDF5"); convert vision+privileged under $PICK_DS; dataset_check both; upload to s20/box_k/lerobot/<variant> and rclone-check
   protocol: before every heavy container process require nvidia-smi memory used < ${GPU_MAX_FRACTION} and heavy apps < ${HEAVY_MAX}
-  phases: K0 fetch+smoke (includes K0b); K0b regenerate pick-place datasets; K1 items K1.1..K1.6; K3 teacher lane (drawer_teacher_continue.sh to 400 + deterministic eval); K4 teardown upload+check
+  phases: K0 fetch+smoke (includes K0b, K0c assets); K0b regenerate pick-place datasets; K0c fetch reachable_pose_set + go2_arx5_padboxes.usd (md5 verified); K1 items K1.1..K1.6; K3 teacher lane (drawer_teacher_continue.sh to 400 + deterministic eval); K4 teardown upload+check
   uploader: background every ${UPLOAD_MINUTES}m upload $WORK_DIR -> $R2_PREFIX/status; each item result JSON -> $R2_PREFIX/results/<item>.json before next item
   resumable state: $WORK_DIR/state/<phase>.json and $WORK_DIR/results/<item>.json
   K3 runs in background with K1 in real mode (GPU guard arbitrates); K1.4 waits for K3 model_400
@@ -182,6 +186,39 @@ fetch_file() {  # fetch_file LABEL REMOTE_REL DEST_FILE
   rclone copyto "$remote_real" "$dest" >>"$WORK_DIR/logs/fetch.log" 2>&1 || return 1
   rclone check --one-way --size-only "$(dirname "$dest")" "$remote_dir" --include "$rbase" >>"$WORK_DIR/logs/fetch.log" 2>&1 || return 1
   fetch_log "checked $dest ($label)"
+}
+
+fetch_file_md5() {  # fetch_file_md5 LABEL REMOTE_REL DEST_FILE MD5
+  local label="$1" rel="$2" dest="$3" want="$4"
+  local remote="${R2_REMOTE}:<R2_BUCKET>/${rel}"
+  local rdir="${rel%/*}" rbase="${rel##*/}"
+  if [[ $DRY -eq 1 ]]; then
+    echo "[cmd] fetch-file[$label]: skip if md5 matches $want; rclone lsf ${R2_REMOTE}:<R2_BUCKET>/${rel} && rclone copyto ${remote} $dest && rclone check --one-way --size-only $(dirname "$dest") ${R2_REMOTE}:<R2_BUCKET>/${rdir} --include ${rbase} && md5sum $dest == $want"
+    return 0
+  fi
+  if [[ -s "$dest" ]] && [[ "$(md5sum "$dest" | awk '{print $1}')" == "$want" ]]; then
+    fetch_log "skip existing md5-matching file $dest"
+    return 0
+  fi
+  mkdir -p "$(dirname "$dest")"
+  verify_remote_prefix "$label" "$rel" || return 1
+  local remote_real="$R2_REMOTE:$R2_BUCKET/$rel"
+  local remote_dir="$R2_REMOTE:$R2_BUCKET/$rdir"
+  fetch_log "rclone copyto $R2_REMOTE:<R2_BUCKET>/$rel -> $dest"
+  rclone copyto "$remote_real" "$dest" >>"$WORK_DIR/logs/fetch.log" 2>&1 || return 1
+  rclone check --one-way --size-only "$(dirname "$dest")" "$remote_dir" --include "$rbase" >>"$WORK_DIR/logs/fetch.log" 2>&1 || return 1
+  local got
+  got="$(md5sum "$dest" | awk '{print $1}')"
+  if [[ "$got" != "$want" ]]; then
+    fetch_log "ERROR: md5 mismatch for $dest: got $got expected $want"
+    return 1
+  fi
+  fetch_log "fetched and md5-verified $dest ($label)"
+}
+
+fetch_v21_assets() {
+  fetch_file "reachable-pose-set" "$R2_REACHABLE_REL" "$REACHABLE_DEST" || return 1
+  fetch_file_md5 "go2_arx5_padboxes" "$R2_PADBOXES_REL" "$PADBOXES_DEST" "$PADBOXES_MD5" || return 1
 }
 
 fetch_dir() {  # fetch_dir LABEL REMOTE_DIR_REL DEST_DIR
@@ -294,7 +331,7 @@ fetch_k0_inputs() {
       fi
     done
   fi
-  fetch_file "reachable-pose-set" "$R2_REACHABLE_REL" "$REACHABLE_DEST" || return 1
+  fetch_v21_assets || return 1
   if hdf5_fetch_needed; then
     start_hdf5_background_fetch
   else
@@ -512,6 +549,10 @@ item_k0b() {
   upload_rclone_dir "pick-privileged" "$(to_host_path "$out_dir/pick_place_scripted_privileged")" "s20/box_k/lerobot/pick_place_scripted_privileged" || return $?
 }
 
+item_k0c() {
+  fetch_v21_assets || return $?
+}
+
 item_k1_1() {
   run_container K1.1 7200 1 "$(quote_cmd bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/box_g/teacher_variant_entry.py --teacher-config policy/manipulation/skills/articulated_open/eval_free_base.yaml eval --checkpoint "$TEACHER_CKPT" --task drawer --num_envs 50 --steps 600 --seed 1000 --mode deterministic --out_dir "$WORK_CONT/K1.1/drawer_teacher_free_50" --no_video --headless --leg_models "$LEG_MODELS")" || return $?
   run_container K1.1 10800 1 "$(quote_cmd bash scripts/host/kit_retry.sh -- /workspace/isaaclab/isaaclab.sh -p scripts/box_g/teacher_variant_entry.py --teacher-config policy/manipulation/skills/articulated_open/eval_free_base.yaml eval --checkpoint "$TEACHER_CKPT" --task drawer --num_envs 256 --steps 600 --seed 42 --mode deterministic --out_dir "$WORK_CONT/K1.1/drawer_teacher_free_256" --no_video --headless --leg_models "$LEG_MODELS")" || return $?
@@ -629,6 +670,16 @@ phase_k0b() {
   return $rc
 }
 
+phase_k0c() {
+  if [[ $DRY -eq 0 ]] && phase_done K0c; then log "K0c already completed; skipping"; return 0; fi
+  local rc=0
+  run_item K0c item_k0c || rc=$?
+  if [[ $DRY -eq 0 ]]; then
+    write_phase_state K0c "$([[ $rc -eq 0 ]] && echo ok || echo failed)" "$rc" "$WORK_DIR/logs/K0c.log"
+  fi
+  return $rc
+}
+
 phase_k0() {
   if [[ $DRY -eq 0 ]] && phase_done K0; then log "K0 already completed; skipping"; return 0; fi
   local rc=0
@@ -713,12 +764,14 @@ if [[ $DRY -eq 1 ]]; then
   case "$PHASE" in
     K0) phase_k0 ;;
     K0b) phase_k0b ;;
+    K0c) phase_k0c ;;
     K1) phase_k1 ;;
     K3) phase_k3 ;;
     K4) phase_k4 ;;
     all)
       echo "[plan] real mode: K0 (contains K0b dataset regeneration) -> start K3 background -> K1 items (K1.2/K1.3 require K0b; K1.4 waits for K3) -> wait K3 -> K4"
       phase_k0
+      phase_k0c
       phase_k1
       phase_k3
       phase_k4
@@ -759,6 +812,7 @@ FAILS=0
 WAIT_K3_PID=""
 if [[ "$PHASE" == "all" ]]; then
   if [[ -z "$ITEM" ]] && ! phase_done K0; then phase_k0 || FAILS=$((FAILS + 1)); fi
+  phase_k0c || FAILS=$((FAILS + 1))
   if ! phase_done K3; then ( phase_k3 ) & WAIT_K3_PID=$!; fi
   phase_k1; rc=$?; [[ $rc -eq 0 ]] || FAILS=$((FAILS + 1))
   if [[ -n "$WAIT_K3_PID" ]]; then wait "$WAIT_K3_PID" || FAILS=$((FAILS + 1)); WAIT_K3_PID=""; fi
@@ -769,6 +823,8 @@ elif [[ "$PHASE" == "K0" ]]; then
   phase_k0 || FAILS=$((FAILS + 1))
 elif [[ "$PHASE" == "K0b" ]]; then
   phase_k0b || FAILS=$((FAILS + 1))
+elif [[ "$PHASE" == "K0c" ]]; then
+  phase_k0c || FAILS=$((FAILS + 1))
 elif [[ "$PHASE" == "K3" ]]; then
   phase_k3 || FAILS=$((FAILS + 1))
 elif [[ "$PHASE" == "K4" ]]; then

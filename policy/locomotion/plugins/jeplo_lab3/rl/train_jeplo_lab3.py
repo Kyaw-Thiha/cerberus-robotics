@@ -106,6 +106,14 @@ def build_parser() -> argparse.ArgumentParser:
         "(common_step_counter/terrain state) to 0 for the new arm-aware phase (default from config: true).",
     )
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--save-interval",
+        "--save_interval",
+        dest="save_interval",
+        type=int,
+        default=None,
+        help="Checkpoint save interval in iterations (default from config training.save_interval).",
+    )
     parser.add_argument("--run-name", "--run_name", dest="run_name", type=str, default=None)
     parser.add_argument(
         "--logger",
@@ -300,6 +308,7 @@ def apply_args_to_config(cfg: dict, args: argparse.Namespace) -> dict:
         reset_iteration_counters_on_warm_start=getattr(
             args, "reset_iteration_counters_on_warm_start", None
         ),
+        save_interval=getattr(args, "save_interval", None),
     )
 
 

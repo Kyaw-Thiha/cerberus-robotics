@@ -649,3 +649,8 @@ def test_same_eval_v1_json_in_preflight_and_verdict(tmp_path):
     assert b["comparisons"]["phase0_recorded"]["pass"] is False  # 2.66x recorded Phase 0
     assert b["comparisons"]["phase0_recorded"]["baseline_error"] == pytest.approx(0.122)
     assert b["baseline_provenance"] == "same-eval v1 (measured after v2, post-hoc)"
+
+
+def test_box_patch_layout_name_label_handles_layout_without_name():
+    assert ev.layout_name(SimpleNamespace(arm_aware=True)) == "v2"
+    assert ev.layout_name(SimpleNamespace(arm_aware=False)) == "v1"

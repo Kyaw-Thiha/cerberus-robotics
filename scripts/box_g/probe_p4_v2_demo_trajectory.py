@@ -123,6 +123,8 @@ def _run_condition(args: argparse.Namespace, condition: str, targets: np.ndarray
     num_envs = int(args.num_episodes)
     env_cfg.scene.num_envs = num_envs
     env_cfg.seed = int(args.seed)
+    if getattr(args, "device", None):
+        env_cfg.sim.device = str(args.device)
     configure_arm_interface(env_cfg, "joint_target")
     for event in ("arm_pose_goal_reset", "arm_pose_goal_interval"):
         if hasattr(env_cfg.events, event):
@@ -209,8 +211,8 @@ def _run_condition(args: argparse.Namespace, condition: str, targets: np.ndarray
     }
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, conflict_handler="resolve")
     ap.add_argument("--checkpoint", required=True, help="arm-aware v2 checkpoint (model_<it>.pt)")
     ap.add_argument("--hdf5", required=True, help="205-demo pick_place HDF5 with obs/joint_pos")
     ap.add_argument("--out_dir", required=True)
@@ -220,6 +222,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--steps", type=int, default=int(common.P4_DEFAULTS["steps"]))
     ap.add_argument("--conditions", nargs="*", default=None)
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
+    if add_launcher:
+        from common.cerberus_compat.launcher import add_launcher_args
+
+        add_launcher_args(ap)
+        ap.set_defaults(enable_cameras=False)  # no cameras: RTX renderer stalls under --headless
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cpu_only = any(a in ("--dry-run", "--dry_run", "-h", "--help") for a in argv)
+    ap = build_parser(add_launcher=not cpu_only)
     args = ap.parse_args(argv)
     plan = build_plan(args)
     if args.dry_run:
@@ -230,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     trajectories = load_hdf5_arm_trajectories(args.hdf5)
     targets = tile_trajectories(trajectories, int(args.num_episodes), int(args.steps))
     names = args.conditions or list(common.P4_CONDITION_ORDER)
+    args.enable_cameras = False
     from isaaclab.app import AppLauncher
 
     launcher = AppLauncher(args)

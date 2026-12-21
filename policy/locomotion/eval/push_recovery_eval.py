@@ -25,7 +25,9 @@ from policy.locomotion.core.arm_payload import add_arm_payload_from_args  # isor
 # Isaac Lab's RSL-RL cli_args (scripts dir on Lab 2.3.2, isaaclab_rl.entrypoints.backends on Lab 3.0).
 cli_args = load_cli_args()
 
-parser = argparse.ArgumentParser(description="Push-recovery eval sweep for a trained Cerberus checkpoint.")
+parser = argparse.ArgumentParser(
+    description="Push-recovery eval sweep for a trained Cerberus checkpoint.", conflict_handler="resolve"
+)
 parser.add_argument(
     "--task",
     type=str,
@@ -103,9 +105,8 @@ parser.add_argument(
 cli_args.add_rsl_rl_args(parser)
 add_launcher_args(parser)
 args_cli, hydra_args = parser.parse_known_args()
-# The v6 image family dies at startup when cameras are disabled (docs/archive.md: "every launch without
-# it died within ~1 s at startup"). Nothing here renders, but the flag has to be on.
-args_cli.enable_cameras = True
+# LiDAR-only eval: RTX renderer stalls at startup under --headless when cameras are requested.
+args_cli.enable_cameras = False
 sys.argv = [sys.argv[0]] + hydra_args
 
 app_launcher = AppLauncher(args_cli)
@@ -590,11 +591,19 @@ def _run_jeplo(args_cli: argparse.Namespace) -> None:
 
     from common.cerberus_compat.cfg_registry import load_env_cfg
     from common.cerberus_compat.isaac_data import as_tensor
-    from policy.locomotion.core.terrain_pinning import pin_terrain, sub_terrain_type_for_column
+    from policy.locomotion.core.terrain_pinning import (
+        pin_terrain,
+        sub_terrain_type_for_column,
+    )
     from policy.locomotion.eval.push_recovery_event import apply_single_push
-    from policy.locomotion.jeplo_layout.layout_spec import arm_aware_layout, jeplo_v1_layout
+    from policy.locomotion.jeplo_layout.layout_spec import (
+        arm_aware_layout,
+        jeplo_v1_layout,
+    )
     from policy.locomotion.plugins.jeplo_lab3.env import register as jeplo_env_register
-    from policy.locomotion.plugins.jeplo_lab3.rl.eval import eval_jeplo_lab3 as jeplo_eval
+    from policy.locomotion.plugins.jeplo_lab3.rl.eval import (
+        eval_jeplo_lab3 as jeplo_eval,
+    )
 
     if hasattr(jeplo_env_register, "register_all"):
         jeplo_env_register.register_all()
@@ -829,7 +838,7 @@ def _run_jeplo(args_cli: argparse.Namespace) -> None:
         "policy_source": {
             "source": "jeplo_cts_checkpoint",
             "checkpoint": args_cli.checkpoint,
-            "layout": layout.name,
+            "layout": spec["layout_mode"],
             "jeplo_branch": True,
         },
         "command_floor_mps": args_cli.min_command_speed_mps,

@@ -589,7 +589,7 @@ def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
         from common.cerberus_compat.launcher import add_launcher_args
 
         add_launcher_args(parser)
-        parser.set_defaults(enable_cameras=True)
+        parser.set_defaults(enable_cameras=False)
     return parser
 
 
@@ -842,7 +842,7 @@ def _run_sweep(args: argparse.Namespace, pre: dict[str, Any]) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser(add_sim_args=True)
     args = parser.parse_args(argv)
-    args.enable_cameras = True
+    args.enable_cameras = False
     try:
         pre = preflight(args)
     except (ValueError, FileNotFoundError) as exc:

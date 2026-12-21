@@ -125,3 +125,67 @@ def test_drawer_dry_run_plan(tmp_path, capsys):
     plan_no = json.loads(capsys.readouterr().out)
     assert [v["variant"] for v in plan_no["variants"]] == list(c.DRAWER_VARIANT_ORDER[:3])
     assert "L3 skipped" in plan_no["l3_status"]
+
+
+def test_probe_runner_parsers_have_no_device_conflict_and_cameras_false(monkeypatch):
+    import types
+
+    class FakeAppLauncher:
+        @staticmethod
+        def add_app_launcher_args(parser):
+            parser.add_argument("--device", type=str, default=None)
+            parser.add_argument("--enable_cameras", action="store_true", default=True)
+            parser.add_argument("--headless", action="store_true", default=False)
+
+    isaaclab_mod = types.ModuleType("isaaclab")
+    app_mod = types.ModuleType("isaaclab.app")
+    app_mod.AppLauncher = FakeAppLauncher
+    isaaclab_mod.app = app_mod
+
+    saved = {k: sys.modules.get(k) for k in ("isaaclab", "isaaclab.app")}
+    monkeypatch.setitem(sys.modules, "isaaclab", isaaclab_mod)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", app_mod)
+    try:
+        # P2 path: the arm-motion stability runner builds its own parser.
+        runner = p2._load_runner()
+        runner_parser = runner._build_parser()
+        ns = runner_parser.parse_args(
+            [
+                "--checkpoint", "c.pt",
+                "--baseline-json", "b.json",
+                "--output", "o.json",
+                "--device", "cpu",
+            ]
+        )
+        assert ns.device == "cpu"
+        assert ns.enable_cameras is False
+
+        p3_parser = p3.build_parser(add_launcher=True)
+        p3_args = p3_parser.parse_args(
+            [
+                "--leg_models", "/x",
+                "--out_dir", "/tmp/p3",
+                "--device", "cpu",
+            ]
+        )
+        assert p3_args.device == "cpu"
+        assert p3_args.enable_cameras is False
+
+        p4_parser = p4.build_parser(add_launcher=True)
+        p4_args = p4_parser.parse_args(
+            [
+                "--checkpoint", "c.pt",
+                "--hdf5", "d.hdf5",
+                "--out_dir", "/tmp/p4",
+                "--device", "cpu",
+            ]
+        )
+        assert p4_args.device == "cpu"
+        assert p4_args.enable_cameras is False
+    finally:
+        for key, value in saved.items():
+            if value is None:
+                sys.modules.pop(key, None)
+            else:
+                sys.modules[key] = value
+        sys.modules.pop("_boxg_p2_arm_eval", None)

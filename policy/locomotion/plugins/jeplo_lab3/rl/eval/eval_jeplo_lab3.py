@@ -479,6 +479,11 @@ def build_parser(add_sim_args: bool = False) -> argparse.ArgumentParser:
     return parser
 
 
+def layout_name(layout: Any) -> str:
+    """Readable layout label for logs (ObservationLayout has no name attribute)."""
+    return "v2" if bool(getattr(layout, "arm_aware", False)) else "v1"
+
+
 def _expected_shapes(layout, cfg: dict[str, Any], num_actions: int) -> tuple[dict, dict]:
     policy = cfg["policy"]
     est = cfg["estimator"]
@@ -525,7 +530,7 @@ def _load_jepo_policy(checkpoint: str, layout, cfg: dict[str, Any], device):
     report = _CHECKPOINT_IO.validate_state_dict(policy_sd, policy_shapes)
     if not report["ok"]:
         raise ValueError(
-            f"Checkpoint policy shapes do not match the selected layout ({layout.name}): {report}. "
+            f"Checkpoint policy shapes do not match the selected layout ({layout_name(layout)}): {report}. "
             "Use --arm-stowed for a v1 (845-D) checkpoint, or expand it to the arm-aware layout first."
         )
     policy = ActorCriticTeacherCTS(
@@ -763,7 +768,7 @@ def _run(args, preflight: dict[str, Any]) -> int:
     policy_obs, _ = _JepoInferencePolicy._obs_and_depth(None, obs, None)
     if int(policy_obs.shape[1]) != int(layout.observation_space):
         raise ValueError(
-            f"Task {task_id!r} observation dim {policy_obs.shape[1]} != layout {layout.name} "
+            f"Task {task_id!r} observation dim {policy_obs.shape[1]} != layout {layout_name(layout)} "
             f"expected {layout.observation_space}"
         )
 

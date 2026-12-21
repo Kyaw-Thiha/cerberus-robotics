@@ -45,7 +45,11 @@ _CFG = _CONFIG.load_config()
 def _build_parser() -> argparse.ArgumentParser:
     from policy.cli_common import add_launcher_args
 
-    parser = argparse.ArgumentParser(description="Arm-motion stability eval for an arm-aware v2 / v1 checkpoint.")
+    # AppLauncher also registers --device; resolve so the launcher option wins instead of raising.
+    parser = argparse.ArgumentParser(
+        description="Arm-motion stability eval for an arm-aware v2 / v1 checkpoint.",
+        conflict_handler="resolve",
+    )
     parser.add_argument("--task", type=str, default=_CONFIG.PLAY_TASK_ID)
     parser.add_argument("--agent", type=str, default="rsl_rl_cfg_entry_point")
     parser.add_argument("--checkpoint", type=str, required=True)
@@ -66,7 +70,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=str, required=True)
     parser.add_argument("--device", type=str, default=None)
     add_launcher_args(parser)
-    parser.set_defaults(enable_cameras=True)  # v6 image family dies headless without cameras
+    # LiDAR-only eval: RTX renderer stalls at startup under --headless when cameras are requested.
+    parser.set_defaults(enable_cameras=False)
     return parser
 
 
@@ -249,7 +254,7 @@ def _run(args_cli, capability: dict, baseline: dict) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args_cli = parser.parse_args(argv)
-    args_cli.enable_cameras = True
+    args_cli.enable_cameras = False
     if args_cli.num_episodes is None:
         if args_cli.joint_target_interface:
             args_cli.num_episodes = int(_CFG["eval"]["joint_target_interface_episodes"])

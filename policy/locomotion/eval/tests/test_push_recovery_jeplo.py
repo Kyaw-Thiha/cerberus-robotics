@@ -110,3 +110,10 @@ def test_sample_commands_uniform_with_floor_and_determinism():
     # floor=0 keeps zero/standing commands possible
     raw = jp.sample_push_recovery_commands(2000, seed=7, min_speed=0.0, standing_fraction=0.02)
     assert np.any(np.all(raw == 0.0, axis=1))
+
+
+def test_box_patch_push_recovery_eval_cameras_and_layout_field():
+    src = (_EVAL / "push_recovery_eval.py").read_text(encoding="utf-8")
+    assert "layout.name" not in src
+    assert "args_cli.enable_cameras = False" in src
+    assert 'conflict_handler="resolve"' in src

@@ -89,7 +89,7 @@ def _run_once(args: argparse.Namespace, episodes: int, output: Path) -> float:
         "--capability-config", str(args.capability_config),
     ]
     ns = parser.parse_args(argv)
-    ns.enable_cameras = bool(args.enable_cameras)
+    ns.enable_cameras = False  # LiDAR-only eval: RTX renderer stalls under --headless
     # The runner's own guard requires 4096; the probe intentionally starts at 1024 for cost.
     module._CFG["eval"]["no_fall_episodes"] = min(int(episodes), common.P2_EPISODES_INITIAL)
     capability = module._CORE.load_capability(ns.capability_config)
@@ -124,7 +124,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--extend-episodes", type=int, default=common.P2_EPISODES_EXTEND)
     ap.add_argument("--max-minutes-before-extend", type=float, default=common.P2_EXTEND_MAX_MINUTES)
     ap.add_argument("--no-extend", action="store_true")
-    ap.add_argument("--enable-cameras", action="store_true", default=False)
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
     args = ap.parse_args(argv)
     out_dir = Path(args.out_dir)

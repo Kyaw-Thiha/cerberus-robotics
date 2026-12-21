@@ -149,8 +149,8 @@ def _run_condition(args: argparse.Namespace, name: str, variant_yaml: Path, acti
         env.close()
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description=__doc__, conflict_handler="resolve")
     ap.add_argument("--leg_models", required=True, help="frozen arm-aware v2 ONNX dir")
     ap.add_argument("--out_dir", required=True)
     ap.add_argument("--seed", type=int, default=int(common.P3_DEFAULTS["seed"]))
@@ -162,6 +162,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--device", default=None)
     ap.add_argument("--conditions", nargs="*", default=None)
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
+    if add_launcher:
+        from common.cerberus_compat.launcher import add_launcher_args
+
+        add_launcher_args(ap)  # conflict_handler resolve lets the launcher --device win
+        ap.set_defaults(enable_cameras=False)  # no cameras: RTX renderer stalls under --headless
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    cpu_only = any(a in ("--dry-run", "--dry_run", "-h", "--help") for a in argv)
+    ap = build_parser(add_launcher=not cpu_only)
     args = ap.parse_args(argv)
     out_dir = Path(args.out_dir)
     plan = build_plan(args)
@@ -175,6 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     variant_yaml = write_base_free_teacher_config(out_dir)
     actions = sample_untrained_arm_policy(args.seed, args.num_episodes, args.steps, std=args.arm_action_std)
     names = args.conditions or list(common.P3_CONDITION_ORDER)
+    args.enable_cameras = False
     from isaaclab.app import AppLauncher
 
     launcher = AppLauncher(args)

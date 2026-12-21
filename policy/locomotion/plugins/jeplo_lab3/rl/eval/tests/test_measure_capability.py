@@ -359,3 +359,28 @@ def test_parser_conflict_handler_resolves_launcher_device(monkeypatch):
     parser = mc.build_parser(add_sim_args=True)
     parsed = parser.parse_args(["--checkpoint", "c.pt", "--output", "o.yaml", "--device", "cpu"])
     assert parsed.device == "cpu"
+
+
+def test_parser_resolves_launcher_device_conflict_and_disables_cameras(monkeypatch):
+    import types
+
+    class FakeAppLauncher:
+        @staticmethod
+        def add_app_launcher_args(parser):
+            parser.add_argument("--device", type=str, default=None)
+            parser.add_argument("--enable_cameras", action="store_true", default=True)
+            parser.add_argument("--headless", action="store_true", default=False)
+
+    isaaclab_mod = types.ModuleType("isaaclab")
+    app_mod = types.ModuleType("isaaclab.app")
+    app_mod.AppLauncher = FakeAppLauncher
+    isaaclab_mod.app = app_mod
+    monkeypatch.setitem(sys.modules, "isaaclab", isaaclab_mod)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", app_mod)
+
+    parser = mc.build_parser(add_sim_args=True)
+    parsed = parser.parse_args(
+        ["--checkpoint", "ckpt.pt", "--output", "cap.yaml", "--device", "cpu"]
+    )
+    assert parsed.device == "cpu"
+    assert parsed.enable_cameras is False

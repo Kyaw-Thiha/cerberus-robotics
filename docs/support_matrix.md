@@ -24,7 +24,7 @@ MEASURED, NOT SOLVED or FAILED; everything else is NOT RUN.
 | pick_place | act | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | act | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | act | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | scripted | - | MEASURED | 205/205 strict demos collected; ACT 4/6/9/9 of 20 (20 eval eps/cell, n_demos 25/50/100/200) — reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent) |
+| pick_place | act | scripted | - | MEASURED | SUPERSEDED S18 state-only grid, history only: 205/205 strict demos collected; ACT 4/6/9/9 of 20 (20 eval eps/cell, n_demos 25/50/100/200) — reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent) |
 | pick_place | bc | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | bc | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | bc | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
@@ -34,19 +34,19 @@ MEASURED, NOT SOLVED or FAILED; everything else is NOT RUN.
 | pick_place | diffusion_policy | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | diffusion_policy | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | diffusion_policy | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | diffusion_policy | scripted | - | MEASURED | Diffusion Policy 9/7/7/7 of 20 (20 eval eps/cell, n_demos 25/50/100/200) — reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent) |
+| pick_place | diffusion_policy | scripted | - | MEASURED | SUPERSEDED S18 state-only grid, history only: Diffusion Policy 9/7/7/7 of 20 (20 eval eps/cell, n_demos 25/50/100/200) — reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent) |
 | pick_place | groot | external | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | groot | human_teleop | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | groot | mimic | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | groot | rl_teacher | - | NOT RUN | no MEASURED reference run; no pinned config hash |
 | pick_place | groot | scripted | - | NOT RUN | no MEASURED reference run; no pinned config hash |
-| pick_place | act | scripted | obs_variant=vision | MEASURED | 13/50 (Wilson 0.159-0.396; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds) — outputs/s19_status/il/evals/j1_act_vision/results.csv |
-| pick_place | act | scripted | obs_variant=privileged | MEASURED | 22/50 (Wilson 0.312-0.577; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds) — outputs/s19_status/il/evals/j2_act_privileged/results.csv |
+| pick_place | act | scripted | obs_variant=vision | MEASURED | WEAK (target 0.80): 13/50 (Wilson 0.159-0.396; no_grasp 36/50; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds) — outputs/s19_status/il/evals/j1_act_vision/results.csv |
+| pick_place | act | scripted | obs_variant=privileged | MEASURED | WEAK (target 0.85): 22/50 (Wilson 0.312-0.577; no_grasp 27/50; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds) — outputs/s19_status/il/evals/j2_act_privileged/results.csv |
 | pick_place | diffusion_policy | scripted | obs_variant=vision | NOT RUN | no MEASURED reference run; no pinned config hash; n_demos 100, steps 100000; CPU contract/parity tests only |
 | pick_place | diffusion_policy | scripted | obs_variant=privileged | NOT RUN | no MEASURED reference run; no pinned config hash; n_demos 100, steps 100000; CPU contract/parity tests only |
-| articulated_open | ppo_teacher | scripted | recipe=lab | MEASURED | RL teacher usable: 184/256 deterministic (0.719, >=33% held 1 s, closed start); 29/50 camera harness (0.58, Wilson 0.442-0.706); Lab recipe + ARX5 actuator velocity limit 0.3 rad/s; model_98; single Lab cabinet — outputs/s19_status/MORNING.md; outputs/s19_status/il/evals/drawer_teacher/results.csv |
-| articulated_open | act | rl_teacher | obs_variant=vision | MEASURED | ACT vision student 25/50 at 100k steps (0.50, Wilson 0.366-0.634; 75% secondary 6/50); 200 RL-teacher demos; base pinned, single Lab cabinet, single seed — outputs/s19_status/il/evals/drawer_act_100k/results.csv |
+| articulated_open | ppo_teacher | scripted | recipe=lab | MEASURED | RL teacher usable: 184/256 deterministic (0.719, >=33% held 1 s, closed start); 29/50 camera harness (0.58, Wilson 0.442-0.706); Lab recipe + ARX5 actuator velocity limit 0.3 rad/s; model_98; single Lab cabinet; EARLY-STOPPED at 110 of Lab 400 iterations (27%), target 0.90 not met — outputs/s19_status/MORNING.md; outputs/s19_status/il/evals/drawer_teacher/results.csv |
+| articulated_open | act | rl_teacher | obs_variant=vision | MEASURED | ACT vision student 25/50 at 100k steps (0.50, Wilson 0.366-0.634; 75% secondary 6/50); 200 RL-teacher demos; base pinned, single Lab cabinet, single seed; below target 0.85 — outputs/s19_status/il/evals/drawer_act_100k/results.csv |
 | articulated_open | scripted_expert | scripted | drawer_expert | NOT SOLVED | scripted drawer expert 0/11 strict (NOT SOLVED) — coordinator S19 summary (no results.csv) |
 | articulation_audit | - | - | - | MEASURED | reference cabinet 1/1 drive-open; Lightwheel 17/17 drive-open; GRScenes interaction 0/41 (Box C fixa5) — outputs/s18_status/box_c_run.md |
-| leg_policy_v2 | - | - | - | FAILED | gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1; S19 P2 v1 0.9854 vs v2 0.9790 (no measurable arm-awareness benefit); P4 v2 0.742 no force / 0.719 20 N (256 each, below retrain thresholds); P3 all-fixes 0.727 (93/128), rate limiter root cause, 27% falls remain — outputs/s18_status/box_c_run.md; outputs/s19_status/probes/summary.md |
+| leg_policy_v2 | - | - | - | FAILED | gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1; S19 P2 v1 0.9854 vs v2 0.9790 (no measurable arm-awareness benefit); P4 joint-target interface under skill motion about 0.72-0.74, NOT validated (v2 0.742 no force / 0.719 with 20 N pull; n=256 each INFERRED); P3 all-fixes 0.727 (93/128), rate limiter root cause, 27% falls remain — outputs/s18_status/box_c_run.md; outputs/s19_status/probes/summary.md |
 | place | - | - | - | MEASURED | strict place T2 strict_success 10/10 with box-only patch fixplace (scripted expert, trace-only); original recorder 0/10 — outputs/s18_status/box_c_run.md |

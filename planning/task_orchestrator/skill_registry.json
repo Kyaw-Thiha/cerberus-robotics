@@ -1,0 +1,114 @@
+{
+  "schema": "cerberus.chain.skill_registry/1",
+  "skills": {
+    "navigate": {
+      "name": "navigate",
+      "params": {
+        "type": "object",
+        "properties": {
+          "target_id": {"type": "string", "minLength": 1},
+          "pose": {
+            "type": "object",
+            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "yaw": {"type": "number"}},
+            "required": ["x", "y"],
+            "additionalProperties": false
+          }
+        },
+        "anyOf": [{"required": ["target_id"]}, {"required": ["pose"]}],
+        "additionalProperties": false
+      },
+      "preconditions": [{"name": "robot_upright"}],
+      "postconditions": [{"name": "navigation_arrival_success", "version": "navigation_arrival_v1"}],
+      "start_region": null,
+      "max_retries": 2,
+      "timeout_s": 120.0,
+      "recoverable_failures": ["timeout", "unreachable", "partial"]
+    },
+    "pick": {
+      "name": "pick",
+      "params": {
+        "type": "object",
+        "properties": {
+          "object_id": {"type": "string", "minLength": 1},
+          "target_id": {"type": "string", "minLength": 1},
+          "pose": {
+            "type": "object",
+            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "yaw": {"type": "number"}},
+            "required": ["x", "y"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["object_id"],
+        "anyOf": [{"required": ["target_id"]}, {"required": ["pose"]}],
+        "additionalProperties": false
+      },
+      "preconditions": [
+        {"name": "robot_upright"},
+        {"name": "gripper_empty"},
+        {"name": "object_present", "params": {"object_id": "$object_id"}}
+      ],
+      "postconditions": [{"name": "pick_place_success", "version": "pick_place_strict_v1"}],
+      "start_region": {"loader": "start_region_json", "path": "outputs/s20_status/chain/skill_start_region_pick_place.json"},
+      "max_retries": 1,
+      "timeout_s": 30.0,
+      "recoverable_failures": ["timeout", "partial", "dropped_object", "not_started", "unreachable"]
+    },
+    "place": {
+      "name": "place",
+      "params": {
+        "type": "object",
+        "properties": {
+          "object_id": {"type": "string", "minLength": 1},
+          "target_id": {"type": "string", "minLength": 1},
+          "pose": {
+            "type": "object",
+            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "yaw": {"type": "number"}},
+            "required": ["x", "y"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["object_id"],
+        "anyOf": [{"required": ["target_id"]}, {"required": ["pose"]}],
+        "additionalProperties": false
+      },
+      "preconditions": [
+        {"name": "robot_upright"},
+        {"name": "holding_object", "params": {"object_id": "$object_id"}}
+      ],
+      "postconditions": [{"name": "pick_place_success", "version": "pick_place_strict_v1"}],
+      "start_region": {"loader": "start_region_json", "path": "outputs/s20_status/chain/skill_start_region_pick_place.json"},
+      "max_retries": 1,
+      "timeout_s": 30.0,
+      "recoverable_failures": ["timeout", "partial", "dropped_object", "not_started"]
+    },
+    "articulated_open": {
+      "name": "articulated_open",
+      "params": {
+        "type": "object",
+        "properties": {
+          "object_id": {"type": "string", "minLength": 1},
+          "target_id": {"type": "string", "minLength": 1},
+          "pose": {
+            "type": "object",
+            "properties": {"x": {"type": "number"}, "y": {"type": "number"}, "yaw": {"type": "number"}},
+            "required": ["x", "y"],
+            "additionalProperties": false
+          },
+          "action": {"type": "string", "enum": ["open", "close"]}
+        },
+        "required": ["object_id"],
+        "anyOf": [{"required": ["target_id"]}, {"required": ["pose"]}],
+        "additionalProperties": false
+      },
+      "preconditions": [
+        {"name": "robot_upright"},
+        {"name": "object_present", "params": {"object_id": "$object_id"}}
+      ],
+      "postconditions": [{"name": "articulated_open_success", "version": "articulated_open_strict_v1"}],
+      "start_region": {"loader": "start_region_json", "path": "outputs/s20_status/chain/skill_start_region_drawer.json"},
+      "max_retries": 1,
+      "timeout_s": 60.0,
+      "recoverable_failures": ["timeout", "partial", "not_started", "unreachable"]
+    }
+  }
+}

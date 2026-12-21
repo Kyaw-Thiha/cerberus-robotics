@@ -195,7 +195,26 @@ def load_combinations_config(source: Mapping[str, Any] | str | Path | None) -> d
         if not isinstance(note, str):
             raise ValueError(f"pending_rows[{idx}].note must be a string")
         pending.append({**fields, "note": note})
-    return {"combinations": cleaned, "pending_rows": pending}
+    raw_measured = data.get("measured_evidence", [])
+    if not isinstance(raw_measured, list):
+        raise ValueError("support matrix combinations config 'measured_evidence' must be a list")
+    measured = []
+    for idx, entry in enumerate(raw_measured):
+        if not isinstance(entry, Mapping):
+            raise ValueError(f"measured_evidence[{idx}] must be a mapping")
+        fields = {key: entry.get(key) for key in ("component", "algorithm", "data_source", "status")}
+        bad = [key for key, value in fields.items() if not isinstance(value, str) or not value]
+        if bad:
+            raise ValueError(f"measured_evidence[{idx}] missing non-empty string field(s) {bad}")
+        variant = entry.get("variant", "-")
+        if not isinstance(variant, str) or not variant:
+            raise ValueError(f"measured_evidence[{idx}].variant must be a non-empty string")
+        result = entry.get("result", "")
+        pointer = entry.get("pointer", "")
+        if not isinstance(result, str) or not isinstance(pointer, str):
+            raise ValueError(f"measured_evidence[{idx}].result/pointer must be strings")
+        measured.append({**fields, "variant": variant, "result": result, "pointer": pointer})
+    return {"combinations": cleaned, "pending_rows": pending, "measured_evidence": measured}
 
 
 def allowed_combinations(
@@ -399,6 +418,7 @@ def build_matrix_rows(
     pinned = load_pinned_configs(pinned_configs)
     cells = load_cell_results(results_dir)
     pending_rows: list[dict[str, Any]] = []
+    measured_entries: list[dict[str, Any]] = []
     if combinations_config is _DEFAULT_COMBINATIONS:
         combinations_config = load_combinations_config(DEFAULT_COMBINATIONS_CONFIG)
     if combinations_config is None:
@@ -411,15 +431,41 @@ def build_matrix_rows(
     else:
         loaded = load_combinations_config(combinations_config)
         pending_rows = loaded.get("pending_rows", [])
+        measured_entries = loaded.get("measured_evidence", [])
         combos = allowed_combinations(
             loaded,
             skills=skill_names,
             algorithms=algo_names,
             data_sources=sources,
         )
+    measured_by_key = {
+        (entry["component"], entry["algorithm"], entry["data_source"], entry["variant"]): entry
+        for entry in measured_entries
+    }
+    consumed: set[tuple[str, str, str, str]] = set()
+
+    def resolve_row(
+        component: str,
+        algorithm: str,
+        source: str,
+        variant: str,
+        status: str,
+        evidence: str,
+    ) -> tuple[str, str]:
+        entry = measured_by_key.get((component, algorithm, source, variant))
+        if entry is None:
+            return status, evidence
+        consumed.add((component, algorithm, source, variant))
+        result = entry["result"].strip()
+        pointer = entry["pointer"].strip()
+        text = f"{result} — {pointer}" if result and pointer else (result or pointer or entry["status"])
+        return entry["status"], text
+
     rows: list[dict[str, Any]] = []
     for skill, algorithm, source in combos:
-        status, evidence = _status_and_evidence(cells, algorithm, source, flags, pinned)
+        status, evidence = resolve_row(
+            skill, algorithm, source, "-", *_status_and_evidence(cells, algorithm, source, flags, pinned)
+        )
         rows.append(
             {
                 "component": skill,
@@ -440,6 +486,14 @@ def build_matrix_rows(
         status, evidence = _status_and_evidence([], entry["algorithm"], entry["data_source"], flags, pinned)
         if entry["note"]:
             evidence = f"{evidence}; {entry['note']}"
+        status, evidence = resolve_row(
+            entry["component"],
+            entry["algorithm"],
+            entry["data_source"],
+            entry["variant"],
+            status,
+            evidence,
+        )
         rows.append(
             {
                 "component": entry["component"],
@@ -450,8 +504,39 @@ def build_matrix_rows(
                 "evidence": evidence,
             }
         )
+    known_algorithms = set(available_algorithms())
+    for entry in measured_entries:
+        key = (entry["component"], entry["algorithm"], entry["data_source"], entry["variant"])
+        if key in consumed or entry["component"] in EXTRA_COMPONENTS:
+            continue
+        if (
+            entry["component"] not in skill_names
+            and entry["algorithm"] != "-"
+            and entry["algorithm"] in known_algorithms
+        ):
+            continue
+        if entry["algorithm"] in known_algorithms and entry["algorithm"] not in algo_names:
+            continue
+        if entry["data_source"] in DATA_SOURCES and entry["data_source"] not in sources:
+            continue
+        result = entry["result"].strip()
+        pointer = entry["pointer"].strip()
+        evidence = f"{result} — {pointer}" if result and pointer else (result or pointer or entry["status"])
+        consumed.add(key)
+        rows.append(
+            {
+                "component": entry["component"],
+                "algorithm": entry["algorithm"],
+                "data_source": entry["data_source"],
+                "variant": entry["variant"],
+                "status": entry["status"],
+                "evidence": evidence,
+            }
+        )
     for component in EXTRA_COMPONENTS:
-        status, evidence = _status_and_evidence(cells, component, None, flags, pinned)
+        status, evidence = resolve_row(
+            component, "-", "-", "-", *_status_and_evidence(cells, component, None, flags, pinned)
+        )
         rows.append(
             {
                 "component": component,

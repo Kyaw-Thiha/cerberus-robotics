@@ -93,24 +93,19 @@ def test_cell_is_validated_requires_all_three_conditions():
 
 
 def test_initial_matrix_all_not_run_without_results(tmp_path):
-    # default: only allowed combinations from policy/manipulation/eval/support_matrix.yaml
+    # combos only (no YAML pending/measured evidence): every row NOT RUN
+    config = sm.load_combinations_config(ROOT / "policy" / "manipulation" / "eval" / "support_matrix.yaml")
+    combos_only = {"combinations": config["combinations"]}
     rows = sm.build_matrix_rows(
         skills=["pick_place", "articulated_open"],
         algorithms=["act", "bc", "diffusion_policy", "groot", "ppo_teacher", "dagger_student"],
         results_dir=tmp_path / "empty",
+        combinations_config=combos_only,
     )
-    # pick_place x 4 (bc/act/dp/groot) x 5 + articulated_open x 2 (ppo/dagger) x 5 + 5 pending + 2 extra
-    assert len(rows) == 37
+    # pick_place x 4 (bc/act/dp/groot) x 5 + articulated_open x 2 (ppo/dagger) x 5 + 2 extra
+    assert len(rows) == 32
     assert all(row["status"] == sm.NOT_RUN for row in rows)
     assert {row["component"] for row in rows} >= {"pick_place", "articulated_open", "leg_policy_v2", "place"}
-    variants = {(r["component"], r["algorithm"], r["variant"]) for r in rows if r["variant"] != "-"}
-    assert variants == {
-        ("pick_place", "act", "obs_variant=vision"),
-        ("pick_place", "act", "obs_variant=privileged"),
-        ("pick_place", "diffusion_policy", "obs_variant=vision"),
-        ("pick_place", "diffusion_policy", "obs_variant=privileged"),
-        ("articulated_open", "ppo_teacher", "recipe=lab"),
-    }
     assert not any(r["component"] == "articulated_open" and r["algorithm"] == "act" for r in rows)
     assert not any(r["component"] == "pick_place" and r["algorithm"] == "ppo_teacher" for r in rows)
     all_rows = sm.build_matrix_rows(
@@ -120,6 +115,39 @@ def test_initial_matrix_all_not_run_without_results(tmp_path):
         combinations_config=None,
     )
     assert len(all_rows) == 2 * 2 * 5 + 2
+
+
+def test_repo_config_records_s19_measured_and_not_solved_rows(tmp_path):
+    rows = sm.build_matrix_rows(
+        skills=["pick_place", "articulated_open"],
+        algorithms=["act", "bc", "diffusion_policy", "groot", "ppo_teacher", "dagger_student"],
+        results_dir=tmp_path / "empty",
+    )
+    assert len(rows) == 40
+    by_key = {
+        (row["component"], row["algorithm"], row["data_source"], row["variant"]): row for row in rows
+    }
+    variants = {(r["component"], r["algorithm"], r["variant"]) for r in rows if r["variant"] != "-"}
+    assert variants == {
+        ("pick_place", "act", "obs_variant=vision"),
+        ("pick_place", "act", "obs_variant=privileged"),
+        ("pick_place", "diffusion_policy", "obs_variant=vision"),
+        ("pick_place", "diffusion_policy", "obs_variant=privileged"),
+        ("articulated_open", "ppo_teacher", "recipe=lab"),
+        ("articulated_open", "act", "obs_variant=vision"),
+        ("articulated_open", "scripted_expert", "drawer_expert"),
+    }
+    assert by_key[("pick_place", "act", "scripted", "obs_variant=vision")]["status"] == "MEASURED"
+    assert "13/50" in by_key[("pick_place", "act", "scripted", "obs_variant=vision")]["evidence"]
+    assert by_key[("pick_place", "act", "scripted", "obs_variant=privileged")]["status"] == "MEASURED"
+    assert "22/50" in by_key[("pick_place", "act", "scripted", "obs_variant=privileged")]["evidence"]
+    assert by_key[("pick_place", "diffusion_policy", "scripted", "obs_variant=vision")]["status"] == sm.NOT_RUN
+    assert by_key[("articulated_open", "ppo_teacher", "scripted", "recipe=lab")]["status"] == "MEASURED"
+    assert "184/256" in by_key[("articulated_open", "ppo_teacher", "scripted", "recipe=lab")]["evidence"]
+    assert by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision")]["status"] == "MEASURED"
+    assert "25/50" in by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision")]["evidence"]
+    assert by_key[("articulated_open", "scripted_expert", "scripted", "drawer_expert")]["status"] == "NOT SOLVED"
+    assert "0/11" in by_key[("articulated_open", "scripted_expert", "scripted", "drawer_expert")]["evidence"]
 
 
 def test_golden_matrix_on_synthetic_results(synthetic_results):
@@ -295,6 +323,9 @@ def test_cli_feeds_contract_flags_and_filters_combos(tmp_path):
     results = tmp_path / "results"
     write_cell(results, MEASURED_ACT)
     out = tmp_path / "matrix.md"
+    config = sm.load_combinations_config(ROOT / "policy" / "manipulation" / "eval" / "support_matrix.yaml")
+    combos_cfg = tmp_path / "combos.yaml"
+    combos_cfg.write_text(json.dumps({"combinations": config["combinations"]}))
     cmd = [
         sys.executable,
         str(ROOT / "scripts" / "gen_support_matrix.py"),
@@ -311,6 +342,8 @@ def test_cli_feeds_contract_flags_and_filters_combos(tmp_path):
         str(xml),
         "--results-dir",
         str(results),
+        "--combinations-config",
+        str(combos_cfg),
         "--out",
         str(out),
     ]

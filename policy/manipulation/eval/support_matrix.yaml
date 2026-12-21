@@ -37,12 +37,31 @@ pending_rows:
     data_source: scripted
     variant: recipe=lab
     note: "Lab-default teacher recipe (S19 C3); CPU tests only (UNTESTED IN SIMULATOR)"
+  - component: articulated_open
+    algorithm: act
+    data_source: rl_teacher
+    variant: obs_variant=vision
+    note: "ACT vision student (drawer); n_demos 200, steps 100000; base pinned, single Lab cabinet"
 
 # MEASURED evidence pointers from the S18 wave-2 run (2026-12-17/18).
 # This section is documentation/source-of-record for the annotated rows in docs/support_matrix.md;
 # the generator currently consumes only `combinations` above, so it is ignored by gen_support_matrix.py.
 # Every cell not listed here stays NOT RUN. Each cell carries one config/evidence pointer.
 measured_evidence:
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: "obs_variant=vision"
+    status: MEASURED
+    result: "13/50 (Wilson 0.159-0.396; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds)"
+    pointer: "outputs/s19_status/il/evals/j1_act_vision/results.csv"
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: "obs_variant=privileged"
+    status: MEASURED
+    result: "22/50 (Wilson 0.312-0.577; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds)"
+    pointer: "outputs/s19_status/il/evals/j2_act_privileged/results.csv"
   - component: pick_place
     algorithm: act
     data_source: scripted
@@ -64,9 +83,30 @@ measured_evidence:
   - component: articulated_open
     algorithm: ppo_teacher
     data_source: scripted
+    variant: "recipe=lab"
+    status: MEASURED
+    result: "RL teacher usable: 184/256 deterministic (0.719, >=33% held 1 s, closed start); 29/50 camera harness (0.58, Wilson 0.442-0.706); Lab recipe + ARX5 actuator velocity limit 0.3 rad/s; model_98; single Lab cabinet"
+    pointer: "outputs/s19_status/MORNING.md; outputs/s19_status/il/evals/drawer_teacher/results.csv"
+  - component: articulated_open
+    algorithm: ppo_teacher
+    data_source: scripted
     status: NOT SOLVED
     result: "deterministic eval 0/256 at 33% on labelled easier curriculum (base pinned, drawer pre-open 25%)"
     pointer: "outputs/s18_status/box_e_run.md"
+  - component: articulated_open
+    algorithm: act
+    data_source: rl_teacher
+    variant: "obs_variant=vision"
+    status: MEASURED
+    result: "ACT vision student 25/50 at 100k steps (0.50, Wilson 0.366-0.634; 75% secondary 6/50); 200 RL-teacher demos; base pinned, single Lab cabinet, single seed"
+    pointer: "outputs/s19_status/il/evals/drawer_act_100k/results.csv"
+  - component: articulated_open
+    algorithm: scripted_expert
+    data_source: scripted
+    variant: "drawer_expert"
+    status: NOT SOLVED
+    result: "scripted drawer expert 0/11 strict (NOT SOLVED)"
+    pointer: "coordinator S19 summary (no results.csv)"
   - component: articulated_open
     algorithm: dagger_student
     data_source: scripted
@@ -89,5 +129,5 @@ measured_evidence:
     algorithm: "-"
     data_source: "-"
     status: FAILED
-    result: "gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1"
-    pointer: "outputs/s18_status/box_c_run.md"
+    result: "gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1; S19 P2 v1 0.9854 vs v2 0.9790 (no measurable arm-awareness benefit); P4 v2 0.742 no force / 0.719 20 N (256 each, below retrain thresholds); P3 all-fixes 0.727 (93/128), rate limiter root cause, 27% falls remain"
+    pointer: "outputs/s18_status/box_c_run.md; outputs/s19_status/probes/summary.md"

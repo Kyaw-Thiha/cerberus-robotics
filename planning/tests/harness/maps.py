@@ -1,18 +1,14 @@
-"""Maps for the harness, contract suite and eval: synthetic layouts plus the real house grids (ground truth).
+"""Maps for the harness, contract suite and eval: synthetic layouts, including house-like grids.
 
-Every map carries ``label`` (ground_truth for the house grids; "synthetic" for the generated ones).
+Every map carries ``label``: the house grids keep "ground_truth" (caller/test contract); the rest are "synthetic".
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import numpy as np
 
-from planning.interfaces.map_sources import GroundTruthMapSource
 from planning.interfaces.types import Door, GridMap
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data"
 RES = 0.05
 
 
@@ -23,11 +19,18 @@ def _blank(w_m: float, h_m: float) -> np.ndarray:
     return occ
 
 
-def _wall_x(occ: np.ndarray, x_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = ()) -> None:
+def _wall_x(occ: np.ndarray, x_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = (),
+            y_range_m: tuple[float, float] | None = None) -> None:
     i0, i1 = round((x_m - thick_m / 2) / RES), round((x_m + thick_m / 2) / RES)
-    occ[:, i0:i1] = True
+    if y_range_m is None:
+        occ[:, i0:i1] = True
+        for lo, hi in gaps:
+            occ[round(lo / RES):round(hi / RES), i0:i1] = False
+        return
+    j0, j1 = round(y_range_m[0] / RES), round(y_range_m[1] / RES)
+    occ[j0:j1, i0:i1] = True
     for lo, hi in gaps:
-        occ[round(lo / RES):round(hi / RES), i0:i1] = False
+        occ[round((y_range_m[0] + lo) / RES):round((y_range_m[0] + hi) / RES), i0:i1] = False
 
 
 def _wall_y(occ: np.ndarray, y_m: float, thick_m: float = 0.15, gaps: tuple[tuple[float, float], ...] = ()) -> None:
@@ -65,8 +68,30 @@ def open_room() -> tuple[GridMap, list[Door]]:
 
 
 def house_grid(variant: str = "") -> GridMap:
-    name = "house_grscenes_MV7J6" + (f"_{variant}" if variant else "")
-    return GroundTruthMapSource(DATA_DIR / f"{name}.npz").get_map()
+    """Synthetic house-like floor plan (corridor, rooms, 0.8 m doors) standing in for the old GRScenes fixture."""
+    w_m = 16.8
+    h_m = 6.9 if not variant else 6.85
+    occ = _blank(w_m, h_m)
+    if not variant:
+        y_lo, y_hi = 2.6, 4.1
+        south_x, north_x = (4.2, 8.4, 12.6), (5.4, 9.6, 13.2)
+        south_doors, north_doors = (2.0, 6.3, 10.5, 14.7), (3.0, 7.5, 11.4, 14.8)
+        furniture = ((2.0, 1.4), (10.5, 1.3), (6.8, 5.4), (15.0, 5.2))
+    else:
+        y_lo, y_hi = 2.7, 4.0
+        south_x, north_x = (3.6, 8.0, 12.0), (4.8, 9.0, 13.6)
+        south_doors, north_doors = (1.7, 5.8, 10.0, 14.2), (2.5, 6.9, 11.1, 14.6)
+        furniture = ((2.0, 1.5), (10.0, 1.4), (6.5, 5.4), (14.8, 5.3))
+    door_w = 0.8
+    _wall_y(occ, y_lo, gaps=tuple((x - door_w / 2, x + door_w / 2) for x in south_doors))
+    _wall_y(occ, y_hi, gaps=tuple((x - door_w / 2, x + door_w / 2) for x in north_doors))
+    for x in south_x:
+        _wall_x(occ, x, y_range_m=(0.0, y_lo - 0.075))
+    for x in north_x:
+        _wall_x(occ, x, y_range_m=(y_hi + 0.075, h_m))
+    for cx, cy in furniture:
+        occ[round((cy - 0.3) / RES):round((cy + 0.3) / RES), round((cx - 0.3) / RES):round((cx + 0.3) / RES)] = True
+    return GridMap(occ, (0.0, 0.0), RES, "ground_truth")
 
 
 MAPS = {

@@ -57,3 +57,5 @@ slam/slam/backends/multicam_slam/ORBvoc.txt
 .superpowers/
 .claude/
 .ruff_cache/
+docs/ai-notes.md
+planning/tests/data/house_grscenes_*.npz

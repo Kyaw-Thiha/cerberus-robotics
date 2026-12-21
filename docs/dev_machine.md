@@ -146,3 +146,7 @@ Put the credentials file on the instance over `scp`, `chmod 600` it, and delete 
 - **R2 from the CLI.** Writes need the env-defined remote (`RCLONE_CONFIG_<name>_*` from `.env`) plus
   `NO_CHECK_BUCKET=true` and bucket-qualified paths. Bucket-level operations (versioning, ListBuckets) answer 403;
   that is expected and does not block object writes.
+
+## Commit guard (2026-12-21)
+
+Commits to this checkout require the coordinator: the local hook `~/cerberus-hooks/pre-commit` blocks every commit unless `CERBERUS_COORD=1` is exported (set with `git config --local core.hooksPath ~/cerberus-hooks`). Workers must not commit; report changed paths to the coordinator.

@@ -80,10 +80,11 @@ def preflight_eval(args: argparse.Namespace) -> None:
     """Fail fast before Kit startup using stdlib only."""
     if not Path(str(args.checkpoint)).is_file():
         raise SystemExit(f"--checkpoint does not exist: {args.checkpoint!r}")
-    import yaml
+    from policy.manipulation.skills.articulated_open.staged_reset_buffer import (
+        load_teacher_config,
+    )
 
-    cfg_path = REPO_ROOT / "policy/manipulation/skills/articulated_open/teacher.yaml"
-    teacher_cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    teacher_cfg = load_teacher_config()
     recipe = teacher_cfg.get("recipe") or {}
     pin_base = bool(recipe.get("pin_base", True)) if isinstance(recipe, dict) else True
     if not pin_base and not leg_models_exists(args.leg_models):
@@ -198,12 +199,15 @@ def _run_mode(args: argparse.Namespace, *, stochastic: bool, record_video: bool)
             ),
             offset=CameraCfg.OffsetCfg(pos=DEFAULT_EYE, rot=rot, convention="ros"),
         )
+    # Eval has no navigation command; the 3 base action dims are ignored/zero so a pinned-trained
+    # teacher policy cannot inject ungrounded velocity commands into the leg bridge.
     env = ArticulatedOpenTeacherEnv(
         env_cfg,
         leg_models=args.leg_models,
         seed=int(args.seed),
         staged_reset=False,
         experiment_tag="eval_teacher",
+        hold_base_velocity_zero=True,
     )
     agent_cfg = load_agent_cfg(task_id)
     agent_cfg.logger = "tensorboard"
@@ -239,6 +243,18 @@ def _run_mode(args: argparse.Namespace, *, stochastic: bool, record_video: bool)
     arm_ids_np = np.asarray(arm_ids, dtype=np.int64)
     log_env_ids = list(range(min(LOGGED_ENVS, env.num_envs)))
     term_names = list(getattr(env.reward_manager, "active_terms", []))
+    base_free = not bool(getattr(env, "_arm_only_fixed_base", True))
+    initial_root_z = None
+    fallen_latched = None
+    if base_free:
+        from scripts.box_g import boxg_common as bg
+
+        initial_root_z = (
+            env.robot.data.root_pos_w[:, 2].detach().cpu().numpy().astype(np.float64).copy()
+        )
+        fallen_latched = np.zeros(env.num_envs, dtype=bool)
+    else:
+        bg = None
 
     initial_fraction = float(np.mean(env._joint_fraction_numpy()))
     ee_frac_sum = 0.0
@@ -288,6 +304,14 @@ def _run_mode(args: argparse.Namespace, *, stochastic: bool, record_video: bool)
         final_distance = float(np.mean(dist_all))
         joint_pos = env.robot.data.joint_pos.detach().cpu().numpy()
         target_q = env.cabinet.data.joint_pos.detach().cpu().numpy()[:, env.target_joint_id]
+        if base_free:
+            root_pos_all = env.robot.data.root_pos_w.detach().cpu().numpy().astype(np.float64)
+            root_quat_all = env.robot.data.root_quat_w.detach().cpu().numpy().astype(np.float64)
+            tilt_all = bg.tilt_deg_from_quat_xyzw(root_quat_all)
+            cmd_all = env.commanded_base_velocity()
+            fallen_latched |= bg.fall_flags(
+                root_pos_all[:, 2], tilt_all, initial_z=initial_root_z
+            )
         if term_names and hasattr(env.reward_manager, "_step_reward"):
             step_reward = env.reward_manager._step_reward.detach().cpu().numpy()
             term_sums += np.mean(step_reward, axis=0)
@@ -302,6 +326,17 @@ def _run_mode(args: argparse.Namespace, *, stochastic: bool, record_video: bool)
             }
             for slot, q_value in enumerate(joint_pos[env_id, arm_ids_np], start=1):
                 row[f"arm_joint_{slot}"] = float(q_value)
+            if base_free:
+                row.update({
+                    "root_x": float(root_pos_all[env_id, 0]),
+                    "root_y": float(root_pos_all[env_id, 1]),
+                    "root_z": float(root_pos_all[env_id, 2]),
+                    "base_tilt_deg": float(tilt_all[env_id]),
+                    "cmd_base_vx": float(cmd_all[env_id, 0]),
+                    "cmd_base_vy": float(cmd_all[env_id, 1]),
+                    "cmd_base_wz": float(cmd_all[env_id, 2]),
+                    "fallen": bool(fallen_latched[env_id]),
+                })
             step_rows.append(row)
         if record_video and (step % int(args.frame_every) == 0 or step == int(args.steps) - 1):
             grab()
@@ -336,12 +371,25 @@ def _run_mode(args: argparse.Namespace, *, stochastic: bool, record_video: bool)
         "mean over envs/steps of Lab _step_reward = weight * raw (not dt-scaled, not episode-summed)"
     )
     from policy.manipulation.skills.articulated_open.eval_teacher import (
+        FREE_BASE_STEP_LOG_FIELDS,
         write_step_log_csv,
     )
 
-    step_log_path = write_step_log_csv(step_rows, out_dir / f"episode_log_{mode}.csv")
+    step_log_path = write_step_log_csv(
+        step_rows, out_dir / f"episode_log_{mode}.csv", base_free=base_free
+    )
     report["per_step_log"] = str(step_log_path)
     report["per_step_logged_envs"] = log_env_ids
+    report["base_free"] = bool(base_free)
+    report["base_velocity_command_held_zero"] = bool(
+        getattr(env, "_hold_base_velocity_zero", False)
+    )
+    if base_free:
+        report["free_base_step_log_fields"] = list(FREE_BASE_STEP_LOG_FIELDS)
+        report["free_base_fallen_envs"] = int(fallen_latched.sum())
+    else:
+        report["free_base_step_log_fields"] = None
+        report["free_base_fallen_envs"] = None
     if record_video and frame_count > 0:
         clip = _encode_video(frames_dir, out_dir / f"eval_{mode}.mp4", int(args.fps))
         report["video"] = str(clip)

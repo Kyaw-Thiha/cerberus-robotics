@@ -119,6 +119,20 @@ def sanitize_base_velocity(
     return out
 
 
+def effective_base_velocity_command(
+    base_velocity: Any,
+    *,
+    pin_base: bool = False,
+    hold_base_velocity_zero: bool = False,
+    commands: Mapping[str, Any] | None = None,
+) -> np.ndarray:
+    """Sanitized base command, held at zero for pinned or zero-command free-base envs."""
+    vel = sanitize_base_velocity(base_velocity, commands)
+    if bool(pin_base) or bool(hold_base_velocity_zero):
+        return np.zeros_like(vel)
+    return vel
+
+
 def snapshot_from_arrays(
     *,
     robot_root_state: Sequence[float],
@@ -324,8 +338,10 @@ if _HAS_ISAACLAB:
             experiment_tag: str = "",
             legacy_bridge: bool = False,
             bridge_flags: Mapping[str, Any] | None = None,
+            hold_base_velocity_zero: bool = False,
         ):
             self._experiment_tag = str(experiment_tag)
+            self._hold_base_velocity_zero = bool(hold_base_velocity_zero)
             env_legacy = os.environ.get("CERBERUS_LEGACY_BRIDGE", "").strip().lower() in (
                 "1",
                 "true",
@@ -406,6 +422,7 @@ if _HAS_ISAACLAB:
             )
             self._prev_stage_idx = np.zeros(self.num_envs, dtype=np.int64)
             self._commands = load_base_velocity_commands()
+            self._last_base_velocity = np.zeros((self.num_envs, 3), dtype=np.float64)
             self._resets_total = 0
             self._default_reset_count = 0
             self._last_gripper_closed = np.zeros(self.num_envs, dtype=bool)
@@ -581,6 +598,10 @@ if _HAS_ISAACLAB:
         @property
         def action_dim(self) -> int:
             return TEACHER_ACTION_DIM
+
+        def commanded_base_velocity(self) -> np.ndarray:
+            """Base velocity command (m/s, m/s, rad/s) last fed to the leg bridge."""
+            return self._last_base_velocity.copy()
 
         def _joint_fraction_numpy(self, env_ids: np.ndarray | None = None) -> np.ndarray:
             q = as_tensor(self.cabinet.data.joint_pos)[:, self.target_joint_id]
@@ -1107,13 +1128,15 @@ if _HAS_ISAACLAB:
                     f"got {tuple(actions.shape)}"
                 )
             arm_gripper = actions[:, :ARM_GRIPPER_ACTION_DIM]
-            base_vel = sanitize_base_velocity(
-                actions[:, ARM_GRIPPER_ACTION_DIM:].detach().cpu().numpy(), self._commands
+            # Pinned base holds zero; zero-command free-base eval also holds zero because the
+            # pinned-trained teacher policy's 3 base action dims are ungrounded (no nav command).
+            base_vel = effective_base_velocity_command(
+                actions[:, ARM_GRIPPER_ACTION_DIM:].detach().cpu().numpy(),
+                pin_base=self._arm_only_fixed_base,
+                hold_base_velocity_zero=self._hold_base_velocity_zero,
+                commands=self._commands,
             )
-            # recipe.pin_base: hold base velocity at zero so the teacher learns the
-            # 7-D arm+gripper action; the 3-D base command stays in the 10-D interface.
-            if self._arm_only_fixed_base:
-                base_vel = np.zeros_like(base_vel)
+            self._last_base_velocity = np.asarray(base_vel, dtype=np.float64).copy()
             cmd = self.command_manager.get_term("base_velocity")
             cmd.vel_command_b.copy_(
                 torch.as_tensor(base_vel, device=self.device, dtype=cmd.vel_command_b.dtype)
@@ -1257,6 +1280,7 @@ __all__ = [
     "TEACHER_ACTION_DIM",
     "ArticulatedOpenTeacherEnv",
     "StagedResetHook",
+    "effective_base_velocity_command",
     "grasp_acquired_flags",
     "leg_support_plan",
     "reward_weight_sum",

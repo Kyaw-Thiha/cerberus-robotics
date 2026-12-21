@@ -28,6 +28,21 @@ STEP_LOG_FIELDS = (
     "opening_m",
     "gripper_cmd",
 )
+FREE_BASE_STEP_LOG_FIELDS = (
+    "root_x",
+    "root_y",
+    "root_z",
+    "base_tilt_deg",
+    "cmd_base_vx",
+    "cmd_base_vy",
+    "cmd_base_wz",
+    "fallen",
+)
+
+
+def step_log_fieldnames(*, base_free: bool) -> tuple[str, ...]:
+    """Per-step CSV columns: free-base diagnostics are appended only for a free base."""
+    return STEP_LOG_FIELDS + (FREE_BASE_STEP_LOG_FIELDS if bool(base_free) else ())
 
 
 def list_checkpoint_iterations(run_dir: str | Path) -> list[int]:
@@ -171,12 +186,19 @@ def write_training_curves_csv(
     return out
 
 
-def write_step_log_csv(rows: Sequence[Mapping[str, Any]], out_path: str | Path) -> Path:
-    """Write the per-step log for the 3 logged episodes."""
+def write_step_log_csv(
+    rows: Sequence[Mapping[str, Any]],
+    out_path: str | Path,
+    *,
+    base_free: bool = False,
+) -> Path:
+    """Write the per-step log for the 3 logged episodes; free base appends base diagnostics."""
     out = Path(out_path)
     out.parent.mkdir(parents=True, exist_ok=True)
     with open(out, "w", encoding="utf-8", newline="") as fh:
-        writer = csv.DictWriter(fh, fieldnames=list(STEP_LOG_FIELDS), extrasaction="ignore")
+        writer = csv.DictWriter(
+            fh, fieldnames=list(step_log_fieldnames(base_free=base_free)), extrasaction="ignore"
+        )
         writer.writeheader()
         for row in rows:
             writer.writerow(row)
@@ -241,12 +263,14 @@ def build_eval_report(
 __all__ = [
     "CHECKPOINT_RE",
     "EPOCH_RE",
+    "FREE_BASE_STEP_LOG_FIELDS",
     "STEP_LOG_FIELDS",
     "build_eval_report",
     "is_training_curve_tag",
     "list_checkpoint_iterations",
     "load_epoch_scores",
     "select_checkpoints",
+    "step_log_fieldnames",
     "training_curve_rows",
     "write_step_log_csv",
     "write_training_curves_csv",

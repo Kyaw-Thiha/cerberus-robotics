@@ -1,4 +1,15 @@
-"""Synthetic HDF5 generator matching the Isaac Lab pick_place recorder layout (test-only)."""
+"""Synthetic HDF5 generator matching the real Isaac Lab pick_place recorder layout (test-only).
+
+Default ``layout="real"`` mirrors the box HDF5 structure measured on the real dataset:
+  initial_state/rigid_object/<asset>/root_pose (1,7) + root_velocity
+  initial_state/articulation/robot/{root_pose,joint_position,joint_velocity,root_velocity}
+  states/rigid_object/<asset>/root_pose (T,7) + root_velocity
+  states/articulation/robot/{root_pose,joint_position,joint_velocity,root_velocity} (T,..)
+  obs/{joint_pos,joint_vel,eef_pos,eef_quat,gripper_pos,actions}
+  camera_obs/{wrist_cam_rgb,global_cam_rgb,wrist_cam_depth}
+  actions (T,7)
+``layout="legacy"`` keeps the older flat root_pos/root_quat fixture for backward-compat tests.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 DEFAULT_COUNTS = (4, 5, 6)
+ROBOT_BASE_POSE = np.asarray([1.5, -2.6, 0.335, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
 
 
 def _rgb_frames(ep: int, n: int, channel_offset: int, h: int = 224, w: int = 224) -> np.ndarray:
@@ -22,8 +34,16 @@ def _rgb_frames(ep: int, n: int, channel_offset: int, h: int = 224, w: int = 224
     return frames
 
 
-def write_synthetic_hdf5(path: str | Path, counts: tuple[int, ...] = DEFAULT_COUNTS) -> Path:
-    """Write a 3-episode HDF5 with data/demo_N/{actions,obs,camera_obs,initial_state,states}."""
+def write_synthetic_hdf5(
+    path: str | Path,
+    counts: tuple[int, ...] = DEFAULT_COUNTS,
+    *,
+    layout: str = "real",
+    resolution: int = 224,
+) -> Path:
+    """Write a multi-episode HDF5 with data/demo_N in the real (default) or legacy layout."""
+    if layout not in ("real", "legacy"):
+        raise ValueError(f"layout must be 'real' or 'legacy', got {layout!r}")
     h5py = __import__("h5py")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,16 +76,39 @@ def write_synthetic_hdf5(path: str | Path, counts: tuple[int, ...] = DEFAULT_COU
             obs.create_dataset("eef_pos", data=np.tile(np.asarray([0.2 + 0.05 * ep, 0.1, 0.3], np.float32), (n, 1)))
             obs.create_dataset("eef_quat", data=np.tile(np.asarray([0, 0, 0, 1], np.float32), (n, 1)))
             obs.create_dataset("gripper_pos", data=np.full((n, 2), 0.02 + 0.01 * ep, dtype=np.float32))
+            obs.create_dataset("actions", data=actions)
             cam = demo.create_group("camera_obs")
-            cam.create_dataset("wrist_cam_rgb", data=_rgb_frames(ep, n, 0))
-            cam.create_dataset("global_cam_rgb", data=_rgb_frames(ep, n, 33))
-            cam.create_dataset("wrist_cam_depth", data=np.ones((n, 224, 224, 1), dtype=np.float32))
-            # initial_state (robot joint_pos + cube + plate poses; env-local coords)
+            cam.create_dataset("wrist_cam_rgb", data=_rgb_frames(ep, n, 0, resolution, resolution))
+            cam.create_dataset("global_cam_rgb", data=_rgb_frames(ep, n, 33, resolution, resolution))
+            cam.create_dataset(
+                "wrist_cam_depth", data=np.ones((n, resolution, resolution, 1), dtype=np.float32)
+            )
             init = demo.create_group("initial_state")
-            robot = init.create_group("robot")
-            robot.create_dataset("joint_pos", data=joint_pos[0:1])
-            robot.create_dataset("joint_vel", data=np.zeros((1, 20), dtype=np.float32))
             states = demo.create_group("states")
+            robot_pose = np.tile(ROBOT_BASE_POSE, (n, 1))
+            if layout == "real":
+                robot_states = states.create_group("articulation").create_group("robot")
+                robot_states.create_dataset("joint_position", data=joint_pos)
+                robot_states.create_dataset("joint_velocity", data=np.zeros((n, 20), dtype=np.float32))
+                robot_states.create_dataset("root_pose", data=robot_pose)
+                robot_states.create_dataset("root_velocity", data=np.zeros((n, 6), dtype=np.float32))
+                robot_init = init.create_group("articulation").create_group("robot")
+                robot_init.create_dataset("joint_position", data=joint_pos[0:1])
+                robot_init.create_dataset("joint_velocity", data=np.zeros((1, 20), dtype=np.float32))
+                robot_init.create_dataset("root_pose", data=ROBOT_BASE_POSE[None])
+                robot_init.create_dataset("root_velocity", data=np.zeros((1, 6), dtype=np.float32))
+                states_rigid = states.create_group("rigid_object")
+                init_rigid = init.create_group("rigid_object")
+            else:
+                robot = init.create_group("robot")
+                robot.create_dataset("joint_pos", data=joint_pos[0:1])
+                robot.create_dataset("joint_vel", data=np.zeros((1, 20), dtype=np.float32))
+                robot_states = states.create_group("robot")
+                robot_states.create_dataset("root_pose", data=robot_pose)
+                robot_init = robot
+                robot_init.create_dataset("root_pose", data=ROBOT_BASE_POSE[None])
+                states_rigid = states
+                init_rigid = init
             for asset, base, off in (
                 ("dex_cube", np.asarray([1.84, -2.50, 0.32]) + 0.03 * ep, 0.0),
                 ("go2_arx5_plate", np.asarray([1.82, -2.68, 0.306]) + 0.02 * ep, 0.1),
@@ -74,10 +117,11 @@ def write_synthetic_hdf5(path: str | Path, counts: tuple[int, ...] = DEFAULT_COU
                 pos_series = np.tile(base.astype(np.float32), (n, 1))
                 pos_series[:, 2] += 0.001 * np.arange(n)
                 quat_series = np.tile(q, (n, 1))
-                st = states.create_group(asset)
-                st.create_dataset("root_pos", data=pos_series)
-                st.create_dataset("root_quat", data=quat_series)
-                ini = init.create_group(asset)
-                ini.create_dataset("root_pos", data=pos_series[0:1])
-                ini.create_dataset("root_quat", data=quat_series[0:1])
+                pose_series = np.concatenate([pos_series, quat_series], axis=1).astype(np.float32)
+                st = states_rigid.create_group(asset)
+                st.create_dataset("root_pose", data=pose_series)
+                st.create_dataset("root_velocity", data=np.zeros((n, 6), dtype=np.float32))
+                ini = init_rigid.create_group(asset)
+                ini.create_dataset("root_pose", data=pose_series[0:1])
+                ini.create_dataset("root_velocity", data=np.zeros((1, 6), dtype=np.float32))
     return path

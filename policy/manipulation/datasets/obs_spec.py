@@ -196,11 +196,20 @@ def build_environment_state(
     cube_quat: np.ndarray,
     plate_pos: np.ndarray,
     plate_quat: np.ndarray,
+    *,
+    base_pos: np.ndarray | Sequence[float] | None = None,
+    base_quat: np.ndarray | Sequence[float] | None = None,
 ) -> np.ndarray:
-    """Assemble the 14-d privileged observation.environment_state in the robot base frame."""
+    """Assemble the 14-d privileged observation.environment_state in the robot base frame.
+
+    ``base_pos``/``base_quat`` default to the spec's fixed base frame, and may be per-frame arrays read
+    from the HDF5 robot root_pose (world frame) when available.
+    """
     frame = spec["base_frame"]
-    cp, cq = to_base_frame(cube_pos, cube_quat, frame["robot_base_pos"], frame["robot_base_quat"])
-    pp, pq = to_base_frame(plate_pos, plate_quat, frame["robot_base_pos"], frame["robot_base_quat"])
+    bp = frame["robot_base_pos"] if base_pos is None else base_pos
+    bq = frame["robot_base_quat"] if base_quat is None else base_quat
+    cp, cq = to_base_frame(cube_pos, cube_quat, bp, bq)
+    pp, pq = to_base_frame(plate_pos, plate_quat, bp, bq)
     if cp.ndim == 1:
         cp, cq, pp, pq = cp[None], cq[None], pp[None], pq[None]
     return np.concatenate([cp, cq, pp, pq], axis=1).astype(np.float32)

@@ -50,14 +50,17 @@ def _ref_index():
         "cabinet": _REF / "source/isaaclab_tasks/isaaclab_tasks/core/cabinet/mdp",
         "stack": _REF / "source/isaaclab_tasks/isaaclab_tasks/contrib/stack/mdp",
     }
-    out: dict[str, dict[str, Path]] = {}
+    out: dict[str, dict[str, tuple[str, Path]]] = {}
     for label, base in dirs.items():
-        table: dict[str, Path] = {}
+        table: dict[str, tuple[str, Path]] = {}
         for path in sorted(base.rglob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in tree.body:
                 if isinstance(node, ast.FunctionDef):
-                    table.setdefault(node.name, path)
+                    table.setdefault(node.name, ("function", path))
+                elif isinstance(node, ast.ClassDef) and node.name[:1].islower():
+                    # class-based ManagerTermBase terms (e.g. randomize_rigid_body_material)
+                    table.setdefault(node.name, ("class", path))
         out[label] = table
     return out
 
@@ -89,12 +92,54 @@ def _stub_function(path: Path, name: str, *, in_class: bool = False):
     return fn
 
 
+def _method_stub(node: ast.FunctionDef, class_name: str):
+    args = copy.deepcopy(node.args)
+    for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+        arg.annotation = None
+    args.defaults = [ast.Constant(None) for _ in args.defaults]
+    args.kw_defaults = [ast.Constant(None) if d is not None else None for d in args.kw_defaults]
+    if args.vararg is not None:
+        args.vararg.annotation = None
+    if args.kwarg is not None:
+        args.kwarg.annotation = None
+    args.returns = None
+    ns: dict = {}
+    exec(f"def {node.name}({ast.unparse(args)}): pass", ns)  # noqa: S102
+    fn = ns[node.name]
+    fn.__qualname__ = f"{class_name}.{node.name}"
+    return fn
+
+
 def _stub_class(path: Path, name: str, base):
-    fn = _stub_function(path, "__call__", in_class=True)
-    # Locate the class to verify it is the expected ManagerTermBase subclass.
+    """Stub a Lab 3.0 class-based ManagerTermBase term and validate its required signatures.
+
+    Lab instantiates class terms as ``term_cls(cfg, env)`` (via ``_process_term_cfg_at_play``)
+    and invokes them through ``term(env, env_ids, **params)``; the resolver below checks the
+    ``__call__`` signature, and here we additionally require ``__init__(self, cfg, env)``.
+    """
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    assert any(isinstance(n, ast.ClassDef) and n.name == name for n in ast.walk(tree)), name
-    return type(name, (base,), {"__call__": fn})
+    cls = next((n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == name), None)
+    assert cls is not None, f"{path}: class {name} not found"
+    methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
+    assert "__call__" in methods, f"{path}: class {name} has no __call__"
+    assert "__init__" in methods, f"{path}: class {name} has no __init__"
+    fn_init = _method_stub(methods["__init__"], name)
+    fn_call = _method_stub(methods["__call__"], name)
+    params = list(inspect.signature(fn_init).parameters.values())
+    assert [p.name for p in params[:3]] == ["self", "cfg", "env"], (
+        f"{path}: {name}.__init__ must be (self, cfg, env), got {[p.name for p in params]}"
+    )
+    for p in params[1:3]:
+        assert p.default is inspect.Parameter.empty and p.kind in (
+            inspect.Parameter.POSITIONAL_ONLY,
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        ), f"{path}: {name}.__init__ {p.name} must be a mandatory positional arg"
+    for p in params[3:]:
+        assert p.default is not inspect.Parameter.empty or p.kind in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        ), f"{path}: {name}.__init__ unexpected mandatory arg {p.name}"
+    return type(name, (base,), {"__init__": fn_init, "__call__": fn_call})
 
 
 def _resolve_ref(imports: dict, func_expr: ast.AST, index: dict[str, dict[str, Path]], cfg_path: Path):
@@ -107,15 +152,18 @@ def _resolve_ref(imports: dict, func_expr: ast.AST, index: dict[str, dict[str, P
             order = ("stack", "mdp") if module.endswith("stack") or base == "mdp" else ("mdp",)
             for bucket in order:
                 if attr in index[bucket]:
-                    return ("function", index[bucket][attr], attr)
+                    kind, src = index[bucket][attr]
+                    return (kind, src, attr)
             raise AssertionError(f"{cfg_path}: unresolved {base}.{attr} (module={module})")
         if base == "cabinet_mdp":
             if attr in index["cabinet"]:
-                return ("function", index["cabinet"][attr], attr)
+                kind, src = index["cabinet"][attr]
+                return (kind, src, attr)
             raise AssertionError(f"{cfg_path}: unresolved cabinet_mdp.{attr}")
         if base == "stack_events":
             if attr in index["stack"]:
-                return ("function", index["stack"][attr], attr)
+                kind, src = index["stack"][attr]
+                return (kind, src, attr)
             raise AssertionError(f"{cfg_path}: unresolved stack_events.{attr}")
         raise AssertionError(f"{cfg_path}: unexpected term module base {base!r} ({module})")
     if isinstance(func_expr, ast.Name):

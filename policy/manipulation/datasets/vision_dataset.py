@@ -97,40 +97,84 @@ def _contains_path(root: Any, path: str) -> bool:
     return True
 
 
+def _pose_prefix_candidates(episode: Any, asset: str, *, prefer_initial: bool) -> list[str]:
+    """Group prefixes that may hold an asset's pose in either real nested or legacy flat layouts."""
+    parent_order = ("initial_state", "states") if prefer_initial else ("states", "initial_state")
+    prefixes: list[str] = []
+    for parent in parent_order:
+        for container in ("rigid_object", "articulation"):
+            base = f"{parent}/{container}/{asset}"
+            if _contains_path(episode, base):
+                prefixes.append(base)
+        legacy = f"{parent}/{asset}"
+        if _contains_path(episode, legacy):
+            prefixes.append(legacy)
+    return prefixes
+
+
+def _read_pose_at_prefix(
+    episode: Any,
+    prefix: str,
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """Read (pos, quat) from <prefix>/root_pose (N,7) or root_pos + root_quat."""
+    if _contains_path(episode, f"{prefix}/root_pose"):
+        raw = _dataset_array(episode[f"{prefix}/root_pose"]).astype(np.float32)
+        if raw.ndim == 1:
+            raw = raw[None]
+        if raw.ndim != 2 or raw.shape[1] < 7:
+            return None
+        return raw[:, :3], raw[:, 3:7]
+    if _contains_path(episode, f"{prefix}/root_pos"):
+        p = _dataset_array(episode[f"{prefix}/root_pos"]).astype(np.float32)
+        if p.ndim == 1:
+            p = p[None]
+        if _contains_path(episode, f"{prefix}/root_quat"):
+            q = _dataset_array(episode[f"{prefix}/root_quat"]).astype(np.float32)
+            if q.ndim == 1:
+                q = q[None]
+        else:
+            q = np.tile(np.asarray([0.0, 0.0, 0.0, 1.0], dtype=np.float32), (len(p), 1))
+        if len(q) != len(p):
+            return None
+        return p, q
+    return None
+
+
 def _read_pose_series(
     episode: Any,
     state_path: str,
     n: int | None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Read (pos, quat) per-step pose from states/<asset>/root_{pos,quat} or initial_state fallback."""
-    candidates = (
-        f"initial_state/{state_path}",
-        f"states/{state_path}",
-    )
-    pos = quat = None
+    """Read a (pos, quat) series for one asset, supporting the real nested HDF5 layout.
+
+    Real layout prefixes: states/{rigid_object,articulation}/<asset>/root_pose (N,7) and
+    initial_state/{rigid_object,articulation}/<asset>/root_pose (1,7); legacy flat
+    {states,initial_state}/<asset>/root_{pos,quat} is also supported. For n>1 the full
+    per-step states series is preferred (trimmed to n if one extra sample is recorded);
+    initial_state is only a fallback / n<=1 choice.
+    """
+    prefer_initial = n is None or n <= 1
+    candidates = _pose_prefix_candidates(episode, state_path, prefer_initial=prefer_initial)
     for base in candidates:
-        if not _contains_path(episode, f"{base}/root_pos"):
+        read = _read_pose_at_prefix(episode, base)
+        if read is None:
             continue
-        p = _dataset_array(episode[f"{base}/root_pos"]).astype(np.float32)
-        if p.ndim == 1:
-            p = p[None]
-        q = None
-        if _contains_path(episode, f"{base}/root_quat"):
-            q = _dataset_array(episode[f"{base}/root_quat"]).astype(np.float32)
-            if q.ndim == 1:
-                q = q[None]
-        if q is None:
-            q = np.tile(np.asarray([0.0, 0.0, 0.0, 1.0], dtype=np.float32), (len(p), 1))
-        if n is not None and len(p) == 1 and n > 1:
-            p = np.repeat(p, n, axis=0)
-            q = np.repeat(q, n, axis=0)
-        if n is not None and (len(p) != n or len(q) != n):
-            continue
-        pos, quat = p, q
-        break
-    if pos is None or quat is None:
-        raise VisionDatasetError(f"episode lacks states/ or initial_state/ for asset {state_path!r}")
-    return pos, quat
+        p, q = read
+        if n is not None:
+            if len(p) == n:
+                pass
+            elif len(p) > n:
+                p, q = p[:n], q[:n]
+            elif len(p) == 1 and n > 1:
+                p = np.repeat(p, n, axis=0)
+                q = np.repeat(q, n, axis=0)
+            else:
+                continue
+        return p.astype(np.float32), q.astype(np.float32)
+    raise VisionDatasetError(
+        f"episode lacks pose for asset {state_path!r} under states/ or initial_state/ "
+        "(checked rigid_object/, articulation/ and legacy flat layouts)"
+    )
 
 
 def initial_pose_from_episode(episode: Any, spec: Mapping[str, Any]) -> dict[str, list[float]] | None:
@@ -146,7 +190,16 @@ def _initial_pose(episode: Any, spec: Mapping[str, Any]) -> dict[str, list[float
         pp, pq = _read_pose_series(episode, plate, None)
     except VisionDatasetError:
         return None
-    env_state = build_environment_state(spec, cp[0], cq[0], pp[0], pq[0])
+    base_pos: np.ndarray | None = None
+    base_quat: np.ndarray | None = None
+    try:
+        bp, bq = _read_pose_series(episode, "robot", None)
+        base_pos, base_quat = bp[0], bq[0]
+    except VisionDatasetError:
+        pass
+    env_state = build_environment_state(
+        spec, cp[0], cq[0], pp[0], pq[0], base_pos=base_pos, base_quat=base_quat
+    )
     return {
         "cube_pos": [float(v) for v in env_state[0, 0:3]],
         "cube_quat": [float(v) for v in env_state[0, 3:7]],
@@ -229,7 +282,16 @@ def iter_hdf5_episodes(
                 frame = spec["base_frame"]
                 cp, cq = _read_pose_series(episode, frame["cube_asset"], n)
                 pp, pq = _read_pose_series(episode, frame["plate_asset"], n)
-                env_state = build_environment_state(spec, cp, cq, pp, pq)
+                base_pos = base_quat = None
+                try:
+                    rp, rq = _read_pose_series(episode, "robot", n)
+                    base_pos, base_quat = rp, rq
+                except VisionDatasetError:
+                    # legacy fixtures without robot root pose: spec's fixed base frame is the fallback
+                    pass
+                env_state = build_environment_state(
+                    spec, cp, cq, pp, pq, base_pos=base_pos, base_quat=base_quat
+                )
             images: dict[str, np.ndarray] = {}
             for key, source in image_sources.items():
                 if not _contains_path(episode, source):
@@ -421,40 +483,38 @@ def _ffmpeg_decode_exe() -> str:
     return imageio_ffmpeg.get_ffmpeg_exe()
 
 
-def decode_selected_video_frames(
+def decode_stride_video_frames(
     video_path: str | Path,
     width: int,
     height: int,
-    indices: Sequence[int],
-) -> dict[int, np.ndarray]:
-    """Decode selected 0-based frame indices from an mp4 to RGB uint8 arrays."""
-    wanted = sorted({int(i) for i in indices if int(i) >= 0})
-    if not wanted:
-        return {}
-    expr = "select=" + "+".join(f"eq(n\\,{i})" for i in wanted)
+    stride: int = 1,
+) -> list[np.ndarray]:
+    """Decode every ``stride``-th frame from an mp4 using a short ffmpeg select expression.
+
+    Uses ``select=not(mod(n,K))`` (K = stride) instead of a long sum of eq(n,idx) terms, which
+    exceeds ffmpeg's expression/parser limit when sampling hundreds of frames. Returns RGB uint8
+    frames (H, W, 3).
+    """
+    stride = max(1, int(stride))
     frame_bytes = int(width) * int(height) * 3
-    base = [_ffmpeg_decode_exe(), "-v", "error", "-i", str(video_path), "-vf", expr]
+    cmd = [_ffmpeg_decode_exe(), "-v", "error", "-i", str(video_path)]
+    if stride > 1:
+        cmd += ["-vf", f"select=not(mod(n\\,{stride}))"]
     tail = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
-    proc = subprocess.run(base + ["-fps_mode", "passthrough"] + tail, capture_output=True, check=False)
+    proc = subprocess.run(cmd + ["-fps_mode", "passthrough"] + tail, capture_output=True, check=False)
     if proc.returncode != 0 and b"Unrecognized option 'fps_mode'" in (proc.stderr or b""):
-        proc = subprocess.run(base + ["-vsync", "0"] + tail, capture_output=True, check=False)
+        proc = subprocess.run(cmd + ["-vsync", "0"] + tail, capture_output=True, check=False)
     if proc.returncode != 0:
         err = (proc.stderr or b"").decode("utf-8", "replace")[:500]
-        raise VisionDatasetError(f"ffmpeg decode of {video_path} failed: {err}")
+        raise VisionDatasetError(f"ffmpeg stride decode of {video_path} failed: {err}")
     data = proc.stdout or b""
     n_frames = len(data) // frame_bytes
+    if n_frames == 0:
+        raise VisionDatasetError(f"ffmpeg stride decode of {video_path} returned no frames")
     arr = np.frombuffer(data[: n_frames * frame_bytes], dtype=np.uint8).reshape(
         n_frames, int(height), int(width), 3
     )
-    return {idx: arr[pos] for pos, idx in enumerate(wanted) if pos < n_frames}
-
-
-def _sample_indices_global(total_frames: int, max_samples: int) -> list[int]:
-    if total_frames <= 0 or max_samples <= 0:
-        return []
-    if total_frames <= max_samples:
-        return list(range(total_frames))
-    return sorted({round(float(x)) for x in np.linspace(0, total_frames - 1, max_samples)})
+    return [arr[i] for i in range(n_frames)]
 
 
 def _video_sampled_frames(
@@ -466,45 +526,39 @@ def _video_sampled_frames(
     height: int,
     max_samples: int,
 ) -> list[np.ndarray]:
-    """Decode an evenly spread global-frame subsample of one video feature via ffmpeg."""
+    """Decode an evenly spaced frame subsample of one video feature via short ffmpeg stride filters."""
     total_frames = int(info.get("total_frames", 0))
     if total_frames <= 0:
         raise VisionDatasetError("info.json total_frames must be > 0 for image stats")
-    wanted = _sample_indices_global(total_frames, max_samples)
     c_col = f"videos/{vkey}/chunk_index"
     f_col = f"videos/{vkey}/file_index"
     if episodes_table is None or c_col not in episodes_table.column_names:
         raise VisionDatasetError(f"episodes metadata lacks {c_col}")
     chunks = episodes_table.column(c_col).to_pylist()
     files = episodes_table.column(f_col).to_pylist()
-    froms = episodes_table.column("dataset_from_index").to_pylist()
-    # Group contiguous frames by video file; local index = global index - first dataset_from_index.
-    file_starts: dict[tuple[int, int], int] = {}
-    for c, f, start in zip(chunks, files, froms, strict=True):
+    lengths = episodes_table.column("length").to_pylist()
+    file_lengths: dict[tuple[int, int], int] = {}
+    for c, f, length in zip(chunks, files, lengths, strict=True):
         key = (int(c), int(f))
-        file_starts[key] = min(file_starts.get(key, int(start)), int(start))
+        file_lengths[key] = file_lengths.get(key, 0) + int(length)
     video_path_pattern = info.get("video_path") or VIDEO_PATH
-    frames_by_global: dict[int, np.ndarray] = {}
-    for (c, f), file_start in sorted(file_starts.items()):
+    frames: list[np.ndarray] = []
+    for (c, f), file_frames in sorted(file_lengths.items()):
+        if file_frames <= 0:
+            continue
         path = root / video_path_pattern.format(video_key=vkey, chunk_index=c, file_index=f)
         if not path.is_file():
             raise VisionDatasetError(f"video file missing for {vkey}: {path}")
-        ep_lengths = [
-            int(length) for cc, ff, length in zip(
-                chunks, files, episodes_table.column("length").to_pylist(), strict=True
-            ) if int(cc) == c and int(ff) == f
-        ]
-        file_frames = int(sum(ep_lengths))
-        local = [g - file_start for g in wanted if file_start <= g < file_start + file_frames]
-        if not local:
-            continue
-        decoded = decode_selected_video_frames(path, width, height, local)
-        for local_idx, frame in decoded.items():
-            frames_by_global[file_start + local_idx] = frame
-    missing = [g for g in wanted if g not in frames_by_global]
-    if missing:
-        raise VisionDatasetError(f"could not decode {len(missing)} sampled frames for {vkey}")
-    return [frames_by_global[g] for g in wanted]
+        target = max(1, round(max_samples * file_frames / total_frames))
+        stride = max(1, file_frames // target)
+        frames.extend(decode_stride_video_frames(path, width, height, stride))
+    if not frames:
+        raise VisionDatasetError(f"no decodable frames for {vkey}")
+    if len(frames) > max_samples * 2 and max_samples > 0:
+        # keep memory bounded if many short files each decoded at stride 1
+        keep = sorted({round(float(x)) for x in np.linspace(0, len(frames) - 1, max_samples)})
+        frames = [frames[i] for i in keep]
+    return frames
 
 
 def recompute_dataset_stats(

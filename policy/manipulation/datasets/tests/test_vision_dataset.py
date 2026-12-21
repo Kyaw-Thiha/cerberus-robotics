@@ -336,6 +336,22 @@ def test_vision_pose_variation_audit_with_hdf5_or_privileged_source(tmp_path):
     assert "lerobot" in doc_priv["pose_source"]["cube_plate"]
     assert doc_priv["pose_source"]["explicit_pose_source"] == str(privileged_root)
 
+    # Variation audit from the privileged dataset itself (environment_state fallback if metadata absent).
+    priv_meta = privileged_root / "meta/initial_object_poses.json"
+    if priv_meta.is_file():
+        priv_meta.unlink()
+    var_priv_self = tmp_path / "var_priv_self.json"
+    rc = dataset_check.main([
+        "--lerobot", str(privileged_root),
+        "--contact-sheet", str(tmp_path / "sheet_priv_self.png"), "--variation-json", str(var_priv_self),
+    ])
+    assert rc == 0
+    doc_priv_self = json.loads(var_priv_self.read_text())
+    assert doc_priv_self["missing_initial_pose"] == 0
+    assert doc_priv_self["variation"]["cube_pose"]["n"] == 3
+    assert doc_priv_self["variation"]["plate_pose"]["n"] == 3
+    assert "environment_state" in doc_priv_self["pose_source"]["cube_plate"]
+
 
 
 def test_aggregate_feature_stats_std_matches_feature_dim_not_episodes():
@@ -422,3 +438,120 @@ def test_recompute_stats_cli_rewrites_only_stats_json(tmp_path):
         assert float(np.asarray(recomputed[f"{vkey}/std"]).min()) > 0.01
     assert int(np.asarray(recomputed["observation.state/count"]).reshape(-1)[0]) == 15
     assert int(np.asarray(recomputed["observation.images.wrist/count"]).reshape(-1)[0]) == 15
+
+
+
+def test_real_hdf5_layout_pose_reading_robot_base_transform_and_legacy(tmp_path):
+    _need_h5_pyarrow_ffmpeg()
+    import h5py
+
+    spec = obs_spec.load_observation_spec()
+    hdf5 = write_synthetic_hdf5(tmp_path / "real.hdf5", counts=(4,))
+    with h5py.File(hdf5, "r") as f:
+        ep = f["data/demo_0"]
+        assert ep["initial_state/rigid_object/dex_cube/root_pose"].shape == (1, 7)
+        assert ep["initial_state/rigid_object/go2_arx5_plate/root_pose"].shape == (1, 7)
+        assert ep["states/rigid_object/dex_cube/root_pose"].shape == (4, 7)
+        assert ep["states/articulation/robot/root_pose"].shape == (4, 7)
+        assert ep["initial_state/articulation/robot/root_pose"].shape == (1, 7)
+        assert ep["obs/actions"].shape == (4, 7)
+    episode = next(vision_dataset.iter_hdf5_episodes(hdf5, obs_variant="privileged"))
+    env_state = episode["environment_state"]
+    assert env_state.shape == (4, 14)
+    # world cube [1.840, -2.50, 0.32] relative to robot base [1.5, -2.6, 0.335]
+    assert np.allclose(env_state[0, 0:3], [0.34, 0.10, -0.015], atol=1e-4)
+    # per-step state series is used (not the constant initial_state fallback)
+    assert np.allclose(env_state[1, 0:3] - env_state[0, 0:3], [0.0, 0.0, 0.001], atol=1e-5)
+    assert episode["initial_pose"]["cube_pos"] == pytest.approx([0.34, 0.10, -0.015], abs=1e-4)
+
+    # Move the robot root_pose in HDF5: privileged env_state must transform from that robot base.
+    new_base = np.asarray([2.0, -2.0, 0.3, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
+    with h5py.File(hdf5, "a") as f:
+        ep = f["data/demo_0"]
+        del ep["states/articulation/robot/root_pose"]
+        del ep["initial_state/articulation/robot/root_pose"]
+        ep["states/articulation/robot"].create_dataset("root_pose", data=np.tile(new_base, (4, 1)))
+        ep["initial_state/articulation/robot"].create_dataset("root_pose", data=new_base[None])
+    episode2 = next(vision_dataset.iter_hdf5_episodes(hdf5, obs_variant="privileged"))
+    assert np.allclose(episode2["environment_state"][0, 0:3], [-0.16, -0.50, 0.02], atol=1e-4)
+
+    # T+1 states series (one extra post-step sample) is trimmed to the action/obs length T.
+    with h5py.File(hdf5, "a") as f:
+        ep = f["data/demo_0"]
+        old = ep["states/rigid_object/dex_cube/root_pose"][:]
+        del ep["states/rigid_object/dex_cube/root_pose"]
+        ep["states/rigid_object/dex_cube"].create_dataset("root_pose", data=np.concatenate([old, old[-1:]], axis=0))
+    episode3 = next(vision_dataset.iter_hdf5_episodes(hdf5, obs_variant="privileged"))
+    assert episode3["environment_state"].shape == (4, 14)
+
+    # Legacy flat root_pos/root_quat layout remains supported.
+    legacy = write_synthetic_hdf5(tmp_path / "legacy.hdf5", counts=(3,), layout="legacy")
+    episode_legacy = next(vision_dataset.iter_hdf5_episodes(legacy, obs_variant="privileged"))
+    assert episode_legacy["environment_state"].shape == (3, 14)
+    assert episode_legacy["initial_pose"] is not None
+    with h5py.File(legacy, "r") as f:
+        assert "initial_state/rigid_object/dex_cube/root_pose" not in f["data/demo_0"]
+
+
+def test_recompute_stats_short_ffmpeg_filter_with_many_frames(tmp_path):
+    _need_h5_pyarrow_ffmpeg()
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    ffmpeg = _ffmpeg_for_tests()
+    root = tmp_path / "mini"
+    (root / "meta/episodes/chunk-000").mkdir(parents=True)
+    (root / "data/chunk-000").mkdir(parents=True)
+    (root / "videos/observation.images.wrist/chunk-000").mkdir(parents=True)
+    height = width = 32
+    n_frames = 400
+    # 400 frames at 32x32; old eq(n,idx)+... expression for 256 samples was too long for ffmpeg.
+    frames = np.empty((n_frames, height, width, 3), dtype=np.uint8)
+    for t in range(n_frames):
+        frames[t, ..., 0] = (20 + t // 4) % 256
+        frames[t, ..., 1] = 80
+        frames[t, ..., 2] = (150 + t // 8) % 256
+    mp4 = root / "videos/observation.images.wrist/chunk-000/file-000.mp4"
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-r", "20",
+         "-i", "-", "-c:v", "mpeg4", "-pix_fmt", "yuv420p", "-g", "2", str(mp4)],
+        input=frames.tobytes(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")[:500]
+    info = {
+        "total_frames": n_frames,
+        "total_episodes": 1,
+        "fps": 20.0,
+        "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+        "features": {
+            "observation.images.wrist": {
+                "dtype": "video", "shape": [height, width, 3], "names": ["height", "width", "channels"],
+            }
+        },
+    }
+    (root / "meta/info.json").write_text(json.dumps(info))
+    vkey = "observation.images.wrist"
+    ep_table = pa.table({
+        "episode_index": [0],
+        "length": [n_frames],
+        "dataset_from_index": [0],
+        "dataset_to_index": [n_frames],
+        f"videos/{vkey}/chunk_index": [0],
+        f"videos/{vkey}/file_index": [0],
+    })
+    pq.write_table(ep_table, root / "meta/episodes/chunk-000/file-000.parquet")
+    pq.write_table(pa.table({"episode_index": np.zeros(n_frames, dtype=np.int64)}),
+                   root / "data/chunk-000/file-000.parquet")
+    summary = vision_dataset.recompute_dataset_stats(root, max_image_samples=256)
+    assert summary["stats_shape_ok"] is True
+    stats = json.loads((root / "meta/stats.json").read_text())
+    assert np.asarray(stats[f"{vkey}/mean"]).shape == (3, 1, 1)
+    assert np.asarray(stats[f"{vkey}/std"]).shape == (3, 1, 1)
+    assert float(np.asarray(stats[f"{vkey}/std"]).min()) > 0.0
+    assert int(np.asarray(stats[f"{vkey}/count"]).reshape(-1)[0]) == n_frames
+    # Small sample count exercises stride > 1 (select=not(mod(n,K))).
+    summary2 = vision_dataset.recompute_dataset_stats(root, max_image_samples=16)
+    assert summary2["stats_shape_ok"] is True
+    stats2 = json.loads((root / "meta/stats.json").read_text())
+    assert np.asarray(stats2[f"{vkey}/mean"]).shape == (3, 1, 1)
+    assert np.all(np.isfinite(np.asarray(stats2[f"{vkey}/mean"], dtype=np.float64)))

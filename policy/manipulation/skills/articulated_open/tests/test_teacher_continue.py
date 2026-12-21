@@ -174,8 +174,11 @@ def test_continue_shell_dry_run_builds_train_and_eval_arguments():
     for idx, iteration in enumerate((200, 300, 400), start=1):
         line = lines[idx]
         assert line.startswith(f"[eval:{iteration}] ")
+        assert f"--teacher-config {_TEACHER_YAML}" in line
         for token in (
-            "scripts/eval_teacher.py",
+            "scripts/box_g/teacher_variant_entry.py",
+            " eval ",
+            f"--teacher-config {_TEACHER_YAML}",
             f"--checkpoint {run_dir}/model_{iteration}.pt",
             "--task drawer",
             "--num_envs 256",
@@ -183,10 +186,30 @@ def test_continue_shell_dry_run_builds_train_and_eval_arguments():
             "--seed 42",
             "--mode deterministic",
             f"--out_dir /workspace/cerberus-data/box_g/drawer_chain2/eval/L0_lab_continue/it{iteration}",
+            "--leg_models /workspace/cerberus-data/leg_v2",
             "--no_video",
             "--headless",
         ):
             assert token in line, (iteration, token)
+
+    custom_cfg = "/workspace/cerberus-data/box_g/drawer_chain2/variants/L0_lab.yaml"
+    custom = subprocess.run(
+        [
+            "bash",
+            str(_CONTINUE_SH),
+            "--dry-run",
+            "--checkpoint",
+            _CKPT,
+            "--teacher-config",
+            custom_cfg,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert len(custom) == 4
+    for line in custom[1:]:
+        assert f"--teacher-config {custom_cfg}" in line
 
     source = _CONTINUE_SH.read_text(encoding="utf-8")
     for upload in ("rclone", "curl", "wget", "scp", "aws s3"):

@@ -103,7 +103,9 @@ build_train_cmd() {
 build_eval_cmd() {
   local it="$1"
   EVAL_CMD=(
-    "$ISAACLAB" -p "$REPO_ROOT/scripts/eval_teacher.py"
+    "$ISAACLAB" -p "$REPO_ROOT/scripts/box_g/teacher_variant_entry.py"
+    --teacher-config "$TEACHER_CONFIG"
+    eval
     --checkpoint "$RUN_DIR/model_${it}.pt"
     --task "$TASK"
     --num_envs "$EVAL_ENVS"
@@ -114,6 +116,9 @@ build_eval_cmd() {
     --no_video
     --headless
   )
+  if [[ -n "$LEG_MODELS" ]]; then
+    EVAL_CMD+=(--leg_models "$LEG_MODELS")
+  fi
 }
 
 build_train_cmd

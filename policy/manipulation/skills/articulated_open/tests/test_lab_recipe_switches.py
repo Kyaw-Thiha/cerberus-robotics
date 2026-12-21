@@ -28,6 +28,71 @@ def _quat_mat(q_xyzw) -> np.ndarray:
     )
 
 
+def test_lab_arm_actuator_velocity_limit_and_soft_pos_limits_mapping():
+    from dataclasses import dataclass, field
+
+    from common.cerberus_description import go2_arx5_spec as spec
+
+    assert env_cfg.LAB_ARM_JOINT_VELOCITY_LIMIT_RAD_S == 0.3
+    assert env_cfg.LAB_SOFT_JOINT_POS_LIMIT_FACTOR == 0.9
+
+    @dataclass
+    class FakeActuator:
+        joint_velocity_limit: float | None = None
+
+    @dataclass
+    class FakeRobot:
+        actuators: dict = field(default_factory=dict)
+
+        def replace(self, **changes):
+            return FakeRobot(actuators=changes.get("actuators", self.actuators))
+
+    actuators = {f"arx5_{j}": FakeActuator() for j in spec.ARX5_ARM_JOINTS}
+    actuators["base_legs"] = FakeActuator()
+    actuators["arx5_gripper"] = FakeActuator()
+    robot = FakeRobot(actuators=actuators)
+    out = env_cfg.with_arm_joint_velocity_limit(robot, 0.3)
+    assert out is not robot
+    for j in spec.ARX5_ARM_JOINTS:
+        assert out.actuators[f"arx5_{j}"].joint_velocity_limit == 0.3
+        assert robot.actuators[f"arx5_{j}"].joint_velocity_limit is None  # no shared mutation
+    assert out.actuators["base_legs"].joint_velocity_limit is None
+    assert out.actuators["arx5_gripper"].joint_velocity_limit is None
+    # Missing arm groups is a config bug, not silently ignored.
+    with pytest.raises(ValueError, match="arx5_"):
+        env_cfg.with_arm_joint_velocity_limit(FakeRobot(actuators={}), 0.3)
+    # Lab's implicit actuator kernel publishes velocity_limit into soft_joint_vel_limits.
+    kernels = (
+        Path(__file__).resolve().parents[5]
+        / "data/ref/IsaacLab-v3.0.0/source/isaaclab/isaaclab/actuators/actuator_kernels.py"
+    ).read_text(encoding="utf-8")
+    assert "soft_velocity_limit[env_id, joint_id] = velocity_limit[env_id, batch_joint_id]" in kernels
+
+
+def test_lab_reward_params_thresholds_match_franka_cabinet_source():
+    assert rw.APPROACH_THRESHOLD_M == 0.20
+    assert rw.GRASP_THRESHOLD_M == 0.03
+    assert rw.GRIPPER_OFFSET_M == 0.044  # ARX5 open travel; Lab Franka override uses 0.04
+    assert rw.GRIPPER_OPEN_M == 0.044
+    assert rw.MULTI_STAGE_OPEN_M == (0.01, 0.20, 0.30)
+    assert rw.SUCCESS_THRESHOLD_M == 0.30
+    root = Path(__file__).resolve().parents[5]
+    franka = (
+        root / "data/ref/IsaacLab-v3.0.0/source/isaaclab_tasks/isaaclab_tasks/core/cabinet/config/franka/joint_pos_env_cfg.py"
+    ).read_text(encoding="utf-8")
+    cabinet = (
+        root / "data/ref/IsaacLab-v3.0.0/source/isaaclab_tasks/isaaclab_tasks/core/cabinet/cabinet_env_cfg.py"
+    ).read_text(encoding="utf-8")
+    assert '["offset"] = 0.04' in franka
+    assert '["open_joint_pos"] = 0.04' in franka
+    assert '["panda_joint.*"]' in franka
+    assert 'approach_ee_handle = RewTerm(func=mdp.approach_ee_handle, weight=2.0, params={"threshold": 0.2})' in cabinet
+    assert '"threshold": 0.03' in cabinet
+    assert '"success_threshold": 0.30' in cabinet
+    assert 'self.scene.robot.soft_joint_pos_limit_factor = 0.9' in franka
+    assert 'actuators["panda_arm"].joint_velocity_limit = 0.3' in franka
+
+
 def test_lab_reward_weights_match_reference_franka_task():
     assert env_cfg.LAB_REWARD_WEIGHTS == {
         "approach_ee_handle": 2.0,

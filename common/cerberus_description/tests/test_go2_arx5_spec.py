@@ -271,6 +271,41 @@ def test_implicit_actuator_kwargs_errors():
         spec.implicit_actuator_kwargs(dict, ["j"], 1.0, 1.0, 1.0)
 
 
+def test_with_actuator_velocity_limit_uses_3_0_field_or_old_alias():
+    from dataclasses import dataclass, field
+
+    @dataclass
+    class NewLab:
+        joint_names_expr: list = field(default_factory=list)
+        joint_velocity_limit: float | None = None
+
+    @dataclass
+    class OldLab:
+        velocity_limit_sim: float | None = None
+
+    @dataclass
+    class NoVel:
+        stiffness: float = 0.0
+
+    src = NewLab(joint_names_expr=["joint1"])
+    out = spec.with_actuator_velocity_limit(src, 0.3)
+    assert out is not src and out.joint_velocity_limit == 0.3
+    assert src.joint_velocity_limit is None  # shared cfg never mutated
+    assert spec.with_actuator_velocity_limit(OldLab(), 0.3).velocity_limit_sim == 0.3
+    # Lab 3.0 reference has the field Lab's Franka cabinet override uses.
+    lab_cfg = REPO / "data/ref/IsaacLab-v3.0.0/source/isaaclab/isaaclab/actuators/actuator_base_cfg.py"
+    assert "joint_velocity_limit" in lab_cfg.read_text(encoding="utf-8")
+    assert spec.ACTUATOR_VELOCITY_LIMIT_FIELDS == ("joint_velocity_limit", "velocity_limit_sim")
+
+    with pytest.raises(ValueError, match="velocity-limit fields"):
+        spec.with_actuator_velocity_limit(NoVel(), 0.3)
+    with pytest.raises(TypeError):
+        spec.with_actuator_velocity_limit(object(), 0.3)
+    for bad in (0.0, -0.1, float("nan"), float("inf"), True):
+        with pytest.raises(ValueError, match="> 0"):
+            spec.with_actuator_velocity_limit(src, bad)
+
+
 def test_cfg_module_exports_and_lazy_isaaclab_imports():
     src = (Path(__file__).parent.parent / "go2_arx5_cfg.py").read_text()
     tree = ast.parse(src)

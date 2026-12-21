@@ -19,6 +19,7 @@ whole robot is 20 DoF: 12 legs + joint1..6 + joint7, joint8.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from os import environ
@@ -227,6 +228,12 @@ ACTUATOR_EFFORT_LIMIT_FIELDS: tuple[str, ...] = (
     "effort_limit_sim",
     "joint_effort_limit",
 )
+# Name of the solver/soft velocity-limit field on ImplicitActuatorCfg: Lab 3.0 uses
+# `joint_velocity_limit` (Lab's Franka cabinet override sets it); older lines use `velocity_limit_sim`.
+ACTUATOR_VELOCITY_LIMIT_FIELDS: tuple[str, ...] = (
+    "joint_velocity_limit",
+    "velocity_limit_sim",
+)
 
 
 def implicit_actuator_kwargs(
@@ -260,6 +267,40 @@ def implicit_actuator_kwargs(
     if armature is not None and "armature" in names:
         kwargs["armature"] = armature
     return kwargs
+
+
+def with_actuator_velocity_limit(actuator_cfg: object, velocity_limit: float):
+    """Copy an actuator cfg with its joint/soft velocity limit set (no mutation of shared cfgs).
+
+    Lab 3.0's Franka cabinet task sets ``joint_velocity_limit = 0.3``; for implicit actuators Lab
+    3.0's actuator kernel publishes that value into ``soft_joint_vel_limits`` (which feeds Lab's
+    ``joint_vel_limits`` reward). On the 2.3 line the field is named ``velocity_limit_sim``.
+    """
+    from dataclasses import fields, is_dataclass, replace
+
+    if not is_dataclass(actuator_cfg):
+        raise TypeError(f"{actuator_cfg!r} is not a dataclass")
+    if (
+        isinstance(velocity_limit, bool)
+        or not isinstance(velocity_limit, (int, float))
+        or not math.isfinite(float(velocity_limit))
+        or float(velocity_limit) <= 0.0
+    ):
+        raise ValueError(
+            f"velocity limit must be a finite number > 0, got {velocity_limit!r}"
+        )
+    names = {f.name for f in fields(actuator_cfg)}
+    field = next((n for n in ACTUATOR_VELOCITY_LIMIT_FIELDS if n in names), None)
+    if field is None:
+        raise ValueError(
+            f"{type(actuator_cfg).__name__} has none of the velocity-limit fields "
+            f"{list(ACTUATOR_VELOCITY_LIMIT_FIELDS)}"
+        )
+    changes = {field: float(velocity_limit)}
+    replace_method = getattr(actuator_cfg, "replace", None)
+    if callable(replace_method):
+        return replace_method(**changes)
+    return replace(actuator_cfg, **changes)
 
 
 GO2_ARX5_ARTICULATION_ENTRY_POINT = (

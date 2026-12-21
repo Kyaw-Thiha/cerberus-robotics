@@ -16,8 +16,10 @@ from typing import Any
 import yaml
 
 from common.cerberus_description.go2_arx5_spec import (
+    ARX5_ARM_JOINTS,
     ARX5_FINGER_JOINT_ORIGINS_LINK6,
     GO2_ARX5_TCP_OFFSET_XYZ,
+    with_actuator_velocity_limit,
 )
 from policy.interfaces.structured_arm_rollpitch import StructuredArmRollPitch
 from policy.manipulation.skills.articulated_open.rewards import (
@@ -59,6 +61,11 @@ LAB_REWARD_WEIGHTS: dict[str, float] = {
     "joint_pos_limits": -10.0,
     "joint_vel_limits": -100.0,
 }
+# Lab Franka cabinet override (`joint_pos_env_cfg.py:107`): soft joint-position limits at 0.9 of range.
+# Lab 3.0's ArticulationCfg default is 1.0, so without this `joint_pos_limits` sees the hard range only.
+LAB_SOFT_JOINT_POS_LIMIT_FACTOR = 0.90
+# Lab Franka cabinet override (`joint_pos_env_cfg.py:112`): arm actuator joint_velocity_limit = 0.3 rad/s.
+LAB_ARM_JOINT_VELOCITY_LIMIT_RAD_S = 0.3
 # ARX5 eef/link6 -> Lab EE frame convention: EE x = -ARX5 y (finger travel), EE y = -ARX5 z, EE z = ARX5 x
 # (approach). Verified by the pure rotation check in tests/test_lab_recipe_switches.py (UNTESTED IN SIMULATOR).
 EE_FRAME_ROT_XYZW = (-0.5, 0.5, -0.5, 0.5)
@@ -346,6 +353,7 @@ RECIPE_DEFAULTS: dict[str, Any] = {
     "start_open_m": 0.10,
     "drawer_joint_range_m": 0.40,
     "handle_distance_m": HANDLE_DISTANCE_M,
+    "arm_joint_velocity_limit": LAB_ARM_JOINT_VELOCITY_LIMIT_RAD_S,
     "switches": {name: False for name in SWITCH_NAMES},
 }
 _RECIPE_KEYS = frozenset(RECIPE_DEFAULTS) | {"switches"}
@@ -386,6 +394,19 @@ def recipe_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any
             ):
                 raise ValueError(f"recipe.{key} must be a finite number, got {value!r}")
             out[key] = float(value)
+    if "arm_joint_velocity_limit" in block:
+        value = block["arm_joint_velocity_limit"]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(float(value))
+            or float(value) <= 0.0
+        ):
+            raise ValueError(
+                "recipe.arm_joint_velocity_limit must be a finite number > 0, "
+                f"got {value!r}"
+            )
+        out["arm_joint_velocity_limit"] = float(value)
     switches_block = block.get("switches")
     if switches_block is not None:
         if not isinstance(switches_block, Mapping):
@@ -419,6 +440,31 @@ def recipe_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any
     if active:
         out["label"] = f"{out['label']} + " + ",".join(active)
     return out
+
+
+def with_arm_joint_velocity_limit(robot_cfg: Any, velocity_limit: float) -> Any:
+    """Copy a fused Go2+ARX5 robot cfg with the ARX5 arm actuator groups limited to velocity_limit.
+
+    Lab's Franka override sets ``actuators["panda_arm"].joint_velocity_limit = 0.3``. Our arm is six
+    single-joint implicit actuator groups (``arx5_joint1..6``); legs and gripper groups are untouched.
+    Applied before scene construction, so Lab 3.0's implicit-actuator kernel publishes the limit into
+    ``soft_joint_vel_limits`` and Lab's ``joint_vel_limits`` reward (weight -100, soft_ratio 1.0) uses it.
+    """
+    actuators = dict(robot_cfg.actuators)
+    changed = False
+    for joint in ARX5_ARM_JOINTS:
+        group = f"arx5_{joint}"
+        if group in actuators:
+            actuators[group] = with_actuator_velocity_limit(actuators[group], velocity_limit)
+            changed = True
+    if not changed:
+        raise ValueError("robot cfg has no arx5_<joint> arm actuator groups")
+    replace_method = getattr(robot_cfg, "replace", None)
+    if callable(replace_method):
+        return replace_method(actuators=actuators)
+    from dataclasses import replace
+
+    return replace(robot_cfg, actuators=actuators)
 
 
 # --- Isaac Lab classes (loaded only when isaaclab is importable; CPU tests skip these) ---------------------
@@ -743,9 +789,14 @@ if _HAS_ISAACLAB:
             recipe = recipe_config(teacher_cfg)
             switches = recipe["switches"]
             # allowed diff: pin the Go2 base (Go2 root link fixed); the frozen leg policy is not built.
-            self.scene.robot = make_go2_arx5_cfg(fix_base=bool(recipe["pin_base"])).replace(
+            robot_cfg = make_go2_arx5_cfg(fix_base=bool(recipe["pin_base"])).replace(
                 prim_path="{ENV_REGEX_NS}/Robot",
                 init_state=GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS),
+                soft_joint_pos_limit_factor=LAB_SOFT_JOINT_POS_LIMIT_FACTOR,
+            )
+            # Lab Franka recipe mapping: arm actuator joint_velocity_limit=0.3 rad/s -> soft vel limits.
+            self.scene.robot = with_arm_joint_velocity_limit(
+                robot_cfg, recipe["arm_joint_velocity_limit"]
             )
             # Lab drawer starts closed (joint 0.0); start_open_curriculum spawns it pre-opened.
             init_joint_pos = dict(CABINET_CFG.init_state.joint_pos)

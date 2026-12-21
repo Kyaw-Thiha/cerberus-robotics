@@ -25,6 +25,7 @@ recipe:
   start_open_m: 0.10      # used only when switches.start_open_curriculum is true
   drawer_joint_range_m: 0.40
   handle_distance_m: 0.10 # ee-to-handle threshold for the stage/metrics ee_at_handle flag
+  arm_joint_velocity_limit: 0.3  # Lab Franka override: arm actuators joint_velocity_limit=0.3 rad/s
   switches:
     success_termination: false
     stage_gating: false

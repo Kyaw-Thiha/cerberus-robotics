@@ -1,0 +1,8 @@
+# Language planner config (configs/planning/planner.yaml).
+# Backend chosen by name: table (templates + regex baseline) | llm (ModelClient; no live route configured yet).
+language_planner: table
+max_steps: 12
+llm:
+  prompt_path: planning/task_orchestrator/planner/prompts/planner_prompt.txt
+  temperature: 0.0
+  max_tokens: 1024

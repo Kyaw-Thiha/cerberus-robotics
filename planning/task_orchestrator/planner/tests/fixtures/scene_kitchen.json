@@ -1,0 +1,42 @@
+{
+  "schema": "cerberus.chain.scene_graph/1",
+  "scene_id": "kitchen",
+  "objects": {
+    "cube": {
+      "category": "cube",
+      "pose": {"x": 1.2, "y": 0.35, "yaw": 0.0},
+      "location": "counter"
+    },
+    "sponge": {
+      "category": "sponge",
+      "pose": {"x": 0.52, "y": -0.16, "yaw": 0.1},
+      "location": "drawer"
+    }
+  },
+  "containers": {
+    "drawer": {
+      "category": "drawer",
+      "pose": {"x": 0.4, "y": -0.2, "yaw": 0.8},
+      "openable": true,
+      "open": false,
+      "contains": ["sponge"]
+    }
+  },
+  "surfaces": {
+    "counter": {
+      "category": "counter",
+      "pose": {"x": 1.2, "y": 0.4, "yaw": 0.0},
+      "place_surface": true
+    },
+    "table": {
+      "category": "table",
+      "pose": {"x": 2.4, "y": 0.1, "yaw": 0.0},
+      "place_surface": true
+    },
+    "plate": {
+      "category": "plate",
+      "pose": {"x": 2.3, "y": 0.15, "yaw": 0.0},
+      "place_surface": true
+    }
+  }
+}

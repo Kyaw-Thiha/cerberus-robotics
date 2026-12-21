@@ -1,0 +1,36 @@
+{
+  "schema": "cerberus.chain.llm_recorded_outputs/1",
+  "note": "Six plausible recorded model outputs for CPU tests and score_planner --backend llm; no live model was called. Includes 2 malformed outputs and 1 with an unknown skill.",
+  "cases": [
+    {
+      "instruction_id": "A01",
+      "instruction": "Navigate to the counter, pick up the cube, navigate to the table, and place the cube on the plate.",
+      "raw_output": "{\"steps\": [{\"skill\": \"navigate\", \"params\": {\"target_id\": \"counter\"}}, {\"skill\": \"pick\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"counter\"}}, {\"skill\": \"navigate\", \"params\": {\"target_id\": \"table\"}}, {\"skill\": \"place\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"plate\"}}]}"
+    },
+    {
+      "instruction_id": "B01",
+      "instruction": "Navigate to the drawer, open the drawer, navigate to the counter, pick up the cube, navigate to the table, and place the cube on the plate.",
+      "raw_output": "{\"steps\": [{\"skill\": \"navigate\", \"params\": {\"target_id\": \"drawer\"}}, {\"skill\": \"articulated_open\", \"params\": {\"object_id\": \"drawer\", \"target_id\": \"drawer\", \"action\": \"open\"}}, {\"skill\": \"navigate\", \"params\": {\"target_id\": \"counter\"}}, {\"skill\": \"pick\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"counter\"}}, {\"skill\": \"navigate\", \"params\": {\"target_id\": \"table\"}}, {\"skill\": \"place\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"plate\"}}]}"
+    },
+    {
+      "instruction_id": "R07",
+      "instruction": "Place the cube on the plate, then navigate to the counter and pick up the cube.",
+      "raw_output": "{\"steps\": [{\"skill\": \"place\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"plate\"}}, {\"skill\": \"navigate\", \"params\": {\"target_id\": \"counter\"}}, {\"skill\": \"pick\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"counter\"}}]}"
+    },
+    {
+      "instruction_id": "A02",
+      "instruction": "Go to the counter, grab the cube, then go to the table and put the cube on the plate.",
+      "raw_output": "{\"steps\": [{\"skill\": \"navigate\", \"params\": {\"target_id\": \"counter\"}}, {\"skill\": \"pick\", \"params\": {\"object_id\": \"cube\", \"target_id\": \"counter\"}"
+    },
+    {
+      "instruction_id": "B02",
+      "instruction": "Go to the drawer, open the drawer, then go to the counter, pick up the cube, go to the table, and put the cube on the plate.",
+      "raw_output": "Sure, here is the plan:\n```json\n{\"steps\": [{\"skill\": \"navigate\", \"params\": {\"target_id\": \"drawer\"}}, {\"skill\": \"articulated_open\", \"params\": {\"object_id\": \"drawer\", \"target_id\": \"drawer\", \"action\": \"open\"}}]}\n```"
+    },
+    {
+      "instruction_id": "A03",
+      "instruction": "Please walk to the counter, lift the cube, head over to the table, then set the cube on the plate.",
+      "raw_output": "{\"steps\": [{\"skill\": \"teleport\", \"params\": {\"target_id\": \"counter\"}}]}"
+    }
+  ]
+}

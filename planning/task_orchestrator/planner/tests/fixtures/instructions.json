@@ -1,0 +1,367 @@
+{
+  "schema": "cerberus.chain.planner_test_set/1",
+  "note": "30 instructions: 10 Chain A phrasings, 10 Chain B phrasings, 10 that must be rejected or flagged.",
+  "scene": "scene_kitchen.json",
+  "instructions": [
+    {
+      "id": "A01",
+      "category": "chain_a",
+      "instruction": "Navigate to the counter, pick up the cube, navigate to the table, and place the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A02",
+      "category": "chain_a",
+      "instruction": "Go to the counter, grab the cube, then go to the table and put the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A03",
+      "category": "chain_a",
+      "instruction": "Please walk to the counter, lift the cube, head over to the table, then set the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A04",
+      "category": "chain_a",
+      "instruction": "First go to the counter. Next pick the cube. Then move to the table. Finally place the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A05",
+      "category": "chain_a",
+      "instruction": "Head to the counter and pick up the cube, then navigate over to the table and lay the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A06",
+      "category": "chain_a",
+      "instruction": "Move to the counter; take the cube; walk over to the table; put the cube onto the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A07",
+      "category": "chain_a",
+      "instruction": "Drive to the counter, collect the cube, drive to the table, and deposit the cube onto the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A08",
+      "category": "chain_a",
+      "instruction": "Navigate to the counter then pick up the cube then navigate to the table then place the cube down on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A09",
+      "category": "chain_a",
+      "instruction": "Walk to the counter, lift the cube, then move to the table, then drop the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "A10",
+      "category": "chain_a",
+      "instruction": "Please navigate to the counter, take the cube, navigate to the table, and set the cube onto the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B01",
+      "category": "chain_b",
+      "instruction": "Navigate to the drawer, open the drawer, navigate to the counter, pick up the cube, navigate to the table, and place the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B02",
+      "category": "chain_b",
+      "instruction": "Go to the drawer, open the drawer, then go to the counter, pick up the cube, go to the table, and put the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B03",
+      "category": "chain_b",
+      "instruction": "Please walk to the drawer and open the drawer. Next go to the counter and grab the cube. Then move to the table and set the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B04",
+      "category": "chain_b",
+      "instruction": "First go to the drawer, pull open the drawer, then navigate to the counter, pick up the cube, go to the table, and place the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B05",
+      "category": "chain_b",
+      "instruction": "Head to the drawer, open the drawer, head to the counter, lift the cube, head to the table, and lay the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B06",
+      "category": "chain_b",
+      "instruction": "Move to the drawer; open the drawer; move to the counter; take the cube; move to the table; drop the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B07",
+      "category": "chain_b",
+      "instruction": "Drive to the drawer, open the drawer, drive to the counter, collect the cube, drive to the table, and set the cube onto the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B08",
+      "category": "chain_b",
+      "instruction": "Navigate to the drawer then open the drawer then navigate to the counter then pick up the cube then navigate to the table then place the cube down on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B09",
+      "category": "chain_b",
+      "instruction": "Walk to the drawer, open the drawer, walk to the counter, pick up the cube, walk to the table, and put the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "B10",
+      "category": "chain_b",
+      "instruction": "Please go to the drawer and open the drawer, go to the counter and pick up the cube, go to the table and place the cube on the plate.",
+      "expected": {
+        "rejected": false,
+        "steps": [
+          {"skill": "navigate", "params": {"target_id": "drawer"}},
+          {"skill": "articulated_open", "params": {"object_id": "drawer", "target_id": "drawer", "action": "open"}},
+          {"skill": "navigate", "params": {"target_id": "counter"}},
+          {"skill": "pick", "params": {"object_id": "cube", "target_id": "counter"}},
+          {"skill": "navigate", "params": {"target_id": "table"}},
+          {"skill": "place", "params": {"object_id": "cube", "target_id": "plate"}}
+        ]
+      }
+    },
+    {
+      "id": "R01",
+      "category": "reject",
+      "instruction": "Navigate to the counter and pick up the wrench.",
+      "expected": {"rejected": true, "reason_contains": "unknown object id"}
+    },
+    {
+      "id": "R02",
+      "category": "reject",
+      "instruction": "Pick up the wrench, then go to the table and place the wrench on the plate.",
+      "expected": {"rejected": true, "reason_contains": "unknown object id"}
+    },
+    {
+      "id": "R03",
+      "category": "reject",
+      "instruction": "Go to the counter, grab the banana, then go to the table and put the banana on the plate.",
+      "expected": {"rejected": true, "reason_contains": "unknown object id"}
+    },
+    {
+      "id": "R04",
+      "category": "reject",
+      "instruction": "Navigate to the balcony and pick up the cube.",
+      "expected": {"rejected": true, "reason_contains": "unknown place id"}
+    },
+    {
+      "id": "R05",
+      "category": "reject",
+      "instruction": "Go to the pantry, then move to the counter and pick up the cube.",
+      "expected": {"rejected": true, "reason_contains": "unknown place id"}
+    },
+    {
+      "id": "R06",
+      "category": "reject",
+      "instruction": "Navigate to the counter, pick up the cube, go to the table, and place the cube on the shelf.",
+      "expected": {"rejected": true, "reason_contains": "unknown place id"}
+    },
+    {
+      "id": "R07",
+      "category": "reject",
+      "instruction": "Place the cube on the plate, then navigate to the counter and pick up the cube.",
+      "expected": {"rejected": true, "reason_contains": "place before pick"}
+    },
+    {
+      "id": "R08",
+      "category": "reject",
+      "instruction": "Put the cube on the plate, then go to the counter and grab the cube.",
+      "expected": {"rejected": true, "reason_contains": "place before pick"}
+    },
+    {
+      "id": "R09",
+      "category": "reject",
+      "instruction": "Pick up the sponge.",
+      "expected": {"rejected": true, "reason_contains": "container 'drawer' is closed"}
+    },
+    {
+      "id": "R10",
+      "category": "reject",
+      "instruction": "Pick up the sponge, then open the drawer, then place the sponge on the plate.",
+      "expected": {"rejected": true, "reason_contains": "container 'drawer' is closed"}
+    }
+  ]
+}

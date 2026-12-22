@@ -89,6 +89,28 @@ def _write_summary(eval_root: Path, cell_id: str, obs_variant: str, successes: i
     }), encoding="utf-8")
 
 
+def test_convert_subset_counts_auto_for_available_demos(tmp_path):
+    """Converter subsets must follow available demos (100 DART demos -> 25,50,100), never fixed 200."""
+    plan = _plan(tmp_path, n_demos=100)
+    converts = plan["stages"]["convert"]["commands"]
+    assert [c["name"] for c in converts] == ["vision", "privileged"]
+    for item in converts:
+        cmd = item["command"]
+        assert "--subset-counts auto" in cmd
+        assert "25,50,100,200" not in cmd
+    from scripts.convert_pick_place_vision import auto_subset_counts, parse_counts
+
+    assert parse_counts("auto") == "auto"
+    assert parse_counts(" AUTO ") == "auto"
+    assert parse_counts("25,50") == [25, 50]
+    assert parse_counts("") is None
+    assert auto_subset_counts(100) == [25, 50, 100]
+    assert auto_subset_counts(200) == [25, 50, 100, 200]
+    assert auto_subset_counts(30) == [25, 30]
+    assert auto_subset_counts(1) == [1]
+    assert auto_subset_counts(150) == [25, 50, 100, 150]
+
+
 def test_plan_stage_commands_flags_and_order(tmp_path):
     plan = _plan(tmp_path)
     assert plan["selected_stages"] == list(pp.STAGES)

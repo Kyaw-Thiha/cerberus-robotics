@@ -16,12 +16,12 @@ pending_rows:
     algorithm: act
     data_source: scripted
     variant: obs_variant=vision
-    note: "J1, n_demos 100, steps 100000; CPU contract/parity tests only"
+    note: "MEASURED (weak; see outputs/s20_status/il/status.md)"
   - component: pick_place
     algorithm: act
     data_source: scripted
     variant: obs_variant=privileged
-    note: "J2, n_demos 100, steps 100000; CPU contract/parity tests only"
+    note: "MEASURED (weak; see outputs/s20_status/il/status.md)"
   - component: pick_place
     algorithm: diffusion_policy
     data_source: scripted
@@ -43,9 +43,7 @@ pending_rows:
     variant: obs_variant=vision
     note: "ACT vision student (drawer); n_demos 200, steps 100000; base pinned, single Lab cabinet"
 
-# MEASURED evidence pointers from the S18 wave-2 run (2026-12-17/18).
-# This section is documentation/source-of-record for the annotated rows in docs/support_matrix.md;
-# the generator currently consumes only `combinations` above, so it is ignored by gen_support_matrix.py.
+# Source-of-record evidence overrides for docs/support_matrix.md (consumed by gen_support_matrix.py).
 # Every cell not listed here stays NOT RUN. Each cell carries one config/evidence pointer.
 measured_evidence:
   - component: pick_place
@@ -53,43 +51,61 @@ measured_evidence:
     data_source: scripted
     variant: "obs_variant=vision"
     status: MEASURED
-    result: "WEAK (target 0.80): 13/50 (Wilson 0.159-0.396; no_grasp 36/50; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds)"
-    pointer: "outputs/s19_status/il/evals/j1_act_vision/results.csv"
+    result: "WEAK (target 0.80): 13/50 = 0.26 (Wilson 0.159-0.396); no_grasp 36/50; single seed 1000; 100 scripted demos; 100k steps; expert post-fix 20/20 on first 20 seeds (pre-fix 4/50); learned eval path lacked the 10-step pre-settle hold (pipeline gap; may understate until re-evaluated, do not upgrade on expectation)"
+    pointer: "outputs/s19_status/il/evals/j1_act_vision/results.csv; outputs/s20_status/il/status.md"
   - component: pick_place
     algorithm: act
     data_source: scripted
     variant: "obs_variant=privileged"
     status: MEASURED
-    result: "WEAK (target 0.85): 22/50 (Wilson 0.312-0.577; no_grasp 27/50; 100 demos, 100k steps, single seed 1000; expert 20/20 on first 20 seeds)"
-    pointer: "outputs/s19_status/il/evals/j2_act_privileged/results.csv"
+    result: "WEAK (target 0.85): 22/50 = 0.44 (Wilson 0.312-0.577); no_grasp 27/50; single seed 1000; 100 scripted demos; 100k steps; expert 20/20 on first 20 seeds; same learned-eval pre-settle pipeline gap caveat; privileged should be the easy ceiling before vision is judged"
+    pointer: "outputs/s19_status/il/evals/j2_act_privileged/results.csv; outputs/s20_status/il/status.md"
   - component: pick_place
     algorithm: act
     data_source: scripted
-    status: MEASURED
-    result: "SUPERSEDED S18 state-only grid, history only: 205/205 strict demos collected; ACT 4/6/9/9 of 20 (20 eval eps/cell, n_demos 25/50/100/200)"
-    pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent)"
+    variant: "-"
+    status: SUPERSEDED
+    result: "SUPERSEDED (history only): 205/205 strict demos collected; ACT 4/6/9/9 of 20 at n_demos 25/50/100/200 (20 eval eps/cell); S18 state-only grid (no camera observations; pipeline changed); superseded by S19 obs_variant=vision 13/50 (0.159-0.396) and privileged 22/50 (0.312-0.577) and S20 diagnosis (learned eval path lacked 10-step pre-settle hold, failure dominated by no_grasp); do not quote as support"
+    pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent); outputs/s20_status/il/status.md"
   - component: pick_place
     algorithm: diffusion_policy
     data_source: scripted
-    status: MEASURED
-    result: "SUPERSEDED S18 state-only grid, history only: Diffusion Policy 9/7/7/7 of 20 (20 eval eps/cell, n_demos 25/50/100/200)"
+    variant: "-"
+    status: SUPERSEDED
+    result: "SUPERSEDED (history only): Diffusion Policy 9/7/7/7 of 20 at n_demos 25/50/100/200 (20 eval eps/cell); S18 state-only grid, not camera-conditioned and not comparable with current observation/eval contract; DP vision/privileged NOT RUN"
     pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent)"
   - component: pick_place
     algorithm: bc
     data_source: scripted
+    variant: "-"
     status: NOT RUN
-    result: "BC (robomimic) NOT RUN; ACT chunk1 BC stand-in n100 0/20 MEASURED"
+    result: "BC (robomimic) NOT RUN; S18 state-only ACT chunk1 BC stand-in n100 0/20 is SUPERSEDED history"
     pointer: "reports/boxd.md (coordinate state; outputs/s18_status/box_d_run.md is absent)"
   - component: articulated_open
     algorithm: ppo_teacher
     data_source: scripted
     variant: "recipe=lab"
     status: MEASURED
-    result: "RL teacher usable: 184/256 deterministic (0.719, >=33% held 1 s, closed start); 29/50 camera harness (0.58, Wilson 0.442-0.706); Lab recipe + ARX5 actuator velocity limit 0.3 rad/s; model_98; single Lab cabinet; EARLY-STOPPED at 110 of Lab 400 iterations (27%), target 0.90 not met"
-    pointer: "outputs/s19_status/MORNING.md; outputs/s19_status/il/evals/drawer_teacher/results.csv"
+    result: "RL teacher usable: 184/256 deterministic (0.719, Wilson 0.6608-0.7703; >=33% held 1 s, closed start); 29/50 camera harness (0.58, Wilson 0.442-0.706); Lab recipe + ARX5 actuator velocity limit 0.3 rad/s; model_98; single Lab cabinet; early-stopped at 110 logged iterations (108 distinct 0..107; 10,813,440 env-steps; 24.8 min) of Lab reference max_iterations 400 (~27%), immediately when model_98 first passed >=0.50 usable gate; early-stopped not converged; target 0.90 not met"
+    pointer: "outputs/s20_status/drawer/teacher_summary.md; outputs/s19_status/MORNING.md; outputs/s19_status/il/evals/drawer_teacher/results.csv"
   - component: articulated_open
     algorithm: ppo_teacher
     data_source: scripted
+    variant: "recipe=lab,checkpoint=it300"
+    status: MEASURED
+    result: "Teacher continuation it300 pinned 256/256 = 1.0 (Wilson 0.985-1.0), selection seeds, selection-biased, fresh seeds NOT RUN; it200 256/256; it400 collapsed 1/256 = 0.004 (0.001-0.022); L0_lab recipe, pinned base, one Lab cabinet; >=0.90 target met on selection seeds"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/drawer/status.md"
+  - component: articulated_open
+    algorithm: ppo_teacher
+    data_source: scripted
+    variant: "recipe=lab,base_mode=free"
+    status: MEASURED
+    result: "Pinned-trained model_98 base-free 3/256 = 0.012 (Wilson 0.004-0.034); falls 0/256; base command held at 0; out of distribution under free-base observations (INFERRED)"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/drawer/free_base_why.md"
+  - component: articulated_open
+    algorithm: ppo_teacher
+    data_source: scripted
+    variant: "-"
     status: NOT SOLVED
     result: "deterministic eval 0/256 at 33% on labelled easier curriculum (base pinned, drawer pre-open 25%)"
     pointer: "outputs/s18_status/box_e_run.md"
@@ -98,8 +114,15 @@ measured_evidence:
     data_source: rl_teacher
     variant: "obs_variant=vision"
     status: MEASURED
-    result: "ACT vision student 25/50 at 100k steps (0.50, Wilson 0.366-0.634; 75% secondary 6/50); 200 RL-teacher demos; base pinned, single Lab cabinet, single seed; below target 0.85"
-    pointer: "outputs/s19_status/il/evals/drawer_act_100k/results.csv"
+    result: "ACT vision student 25/50 at 100k steps (0.50, Wilson 0.366-0.634; 75% secondary 6/50); 200 RL-teacher demos; base pinned, single Lab cabinet, single seed; below target 0.85 and 0.9x teacher INFERRED 0.647; base-free S19 student with v2 legs (ONNX), bridge all C2 fixes ON, base command held 0: 42/50 = 0.84 (Wilson 0.715-0.917), no-fall 50/50, tilt max 8.1 deg, single seed; +0.34 vs pinned 25/50 UNEXPLAINED; pinned re-run NOT RUN"
+    pointer: "outputs/s19_status/il/evals/drawer_act_100k/results.csv; outputs/s20_status/k_decision.md"
+  - component: articulated_open
+    algorithm: act
+    data_source: rl_teacher
+    variant: "obs_variant=vision,teacher=it300"
+    status: MEASURED
+    result: "it300-rollout student pinned 14/50 = 0.28 (Wilson 0.175-0.417), free 19/50 = 0.38 (Wilson 0.259-0.518); strict secondary threshold (open >=0.75) 0/50; 200 rollouts, 100k steps, ACT; weak; better teacher gave worse student; H2 (training) NOT RUN"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/drawer/h1_data_comparison.md"
   - component: articulated_open
     algorithm: scripted_expert
     data_source: scripted
@@ -110,24 +133,70 @@ measured_evidence:
   - component: articulated_open
     algorithm: dagger_student
     data_source: scripted
+    variant: "-"
     status: NOT RUN
     result: "student, IL on teacher rollouts, door/room door, GR00T, randomization profile NOT RUN (budget/gate)"
     pointer: "outputs/s18_status/box_e_run.md"
   - component: place
     algorithm: "-"
     data_source: "-"
+    variant: "-"
     status: MEASURED
     result: "strict place T2 strict_success 10/10 with box-only patch fixplace (scripted expert, trace-only); original recorder 0/10"
     pointer: "outputs/s18_status/box_c_run.md"
   - component: articulation_audit
     algorithm: "-"
     data_source: "-"
+    variant: "-"
     status: MEASURED
     result: "reference cabinet 1/1 drive-open; Lightwheel 17/17 drive-open; GRScenes interaction 0/41 (Box C fixa5)"
     pointer: "outputs/s18_status/box_c_run.md"
   - component: leg_policy_v2
     algorithm: "-"
     data_source: "-"
+    variant: "-"
     status: FAILED
-    result: "gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1; S19 P2 v1 0.9854 vs v2 0.9790 (no measurable arm-awareness benefit); P4 joint-target interface under skill motion about 0.72-0.74, NOT validated (v2 0.742 no force / 0.719 with 20 N pull; n=256 each INFERRED); P3 all-fixes 0.727 (93/128), rate limiter root cause, 27% falls remain"
-    pointer: "outputs/s18_status/box_c_run.md; outputs/s19_status/probes/summary.md"
+    result: "gate FAILED: no-fall 0.979 pass; velocity-error ratio 2.66 vs recorded Phase 0, 1.02 vs same-eval v1; P2 v1 no-fall 0.9854 (1024, 0.976-0.991) vs v2 0.9790 (4096, 0.974-0.983) = no measurable arm-awareness benefit (overlapping, single seed); P3 all-fixes 0.727 (93/128, 0.644-0.796), 27% falls remain, rate limiter effective fix; P4 joint-target interface under skill motion about 0.72-0.74 NOT validated: no force 190/256 = 0.742 (0.685-0.792), 20 N for 2 s 184/256 = 0.719 (0.661-0.770), n=256 each INFERRED (no per-episode records stored, 600-step/12 s horizon); K1.3 Play-v2 v2 P3b-i replay 189/256 = 0.738 (0.681-0.788), P3b-ii random arm 0.582 (0.521-0.641), P4-IK 0.750 (0.694-0.799); carry with v2 NOT validated: no-fall 52/64 = 0.812 (0.700-0.889) at 0.5 m/s, 11/64 = 0.172 (0.099-0.282) at 0.75, 6/64 = 0.094 (0.044-0.190) at 1.0, n=64/speed, attached_cube variant, base free; object-retained metric INVALID (frame bug fixed after, not re-run); strict-expert grasp source failed (above_pick timeout 0/8); capability minimum speed 0.5 m/s and 0.81 below 0.95; joint-target interface NOT validated for v2 (0.72-0.82) or v2.1 (0.77)"
+    pointer: "outputs/s18_status/box_c_run.md; outputs/s19_status/probes/summary.md; outputs/s20_status/k_decision.md; outputs/s20_status/bridge/p3_p4_analysis.md"
+  - component: leg_policy_v2_1_candidate
+    algorithm: "-"
+    data_source: "-"
+    variant: "-"
+    status: NOT ACCEPTED
+    result: "trained 20,513 iterations (warm start v2 it18965, widened sampler with carry configuration), checkpoint on R2 s20/box_k/v21/; P3b-i replay 196/256 = 0.766 (0.710-0.813), P3b-ii random arm 190/256 = 0.742 (0.685-0.792), target 0.95 NOT met; joint-target interface NOT validated; 4096-episode random-arm no-fall, joint-target 256, carry, integrated drawer NOT RUN (Kit launch failed 10/10, 300 s each); v2.1 NOT accepted, v2 stays candidate"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/box_k_v21/v21_result.json"
+  - component: carry_test
+    algorithm: "-"
+    data_source: "-"
+    variant: "attached_cube,v2_legs"
+    status: NOT VALIDATED
+    result: "carry with v2 NOT validated (no-fall 52/64 = 0.812 (0.700-0.889) at 0.5 m/s, 11/64 = 0.172 (0.099-0.282) at 0.75, 6/64 = 0.094 (0.044-0.190) at 1.0, n=64/speed, attached_cube variant; capability minimum speed 0.5 m/s and 0.81 below 0.95); object-retained metric INVALID (frame bug fixed after, not re-run); strict-expert grasp source failed (above_pick timeout 0/8)"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/bridge/carry_findings.md"
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: "temporal_ensemble_coeff=0.01"
+    status: NOT VALID
+    result: "temporal ensembling coeff 0.01 on J2 0/50 (0.0-0.071) vs control 22/50 (0.312-0.577); J1 not run; NOT VALID until understood (looks like a bug in the n_action_steps=1 path)"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/il/te_status.md"
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: "dart_noise=0.005"
+    status: NOT RUN
+    result: "pick-and-place DART retrain: 100 strict demos recorded (noise 0.005, layout-randomized, on R2); conversion FAILED (subset 200 > 100 episodes, fixed on CPU, see il/status.md); J2 and J1 training and eval NOT RUN"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/il/status.md"
+  - component: pick_place
+    algorithm: act
+    data_source: scripted
+    variant: "base_mode=free"
+    status: NOT RUN
+    result: "K1.6 pick-and-place base free: NOT RUN (no free-base pick-and-place env config exists)"
+    pointer: "outputs/s20_status/k_decision.md; outputs/s20_status/il/k16_status.md"
+  - component: articulated_open
+    algorithm: act
+    data_source: rl_teacher
+    variant: "obs_variant=vision,base_mode=free,leg=v2.1"
+    status: NOT RUN
+    result: "integrated drawer with v2.1 NOT RUN (no box time remained; 4096-episode eval could not start, Kit launch failed 10/10, 300 s each); v2.1 NOT accepted, v2 stays candidate"
+    pointer: "outputs/s20_status/k_decision.md"

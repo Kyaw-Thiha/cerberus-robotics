@@ -128,7 +128,7 @@ def build_convert_inner(
         "-p", "scripts/convert_pick_place_vision.py",
         "--hdf5", hdf5, "--out-dir", out_dir, "--repo-id", repo_id,
         "--obs-variant", obs_variant, "--video-codec", "libx264",
-        "--subset-counts", "25,50,100,200", "--report", report,
+        "--subset-counts", "auto", "--report", report,
     ]
     return _inner("/workspace/isaaclab/isaaclab.sh", args)
 

@@ -123,7 +123,7 @@ def test_repo_config_records_s19_measured_and_not_solved_rows(tmp_path):
         algorithms=["act", "bc", "diffusion_policy", "groot", "ppo_teacher", "dagger_student"],
         results_dir=tmp_path / "empty",
     )
-    assert len(rows) == 40
+    assert len(rows) == 49
     by_key = {
         (row["component"], row["algorithm"], row["data_source"], row["variant"]): row for row in rows
     }
@@ -136,18 +136,56 @@ def test_repo_config_records_s19_measured_and_not_solved_rows(tmp_path):
         ("articulated_open", "ppo_teacher", "recipe=lab"),
         ("articulated_open", "act", "obs_variant=vision"),
         ("articulated_open", "scripted_expert", "drawer_expert"),
+        ("articulated_open", "ppo_teacher", "recipe=lab,checkpoint=it300"),
+        ("articulated_open", "ppo_teacher", "recipe=lab,base_mode=free"),
+        ("articulated_open", "act", "obs_variant=vision,teacher=it300"),
+        ("articulated_open", "act", "obs_variant=vision,base_mode=free,leg=v2.1"),
+        ("carry_test", "-", "attached_cube,v2_legs"),
+        ("pick_place", "act", "temporal_ensemble_coeff=0.01"),
+        ("pick_place", "act", "dart_noise=0.005"),
+        ("pick_place", "act", "base_mode=free"),
     }
+    assert all(row["status"] != sm.VALIDATED for row in rows)
+    assert by_key[("pick_place", "act", "scripted", "-")]["status"] == "SUPERSEDED"
+    assert by_key[("pick_place", "diffusion_policy", "scripted", "-")]["status"] == "SUPERSEDED"
     assert by_key[("pick_place", "act", "scripted", "obs_variant=vision")]["status"] == "MEASURED"
     assert "13/50" in by_key[("pick_place", "act", "scripted", "obs_variant=vision")]["evidence"]
+    assert "pre-settle" in by_key[("pick_place", "act", "scripted", "obs_variant=vision")]["evidence"]
     assert by_key[("pick_place", "act", "scripted", "obs_variant=privileged")]["status"] == "MEASURED"
     assert "22/50" in by_key[("pick_place", "act", "scripted", "obs_variant=privileged")]["evidence"]
     assert by_key[("pick_place", "diffusion_policy", "scripted", "obs_variant=vision")]["status"] == sm.NOT_RUN
     assert by_key[("articulated_open", "ppo_teacher", "scripted", "recipe=lab")]["status"] == "MEASURED"
     assert "184/256" in by_key[("articulated_open", "ppo_teacher", "scripted", "recipe=lab")]["evidence"]
-    assert by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision")]["status"] == "MEASURED"
-    assert "25/50" in by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision")]["evidence"]
+    assert "110 logged iterations" in by_key[("articulated_open", "ppo_teacher", "scripted", "recipe=lab")]["evidence"]
+    teacher_it300 = by_key[("articulated_open", "ppo_teacher", "scripted", "recipe=lab,checkpoint=it300")]
+    assert teacher_it300["status"] == "MEASURED"
+    assert "256/256" in teacher_it300["evidence"] and "selection-biased" in teacher_it300["evidence"]
+    assert "fresh seeds NOT RUN" in teacher_it300["evidence"]
+    student = by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision")]
+    assert student["status"] == "MEASURED"
+    assert "25/50" in student["evidence"] and "42/50" in student["evidence"]
+    assert "UNEXPLAINED" in student["evidence"]
+    student_it300 = by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision,teacher=it300")]
+    assert student_it300["status"] == "MEASURED"
+    assert "14/50" in student_it300["evidence"] and "19/50" in student_it300["evidence"]
     assert by_key[("articulated_open", "scripted_expert", "scripted", "drawer_expert")]["status"] == "NOT SOLVED"
     assert "0/11" in by_key[("articulated_open", "scripted_expert", "scripted", "drawer_expert")]["evidence"]
+    leg = by_key[("leg_policy_v2", "-", "-", "-")]
+    assert leg["status"] == "FAILED"
+    assert "190/256" in leg["evidence"] and "184/256" in leg["evidence"] and "52/64" in leg["evidence"]
+    v21 = by_key[("leg_policy_v2_1_candidate", "-", "-", "-")]
+    assert v21["status"] == "NOT ACCEPTED"
+    assert "196/256" in v21["evidence"] and "190/256" in v21["evidence"]
+    assert "v2 stays candidate" in v21["evidence"]
+    carry = by_key[("carry_test", "-", "-", "attached_cube,v2_legs")]
+    assert carry["status"] == "NOT VALIDATED" and "0.812" in carry["evidence"]
+    temporal = by_key[("pick_place", "act", "scripted", "temporal_ensemble_coeff=0.01")]
+    assert temporal["status"] == "NOT VALID" and "0/50" in temporal["evidence"]
+    dart = by_key[("pick_place", "act", "scripted", "dart_noise=0.005")]
+    assert dart["status"] == sm.NOT_RUN and "demos recorded" in dart["evidence"]
+    assert by_key[("pick_place", "act", "scripted", "base_mode=free")]["status"] == sm.NOT_RUN
+    integrated = by_key[("articulated_open", "act", "rl_teacher", "obs_variant=vision,base_mode=free,leg=v2.1")]
+    assert integrated["status"] == sm.NOT_RUN
 
 
 def test_golden_matrix_on_synthetic_results(synthetic_results):

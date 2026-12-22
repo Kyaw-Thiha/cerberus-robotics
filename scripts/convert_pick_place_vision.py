@@ -29,12 +29,49 @@ from policy.manipulation.datasets.vision_dataset import (
     write_vision_dataset,
 )
 
+DEFAULT_SUBSET_COUNTS = (25, 50, 100, 200)
 
-def parse_counts(value: str) -> list[int] | None:
-    if not value or not value.strip():
+
+def parse_counts(value: str) -> list[int] | str | None:
+    """Parse --subset-counts: 'auto' derives from available demos; '' disables lists."""
+    if value is None:
+        return "auto"
+    text = value.strip()
+    if not text:
         return None
-    out = [int(v.strip()) for v in value.split(",") if v.strip()]
+    if text.lower() == "auto":
+        return "auto"
+    out = [int(v.strip()) for v in text.split(",") if v.strip()]
     return out or None
+
+
+def auto_subset_counts(total_episodes: int) -> list[int]:
+    """Default subset counts for the demos actually available (never exceed total_episodes)."""
+    total = int(total_episodes)
+    if total < 1:
+        raise VisionDatasetError(f"subset count auto requires at least 1 episode, got {total}")
+    counts = [c for c in DEFAULT_SUBSET_COUNTS if c <= total]
+    if not counts or counts[-1] < total:
+        counts.append(total)
+    return counts
+
+
+def count_hdf5_episodes(hdf5_path: str | Path, *, include_failed: bool = False) -> int:
+    """Count convertible demos cheaply from HDF5 metadata (same success filter as iter_hdf5_episodes)."""
+    import h5py
+
+    path = Path(hdf5_path)
+    with h5py.File(path, "r") as f:
+        if "data" not in f:
+            raise VisionDatasetError(f"{path} has no 'data' group")
+        data = f["data"]
+        names = [k for k in data if k.startswith("demo")]
+        if not names:
+            raise VisionDatasetError(f"{path} has no demos under data/")
+        return sum(
+            1 for name in names
+            if include_failed or bool(data[name].attrs.get("success", True))
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -56,7 +93,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--crf", type=int, default=30)
     ap.add_argument("--gop", type=int, default=2)
     ap.add_argument("--include-failed", action="store_true")
-    ap.add_argument("--subset-counts", default="25,50,100,200", help="comma list; '' disables subset lists")
+    ap.add_argument(
+        "--subset-counts",
+        default="auto",
+        help="comma list, 'auto' (default: derive from available demos), or '' to disable subset lists",
+    )
     ap.add_argument("--episode-lists", default="", help="optional extra path for the nested episode list JSON")
     ap.add_argument("--report", default="")
     args = ap.parse_args(argv)
@@ -82,6 +123,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         spec = load_observation_spec()
         counts = parse_counts(args.subset_counts)
+        if counts == "auto":
+            counts = auto_subset_counts(
+                count_hdf5_episodes(args.hdf5, include_failed=args.include_failed)
+            )
         episodes = iter_hdf5_episodes(
             args.hdf5,
             spec=spec,
@@ -105,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
             task_fallback=args.task,
         )
         report["written"] = written
+        report["subset_counts"] = list(counts) if counts else []
         if counts:
             lists = nested_episode_lists(counts, written["episodes"])
             if args.episode_lists:

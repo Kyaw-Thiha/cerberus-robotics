@@ -631,13 +631,74 @@ def _make_adapter(env_state: dict[str, Any], num_envs: int, dt: float) -> Any:
     return vision_sim.IsaacPickPlaceEnvAdapter(state)
 
 
+def _to_numpy_array(value: Any) -> np.ndarray:
+    """Convert a numpy/torch/Isaac ProxyArray value to a numpy array without importing torch."""
+    if hasattr(value, "torch"):
+        value = value.torch
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def _attached_cube_world_pose(
+    eef_pos_env: np.ndarray, eef_quat: np.ndarray, env_origins: np.ndarray
+) -> np.ndarray:
+    """World pose for a cube rigidly attached at the TCP given env-frame eef pose + env origins.
+
+    The pick-place observations (`eef_pos`, `cube_pos`) are expressed in the env frame (world minus
+    `scene.env_origins`), while `write_root_pose_to_sim` expects world coordinates. Writing the
+    env-frame eef position directly as a world pose put each attached cube at the world origin
+    instead of its env slot, so `cube_pos - eef_pos` became `-env_origins` (100-148 m on the 8x8 grid).
+    """
+    pos = np.asarray(_to_numpy_array(eef_pos_env), dtype=np.float32)
+    quat = np.asarray(_to_numpy_array(eef_quat), dtype=np.float32)
+    origins = np.asarray(_to_numpy_array(env_origins), dtype=np.float32)
+    if pos.ndim != 2 or pos.shape[1] != 3:
+        raise ValueError(f"eef_pos_env must be (E,3), got {pos.shape}")
+    if quat.shape != (pos.shape[0], 4):
+        raise ValueError(f"eef_quat must be ({pos.shape[0]},4), got {quat.shape}")
+    if origins.shape != pos.shape:
+        raise ValueError(f"env_origins must be (E,3) matching eef_pos, got {origins.shape}")
+    return np.concatenate([pos + origins, quat], axis=1).astype(np.float32)
+
+
+def _env_origins_array(raw_env: Any) -> np.ndarray:
+    scene = raw_env.scene
+    origins = scene.get("env_origins") if isinstance(scene, dict) else getattr(scene, "env_origins", None)
+    if origins is None and isinstance(scene, dict):
+        origins = scene["env_origins"]
+    if origins is None:
+        raise ValueError("raw_env.scene.env_origins is required to attach the cube in world coordinates")
+    return _to_numpy_array(origins)
+
+
 def _attach_cube_to_pads(raw_env: Any, pick_name: str, eef_pos: np.ndarray, eef_quat: np.ndarray) -> None:
     import torch
 
     cube = raw_env.scene[pick_name]
-    pose = np.concatenate([np.asarray(eef_pos, dtype=np.float32), np.asarray(eef_quat, dtype=np.float32)], axis=1)
+    pose = _attached_cube_world_pose(eef_pos, eef_quat, _env_origins_array(raw_env))
     cube.write_root_pose_to_sim(torch.as_tensor(pose, device=raw_env.device, dtype=torch.float32))
     cube.write_root_velocity_to_sim(torch.zeros((pose.shape[0], 6), device=raw_env.device, dtype=torch.float32))
+
+
+def _bind_attached_cube_obs(
+    obs: dict[str, Any], eef_pos: np.ndarray, eef_quat: np.ndarray | None = None
+) -> dict[str, Any]:
+    """After re-writing an attached cube to the pads, keep the returned env-frame cube obs in sync.
+
+    `adapter.step` returns the cube pose after the physics step, before the rigid attachment is
+    re-applied; without this update the final retention distance would include one step of free fall.
+    """
+    out = dict(obs)
+    cube_pos = np.asarray(_to_numpy_array(eef_pos), dtype=np.float32).copy()
+    out["cube_pos"] = cube_pos
+    if "cube_vel" in out:
+        out["cube_vel"] = np.zeros_like(np.asarray(_to_numpy_array(out["cube_vel"]), dtype=np.float32))
+    if eef_quat is not None:
+        out["cube_quat"] = np.asarray(_to_numpy_array(eef_quat), dtype=np.float32).copy()
+    if "cube_pose" in out and "cube_quat" in out:
+        out["cube_pose"] = np.concatenate([cube_pos, out["cube_quat"]], axis=1)
+    return out
 
 
 def _drive_carry(
@@ -762,6 +823,7 @@ def _drive_carry(
     else:
         # Attached-cube variant: cube follows the gripper pads by construction; arm holds stowed.
         _attach_cube_to_pads(raw_env, pick_name, obs["eef_pos"], obs["eef_quat"])
+        obs = _bind_attached_cube_obs(obs, obs["eef_pos"], obs.get("eef_quat"))
         arm_hold_q = None
         _plog(f"phase=attached_cube_attach episodes={n} carry_steps={carry_steps}")
 
@@ -784,6 +846,7 @@ def _drive_carry(
         obs = adapter.step(action_hold)
         if args.source == "attached_cube":
             _attach_cube_to_pads(raw_env, pick_name, obs["eef_pos"], obs["eef_quat"])
+            obs = _bind_attached_cube_obs(obs, obs["eef_pos"], obs.get("eef_quat"))
         t2 = time.monotonic()
         leg_act_s += t1 - t0
         env_step_s += t2 - t1

@@ -431,10 +431,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--python", default=None)
     p.add_argument("--created-with", default="record_pick_place_dart.py")
     p.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
+    p.add_argument("--smoke", action="store_true", help="record 2 demos into a smoke output dir and exit")
     return p
 
 
 def validate_args(args: argparse.Namespace) -> None:
+    if args.smoke:
+        if args.mode != "record":
+            raise ValueError("--smoke requires --mode record")
+        args.n_demos = 2
+        if not args.out_dir:
+            args.out_dir = str(DEFAULT_OUT_DIR.with_name(DEFAULT_OUT_DIR.name + "_smoke"))
     if int(args.n_demos) < 1:
         raise ValueError(f"--n_demos must be >= 1, got {args.n_demos}")
     if int(args.n_episodes) < 1:
@@ -483,6 +490,7 @@ def _record_mode(args: argparse.Namespace) -> int:
                 "label": "NOT RUN",
                 "mode": "record",
                 "n_demos": int(args.n_demos),
+                "smoke": bool(args.smoke),
                 "noise_std": float(args.noise_std),
                 "layout_jitter_cube_m": float(args.layout_jitter_cube_m),
                 "layout_jitter_plate_m": float(args.layout_jitter_plate_m),
@@ -515,6 +523,8 @@ def _record_mode(args: argparse.Namespace) -> int:
         seed=seed,
         n_demos=int(args.n_demos),
     )
+    if args.smoke:
+        metadata["smoke"] = True
     metadata["recorded_episodes"] = int(summary["n_episodes"])
     dataset_path = summary.get("dataset_path") or str(out_root / cfg["hdf5_name"])
     manifest_path = summary.get("manifest_path")
@@ -526,6 +536,7 @@ def _record_mode(args: argparse.Namespace) -> int:
         "schema": "cerberus.pick_place_dart.record/1",
         "status": summary["status"],
         "mode": "record",
+        "smoke": bool(args.smoke),
         "summary": summary,
         "dart_metadata": metadata,
         "metadata_stamp": stamped,

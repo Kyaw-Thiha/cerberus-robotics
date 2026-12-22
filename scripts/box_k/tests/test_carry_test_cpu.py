@@ -272,3 +272,217 @@ def test_smoke_cli_aliases_and_dry_run_plan(tmp_path):
         "--speed-names", "min", "max",
     ])
     assert ns.num_episodes == 64 and ns.speed_names == ["min", "max"]
+
+
+def test_attached_cube_metric_valid_in_env_frame_and_reproduces_old_grid_bug():
+    # Reproduce the Box K results pattern: env origins on a grid (100-148 m); writing env-frame eef_pos
+    # directly as world pose makes (world - env_origin) differ by -env_origin.
+    origins = np.array(
+        [[15.0, 15.0, 0.0], [45.0, 45.0, 0.0], [64.5, 64.5, 0.0], [105.0, 105.0, 0.0]],
+        dtype=np.float32,
+    )
+    eef_pos = np.array(
+        [[0.38, 0.08, 0.42], [0.39, 0.07, 0.43], [0.40, 0.06, 0.44], [0.41, 0.05, 0.45]],
+        dtype=np.float32,
+    )
+    eef_quat = np.tile(np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32), (4, 1))
+    world_pose = carry._attached_cube_world_pose(eef_pos, eef_quat, origins)
+    assert world_pose.shape == (4, 7)
+    np.testing.assert_allclose(world_pose[:, :3], eef_pos + origins, atol=1e-5)
+    cube_pos_env = world_pose[:, :3] - origins
+    dist, retained = carry.core.carry_object_retained(cube_pos_env, eef_pos)
+    np.testing.assert_allclose(dist, 0.0, atol=1e-5)
+    assert retained.all()
+
+    # Old behavior: env-frame eef_pos written as world pose.
+    old_cube_pos_env = eef_pos - origins
+    old_dist, old_retained = carry.core.carry_object_retained(old_cube_pos_env, eef_pos)
+    np.testing.assert_allclose(old_dist, np.linalg.norm(origins, axis=1), atol=1e-4)
+    assert old_dist.min() >= 21.0 and not old_retained.any()
+    assert old_dist.max() == pytest.approx(148.49243, abs=1e-4)
+
+
+def test_attach_cube_to_pads_writes_world_pose_and_retains(monkeypatch):
+    class _FakeTorch:
+        float32 = np.float32
+
+        @staticmethod
+        def as_tensor(data, device=None, dtype=None):
+            return np.asarray(data, dtype=dtype)
+
+        @staticmethod
+        def zeros(shape, device=None, dtype=None):
+            return np.zeros(shape, dtype=dtype)
+
+    import sys as _sys
+
+    monkeypatch.setitem(_sys.modules, "torch", _FakeTorch)
+
+    origins = np.array([[15.0, 15.0, 0.0], [90.0, 90.0, 0.0]], dtype=np.float32)
+    eef_pos = np.array([[0.38, 0.08, 0.42], [0.41, -0.05, 0.46]], dtype=np.float32)
+    eef_quat = np.tile(np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32), (2, 1))
+
+    class _Cube:
+        def __init__(self):
+            self.pose = None
+            self.vel = None
+
+        def write_root_pose_to_sim(self, pose):
+            self.pose = np.array(pose, copy=True)
+
+        def write_root_velocity_to_sim(self, vel):
+            self.vel = np.array(vel, copy=True)
+
+    cube = _Cube()
+
+    class _Scene:
+        env_origins = origins
+
+        def __getitem__(self, name):
+            assert name == "cube_obj"
+            return cube
+
+    env = type("_Env", (), {"scene": _Scene(), "device": "cpu"})()
+    carry._attach_cube_to_pads(env, "cube_obj", eef_pos, eef_quat)
+    np.testing.assert_allclose(cube.pose[:, :3], eef_pos + origins, atol=1e-5)
+    np.testing.assert_allclose(cube.pose[:, 3:], eef_quat, atol=1e-6)
+    np.testing.assert_allclose(cube.vel, 0.0)
+    cube_env = cube.pose[:, :3] - origins
+    dist, retained = carry.core.carry_object_retained(cube_env, eef_pos)
+    assert retained.all() and float(dist.max()) <= 1e-5
+
+    obs = {
+        "eef_pos": eef_pos,
+        "eef_quat": eef_quat,
+        "cube_pos": (old_cube := (eef_pos - origins)),
+        "cube_vel": np.ones_like(eef_pos),
+        "cube_quat": np.zeros_like(eef_quat),
+        "cube_pose": np.concatenate([old_cube, np.zeros_like(eef_quat)], axis=1),
+    }
+    out = carry._bind_attached_cube_obs(obs, eef_pos, eef_quat)
+    dist2, retained2 = carry.core.carry_object_retained(out["cube_pos"], out["eef_pos"])
+    assert retained2.all() and float(dist2.max()) == 0.0
+    assert np.all(out["cube_vel"] == 0.0)
+    np.testing.assert_allclose(out["cube_pose"][:, :3], eef_pos)
+
+
+def test_drive_carry_attached_cube_retention_is_valid_through_driver(monkeypatch):
+    class _FakeTorch:
+        float32 = np.float32
+
+        @staticmethod
+        def as_tensor(data, device=None, dtype=None):
+            return np.asarray(data, dtype=dtype)
+
+        @staticmethod
+        def zeros(shape, device=None, dtype=None):
+            return np.zeros(shape, dtype=dtype)
+
+    import sys as _sys
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(_sys.modules, "torch", _FakeTorch)
+
+    n = 3
+    origins = np.array(
+        [[15.0, 15.0, 0.0], [45.0, 45.0, 0.0], [105.0, 105.0, 0.0]], dtype=np.float32
+    )
+
+    class _Tensorish:
+        def __init__(self, arr):
+            self._arr = np.asarray(arr, dtype=np.float64)
+
+        def __getitem__(self, key):
+            return _Tensorish(self._arr[key])
+
+        def detach(self):
+            return self
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self._arr
+
+    class _Cube:
+        def __init__(self):
+            self.pose = None
+
+        def write_root_pose_to_sim(self, pose):
+            self.pose = np.array(pose, copy=True)
+
+        def write_root_velocity_to_sim(self, vel):
+            self.vel = np.array(vel, copy=True)
+
+    cube = _Cube()
+
+    class _RobotData:
+        root_pos_w = _Tensorish(np.tile(np.array([0.0, 0.0, 0.335]), (n, 1)) + origins)
+        root_quat_w = _Tensorish(np.tile(np.array([0.0, 0.0, 0.0, 1.0]), (n, 1)))
+
+    robot = SimpleNamespace(data=_RobotData())
+
+    class _Scene:
+        env_origins = origins
+
+        def __getitem__(self, name):
+            if name == "robot":
+                return robot
+            assert name == "pick_obj"
+            return cube
+
+    raw_env = SimpleNamespace(scene=_Scene(), device="cpu")
+
+    class _Adapter:
+        def __init__(self):
+            self.step_count = 0
+
+        def _obs(self):
+            self.step_count += 1
+            eef = np.tile(np.array([0.38, 0.08, 0.42]), (n, 1)).astype(np.float32)
+            # Simulate adapter.step returning the pre-attachment (one-step-slipped) cube pose:
+            # the bind helper must update it after re-writing the attached pose.
+            old_cube = eef - origins
+            return {
+                "eef_pos": eef,
+                "eef_quat": np.tile(np.array([0.0, 1.0, 0.0, 0.0]), (n, 1)).astype(np.float32),
+                "cube_pos": old_cube,
+                "cube_vel": np.ones_like(eef),
+                "cube_quat": np.zeros((n, 4), dtype=np.float32),
+                "cube_pose": np.concatenate([old_cube, np.zeros((n, 4), dtype=np.float32)], axis=1),
+            }
+
+        def reset_slots(self, slots, seeds):
+            return self._obs()
+
+        def step(self, actions):
+            return self._obs()
+
+    class _LegDriver:
+        def reset(self):
+            pass
+
+        def act(self, command, *, arm_goal_q=None):
+            return None
+
+    args = SimpleNamespace(
+        source="attached_cube", seed=42, num_episodes=n, carry_seconds=0.1, dt=0.05,
+        max_pick_steps=4,
+    )
+    raw = carry._drive_carry(
+        args,
+        adapter=_Adapter(),
+        raw_env=raw_env,
+        leg_driver=_LegDriver(),
+        pick_name="pick_obj",
+        speed_mps=0.5,
+        arm_hold="min",
+        carry_steps=2,
+        dt=0.05,
+        speed_name="min",
+        progress=None,
+    )
+    assert raw["status"] == "MEASURED"
+    assert raw["retained_count"] == n
+    assert raw["no_fall_count"] == n
+    np.testing.assert_allclose(raw["final_cube_pad_distance_m"], 0.0, atol=1e-5)

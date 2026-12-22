@@ -209,7 +209,8 @@ upload_rc=0
 upload_dir "checkpoints" "$OUTPUT_HOST" "$R2_PREFIX/$RUN_NAME/checkpoints" || upload_rc=1
 
 run_eval() {  # run_eval BASE_MODE CELL_ID INNER
-  local base_mode="$1" cell_id="$2" inner="$3" rc=0 logf="$LOGS_DIR/eval_${base_mode}.log"
+  local base_mode="$1" cell_id="$2" inner="$3" rc=0
+  local logf="$LOGS_DIR/eval_${base_mode}.log"
   local start_sz
   log "eval $base_mode ($cell_id): Kit process starts only after prior process exits"
   echo "[argv] $inner" >> "$logf"

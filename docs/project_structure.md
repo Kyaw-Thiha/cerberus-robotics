@@ -405,6 +405,15 @@ backend module directly (AST-scan test). Each backend has a card under `common/c
 with a support level (L0-L3); `docs/backend_support.md` is generated from the cards. `policy/whole_body/`
 (T2 whole-body controller) is planned, not yet created.
 
+## Rule 11: a study is a user of Cerberus, not a part of it
+
+Added Dec 23, 2026. Code that only serves one research study (cell configs, run lists, analysis,
+plots) lives in `experiments/<study>/`. Anything reusable goes in its owning component as usual (a small
+exception to rule 2). Studies may import Cerberus; Cerberus never imports a study, and core never imports
+an optional plugin directly. Conditions that a study compares share one code path and differ only by
+config. A study can later move to its own repo, pinned to a Cerberus release. Create the folder only
+when a study needs it.
+
 ## Open item
 
 `slam/slam/` keeps a placeholder name: six backend adapters exist (`slam/slam/backends/`), but the final

@@ -139,7 +139,11 @@ def upload(local: Path, prefix: str, *, check: bool = False, dry_run: bool = Fal
         else:
             _run_rclone(config, values, ["copyto", str(local), remote], label="upload")
         if check:
-            _run_rclone(config, values, ["check", str(local), remote, "--one-way", "--size-only"], label="check")
+            args = ["check", str(local), remote]
+            if not local.is_dir():
+                # rclone check only compares folders: compare the parents, limited to this file.
+                args = ["check", str(local.parent), remote.rsplit("/", 1)[0], "--include", f"/{local.name}"]
+            _run_rclone(config, values, [*args, "--one-way", "--size-only"], label="check")
         return {"operation": "upload", "local": str(local), "prefix": prefix, "check": bool(check), "ok": True}
 
     return _with_config(run)

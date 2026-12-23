@@ -184,3 +184,17 @@ def test_run_box_b_train_missing_projection_names_r2_source(tmp_path):
     assert proc.returncode == 2
     assert "s18/leg/box_a/step7_box_b_projection.json" in proc.stderr
     assert "bootstrap_box.sh --box b" in proc.stderr
+
+
+def test_single_file_upload_is_checked_against_its_parent_folder(tmp_path, monkeypatch):
+    from scripts.box_a import r2_transfer
+
+    calls = []
+    monkeypatch.setattr(r2_transfer, "_with_config", lambda fn: fn({}, tmp_path / "conf"))
+    monkeypatch.setattr(r2_transfer, "_remote", lambda values, prefix: f"remote:bucket/{prefix}")
+    monkeypatch.setattr(r2_transfer, "_run_rclone", lambda config, values, args, label: calls.append(args))
+    probe = tmp_path / "probe.txt"
+    probe.write_text("x", encoding="utf-8")
+    r2_transfer.upload(probe, "s22/box_a/results/probe.txt", check=True)
+    assert calls[-1][:3] == ["check", str(tmp_path), "remote:bucket/s22/box_a/results"]
+    assert "/probe.txt" in calls[-1]

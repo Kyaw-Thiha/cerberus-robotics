@@ -62,7 +62,8 @@ if [[ $DRY -eq 1 ]]; then
     exit 0
 fi
 
-mkdir -p "$STATE_DIR" "$REPO_DIR" "$HOST_DATA"
+# The runner requires the shader cache folder; it is empty on a fresh box.
+mkdir -p "$STATE_DIR" "$REPO_DIR" "$HOST_DATA/cache/shader"
 
 # ---- driver 580 + matching GL; write a reboot marker and exit 42 when a reboot is needed -------
 VERSION="$(driver_version)"
@@ -175,7 +176,7 @@ for entry in manifest["files"]:
             h.update(chunk)
     assert h.hexdigest() == entry["sha256"], f"sha256 mismatch {entry['path']}"
 for path in pkg.rglob("*"):
-    if path.is_file() and (path.name == ".env" or path.name.startswith(".env.")
+    if path.is_file() and path.name != ".env.example" and (path.name == ".env" or path.name.startswith(".env.")
                            or re.search(r"\.(key|pem)$", path.name, re.I)):
         raise SystemExit(f"forbidden file in package: {path}")
 print(f"[provision] package verified: {len(manifest['files'])} files")

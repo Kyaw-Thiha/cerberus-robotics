@@ -525,11 +525,6 @@ def active_container_pids(docker_bin: str, names: list[str]) -> set[int]:
     return pids
 
 
-def shader_cache_ok(path: str | Path) -> bool:
-    # A cold cache folder is allowed; only its presence is required.
-    return Path(os.path.expanduser(str(path))).is_dir()
-
-
 def disk_free_gb(path: str | Path) -> float:
     usage = shutil.disk_usage(str(path))
     return float(usage.free) / float(1024 ** 3)
@@ -1328,7 +1323,9 @@ class QueueRunner:
             since = now
             st["blocked_since_epoch"] = now
             st["blocked_cleaned"] = False
-            self._log(f"preflight blocked job={job.id}; timer starts")
+            checks = (self._last_preflight or {}).get("checks", {})
+            failing = "; ".join(f"{k}: {c['detail']}" for k, c in checks.items() if not c["ok"])
+            self._log(f"preflight blocked job={job.id} ({failing}); timer starts")
             return
         waited = now - float(since)
         if waited >= 1200.0:

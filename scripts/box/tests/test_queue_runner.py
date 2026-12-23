@@ -720,7 +720,7 @@ def test_preflight_blocked_cleans_once_at_10min_and_fails_at_20min(tmp_path):
     assert st["state"] == "failed"
     assert st["reason"] == "preflight_blocked_20min"
     log = (runner.logs_dir / "queue.log").read_text(encoding="utf-8")
-    assert "preflight blocked job=H; timer starts" in log
+    assert "preflight blocked job=H (" in log
     assert "for 10 min; cleaning leftovers" in log
 
 

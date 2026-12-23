@@ -1,0 +1,347 @@
+"""Loader, validation and content hash for the whole-body task configs."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+CONFIG_DIR: Path = Path(__file__).with_name("configs")
+
+_TOP = {
+    "schema",
+    "name",
+    "switches",
+    "observation",
+    "robot",
+    "targets",
+    "commands",
+    "stages",
+    "disturbances",
+    "rewards",
+}
+_SWITCH_KEYS = {
+    "hand_goal_seen",
+    "hand_rewards",
+    "arm_driver",
+    "terrain_sensor",
+    "network",
+    "warm_start",
+    "reward_table",
+}
+_OBS_KEYS = {"nominal_base_height_m", "history_length"}
+_ROBOT_KEYS = {"leg_action_scale", "arm_action_scale", "arm_joint_names", "arm_offset", "arm_soft_limits"}
+_TARGET_KEYS = {
+    "resample_interval_s",
+    "move_duration_s",
+    "reachable",
+    "low",
+    "high",
+    "radius_m",
+    "psi_deg",
+    "orientation_deg",
+    "x_min_m",
+    "body_box_min_m",
+    "body_box_max_m",
+    "body_box_margin_m",
+    "max_tries",
+}
+_STAGE_KEYS = {
+    "standing_share",
+    "speed_max_mps",
+    "standing_families",
+    "moving_families",
+    "payload_probability",
+    "pushes",
+    "hand_forces",
+}
+_STAGES_KEYS = {
+    "order",
+    "advance_no_fall_rate",
+    "max_stage_time_h",
+    "full_disturbance_start_fraction",
+    "short",
+    "slow",
+    "reach",
+    "full",
+}
+_COMMAND_KEYS = {
+    "resample_interval_s",
+    "stop_rate_hz",
+    "stop_duration_s",
+    "vy_scale",
+    "yaw_rate_max_rad_s",
+}
+_DISTURBANCE_KEYS = {
+    "payload_mass_kg",
+    "hand_force_probability",
+    "hand_force_max_n",
+    "hand_force_interval_s",
+    "hand_force_duration_s",
+}
+_REWARD_KEYS = {
+    "step_dt",
+    "height_band_standing_m",
+    "base_height_target_m",
+    "hand_pose_tracking",
+    "base_tilt_tolerance",
+    "arm_contact",
+    "paper_params",
+    "tables",
+}
+_PAPER_PARAM_KEYS = {
+    "planar_vel_std",
+    "yaw_rate_std",
+    "feet_air_time_threshold",
+    "undesired_contact_threshold",
+    "gait_frequency_hz",
+    "stance_fraction",
+    "swing_clearance_m",
+    "gait_force_sigma_n",
+    "gait_velocity_sigma_mps",
+}
+_FAMILIES = {"reachable", "low", "high", "stowed"}
+_JEPLO_TABLE_TERMS = {
+    "track_lin_vel_xy_exp",
+    "track_ang_vel_z_exp",
+    "lin_vel_z_l2",
+    "ang_vel_xy_l2",
+    "joint_acc_l2",
+    "joint_power",
+    "joint_torques_l2",
+    "base_height_l2",
+    "action_rate_l2",
+    "action_smoothness_l2",
+    "undesired_contacts",
+    "joint_pos_limits",
+    "feet_regulation",
+    "hip_pos_penalty_l1",
+    "joint_pos_penalty_l1",
+    "hand_pose_tracking",
+    "feet_on_ground",
+    "base_tilt_tolerance",
+    "arm_action_rate",
+    "arm_torque",
+    "arm_acc",
+    "arm_joint_limits",
+    "arm_contact",
+    "foot_sliding",
+}
+_PAPER_TABLE_TERMS = {
+    "planar_velocity_tracking",
+    "yaw_rate_tracking",
+    "end_effector_pose_tracking",
+    "feet_air_time",
+    "gait_contact_force_shaping",
+    "gait_contact_velocity_shaping",
+    "swing_foot_clearance_error",
+    "flat_base_orientation",
+    "leg_posture_deviation_during_locomotion",
+    "foot_contact_during_manipulation",
+    "standing_leg_posture_deviation",
+    "base_tilt_tolerance_during_manipulation",
+    "base_height_error",
+    "vertical_base_velocity",
+    "base_roll_pitch_rate",
+    "leg_action_rate",
+    "arm_action_rate",
+    "leg_torque",
+    "rear_hip_torque_extra",
+    "arm_torque",
+    "leg_joint_acc",
+    "arm_acc",
+    "undesired_body_contacts",
+    "foot_sliding",
+    "leg_joint_limits",
+    "arm_joint_limits",
+}
+_TABLE_TERMS = {"jeplo_plus_hand": _JEPLO_TABLE_TERMS, "paper": _PAPER_TABLE_TERMS}
+
+
+def _require(cond: bool, message: str) -> None:
+    if not cond:
+        raise ValueError(message)
+
+
+def _check_keys(node: Any, allowed: set[str], path: str) -> None:
+    _require(isinstance(node, Mapping), f"{path} must be a mapping")
+    unknown = sorted(set(node) - allowed)
+    _require(not unknown, f"unknown config key(s) at {path}: {unknown}")
+    missing = sorted(allowed - set(node))
+    _require(not missing, f"missing config key(s) at {path}: {missing}")
+
+
+def _pair(value: Any, path: str) -> None:
+    _require(isinstance(value, (list, tuple)) and len(value) == 2, f"{path} must be a two-element list")
+    _require(float(value[0]) <= float(value[1]), f"{path} low must not exceed high")
+
+
+def _families_weights(value: Any, path: str) -> None:
+    _require(isinstance(value, Mapping) and value, f"{path} must be a non-empty mapping")
+    unknown = sorted(set(value) - _FAMILIES)
+    _require(not unknown, f"{path} has unknown families: {unknown}")
+    total = 0.0
+    for name, weight in value.items():
+        w = float(weight)
+        _require(0.0 <= w <= 1.0, f"{path}.{name} must be in [0, 1]")
+        total += w
+    _require(abs(total - 1.0) < 1e-6, f"{path} weights must sum to 1, got {total}")
+
+
+def validate_config(config: Mapping[str, Any]) -> None:
+    """Raise ValueError on unknown keys, bad types or out-of-domain switches."""
+    _check_keys(config, _TOP, "config")
+    _require(config["schema"] == 1, "config.schema must be 1")
+    _require(isinstance(config["name"], str) and config["name"], "config.name must be a non-empty string")
+
+    switches = config["switches"]
+    _check_keys(switches, _SWITCH_KEYS, "switches")
+    for key in ("hand_goal_seen", "hand_rewards", "warm_start"):
+        _require(isinstance(switches[key], bool), f"switches.{key} must be a boolean")
+    _require(switches["arm_driver"] in ("policy", "replay"), "switches.arm_driver must be policy or replay")
+    _require(switches["terrain_sensor"] in ("lidar", "none"), "switches.terrain_sensor must be lidar or none")
+    _require(switches["network"] in ("jeplo_cts", "shared_mlp"), "switches.network must be jeplo_cts or shared_mlp")
+    _require(
+        switches["reward_table"] in ("jeplo_plus_hand", "paper"),
+        "switches.reward_table must be jeplo_plus_hand or paper",
+    )
+    if switches["arm_driver"] == "replay":
+        raise NotImplementedError(
+            "arm_driver=replay is not implemented in this session: demo replay for the joint body "
+            "is out of scope; set arm_driver=policy"
+        )
+
+    obs = config["observation"]
+    _check_keys(obs, _OBS_KEYS, "observation")
+    _require(float(obs["nominal_base_height_m"]) > 0.0, "observation.nominal_base_height_m must be positive")
+    _require(int(obs["history_length"]) >= 1, "observation.history_length must be >= 1")
+
+    robot = config["robot"]
+    _check_keys(robot, _ROBOT_KEYS, "robot")
+    _require(float(robot["leg_action_scale"]) > 0.0, "robot.leg_action_scale must be positive")
+    _require(float(robot["arm_action_scale"]) > 0.0, "robot.arm_action_scale must be positive")
+    _require(
+        isinstance(robot["arm_joint_names"], list)
+        and len(robot["arm_joint_names"]) == len(set(robot["arm_joint_names"])),
+        "robot.arm_joint_names must be a list of unique names",
+    )
+    _require(isinstance(robot["arm_offset"], Mapping), "robot.arm_offset must be a mapping")
+    for name, value in robot["arm_offset"].items():
+        _require(isinstance(name, str), "robot.arm_offset keys must be joint names")
+        float(value)
+    _require(isinstance(robot["arm_soft_limits"], Mapping), "robot.arm_soft_limits must be a mapping")
+    for name, limits in robot["arm_soft_limits"].items():
+        _pair(limits, f"robot.arm_soft_limits.{name}")
+
+    targets = config["targets"]
+    _check_keys(targets, _TARGET_KEYS, "targets")
+    _pair(targets["resample_interval_s"], "targets.resample_interval_s")
+    _require(float(targets["move_duration_s"]) > 0.0, "targets.move_duration_s must be positive")
+    _check_keys(targets["reachable"], {"position_radius_m", "rotation_radius_deg"}, "targets.reachable")
+    _require(float(targets["reachable"]["position_radius_m"]) >= 0.0, "targets.reachable.position_radius_m < 0")
+    _require(float(targets["reachable"]["rotation_radius_deg"]) >= 0.0, "targets.reachable.rotation_radius_deg < 0")
+    for family in ("low", "high"):
+        _check_keys(targets[family], {"height_m"}, f"targets.{family}")
+        _pair(targets[family]["height_m"], f"targets.{family}.height_m")
+    _pair(targets["radius_m"], "targets.radius_m")
+    _pair(targets["psi_deg"], "targets.psi_deg")
+    _pair(targets["orientation_deg"], "targets.orientation_deg")
+    _require(len(targets["body_box_min_m"]) == 3 and len(targets["body_box_max_m"]) == 3, "body box needs 3 corners")
+    _require(float(targets["body_box_margin_m"]) >= 0.0, "targets.body_box_margin_m must be >= 0")
+    _require(int(targets["max_tries"]) >= 1, "targets.max_tries must be >= 1")
+
+    commands = config["commands"]
+    _check_keys(commands, _COMMAND_KEYS, "commands")
+    _require(float(commands["resample_interval_s"]) > 0.0, "commands.resample_interval_s must be positive")
+    _require(float(commands["stop_rate_hz"]) >= 0.0, "commands.stop_rate_hz must be >= 0")
+    _pair(commands["stop_duration_s"], "commands.stop_duration_s")
+    _require(0.0 < float(commands["vy_scale"]) <= 1.0, "commands.vy_scale must be in (0, 1]")
+    _require(float(commands["yaw_rate_max_rad_s"]) >= 0.0, "commands.yaw_rate_max_rad_s must be >= 0")
+
+    stages = config["stages"]
+    _check_keys(stages, _STAGES_KEYS, "stages")
+    order = list(stages["order"])
+    _require(order == ["short", "slow", "reach", "full"], "stages.order must be [short, slow, reach, full]")
+    _require(0.0 <= float(stages["advance_no_fall_rate"]) <= 1.0, "stages.advance_no_fall_rate out of range")
+    _require(float(stages["max_stage_time_h"]) > 0.0, "stages.max_stage_time_h must be positive")
+    frac = float(stages["full_disturbance_start_fraction"])
+    _require(0.0 <= frac <= 1.0, "stages.full_disturbance_start_fraction out of range")
+    for stage_name in order:
+        stage = stages[stage_name]
+        _check_keys(stage, _STAGE_KEYS, f"stages.{stage_name}")
+        _require(0.0 <= float(stage["standing_share"]) <= 1.0, f"stages.{stage_name}.standing_share out of range")
+        _require(float(stage["speed_max_mps"]) >= 0.0, f"stages.{stage_name}.speed_max_mps must be >= 0")
+        _families_weights(stage["standing_families"], f"stages.{stage_name}.standing_families")
+        _families_weights(stage["moving_families"], f"stages.{stage_name}.moving_families")
+        _require(0.0 <= float(stage["payload_probability"]) <= 1.0, f"stages.{stage_name}.payload_probability")
+        _require(isinstance(stage["pushes"], bool), f"stages.{stage_name}.pushes must be bool")
+        _require(isinstance(stage["hand_forces"], bool), f"stages.{stage_name}.hand_forces must be bool")
+
+    disturbances = config["disturbances"]
+    _check_keys(disturbances, _DISTURBANCE_KEYS, "disturbances")
+    _pair(disturbances["payload_mass_kg"], "disturbances.payload_mass_kg")
+    _require(0.0 <= float(disturbances["hand_force_probability"]) <= 1.0, "hand_force_probability out of range")
+    _require(float(disturbances["hand_force_max_n"]) > 0.0, "hand_force_max_n must be positive")
+    _pair(disturbances["hand_force_interval_s"], "disturbances.hand_force_interval_s")
+    _require(float(disturbances["hand_force_duration_s"]) > 0.0, "hand_force_duration_s must be positive")
+
+    rewards = config["rewards"]
+    _check_keys(rewards, _REWARD_KEYS, "rewards")
+    _require(float(rewards["step_dt"]) > 0.0, "rewards.step_dt must be positive")
+    _pair(rewards["height_band_standing_m"], "rewards.height_band_standing_m")
+    _require(float(rewards["base_height_target_m"]) > 0.0, "rewards.base_height_target_m must be positive")
+    _check_keys(
+        rewards["hand_pose_tracking"],
+        {"position_scale_m", "rotation_scale_rad", "position_weight", "rotation_weight"},
+        "rewards.hand_pose_tracking",
+    )
+    _check_keys(rewards["base_tilt_tolerance"], {"tolerance_rad", "width_rad"}, "rewards.base_tilt_tolerance")
+    _check_keys(rewards["arm_contact"], {"contact_force_threshold_n"}, "rewards.arm_contact")
+    _check_keys(rewards["paper_params"], _PAPER_PARAM_KEYS, "rewards.paper_params")
+    _require(float(rewards["paper_params"]["gait_force_sigma_n"]) > 0.0, "gait_force_sigma_n must be positive")
+    _require(
+        float(rewards["paper_params"]["gait_velocity_sigma_mps"]) > 0.0,
+        "gait_velocity_sigma_mps must be positive",
+    )
+    _require(isinstance(rewards["tables"], Mapping), "rewards.tables must be a mapping")
+    unknown_tables = sorted(set(rewards["tables"]) - set(_TABLE_TERMS))
+    _require(not unknown_tables, f"unknown config key(s) at rewards.tables: {unknown_tables}")
+    for table_name, table in rewards["tables"].items():
+        _require(isinstance(table, Mapping) and table, f"rewards.tables.{table_name} must be a non-empty mapping")
+        unknown_terms = sorted(set(table) - _TABLE_TERMS[table_name])
+        _require(
+            not unknown_terms,
+            f"unknown config key(s) at rewards.tables.{table_name}: {unknown_terms}",
+        )
+        for weight in table.values():
+            float(weight)
+    _require("jeplo_plus_hand" in rewards["tables"], "rewards.tables.jeplo_plus_hand is required")
+    _require("paper" in rewards["tables"], "rewards.tables.paper is required")
+
+
+def load_config(name_or_path: str | Path = "joint_body_v1") -> dict[str, Any]:
+    """Load and validate a task config by name (``joint_body_v1``) or YAML path."""
+    path = Path(name_or_path)
+    if not path.suffix:
+        path = CONFIG_DIR / f"{name_or_path}.yaml"
+    if not path.is_file():
+        raise FileNotFoundError(f"whole-body config not found at {path}")
+    with open(path, encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    if not isinstance(data, dict):
+        raise ValueError(f"config {path} did not parse to a mapping")
+    validate_config(data)
+    return data
+
+
+def config_hash(config: Mapping[str, Any]) -> str:
+    """First 12 hex characters of the sha256 of the canonical JSON form."""
+    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
+
+
+__all__ = ["CONFIG_DIR", "config_hash", "load_config", "validate_config"]

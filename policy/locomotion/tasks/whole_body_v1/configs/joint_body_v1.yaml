@@ -1,0 +1,188 @@
+# Whole-body joint-body policy config (full run).
+# Reward conversion (contract section 7): factor 1.0; paper weights are used as raw weights
+# (shared terms have near-equal raw weights in both tables); the paper's global 0.1 is dropped
+# because advantages are normalised and both sets share step_dt.
+
+schema: 1
+name: joint_body_v1
+
+switches:
+  hand_goal_seen: true
+  hand_rewards: true
+  arm_driver: policy
+  terrain_sensor: lidar
+  network: jeplo_cts
+  warm_start: true
+  reward_table: jeplo_plus_hand
+
+observation:
+  nominal_base_height_m: 0.38
+  history_length: 10
+
+robot:
+  leg_action_scale: 0.25
+  arm_action_scale: 0.20
+  arm_joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+  arm_offset:
+    joint1: 0.0
+    joint2: 1.3
+    joint3: 1.0
+    joint4: 0.0
+    joint5: 0.0
+    joint6: 0.0
+  arm_soft_limits:
+    joint1: [-1.57, 1.57]
+    joint2: [0.0, 3.0]
+    joint3: [0.0, 3.0]
+    joint4: [-1.5, 1.5]
+    joint5: [-1.6, 1.6]
+    joint6: [-1.5, 1.5]
+
+targets:
+  resample_interval_s: [3.0, 6.0]
+  move_duration_s: 1.0
+  reachable:
+    position_radius_m: 0.037
+    rotation_radius_deg: 7.0
+  low:
+    height_m: [0.05, 0.22]
+  high:
+    height_m: [0.62, 0.78]
+  radius_m: [0.48, 0.92]
+  psi_deg: [-60.0, 60.0]
+  orientation_deg: [-60.0, 60.0]
+  x_min_m: 0.12
+  body_box_min_m: [-0.25, -0.12, -0.10]
+  body_box_max_m: [0.30, 0.12, 0.15]
+  body_box_margin_m: 0.10
+  max_tries: 64
+
+commands:
+  resample_interval_s: 4.0
+  stop_rate_hz: 0.1
+  stop_duration_s: [0.3, 0.8]
+  vy_scale: 0.5
+  yaw_rate_max_rad_s: 1.0
+
+stages:
+  order: [short, slow, reach, full]
+  advance_no_fall_rate: 0.90
+  max_stage_time_h: 1.2
+  full_disturbance_start_fraction: 0.6666666666666666
+  short:
+    standing_share: 1.0
+    speed_max_mps: 0.0
+    standing_families: {reachable: 1.0}
+    moving_families: {reachable: 1.0}
+    payload_probability: 0.5
+    pushes: false
+    hand_forces: false
+  slow:
+    standing_share: 0.5
+    speed_max_mps: 0.5
+    standing_families: {reachable: 1.0}
+    moving_families: {reachable: 0.9, stowed: 0.1}
+    payload_probability: 0.5
+    pushes: false
+    hand_forces: false
+  reach:
+    standing_share: 0.5
+    speed_max_mps: 0.5
+    standing_families: {reachable: 0.4, low: 0.3, high: 0.3}
+    moving_families: {reachable: 0.9, stowed: 0.1}
+    payload_probability: 0.5
+    pushes: false
+    hand_forces: false
+  full:
+    standing_share: 0.5
+    speed_max_mps: 1.0
+    standing_families: {reachable: 0.4, low: 0.3, high: 0.3}
+    moving_families: {reachable: 0.9, stowed: 0.1}
+    payload_probability: 0.5
+    pushes: true
+    hand_forces: true
+
+disturbances:
+  payload_mass_kg: [0.0, 0.6]
+  hand_force_probability: 0.3
+  hand_force_max_n: 30.0
+  hand_force_interval_s: [2.0, 4.0]
+  hand_force_duration_s: 0.1
+
+rewards:
+  step_dt: 0.02
+  height_band_standing_m: [0.20, 0.42]
+  base_height_target_m: 0.38
+  hand_pose_tracking:
+    position_scale_m: 0.15
+    rotation_scale_rad: 0.6
+    position_weight: 0.6
+    rotation_weight: 0.4
+  base_tilt_tolerance:
+    tolerance_rad: 0.35
+    width_rad: 0.2
+  arm_contact:
+    contact_force_threshold_n: 1.0
+  paper_params:
+    planar_vel_std: 0.5
+    yaw_rate_std: 0.5
+    feet_air_time_threshold: 0.5
+    undesired_contact_threshold: 5.0
+    gait_frequency_hz: 3.0
+    stance_fraction: 0.5
+    swing_clearance_m: 0.07
+    gait_force_sigma_n: 10.0        # INFERRED
+    gait_velocity_sigma_mps: 0.25   # INFERRED
+  tables:
+    jeplo_plus_hand:
+      track_lin_vel_xy_exp: 2.0
+      track_ang_vel_z_exp: 1.0
+      lin_vel_z_l2: 0.0
+      ang_vel_xy_l2: -0.05
+      joint_acc_l2: -1.0e-7
+      joint_power: -2.0e-5
+      joint_torques_l2: -1.0e-4
+      base_height_l2: -10.0
+      action_rate_l2: -0.01
+      action_smoothness_l2: -0.01
+      undesired_contacts: -1.0
+      joint_pos_limits: -2.0
+      feet_regulation: -0.05
+      hip_pos_penalty_l1: -0.05
+      joint_pos_penalty_l1: -0.01
+      hand_pose_tracking: 2.0
+      feet_on_ground: 1.0
+      base_tilt_tolerance: 0.75
+      arm_action_rate: -0.08
+      arm_torque: -5.0e-4
+      arm_acc: -1.0e-5
+      arm_joint_limits: -5.0
+      arm_contact: -10.0
+      foot_sliding: -0.3
+    paper:
+      planar_velocity_tracking: 2.5
+      yaw_rate_tracking: 1.875
+      end_effector_pose_tracking: 2.0
+      feet_air_time: 2.5
+      gait_contact_force_shaping: 2.0
+      gait_contact_velocity_shaping: 2.0
+      swing_foot_clearance_error: -4.0
+      flat_base_orientation: -2.5
+      leg_posture_deviation_during_locomotion: -0.25
+      foot_contact_during_manipulation: 1.0
+      standing_leg_posture_deviation: -0.2
+      base_tilt_tolerance_during_manipulation: 0.75
+      base_height_error: -5.0
+      vertical_base_velocity: -2.0
+      base_roll_pitch_rate: -0.05
+      leg_action_rate: -0.01
+      arm_action_rate: -0.08
+      leg_torque: -2.0e-4
+      rear_hip_torque_extra: -3.0e-4
+      arm_torque: -5.0e-4
+      leg_joint_acc: -2.5e-7
+      arm_acc: -1.0e-5
+      undesired_body_contacts: -10.0
+      foot_sliding: -0.3
+      leg_joint_limits: -5.0
+      arm_joint_limits: -5.0

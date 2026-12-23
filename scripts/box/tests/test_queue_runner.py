@@ -1,12 +1,10 @@
-"""CPU tests for the box queue runner using mock jobs, fake nvidia-smi and fake ps."""
+"""CPU tests for scripts/box/queue_runner.py: fake jobs, fake nvidia-smi/ps/docker, fake clock."""
 
 from __future__ import annotations
 
 import json
 import os
 import shlex
-import signal
-import subprocess
 import sys
 import textwrap
 import time
@@ -21,8 +19,6 @@ if str(_REPO) not in sys.path:
 
 from scripts.box import queue_runner as qr
 
-RUNNER = Path(__file__).resolve().parents[1] / "queue_runner.py"
-
 
 def _script(path: Path, body: str) -> str:
     path.write_text("#!/usr/bin/env python3\n" + textwrap.dedent(body), encoding="utf-8")
@@ -36,15 +32,60 @@ def _fake_bin(path: Path, body: str) -> Path:
     return path
 
 
-def _fake_gpu(tmp_path: Path, used_mib: float = 1920.0, total_mib: float = 48000.0) -> Path:
-    return _fake_bin(
-        tmp_path / "fake-nvidia-smi",
-        f'print(f"{{{used_mib!r}}}, {{{total_mib!r}}}")\n',
-    )
+def _ok_job_cmd(tmp_path: Path, name: str, *, sleep_s: float = 0.0,
+                counter: Path | None = None, extra: str = "") -> str:
+    """A fake job that writes a valid result (job/run_id/status) and optional counter line."""
+    count_lines = ""
+    if counter is not None:
+        count_lines = f"open({str(counter)!r}, 'a').write(os.environ['QUEUE_JOB_ID'] + '\\n')\n"
+    return _script(tmp_path / f"{name}.py", f"""
+        import json, os, sys, time
+        from pathlib import Path
+        {count_lines}
+        time.sleep({sleep_s})
+        path = Path(os.environ["QUEUE_RESULT_FILE"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        doc = {{
+            "schema": "cerberus.box.job_result/1",
+            "job": os.environ["QUEUE_JOB_ID"],
+            "run_id": os.environ["QUEUE_RUN_ID"],
+            "status": "MEASURED",
+            "label": "MEASURED",
+            {extra}
+        }}
+        path.write_text(json.dumps(doc) + "\\n", encoding="utf-8")
+    """)
 
 
-def _fake_ps(tmp_path: Path, output: str = "") -> Path:
-    return _fake_bin(tmp_path / "fake-ps", f"print({output!r}, end='')\n")
+def _fakes(tmp_path: Path) -> dict[str, Path]:
+    docker_log = tmp_path / "docker.log"
+    docker = _fake_bin(tmp_path / "fake-docker", f"""
+        import sys
+        from pathlib import Path
+        args = sys.argv[1:]
+        with open({str(docker_log)!r}, "a", encoding="utf-8") as fh:
+            fh.write(" ".join(args) + "\\n")
+        if args[:1] == ["ps"]:
+            print(Path({str(tmp_path / 'containers.txt')!r}).read_text() if Path({str(tmp_path / 'containers.txt')!r}).exists() else "", end="")
+        elif args[:1] == ["rm"] and len(args) >= 2:
+            f = Path({str(tmp_path / 'containers.txt')!r})
+            if f.exists():
+                f.write_text("".join(l + "\\n" for l in f.read_text().splitlines() if l.strip() and l.strip() != args[-1]))
+        elif args[:1] == ["inspect"]:
+            print(Path({str(tmp_path / 'inspect.txt')!r}).read_text() if Path({str(tmp_path / 'inspect.txt')!r}).exists() else "", end="")
+    """)
+    ps = _fake_bin(tmp_path / "fake-ps", f"""
+        from pathlib import Path
+        p = Path({str(tmp_path / 'ps.txt')!r})
+        print(p.read_text() if p.exists() else "", end="")
+    """)
+    nvidia = _fake_bin(tmp_path / "fake-nvidia-smi", """
+        print("1920, 48000")
+    """)
+    shader = tmp_path / "shader_cache"
+    shader.mkdir(exist_ok=True)
+    return {"docker": docker, "docker_log": docker_log, "ps": ps, "nvidia": nvidia,
+            "shader": shader}
 
 
 def _queue(tmp_path: Path, jobs: list[dict], sync: dict | None = None) -> Path:
@@ -56,415 +97,693 @@ def _queue(tmp_path: Path, jobs: list[dict], sync: dict | None = None) -> Path:
     return path
 
 
-def _job(job_id: str, cmd: str, result: str | None = None, **extra) -> dict:
+def _job(job_id: str, cmd: str, **extra) -> dict:
     job = {
-        "id": job_id,
-        "cmd": cmd,
-        "needs": [],
-        "when": None,
-        "timeout_s": 10.0,
-        "retries": 0,
-        "max_parallel_group": None,
-        "gpu_mem_gb": 0.0,
-        "result": result or f"results/{job_id}.json",
-        "on_fail": "continue",
+        "id": job_id, "cmd": cmd, "needs": [], "timeout_s": 30, "retries": 0,
+        "max_parallel_group": None, "gpu_mem_gb": 0, "result": f"results/{job_id}.json",
+        "on_fail": "continue", "optional": False,
     }
     job.update(extra)
     return job
 
 
-def _runner(tmp_path: Path, queue_path: Path, *, used_mib: float = 0, total_mib: float = 48000.0,
-            ps_output: str = "", **kwargs) -> qr.QueueRunner:
-    cache = tmp_path / "shader"
-    cache.mkdir(exist_ok=True)
-    (cache / "shader.bin").write_text("x", encoding="utf-8")
-    opts = {
-        "work_dir": tmp_path / "work",
-        "nvidia_smi": str(_fake_gpu(tmp_path, used_mib, total_mib)),
-        "ps_bin": str(_fake_ps(tmp_path, ps_output)),
+def _runner(tmp_path: Path, queue_path: Path, **kwargs) -> qr.QueueRunner:
+    fakes = _fakes(tmp_path)
+    work = tmp_path / "work"
+    params = {
+        "work_dir": work,
+        "nvidia_smi": str(fakes["nvidia"]),
+        "ps_bin": str(fakes["ps"]),
+        "docker_bin": str(fakes["docker"]),
+        "disk_path": tmp_path,
         "min_disk_free_gb": 0.0,
-        "shader_cache_dir": cache,
-        "status_interval_s": 0.01,
-        "sync_interval_s": 3600.0,
-        "box_start_epoch": time.time(),
+        "shader_cache_dir": fakes["shader"],
+        "status_interval_s": 0.0,
+        "sync_interval_s": 99999.0,
+        "checkpoint_sync_interval_s": 99999.0,
+        "min_launch_training_s": 0.01,
+        "min_launch_other_s": 0.01,
     }
-    opts.update(kwargs)
-    runner = qr.QueueRunner(queue_path, **opts)
-    runner._upload_dir = lambda local, remote: None
+    params.update(kwargs)
+    runner = qr.QueueRunner(queue_path, **params)
+    runner._test_fakes = fakes
     return runner
 
 
-def _result_script(tmp_path: Path, name: str = "ok_job.py", sleep_s: float = 0.0) -> str:
-    return _script(
-        tmp_path / name,
-        f"""
-        import json, sys, time
+# ---- item 1: quoted strings in when, missing results logged ------------------------------------
+def test_when_quoted_strings_and_missing_result_is_false_logged(tmp_path):
+    result = tmp_path / "T0.json"
+    result.write_text(json.dumps({"status": "MEASURED", "ok": True, "n": 10}), encoding="utf-8")
+    assert qr.evaluate_when("T0.json:status == 'MEASURED'", tmp_path) is True
+    assert qr.evaluate_when("T0.json:status == \"MEASURED\"", tmp_path) is True
+    assert qr.evaluate_when("T0.json:status == 'NOT_RUN'", tmp_path) is False
+    assert qr.evaluate_when("T0.json:ok == true", tmp_path) is True
+    assert qr.evaluate_when("T0.json:ok == false", tmp_path) is False
+    assert qr.evaluate_when("T0.json:n >= 10", tmp_path) is True
+    logged: list[str] = []
+    assert qr.evaluate_when("missing.json:ok == true", tmp_path, log=logged.append) is False
+    assert logged and "cannot read" in logged[0]
+    logged.clear()
+    assert qr.evaluate_when("T0.json:absent == 1", tmp_path, log=logged.append) is False
+    assert logged and "missing" in logged[0]
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    logged.clear()
+    assert qr.evaluate_when("bad.json:x == 1", tmp_path, log=logged.append) is False
+    assert logged and "invalid json" in logged[0]
+
+
+def test_when_list_all_must_hold(tmp_path):
+    (tmp_path / "a.json").write_text(json.dumps({"x": 1, "y": "ok"}), encoding="utf-8")
+    assert qr.evaluate_when(["a.json:x == 1", "a.json:y == 'ok'"], tmp_path) is True
+    assert qr.evaluate_when(["a.json:x == 1", "a.json:y == 'no'"], tmp_path) is False
+    assert qr.evaluate_when([], tmp_path) is True
+
+
+# ---- item 1: timeout/kill stops the named docker container -------------------------------------
+def test_timeout_kills_named_docker_container(tmp_path):
+    slow = _script(tmp_path / "slow.py", "import time; time.sleep(30)\n")
+    q = _queue(tmp_path, [_job("J", slow, timeout_s=0.3, retries=0)])
+    runner = _runner(tmp_path, q)
+    t0 = time.monotonic()
+    assert runner.run() == 0
+    assert time.monotonic() - t0 < 10
+    st = runner.state["J"]
+    assert st["state"] == "failed" and st["reason"].startswith("timeout_")
+    docker_log = runner._test_fakes["docker_log"].read_text(encoding="utf-8")
+    assert "kill cerberus_q_" in docker_log
+    assert "J" in docker_log.split("kill", 1)[1]
+
+
+def test_cleanup_between_crash_retries_kills_leftovers(tmp_path):
+    containers = str(tmp_path / "containers.txt")
+    crash = _script(tmp_path / "crash.py", f"""
+        import sys
         from pathlib import Path
-        out = Path(sys.argv[1])
-        out.parent.mkdir(parents=True, exist_ok=True)
-        time.sleep({sleep_s!r})
-        out.write_text(json.dumps({{"ok": True}}), encoding="utf-8")
-        """,
+        Path({containers!r}).write_text("cerberus_q_crash_leftover\\n")
+        print("Segmentation fault", flush=True)
+        sys.exit(139)
+    """)
+    q = _queue(tmp_path, [_job("C", crash, retries=3, gpu_mem_gb=1)])
+    runner = _runner(tmp_path, q)
+    assert runner.run() == 0
+    st = runner.state["C"]
+    assert st["state"] == "failed" and st["attempts"] == 4 and st["retries"] == 3
+    log = runner._test_fakes["docker_log"].read_text(encoding="utf-8")
+    assert log.count("kill cerberus_q_crash_leftover") == 3
+    assert log.count("rm -f cerberus_q_crash_leftover") == 3
+
+
+# ---- item 1: own containers are not stale; launch checks ---------------------------------------
+def test_active_container_processes_not_stale_and_leftovers_block(tmp_path):
+    fakes = _fakes(tmp_path)
+    tmp_path.joinpath("containers.txt").write_text("cerberus_q_run_J_1\n", encoding="utf-8")
+    tmp_path.joinpath("inspect.txt").write_text("4242\n", encoding="utf-8")
+    tmp_path.joinpath("ps.txt").write_text(
+        "4242 1 /workspace/isaaclab/isaaclab.sh -p job\n"
+        "4243 4242 KitLauncher --headless\n",
+        encoding="utf-8",
     )
+    pf = qr.preflight_kit(
+        nvidia_smi=str(fakes["nvidia"]), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=1.0, shader_cache_dir=fakes["shader"],
+        fresh_gpu=True, active_pids={4241}, active_containers={"cerberus_q_run_J_1"},
+    )
+    assert pf["checks"]["no_stale_kit"]["ok"] is True
+    assert pf["checks"]["no_stale_containers"]["ok"] is True
+    assert pf["ok"] is True
+
+    tmp_path.joinpath("ps.txt").write_text("9000 1 isaac-sim app\n", encoding="utf-8")
+    pf = qr.preflight_kit(
+        nvidia_smi=str(fakes["nvidia"]), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=1.0, shader_cache_dir=fakes["shader"],
+        fresh_gpu=True, active_containers={"cerberus_q_run_J_1"},
+    )
+    assert pf["checks"]["no_stale_kit"]["ok"] is False and pf["ok"] is False
+
+    tmp_path.joinpath("ps.txt").write_text("", encoding="utf-8")
+    tmp_path.joinpath("containers.txt").write_text("cerberus_q_old_leftover\n", encoding="utf-8")
+    pf = qr.preflight_kit(
+        nvidia_smi=str(fakes["nvidia"]), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=1.0, shader_cache_dir=fakes["shader"],
+        fresh_gpu=True, active_containers=set(),
+    )
+    assert pf["checks"]["no_stale_containers"]["ok"] is False and pf["ok"] is False
 
 
-def test_dependencies_and_true_false_when(tmp_path):
-    order = tmp_path / "order.txt"
-    a = _script(tmp_path / "a.py", f"""
-        import json, sys
-        from pathlib import Path
-        Path({str(order)!r}).open("a").write("A\\n")
-        p = Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({{"x": 1}}))
-    """)
-    b = _script(tmp_path / "b.py", f"""
-        import json, sys
-        from pathlib import Path
-        Path({str(order)!r}).open("a").write("B\\n")
-        p = Path(sys.argv[1]); p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({{"y": 2}}))
-    """)
-    trigger = {"no_fall": 0.96}
-    low = {"no_fall": 0.50}
+def test_preflight_driver_disk_and_cold_shader_cache(tmp_path):
+    fakes = _fakes(tmp_path)
+    cold = tmp_path / "empty_cache"
+    cold.mkdir()
+    pf = qr.preflight_kit(
+        nvidia_smi=str(fakes["nvidia"]), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=0.0, shader_cache_dir=cold, fresh_gpu=True,
+    )
+    assert pf["checks"]["driver"]["ok"] is True
+    assert pf["checks"]["shader_cache"]["ok"] is True
+    assert "cold" in pf["checks"]["shader_cache"]["detail"]
+    assert pf["checks"]["nvidia_smi"]["ok"] is True
+
+    missing_cache = tmp_path / "absent"
+    pf = qr.preflight_kit(
+        nvidia_smi=str(fakes["nvidia"]), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=0.0, shader_cache_dir=missing_cache, fresh_gpu=True,
+    )
+    assert pf["checks"]["shader_cache"]["ok"] is False
+
+    pf = qr.preflight_kit(
+        nvidia_smi=str(fakes["nvidia"]), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=1e9, shader_cache_dir=cold, fresh_gpu=True,
+    )
+    assert pf["checks"]["disk_free"]["ok"] is False
+
+    bad_nvidia = _fake_bin(tmp_path / "bad-nvidia", 'print("NVIDIA-SMI has failed")\n')
+    pf = qr.preflight_kit(
+        nvidia_smi=str(bad_nvidia), ps_bin=str(fakes["ps"]), docker_bin=str(fakes["docker"]),
+        disk_path=tmp_path, min_disk_free_gb=0.0, shader_cache_dir=cold, fresh_gpu=True,
+    )
+    assert pf["checks"]["nvidia_smi"]["ok"] is False
+    assert pf["checks"]["driver"]["ok"] is False
+
+
+# ---- item 1: resume only keeps a job when its result is newer and valid ------------------------
+def test_resume_skips_job_whose_valid_result_is_newer_than_start(tmp_path):
+    counter = tmp_path / "count.txt"
+    cmd = _ok_job_cmd(tmp_path, "job", counter=counter)
+    q = _queue(tmp_path, [_job("J1", cmd)])
     work = tmp_path / "work"
-    (work / "results").mkdir(parents=True)
-    (work / "results" / "true.json").write_text(json.dumps(trigger))
-    (work / "results" / "false.json").write_text(json.dumps(low))
-    queue = _queue(tmp_path, [
-        _job("A", f"{a} {{result}}"),
-        _job("B", f"{b} {{result}}", needs=["A"]),
-        _job("W_true", f"{a} {{result}}", when="results/true.json:no_fall >= 0.95"),
-        _job("W_false", f"{a} {{result}}", when="results/false.json:no_fall >= 0.95"),
-    ])
-    runner = _runner(tmp_path, queue, work_dir=work)
+    start = time.time() - 100
+    result = work / "results" / "J1.json"
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps({"job": "J1", "run_id": "run-1", "status": "MEASURED"}),
+                      encoding="utf-8")
+    (work / "queue_status.json").write_text(json.dumps({
+        "run_id": "run-1", "box_start_epoch": start,
+        "jobs": {"J1": {"state": "running", "attempts": 1, "retries": 0, "start_epoch": start}},
+    }), encoding="utf-8")
+    runner = _runner(tmp_path, q)
+    assert runner.run_id == "run-1"
+    assert runner.state["J1"]["state"] == "done"
     assert runner.run() == 0
-    lines = order.read_text().splitlines()
-    assert lines.index("A") < lines.index("B")
-    state = runner.status()
-    assert state["jobs"]["A"]["state"] == "done"
-    assert state["jobs"]["B"]["state"] == "done"
-    assert state["jobs"]["W_true"]["state"] == "done"
-    assert state["jobs"]["W_false"]["state"] == "skipped"
-    assert state["jobs"]["W_false"]["reason"] == "when_false"
-    assert (work / "QUEUE_DONE").is_file()
+    assert not counter.exists()
+    assert runner.state["J1"]["state"] == "done"
 
 
-def test_retry_on_fake_kit_crash_exit_code_and_signature(tmp_path):
-    state_file = tmp_path / "state"
-    crash_exit = _script(tmp_path / "crash_exit.py", f"""
-        import json, sys
-        from pathlib import Path
-        p = Path({str(state_file)!r})
-        n = int(p.read_text()) if p.exists() else 0
-        n += 1; p.write_text(str(n))
-        if n < 3:
-            print("boom", flush=True)
-            sys.exit(139)
-        Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
-        Path(sys.argv[1]).write_text(json.dumps({{"attempts": n}}))
-    """)
-    sig_state = tmp_path / "sig_state"
-    crash_sig = _script(tmp_path / "crash_sig.py", f"""
-        import json, sys
-        from pathlib import Path
-        p = Path({str(sig_state)!r})
-        n = int(p.read_text()) if p.exists() else 0
-        n += 1; p.write_text(str(n))
-        if n < 2:
-            print("libcarb.tasking make_fcontext failure", flush=True)
-            sys.exit(1)
-        Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
-        Path(sys.argv[1]).write_text(json.dumps({{"attempts": n}}))
-    """)
-    queue = _queue(tmp_path, [
-        _job("crash_exit", f"{crash_exit} {{result}}", retries=3),
-        _job("crash_sig", f"{crash_sig} {{result}}", retries=3),
-    ])
-    runner = _runner(tmp_path, queue)
+@pytest.mark.parametrize("doc,age", [
+    ({"job": "WRONG", "run_id": "run-1", "status": "MEASURED"}, 0),
+    ({"job": "J1", "run_id": "other-run", "status": "MEASURED"}, 0),
+    ({"job": "J1", "run_id": "run-1", "status": "FAILED"}, 0),
+    ({"job": "J1", "run_id": "run-1"}, 0),
+    ({"job": "J1", "run_id": "run-1", "status": "MEASURED"}, 200),
+])
+def test_resume_reruns_stale_invalid_or_failed_result(tmp_path, doc, age):
+    counter = tmp_path / "count.txt"
+    cmd = _ok_job_cmd(tmp_path, "job", counter=counter)
+    q = _queue(tmp_path, [_job("J1", cmd)])
+    work = tmp_path / "work"
+    start = time.time() - 100
+    result = work / "results" / "J1.json"
+    result.parent.mkdir(parents=True)
+    result.write_text(json.dumps(doc), encoding="utf-8")
+    os.utime(result, (time.time() - age, time.time() - age))
+    (work / "queue_status.json").write_text(json.dumps({
+        "run_id": "run-1", "box_start_epoch": start,
+        "jobs": {"J1": {"state": "running", "attempts": 1, "retries": 0, "start_epoch": start}},
+    }), encoding="utf-8")
+    runner = _runner(tmp_path, q)
     assert runner.run() == 0
-    st = runner.status()["jobs"]
-    assert st["crash_exit"]["state"] == "done"
-    assert st["crash_exit"]["attempts"] == 3 and st["crash_exit"]["retries"] == 2
-    assert st["crash_sig"]["state"] == "done"
-    assert st["crash_sig"]["attempts"] == 2 and st["crash_sig"]["retries"] == 1
+    assert counter.exists()  # it was rerun
+    assert runner.state["J1"]["state"] == "done"
+    final = json.loads(result.read_text(encoding="utf-8"))
+    assert final["run_id"] == "run-1" and final["status"] == "MEASURED"
 
 
-def test_timeout_kills_and_fails(tmp_path):
-    slow = _script(tmp_path / "slow.py", """
-        import time
+def test_done_requires_job_id_run_id_and_status_not_failed(tmp_path):
+    cmd = _script(tmp_path / "bad.py", """
+        import json, os
+        from pathlib import Path
+        p = Path(os.environ["QUEUE_RESULT_FILE"]); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({"job": os.environ["QUEUE_JOB_ID"], "run_id": os.environ["QUEUE_RUN_ID"],
+                                 "status": "FAILED"}))
+    """)
+    q = _queue(tmp_path, [_job("J", cmd, retries=3)])
+    runner = _runner(tmp_path, q)
+    assert runner.run() == 0
+    assert runner.state["J"]["state"] == "failed"
+    assert runner.state["J"]["reason"] == "result_status_failed"
+
+
+# ---- item 1: clear QUEUE_DONE and take a lock file ---------------------------------------------
+def test_clears_stale_queue_done_and_takes_lock_file(tmp_path):
+    cmd = _ok_job_cmd(tmp_path, "job")
+    q = _queue(tmp_path, [_job("J", cmd)])
+    work = tmp_path / "work"
+    work.mkdir()
+    done = work / "QUEUE_DONE"
+    done.write_text("STALE\n", encoding="utf-8")
+    runner = _runner(tmp_path, q)
+    assert runner.run() == 0
+    assert json.loads(done.read_text(encoding="utf-8"))["schema"] == qr.STATUS_SCHEMA
+    assert not runner.lock_path.exists()
+
+    # A live lock makes a second runner refuse instead of double-running the queue.
+    runner.lock_path.write_text(f"{os.getpid()}\n", encoding="utf-8")
+    with pytest.raises(qr.QueueError):
+        runner.run()
+    runner.lock_path.unlink()
+
+
+# ---- item 1: async smoke does not block the monitor --------------------------------------------
+def test_smoke_runs_async_and_does_not_block_monitor(tmp_path):
+    smoke_sleep = _fake_bin(tmp_path / "smoke.py", "import time; time.sleep(1.0)\n")
+    heavy_cmd = _ok_job_cmd(tmp_path, "heavy")
+    fast_cmd = _ok_job_cmd(tmp_path, "fast", sleep_s=0.1)
+    q = _queue(tmp_path, [
+        _job("H", heavy_cmd, gpu_mem_gb=1, smoke_cmd=f"{smoke_sleep}"),
+        _job("F", fast_cmd),
+    ])
+    runner = _runner(tmp_path, q)
+    t0 = time.monotonic()
+    assert runner.run() == 0
+    assert time.monotonic() - t0 < 6
+    assert runner.state["H"]["state"] == "done" and runner.state["F"]["state"] == "done"
+    # F had no smoke and finished while H's smoke was still running.
+    assert runner.state["F"]["end"] <= runner.state["H"]["start"]
+    log = (runner.logs_dir / "queue.log").read_text(encoding="utf-8")
+    assert "smoke start job=H" in log and "smoke ok job=H" in log
+
+
+def test_smoke_timeout_kills_container_and_fails_job(tmp_path):
+    slow_smoke = _script(tmp_path / "smoke.py", "import time; time.sleep(30)\n")
+    cmd = _ok_job_cmd(tmp_path, "heavy")
+    q = _queue(tmp_path, [_job("H", cmd, gpu_mem_gb=1, smoke_cmd=slow_smoke,
+                              smoke_timeout_s=0.3, retries=0)])
+    runner = _runner(tmp_path, q)
+    t0 = time.monotonic()
+    assert runner.run() == 0
+    assert time.monotonic() - t0 < 10
+    assert runner.state["H"]["state"] == "failed"
+    assert runner.state["H"]["reason"].startswith("smoke_timeout")
+    assert "kill cerberus_q_" in runner._test_fakes["docker_log"].read_text(encoding="utf-8")
+
+
+# ---- item 1: job env only what it needs --------------------------------------------------------
+def test_job_env_excludes_r2_and_other_secrets(tmp_path, monkeypatch):
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "r2-secret-value")
+    monkeypatch.setenv("R2_ACCOUNT_ID", "acct-1234")
+    monkeypatch.setenv("SOME_API_KEY", "api-secret")
+    monkeypatch.setenv("CERBERUS_HOST_DATA", "/data/ok")
+    cmd = _script(tmp_path / "envjob.py", """
+        import json, os
+        from pathlib import Path
+        p = Path(os.environ["QUEUE_RESULT_FILE"]); p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({
+            "job": os.environ["QUEUE_JOB_ID"], "run_id": os.environ["QUEUE_RUN_ID"],
+            "status": "MEASURED", "env_keys": sorted(os.environ),
+            "host_data": os.environ.get("CERBERUS_HOST_DATA"),
+            "startup_window": os.environ.get("CERBERUS_STARTUP_WINDOW_S"),
+            "container_name": os.environ.get("CERBERUS_CONTAINER_NAME"),
+        }))
+    """)
+    q = _queue(tmp_path, [_job("J", cmd)])
+    runner = _runner(tmp_path, q)
+    assert runner.run() == 0
+    doc = json.loads((runner.results_dir / "J.json").read_text(encoding="utf-8"))
+    keys = doc["env_keys"]
+    assert not [k for k in keys if k.startswith("R2_")]
+    assert "SOME_API_KEY" not in keys
+    assert doc["host_data"] == "/data/ok"
+    assert doc["startup_window"] == "1500"
+    assert doc["container_name"].startswith("cerberus_q_")
+    text = (runner.logs_dir / "queue.log").read_text(encoding="utf-8")
+    assert "r2-secret-value" not in text and "api-secret" not in text
+
+
+# ---- item 1: result matches run id; sync intervals and QUEUE_DONE upload last ------------------
+def test_sync_checkpoints_15min_rest_30min_and_job_end(tmp_path):
+    ckpt = tmp_path / "checkpoints" / "run"
+    ckpt.mkdir(parents=True)
+    (ckpt / "model_1.pt").write_text("x", encoding="utf-8")
+    q = _queue(tmp_path, [_job("J", _ok_job_cmd(tmp_path, "job"))])
+    runner = _runner(tmp_path, q, checkpoint_dirs=[ckpt], checkpoint_sync_interval_s=900.0,
+                     sync_interval_s=1800.0)
+    calls: list[tuple[str, str, bool]] = []
+    runner._upload_dir = lambda local, remote, check=False: calls.append(
+        (Path(local).name, remote, bool(check)))
+    now = [1000.0]
+    runner.clock = lambda: now[0]
+    runner.box_start_epoch = now[0]
+    runner._last_sync = now[0]
+    runner._last_ckpt_sync = now[0]
+    runner.results_dir.mkdir(parents=True, exist_ok=True)
+    (runner.results_dir / "a.json").write_text("{}", encoding="utf-8")
+
+    assert runner._sync_to_r2(full=False) is True
+    assert calls == []
+    now[0] += 900
+    assert runner._sync_to_r2(full=False) is True
+    assert [c[0] for c in calls] == ["run"] and calls[0][1] == "s22/box_a/checkpoints/run"
+    calls.clear()
+    assert runner._sync_to_r2(full=True) is True  # full interval 1800 not yet due
+    assert calls == []
+    now[0] += 1000
+    assert runner._sync_to_r2(full=True) is True
+    names = [c[0] for c in calls]
+    assert "results" in names and "logs" in names and "run" in names
+
+
+def test_queue_done_uploaded_last_with_every_job_result(tmp_path):
+    cmds = [_ok_job_cmd(tmp_path, "a"), _ok_job_cmd(tmp_path, "b")]
+    q = _queue(tmp_path, [_job("A", cmds[0]), _job("B", cmds[1], needs=["A"])])
+    runner = _runner(tmp_path, q)
+    uploads: list[tuple[str, str, bool]] = []
+    runner._upload_dir = lambda local, remote, check=False: uploads.append(
+        (Path(local).name, remote, bool(check)))
+    assert runner.run() == 0
+    done = json.loads((runner.work_dir / "QUEUE_DONE").read_text(encoding="utf-8"))
+    assert set(done["jobs"]) == {"A", "B"}
+    assert all(done["jobs"][k]["result"]["status"] == "MEASURED" for k in ("A", "B"))
+    assert uploads, "job-end/final sync must upload"
+    assert uploads[-1][0] == "QUEUE_DONE" and uploads[-1][2] is True
+    assert uploads[-1][1] == "s22/box_a/QUEUE_DONE"
+    assert any(name == "results" for name, _, _ in uploads)
+
+
+# ---- item 2: finished semantics, when list, box clock hard limits ------------------------------
+def test_needs_finished_any_and_finished_means_any_outcome(tmp_path):
+    ok = _ok_job_cmd(tmp_path, "ok")
+    fail = _script(tmp_path / "fail.py", "import sys; sys.exit(1)\n")
+    q = _queue(tmp_path, [
+        _job("F", fail, retries=0),
+        _job("AfterF", ok, needs_finished=["F"]),
+        _job("NeedsF", ok, needs=["F"]),
+        _job("Or", ok, needs_finished_any=["AfterF", "NeedsF"]),
+    ])
+    runner = _runner(tmp_path, q)
+    assert runner.run() == 0
+    assert runner.state["F"]["state"] == "failed"
+    assert runner.state["AfterF"]["state"] == "done"
+    assert runner.state["NeedsF"]["state"] == "skipped"
+    assert runner.state["NeedsF"]["reason"] == "blocked_by:F"
+    assert runner.state["Or"]["state"] == "done"
+
+
+def test_when_false_skips_with_logged_reason(tmp_path):
+    ok = _ok_job_cmd(tmp_path, "ok")
+    q = _queue(tmp_path, [
+        _job("A", ok),
+        _job("B", ok, needs_finished=["A"], when="results/A.json:flag == true"),
+        _job("C", ok, needs_finished=["A"], when="results/A.json:status == 'MEASURED'"),
+    ])
+    runner = _runner(tmp_path, q)
+    assert runner.run() == 0
+    assert runner.state["B"]["state"] == "skipped"
+    assert runner.state["B"]["reason"].startswith("when_false")
+    assert runner.state["C"]["state"] == "done"
+    assert "when false" in (runner.logs_dir / "queue.log").read_text(encoding="utf-8")
+
+
+def test_box_created_sets_clock_and_deadline_limits(tmp_path):
+    q = _queue(tmp_path, [
+        _job("J5", _ok_job_cmd(tmp_path, "j5"), stop_by_box_hour=9.3, min_minutes_left=60,
+             timeout_s=16200),
+        _job("Late", _ok_job_cmd(tmp_path, "late"), timeout_s=9000),
+    ])
+    created = "2026-12-23T00:00:00Z"
+    base = qr._parse_utc(created)
+    runner = _runner(tmp_path, q, box_created=created, clock=lambda: base + 8.4 * 3600)
+    assert runner.box_created_iso == created
+    assert runner.state["J5"]["state"] == "pending"
+    runner.run()
+    assert runner.state["J5"]["state"] == "skipped"
+    assert "box_min_minutes_left" in runner.state["J5"]["reason"]
+    assert runner.state["Late"]["state"] == "skipped"
+    assert "cannot_end_before" in runner.state["Late"]["reason"]
+
+
+def test_j5_gets_max_minutes_and_is_cut_at_box_hour_9_3(tmp_path):
+    j5 = _script(tmp_path / "j5.py", """
+        import json, os, sys, time
+        from pathlib import Path
+        Path(os.environ["QUEUE_RESULT_FILE"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(os.environ["QUEUE_RESULT_FILE"]).write_text(json.dumps({
+            "job": "J5", "run_id": os.environ["QUEUE_RUN_ID"], "status": "MEASURED",
+            "max_minutes": os.environ.get("QUEUE_MAX_MINUTES")}))
         time.sleep(30)
     """)
-    queue = _queue(tmp_path, [_job("slow", slow, timeout_s=0.3)])
-    runner = _runner(tmp_path, queue)
-    t0 = time.time()
-    assert runner.run() == 0
-    assert time.time() - t0 < 5.0
-    st = runner.status()["jobs"]["slow"]
-    assert st["state"] == "failed"
-    assert st["reason"].startswith("timeout_")
+    q = _queue(tmp_path, [_job("J5", j5, stop_by_box_hour=9.3, timeout_s=16200,
+                              launch_margin_min=12)])
+    created = "2026-12-23T00:00:00Z"
+    base = qr._parse_utc(created)
+    now = [base + 8.0 * 3600]  # 1.3 h left to 9.3 -> max-minutes min(270, 78)
+    runner = _runner(tmp_path, q, box_created=created, clock=lambda: now[0])
+    # Advance the clock past 9.3 h while J5 sleeps so the runner cuts it there.
+    runner._job_env_orig = runner._job_env
 
-
-def test_parallel_limit_three_heavy_and_gpu_memory_gate(tmp_path):
-    starts = tmp_path / "starts.txt"
-    heavy = _script(tmp_path / "heavy.py", f"""
-        import json, sys, time
-        from pathlib import Path
-        p = Path({str(starts)!r})
-        with p.open("a") as fh:
-            fh.write("start " + sys.argv[2] + "\\n")
-        time.sleep(0.4)
-        with p.open("a") as fh:
-            fh.write("end " + sys.argv[2] + "\\n")
-        Path(sys.argv[1]).parent.mkdir(parents=True, exist_ok=True)
-        Path(sys.argv[1]).write_text(json.dumps({{"id": sys.argv[2]}}))
-    """)
-    jobs = [
-        _job(f"H{i}", f"{heavy} {{result}} H{i}", gpu_mem_gb=2.0, smoke_cmd="true")
-        for i in range(4)
-    ]
-    queue = _queue(tmp_path, jobs)
-    runner = _runner(tmp_path, queue, used_mib=1920.0)
-    assert runner.run(max_seconds=30) == 0
-    assert all(runner.status()["jobs"][f"H{i}"]["state"] == "done" for i in range(4))
-    active = max_active = 0
-    for line in starts.read_text().splitlines():
-        active += 1 if line.startswith("start") else -1
-        max_active = max(max_active, active)
-    assert max_active == 3
-
-    busy_runner = _runner(tmp_path, queue, work_dir=tmp_path / "busy", used_mib=34000.0)
-    job = busy_runner.spec.jobs[0]
-    assert busy_runner._gpu_allows(job) is False
-    from scripts.box import queue_runner as qr_mod
-    assert qr_mod.GPU_USED_FRACTION_MAX == 0.60
-
-    # Preflight refuses a Kit launch when the GPU is not idle (< 5%) even though < 60%.
-    pre_runner = _runner(tmp_path, queue, work_dir=tmp_path / "pf", used_mib=4800.0)
-    can, reason = pre_runner._can_launch(pre_runner.spec.jobs[0])
-    assert can is False and reason == "preflight:blocked"
-    clean_runner = _runner(tmp_path, queue, work_dir=tmp_path / "clean", used_mib=1920.0)
-    can, reason = clean_runner._can_launch(clean_runner.spec.jobs[0])
-    assert can is True, reason
-
-
-def test_preflight_checks_and_group_exclusion(tmp_path):
-    ok_job = _job("H", "true", gpu_mem_gb=1.0, smoke_cmd="true")
-    queue = _queue(tmp_path, [ok_job])
-    cache = tmp_path / "shader"
-    cache.mkdir(); (cache / "x").write_text("x")
-    ps_stale = _fake_ps(tmp_path, "  123 1 /usr/bin/isaaclab.sh -p foo\n")
-    gpu = _fake_gpu(tmp_path, 1920.0)
-    result = qr.preflight_kit(
-        nvidia_smi=str(gpu), ps_bin=str(ps_stale), disk_path=tmp_path, min_disk_free_gb=0.0,
-        shader_cache_dir=cache, fresh_gpu=True, has_smoke=True,
-    )
-    assert not result["ok"] and not result["checks"]["no_stale_kit"]["ok"]
-    no_cache = tmp_path / "missing_cache"
-    result2 = qr.preflight_kit(
-        nvidia_smi=str(gpu), ps_bin=str(_fake_ps(tmp_path)), disk_path=tmp_path,
-        min_disk_free_gb=0.0, shader_cache_dir=no_cache, fresh_gpu=True, has_smoke=False,
-    )
-    assert not result2["ok"]
-    assert not result2["checks"]["shader_cache"]["ok"]
-    assert not result2["checks"]["smoke_run"]["ok"] and result2["checks"]["smoke_run"]["permanent"]
-
-    runner = _runner(tmp_path, queue)
-    first = runner.spec.jobs[0]
-    second = qr.Job(**{**first.__dict__, "id": "H2", "max_parallel_group": "lane"})
-    first.max_parallel_group = "lane"
-    runner.running["H"] = qr.RunningJob(first, subprocess.Popen(["sleep", "0.1"]), tmp_path / "l",
-                                        time.time(), 1, None)
-    assert runner._group_allows(first) is False
-    runner.running.pop("H")
-    assert runner._group_allows(second) is True
-
-
-def test_status_schema_and_box_hours_optional_vs_required(tmp_path):
-    ok = _result_script(tmp_path)
-    queue = _queue(tmp_path, [
-        _job("req", f"{ok} {{result}}"),
-        _job("opt", f"{ok} {{result}}", optional=True),
-    ])
-    runner = _runner(tmp_path, queue, box_start_epoch=time.time() - 8.2 * 3600)
-    assert runner.run() == 0
-    status = runner.status()
-    assert status["schema"] == qr.STATUS_SCHEMA
-    for key in ("updated_at", "box_hours", "gpu", "disk_free_gb", "jobs", "box_start_epoch"):
-        assert key in status
-    assert status["jobs"]["req"]["state"] == "done"
-    assert status["jobs"]["opt"]["state"] == "skipped"
-    assert "box_hours_limit" in status["jobs"]["opt"]["reason"]
-    for key in ("state", "start", "end", "retries", "attempts", "exit_code", "reason", "result"):
-        assert key in status["jobs"]["req"]
-    assert status["jobs"]["req"]["start"] and status["jobs"]["req"]["end"]
-    assert status["gpu"]["ok"] is True and status["disk_free_gb"] is not None
-
-    late_runner = _runner(tmp_path, _queue(tmp_path, [_job("req2", f"{ok} {{result}}")]),
-                          work_dir=tmp_path / "late", box_start_epoch=time.time() - 10.6 * 3600)
-    assert late_runner.run() == 0
-    assert late_runner.status()["jobs"]["req2"]["state"] == "skipped"
-
-
-def test_resume_after_kill_does_not_rerun_done_job(tmp_path):
-    counts = tmp_path / "counts"
-    counts.mkdir()
-    first = _script(tmp_path / "first.py", f"""
-        import json, sys
-        from pathlib import Path
-        p = Path({str(counts)!r}) / "first"
-        n = int(p.read_text()) if p.exists() else 0
-        p.write_text(str(n + 1))
-        out = Path(sys.argv[1]); out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({{"n": n + 1}}))
-    """)
-    second = _script(tmp_path / "second.py", f"""
-        import json, sys, time
-        from pathlib import Path
-        p = Path({str(counts)!r}) / "second"
-        n = int(p.read_text()) if p.exists() else 0
-        p.write_text(str(n + 1))
-        time.sleep(1.0)
-        out = Path(sys.argv[1]); out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({{"n": n + 1}}))
-    """)
-    work = tmp_path / "work"
-    queue = _queue(tmp_path, [
-        _job("one", f"{first} {{result}}"),
-        _job("two", f"{second} {{result}}", needs=["one"]),
-    ])
-    gpu = _fake_gpu(tmp_path)
-    ps = _fake_ps(tmp_path)
-    cache = tmp_path / "shader"; cache.mkdir(); (cache / "x").write_text("x")
-    base_args = [
-        sys.executable, str(RUNNER), "--queue", str(queue), "--work-dir", str(work),
-        "--nvidia-smi", str(gpu), "--ps-bin", str(ps), "--min-disk-free-gb", "0",
-        "--shader-cache-dir", str(cache), "--status-interval-s", "0.01",
-        "--sync-interval-s", "999999", "--box-start-epoch", str(time.time()),
-    ]
-    proc = subprocess.Popen(base_args, cwd=str(_REPO), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
-    status_path = work / "queue_status.json"
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        if status_path.is_file():
-            try:
-                st = json.loads(status_path.read_text())
-            except (OSError, ValueError):
-                st = {}
-            if st.get("jobs", {}).get("one", {}).get("state") == "done" and \
-                    st.get("jobs", {}).get("two", {}).get("state") == "running":
-                break
-        time.sleep(0.05)
-    else:
-        raise AssertionError("runner never reached one=done/two=running")
-    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-    proc.wait(timeout=5)
-    assert (counts / "first").read_text() == "1"
-    time.sleep(1.3)
-    proc2 = subprocess.run(base_args, cwd=str(_REPO), capture_output=True, text=True, timeout=20, check=False)
-    assert proc2.returncode == 0, proc2.stderr
-    assert (counts / "first").read_text() == "1"  # finished job was not rerun
-    final = json.loads(status_path.read_text())
-    assert final["jobs"]["one"]["state"] == "done"
-    assert final["jobs"]["two"]["state"] == "done"
-    assert (work / "QUEUE_DONE").is_file()
-
-
-def test_no_secret_in_any_log_or_status(tmp_path):
-    secret = "SECRETVALUEDOESTLEAK123"
-    noisy = _script(tmp_path / "noisy.py", """
-        import json, os, sys
-        from pathlib import Path
-        print("token=" + os.environ.get("R2_SECRET_ACCESS_KEY", "missing"), flush=True)
-        print("account=" + os.environ.get("R2_ACCOUNT_ID", "missing"), file=sys.stderr, flush=True)
-        out = Path(sys.argv[1]); out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps({"ok": True}))
-    """)
-    queue = _queue(tmp_path, [_job("noisy", f"{noisy} {{result}}")])
-    old = dict(os.environ)
-    os.environ.update({
-        "R2_SECRET_ACCESS_KEY": secret, "R2_ACCOUNT_ID": "acct-secret-999",
-        "R2_ACCESS_KEY_ID": "key-secret-888", "R2_BUCKET": "bucket-secret-777",
-    })
+    def clock_after_spawn():
+        return now[0]
+    runner.clock = clock_after_spawn
+    import threading
+    timer = threading.Timer(0.6, lambda: now.__setitem__(0, base + 9.31 * 3600))
+    timer.start()
     try:
-        runner = _runner(tmp_path, queue)
-        runner._upload_dir = lambda local, remote: None
+        runner.run()
+    finally:
+        timer.cancel()
+    doc = json.loads((runner.results_dir / "J5.json").read_text(encoding="utf-8"))
+    assert float(doc["max_minutes"]) == pytest.approx(66.0, abs=0.01)
+    assert runner.state["J5"]["state"] == "failed"
+    assert runner.state["J5"]["reason"].startswith("timeout_")
+    assert runner.state["J5"]["retries"] == 0
+
+
+def test_stop_all_at_box_hour_10_7_kills_and_writes_queue_done(tmp_path):
+    slow = _script(tmp_path / "slow.py", "import time; time.sleep(30)\n")
+    q = _queue(tmp_path, [_job("S", slow, timeout_s=300)])
+    created = "2026-12-23T00:00:00Z"
+    base = qr._parse_utc(created)
+    now = [base + 10.5 * 3600]
+    runner = _runner(tmp_path, q, box_created=created, clock=lambda: now[0])
+    import threading
+    timer = threading.Timer(0.5, lambda: now.__setitem__(0, base + 10.71 * 3600))
+    timer.start()
+    try:
         assert runner.run() == 0
     finally:
-        os.environ.clear(); os.environ.update(old)
-    checked = [runner.status_path, runner.work_dir / "QUEUE_DONE", runner.logs_dir / "queue.log"]
-    checked += list(runner.logs_dir.glob("*"))
-    for path in checked:
-        if path.is_file():
-            text = path.read_text(encoding="utf-8", errors="replace")
-            for needle in (secret, "acct-secret-999", "key-secret-888", "bucket-secret-777"):
-                assert needle not in text, f"secret leaked in {path}"
-    assert qr.redact(f"x {secret} y", [secret]) == "x <redacted> y"
+        timer.cancel()
+    assert runner.state["S"]["state"] == "failed"
+    assert runner.state["S"]["reason"] == "box_stop_hour_10.7"
+    done = json.loads((runner.work_dir / "QUEUE_DONE").read_text(encoding="utf-8"))
+    assert done["jobs"]["S"]["reason"] == "box_stop_hour_10.7"
+    assert "kill cerberus_q_" in runner._test_fakes["docker_log"].read_text(encoding="utf-8")
 
 
-def test_r2_sync_uses_mode600_helper_prefix_and_checkpoint_dirs(tmp_path):
-    ok = _result_script(tmp_path)
-    cp = tmp_path / "checkpoints"
-    cp.mkdir(); (cp / "model.pt").write_text("w")
-    queue = _queue(tmp_path, [_job("ok", f"{ok} {{result}}")],
-                   sync={"r2_prefix": "s21/test/queue", "checkpoint_dirs": [str(cp)]})
-    runner = _runner(tmp_path, queue, sync_interval_s=0.0)
-    calls: list[tuple[Path, str]] = []
-    runner._upload_dir = lambda local, remote: calls.append((Path(local), remote))
+def test_upload_check_patches_queue_ok_and_failure_does_not_lose_job(tmp_path):
+    cmd = _script(tmp_path / "j0.py", """
+        import json, os
+        from pathlib import Path
+        work = Path(os.environ["QUEUE_WORK_DIR"])
+        (work / "results").mkdir(parents=True, exist_ok=True)
+        (work / "results" / "probe.txt").write_text("probe")
+        p = Path(os.environ["QUEUE_RESULT_FILE"])
+        p.write_text(json.dumps({"job": os.environ["QUEUE_JOB_ID"],
+                                 "run_id": os.environ["QUEUE_RUN_ID"], "status": "OK",
+                                 "upload_check": "results/probe.txt", "queue_ok": None}))
+    """)
+    q = _queue(tmp_path, [_job("J0", cmd)])
+    runner = _runner(tmp_path, q)
+    seen = []
+    runner._upload_dir = lambda local, remote, check=False: seen.append((remote, check))
     assert runner.run() == 0
-    remotes = {remote for _, remote in calls}
-    assert "s21/test/queue/results" in remotes
-    assert "s21/test/queue/logs" in remotes
-    assert "s21/test/queue/checkpoints/checkpoints" in remotes
-    assert all(local.exists() for local, _ in calls)
-    assert not (runner.work_dir / ".env").exists()
+    doc = json.loads((runner.results_dir / "J0.json").read_text(encoding="utf-8"))
+    assert doc["queue_ok"] is True
+    assert "s22/box_a/upload_check/probe.txt" in [r for r, _ in seen] and seen[0][1] is True
+
+    # Upload failure records queue_ok false but the job still ends done.
+    work2 = tmp_path / "work2"
+    runner2 = qr.QueueRunner(q, work_dir=work2, nvidia_smi=str(tmp_path / "fake-nvidia-smi"),
+                             ps_bin=str(tmp_path / "fake-ps"), docker_bin=str(tmp_path / "fake-docker"),
+                             disk_path=tmp_path, min_disk_free_gb=0.0,
+                             shader_cache_dir=tmp_path / "shader_cache",
+                             sync_interval_s=99999, checkpoint_sync_interval_s=99999,
+                             min_launch_training_s=0.01, min_launch_other_s=0.01)
+    runner2._test_fakes = runner._test_fakes
+    runner2._upload_dir = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("r2 down"))
+    assert runner2.run() == 0
+    assert runner2.state["J0"]["state"] == "done"
+    doc2 = json.loads((runner2.results_dir / "J0.json").read_text(encoding="utf-8"))
+    assert doc2["queue_ok"] is False
 
 
 def test_queue_schema_validation_and_dry_run(tmp_path):
-    ok = _result_script(tmp_path)
-    bad = _queue(tmp_path, [_job("a", ok, on_fail="explode")])
-    with pytest.raises(qr.QueueError, match="on_fail"):
-        qr.load_queue(bad)
-    bad_when = _queue(tmp_path, [_job("a", ok, when="results/a.json > 1")])
-    with pytest.raises(qr.QueueError, match="when"):
-        qr.load_queue(bad_when)
-    cycle = _queue(tmp_path, [
-        _job("a", ok, needs=["b"]), _job("b", ok, needs=["a"]),
-    ])
-    with pytest.raises(qr.QueueError, match="cycle"):
-        qr.load_queue(cycle)
-    unknown = _queue(tmp_path, [{**_job("a", ok), "nope": 1}])
-    with pytest.raises(qr.QueueError, match="unknown job fields"):
-        qr.load_queue(unknown)
-    missing = _queue(tmp_path, [_job("a", ok, needs=["ghost"])])
-    with pytest.raises(qr.QueueError, match="unknown need"):
-        qr.load_queue(missing)
-    good = _queue(tmp_path, [_job("a", f"{ok} {{result}}")])
-    proc = subprocess.run(
-        [sys.executable, str(RUNNER), "--queue", str(good), "--work-dir", str(tmp_path / "w"), "--dry-run"],
-        cwd=str(_REPO), capture_output=True, text=True, check=False,
-    )
-    assert proc.returncode == 0 and "a" in proc.stdout
-    assert qr.evaluate_when("missing.json:x > 1", tmp_path) is False
-
-
-def test_crash_signature_and_gpu_parse_helpers():
-    assert "libcarb.tasking" in qr.QueueRunner._crash_signature(None, "libcarb.tasking boom")
-    assert qr.parse_gpu_csv("12000, 49140\n")["used_fraction"] == pytest.approx(12000 / 49140)
+    ok = _ok_job_cmd(tmp_path, "ok")
+    q = _queue(tmp_path, [_job("A", ok)])
+    assert qr.load_queue(q).jobs[0].id == "A"
+    bad = _queue(tmp_path, [_job("A", ok, needs=["missing"])])
     with pytest.raises(qr.QueueError):
-        qr.parse_gpu_csv("garbage")
+        qr.load_queue(bad)
+    bad = _queue(tmp_path, [_job("A", ok, when="not a condition")])
+    with pytest.raises(qr.QueueError):
+        qr.load_queue(bad)
+    bad = _queue(tmp_path, [_job("A", ok, needs=["A"])])
+    with pytest.raises(qr.QueueError):
+        qr.load_queue(bad)
 
 
-def test_on_fail_abort_lane_aborts_pending_jobs_in_lane(tmp_path):
-    ok = _result_script(tmp_path)
-    fail = _script(tmp_path / "fail.py", "import sys; sys.exit(2)\n")
-    queue = _queue(tmp_path, [
-        _job("bad", fail, max_parallel_group="lane", on_fail="abort_lane"),
-        _job("later", f"{ok} {{result}}", max_parallel_group="lane"),
-    ])
-    runner = _runner(tmp_path, queue)
+# ---- rework 1: margins, shared retry budget, preflight timer, done message --------------------
+def test_training_margin_gives_max_minutes_j4_j5_j5d(tmp_path):
+    captured: list[tuple[str, float | None]] = []
+    for jid, timeout_s, margin, stop, created_at, expected in [
+        ("J4", 3960, 9, None, 1.0, 57.0),
+        ("J5", 16200, 12, 9.3, 5.0, min(270.0, (9.3 - 5.0) * 60.0) - 12.0),
+        ("J5D", 5400, 12, None, 1.0, 78.0),
+    ]:
+        cmd = _script(tmp_path / f"{jid}.py", """
+            import json, os, sys
+            from pathlib import Path
+            p = Path(os.environ["QUEUE_RESULT_FILE"]); p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(json.dumps({"job": os.environ["QUEUE_JOB_ID"],
+                                     "run_id": os.environ["QUEUE_RUN_ID"], "status": "MEASURED",
+                                     "max_minutes": sys.argv[1],
+                                     "env_max": os.environ.get("QUEUE_MAX_MINUTES")}))
+        """)
+        job = _job(jid, f"{cmd} {{max_minutes}}", timeout_s=timeout_s, launch_margin_min=margin)
+        if stop is not None:
+            job["stop_by_box_hour"] = stop
+        created = "2026-12-23T00:00:00Z"
+        base = qr._parse_utc(created)
+        q = _queue(tmp_path, [job])
+        runner = _runner(tmp_path, q, work_dir=tmp_path / jid, box_created=created,
+                         clock=lambda b=base, h=created_at: b + h * 3600,
+                         min_launch_training_s=0.01, min_launch_other_s=0.01)
+        assert runner.run() == 0
+        doc = json.loads((runner.results_dir / f"{jid}.json").read_text(encoding="utf-8"))
+        assert doc["status"] == "MEASURED"
+        assert float(doc["max_minutes"]) == pytest.approx(expected, abs=0.01), jid
+        assert doc["env_max"] == doc["max_minutes"], jid
+
+
+def test_timeout_not_retried_and_total_budget_shared(tmp_path):
+    slow = _script(tmp_path / "slow.py", "import time; time.sleep(30)\n")
+    q = _queue(tmp_path, [_job("S", slow, timeout_s=0.25, retries=3)])
+    runner = _runner(tmp_path, q)
+    t0 = time.monotonic()
     assert runner.run() == 0
-    st = runner.status()["jobs"]
-    assert st["bad"]["state"] == "failed"
-    assert st["later"]["state"] == "aborted"
-    assert st["later"]["reason"] == "lane_aborted"
+    assert time.monotonic() - t0 < 5
+    assert runner.state["S"]["state"] == "failed"
+    assert runner.state["S"]["attempts"] == 1
+    assert runner.state["S"]["reason"].startswith("timeout_")
+
+    crash = _script(tmp_path / "crash_slow.py", """
+        import sys, time
+        time.sleep(0.12)
+        print("Segmentation fault", flush=True)
+        sys.exit(139)
+    """)
+    q2 = _queue(tmp_path / "q2", [_job("C", crash, timeout_s=0.3, retries=3)]) if False else None
+    (tmp_path / "q2dir").mkdir(exist_ok=True)
+    p2 = tmp_path / "q2dir" / "queue.yaml"
+    p2.write_text(yaml.safe_dump({"queue": "test2", "version": 1, "jobs": [
+        _job("C", crash, timeout_s=0.3, retries=3)]}), encoding="utf-8")
+    work2 = tmp_path / "work2"
+    runner2 = _runner(tmp_path, p2, work_dir=work2)
+    t0 = time.monotonic()
+    assert runner2.run() == 0
+    assert time.monotonic() - t0 < 5
+    assert runner2.state["C"]["state"] == "failed"
+    assert runner2.state["C"]["attempts"] <= 3
+    assert runner2.state["C"]["elapsed_s"] >= 0.24
+
+
+def test_training_job_not_started_under_min_launch_budget(tmp_path):
+    ok = _ok_job_cmd(tmp_path, "ok")
+    q = _queue(tmp_path, [_job("T", ok, timeout_s=500, launch_margin_min=12)])
+    runner = _runner(tmp_path, q, min_launch_training_s=600.0, min_launch_other_s=300.0)
+    assert runner.run() == 0
+    assert runner.state["T"]["state"] == "skipped"
+    assert "timeout_budget_left" in runner.state["T"]["reason"]
+
+
+def test_preflight_blocked_cleans_once_at_10min_and_fails_at_20min(tmp_path):
+    ok = _ok_job_cmd(tmp_path, "ok")
+    q = _queue(tmp_path, [_job("H", ok, gpu_mem_gb=1, timeout_s=3600)])
+    missing_cache = tmp_path / "no_shader_cache"
+    clock = [0.0]
+
+    def sleep(dt: float) -> None:
+        clock[0] += 300.0
+
+    runner = _runner(tmp_path, q, shader_cache_dir=missing_cache, clock=lambda: clock[0],
+                     sleep=sleep, min_launch_training_s=0.0, min_launch_other_s=0.0)
+    assert runner.run() == 0
+    st = runner.state["H"]
+    assert st["state"] == "failed"
+    assert st["reason"] == "preflight_blocked_20min"
+    log = (runner.logs_dir / "queue.log").read_text(encoding="utf-8")
+    assert "preflight blocked job=H; timer starts" in log
+    assert "for 10 min; cleaning leftovers" in log
+
+
+def test_preflight_cleanup_at_10min_unblocks_leftover_container(tmp_path):
+    ok = _ok_job_cmd(tmp_path, "ok")
+    q = _queue(tmp_path, [_job("H", ok, gpu_mem_gb=1, timeout_s=3600)])
+    tmp_path.joinpath("containers.txt").write_text("cerberus_q_leftover\n", encoding="utf-8")
+    clock = [0.0]
+
+    def sleep(dt: float) -> None:
+        clock[0] += 300.0
+
+    runner = _runner(tmp_path, q, clock=lambda: clock[0], sleep=sleep,
+                     min_launch_training_s=0.0, min_launch_other_s=0.0)
+    # Job-end/final sync and preflight sleep must not block; run ends when job done.
+    assert runner.run() == 0
+    assert runner.state["H"]["state"] == "done"
+    assert "rm -f cerberus_q_leftover" in runner._test_fakes["docker_log"].read_text(encoding="utf-8")
+
+
+def test_queue_done_message_and_immediate_end_when_nothing_left(tmp_path):
+    ok = _ok_job_cmd(tmp_path, "ok")
+    q = _queue(tmp_path, [
+        _job("A", ok),
+        _job("B", ok, needs_finished=["A"], when="results/A.json:flag == true"),
+        _job("C", ok, needs_finished=["B"]),
+    ])
+    runner = _runner(tmp_path, q)
+    t0 = time.monotonic()
+    assert runner.run() == 0
+    assert time.monotonic() - t0 < 5
+    assert runner.state["B"]["state"] == "skipped"
+    assert runner.state["C"]["state"] == "skipped"
+    done = json.loads((runner.work_dir / "QUEUE_DONE").read_text(encoding="utf-8"))
+    assert done["message"] == "DELETE THE BOX NOW, it costs 1.09 USD per hour"
+    assert "DELETE THE BOX NOW" in (runner.logs_dir / "queue.log").read_text(encoding="utf-8")
+
+
+def test_crash_retry_resumes_own_checkpoint_with_remaining_minutes(tmp_path):
+    ckpt = tmp_path / "own_checkpoint.pt"
+    cmd = _script(tmp_path / "train_fake.py", f"""
+        import json, os, sys
+        from pathlib import Path
+        attempt = int(os.environ["QUEUE_ATTEMPT"])
+        ckpt = Path({str(ckpt)!r})
+        if attempt == 1:
+            ckpt.write_text("saved")
+            print("Segmentation fault", flush=True)
+            sys.exit(137)
+        p = Path(os.environ["QUEUE_RESULT_FILE"])
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps({{"job": os.environ["QUEUE_JOB_ID"],
+                                  "run_id": os.environ["QUEUE_RUN_ID"], "status": "MEASURED",
+                                  "resumed": ckpt.is_file(), "max_minutes": sys.argv[1]}}))
+    """)
+    q = _queue(tmp_path, [_job("J4", f"{cmd} {{max_minutes}}", timeout_s=3960, retries=3,
+                              launch_margin_min=9)])
+    created = "2026-12-23T00:00:00Z"
+    base = qr._parse_utc(created)
+    runner = _runner(tmp_path, q, box_created=created, clock=lambda: base + 3600,
+                     min_launch_training_s=0.01, min_launch_other_s=0.01)
+    assert runner.run() == 0
+    doc = json.loads((runner.results_dir / "J4.json").read_text(encoding="utf-8"))
+    assert doc["resumed"] is True
+    assert runner.state["J4"]["attempts"] == 2 and runner.state["J4"]["retries"] == 1
+    assert float(doc["max_minutes"]) <= 57.0

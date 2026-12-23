@@ -1,0 +1,125 @@
+# S22 unattended box queue: train the first Cerberus joint body on one rented GPU box.
+# Run: python3 scripts/box/queue_runner.py --queue scripts/box/queue_s22.yaml \
+#        --work-dir ~/cerberus-robotics/outputs/s22_status/queue \
+#        --box-created <VM creation ISO time> --r2-prefix s22/box_a
+# Box clock = VM creation time; nothing starts that cannot end before box hour 10.6, and at 10.7 h
+# the runner stops all jobs, does a last sync and writes/uploads QUEUE_DONE (never powers off).
+queue: s22-box-queue
+version: 1
+sync:
+  r2_prefix: s22/box_a
+  checkpoint_dirs:
+    - ~/cerberus-robotics/outputs/s22_status/queue/runs
+    - ~/cerberus-robotics/policy/locomotion/checkpoints
+jobs:
+  - id: J0
+    cmd: "python3 scripts/box/box_jobs.py setup_proof --work-dir {work_dir} --result {result}"
+    needs: []
+    timeout_s: 4680
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J0.json
+    on_fail: continue
+    optional: false
+
+  - id: J1
+    cmd: "python3 scripts/box/box_jobs.py setup_check --work-dir {work_dir} --result {result}"
+    needs_finished: [J0]
+    when: "results/J0.json:queue_ok == true"
+    timeout_s: 1080
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J1.json
+    on_fail: continue
+    optional: false
+
+  - id: J2
+    cmd: "python3 scripts/box/box_jobs.py fall_test --work-dir {work_dir} --result {result}"
+    needs_finished: [J1]
+    timeout_s: 5400
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J2.json
+    on_fail: continue
+    optional: false
+
+  - id: J3
+    cmd: "python3 scripts/box/box_jobs.py smoke_probe --work-dir {work_dir} --result {result}"
+    needs_finished: [J1]
+    when: "results/J1.json:setup_ok == true"
+    timeout_s: 1080
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J3.json
+    on_fail: continue
+    optional: false
+
+  - id: J4
+    cmd: "python3 scripts/box/box_jobs.py short_run --work-dir {work_dir} --result {result} --max-minutes {max_minutes}"
+    needs_finished: [J3]
+    when: "results/J3.json:smoke_ok == true"
+    timeout_s: 3960
+    retries: 3
+    launch_margin_min: 9
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J4.json
+    on_fail: continue
+    optional: false
+
+  - id: J5
+    cmd: "python3 scripts/box/box_jobs.py long_run --work-dir {work_dir} --result {result} --max-minutes {max_minutes}"
+    needs_finished: [J1, J2, J4]
+    when:
+      - "results/J1.json:setup_ok == true"
+      - "results/J2.json:harness_ok == true"
+      - "results/J4.json:short_ok == true"
+    timeout_s: 16200
+    retries: 3
+    launch_margin_min: 12
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J5.json
+    on_fail: continue
+    optional: false
+    stop_by_box_hour: 9.3
+    min_minutes_left: 60
+
+  - id: J5D
+    cmd: "python3 scripts/box/box_jobs.py debug_run --work-dir {work_dir} --result {result} --max-minutes {max_minutes}"
+    needs_finished: [J4]
+    when: "results/J4.json:short_ok == false"
+    timeout_s: 5400
+    retries: 3
+    launch_margin_min: 12
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J5D.json
+    on_fail: continue
+    optional: false
+
+  - id: J6
+    cmd: "python3 scripts/box/box_jobs.py body_test --work-dir {work_dir} --result {result}"
+    needs_finished: [J5]
+    timeout_s: 2880
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J6.json
+    on_fail: continue
+    optional: false
+
+  - id: J7
+    cmd: "python3 scripts/box/box_jobs.py body_videos --work-dir {work_dir} --result {result}"
+    needs_finished_any: [J6, J5D]
+    timeout_s: 720
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J7.json
+    on_fail: continue
+    optional: false

@@ -1,0 +1,230 @@
+#!/usr/bin/env bash
+# Build the S22 box package locally: committed code + runtime assets git does not hold
+# (v2.1/v2 checkpoints, reachable_pose_set.npz, replay_arm.npz, go2_arx5 USD/URDF, JEPLO lejepa,
+# go2_parkour + mid360.npy, rsl_rl and the JEPLO licence) with sizes and sha256 in a manifest.
+# Refuses .env, keys, GRScenes asset files or any file over 200 MB. Never uploads.
+# Inputs come from arguments or S22_* environment variables; no machine-specific default paths.
+#
+# Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL] [--v21 PATH] [--v2 PATH]
+#                   [--reachable PATH] [--replay-arm PATH] [--usd-dir DIR] [--dry-run]
+#                   package.sh --check-tree DIR
+set -euo pipefail
+
+REPO="${S22_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
+SCRATCH_ROOT="${S22_SCRATCH:-}"
+COMMIT="HEAD"
+OUT_TARBALL=""
+OUT_DIR=""
+CHECK_TREE=""
+V21="${S22_V21_CKPT:-}"
+V2="${S22_V2_CKPT:-}"
+REACHABLE="${S22_REACHABLE:-}"
+REPLAY_ARM="${S22_REPLAY_ARM:-}"
+USD_DIR="${S22_USD_DIR:-$REPO/data/assets/go2_arx5}"
+JEPLO_DIR="${S22_JEPLO_DIR:-$REPO/third_party/jeplo}"
+DRY=0
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --scratch) SCRATCH_ROOT="$2"; shift 2 ;;
+        --commit) COMMIT="$2"; shift 2 ;;
+        --out) OUT_TARBALL="$2"; shift 2 ;;
+        --v21) V21="$2"; shift 2 ;;
+        --v2) V2="$2"; shift 2 ;;
+        --reachable) REACHABLE="$2"; shift 2 ;;
+        --replay-arm) REPLAY_ARM="$2"; shift 2 ;;
+        --usd-dir) USD_DIR="$2"; shift 2 ;;
+        --jeplo-dir) JEPLO_DIR="$2"; shift 2 ;;
+        --check-tree) CHECK_TREE="$2"; shift 2 ;;
+        --dry-run) DRY=1; shift ;;
+        -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+        *) echo "package: unknown argument $1" >&2; exit 2 ;;
+    esac
+done
+
+# Single copy of the package refusal check (used for --check-tree and for the staged package).
+refuse_check() {
+    python3 - "$1" <<'PY'
+import re, sys
+from pathlib import Path
+pkg = Path(sys.argv[1])
+FORBIDDEN_NAME = re.compile(
+    r"(^\.env($|\.)|\.key$|\.pem$|\.p12$|\.pfx$|^id_(rsa|dsa|ecdsa|ed25519)"
+    r"|^credentials?\.(json|yaml|yml|txt|ini)$|^\.netrc$|^\.npmrc$|^\.pypirc$)", re.IGNORECASE)
+PRIVATE_KEY = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----"
+    r"|R2_SECRET_ACCESS_KEY\s*=\s*[\"']?[A-Za-z0-9+/=]{20,}"
+    r"|R2_TOKEN_VALUE\s*=\s*[\"']?[A-Za-z0-9_+/=-]{20,}")
+ASSET_SUFFIX = (".usd", ".usda", ".usdc", ".usdz", ".glb", ".gltf", ".fbx", ".obj", ".blend",
+                ".exr", ".hdr", ".png", ".jpg", ".jpeg", ".npy", ".npz", ".dae", ".stl")
+LIMIT = 200 * 1024 * 1024
+problems = []
+for path in sorted(pkg.rglob("*")):
+    if not path.is_file():
+        continue
+    rel = path.relative_to(pkg).as_posix()
+    low = rel.lower()
+    size = path.stat().st_size
+    if FORBIDDEN_NAME.search(path.name) and path.name != ".env.example":
+        problems.append(f"forbidden name: {rel}")
+    if "grscenes" in low and (
+        path.suffix.lower() in ASSET_SUFFIX
+        or "/grscenes/" in low
+        or "/scenes/" in low
+        or low.startswith(("grscenes/", "data/scenes/"))
+    ):
+        problems.append(f"GRScenes asset file: {rel}")
+    if size > LIMIT:
+        problems.append(f"file over 200 MB ({size} bytes): {rel}")
+    if size <= 1024 * 1024 and path.name != ".env.example" and not rel.startswith("repo/data/ref/"):
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            text = ""
+        if PRIVATE_KEY.search(text):
+            problems.append(f"key/secret content: {rel}")
+if problems:
+    print("package: refusing: " + "; ".join(problems[:20]), file=sys.stderr)
+    raise SystemExit(4)
+print(f"package: tree ok ({sum(1 for p in pkg.rglob('*') if p.is_file())} files)")
+PY
+}
+
+if [[ -n "$CHECK_TREE" ]]; then
+    refuse_check "$CHECK_TREE" || exit $?
+    exit 0
+fi
+
+[[ -d "$REPO/.git" || -f "$REPO/.git" ]] || { echo "package: $REPO is not a git repo" >&2; exit 2; }
+SHA="$(git -C "$REPO" rev-parse --verify "${COMMIT}^{commit}")" || {
+    echo "package: cannot resolve commit $COMMIT" >&2; exit 2; }
+
+if [[ -n "$SCRATCH_ROOT" ]]; then
+    OUT_DIR="${OUT_DIR:-$SCRATCH_ROOT/queue}"
+    V21="${V21:-$SCRATCH_ROOT/r2/v21_model_20513.pt}"
+    V2="${V2:-$SCRATCH_ROOT/r2/v2_model_18965.pt}"
+    REACHABLE="${REACHABLE:-$SCRATCH_ROOT/r2/reachable_pose_set.npz}"
+    REPLAY_ARM="${REPLAY_ARM:-$SCRATCH_ROOT/tests/replay_arm.npz}"
+fi
+if [[ -z "$OUT_DIR" && -n "$OUT_TARBALL" ]]; then OUT_DIR="$(dirname "$OUT_TARBALL")"; fi
+[[ -n "$OUT_DIR" ]] || {
+    echo "package: pass --scratch DIR or --out TARBALL (no default output path)" >&2; exit 2; }
+TARBALL="${OUT_TARBALL:-$OUT_DIR/s22_code_${SHA:0:12}.tar.gz}"
+[[ "$TARBALL" == "$OUT_DIR"/* ]] || {
+    echo "package: refusing to write outside $OUT_DIR (got $TARBALL)" >&2; exit 2; }
+
+LEJEPA="$JEPLO_DIR/training/lejepa"
+GO2_PARKOUR="$JEPLO_DIR/training/go2_parkour"
+RSL_RL="$JEPLO_DIR/training/rsl_rl"
+SCAN_NPY="$GO2_PARKOUR/go2_parkour/sensor/scan_mode/mid360.npy"
+
+missing=0
+for f in "$V21" "$V2" "$REACHABLE" "$REPLAY_ARM" "$USD_DIR/go2_arx5.usd" \
+         "$LEJEPA/pyproject.toml" "$GO2_PARKOUR/pyproject.toml" "$GO2_PARKOUR/go2_parkour" \
+         "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
+    [[ -e "$f" ]] || { echo "package: missing asset: $f" >&2; missing=1; }
+done
+[[ $missing -eq 0 ]] || exit 3
+
+if [[ $DRY -eq 1 ]]; then
+    echo "[package] dry-run: commit $SHA ($COMMIT) -> $TARBALL"
+    echo "[package] code: git archive (committed files only, no .git)"
+    for f in "$V21" "$V2" "$REACHABLE" "$REPLAY_ARM" "$USD_DIR" "$LEJEPA" \
+             "$GO2_PARKOUR/go2_parkour" "$GO2_PARKOUR/pyproject.toml" "$SCAN_NPY" \
+             "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
+        if [[ -d "$f" ]]; then
+            echo "[package] asset dir: $f ($(find "$f" -type f | wc -l) files)"
+        else
+            echo "[package] asset: $f ($(stat -c %s "$f") bytes)"
+        fi
+    done
+    echo "[package] refuses: .env, key files (name or private-key content), GRScenes files, any file > 200 MB"
+    exit 0
+fi
+
+command -v tar >/dev/null 2>&1 || { echo "package: tar not found" >&2; exit 3; }
+mkdir -p "$OUT_DIR"
+STAGE="$(mktemp -d "$OUT_DIR/stage.XXXXXX")"
+trap 'rm -rf "$STAGE"' EXIT
+PKG="$STAGE/pkg"
+JEPLO_OUT="$PKG/repo/third_party/jeplo"
+mkdir -p "$PKG/repo" "$PKG/box_data/s22/checkpoints" "$PKG/box_data/s22/body" \
+    "$JEPLO_OUT/training/lejepa" "$JEPLO_OUT/training/go2_parkour/go2_parkour" \
+    "$JEPLO_OUT/training/rsl_rl" "$PKG/repo/data/assets/go2_arx5" \
+    "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set"
+
+git -C "$REPO" archive --format=tar "$SHA" | tar -x -C "$PKG/repo"
+# Runtime assets git does not hold (mirrors what package_code.sh ships for the plugin).
+copy_clean() {  # copy_clean SRC DEST
+    tar -C "$1" --exclude=__pycache__ --exclude='*.pyc' -cf - . | tar -C "$2" -xf -
+}
+copy_clean "$LEJEPA" "$JEPLO_OUT/training/lejepa"
+copy_clean "$GO2_PARKOUR/go2_parkour" "$JEPLO_OUT/training/go2_parkour/go2_parkour"
+cp -f "$GO2_PARKOUR/pyproject.toml" "$JEPLO_OUT/training/go2_parkour/pyproject.toml"
+copy_clean "$RSL_RL" "$JEPLO_OUT/training/rsl_rl"
+for notice in LICENSE DISCLAIMER README.md; do
+    [[ -f "$JEPLO_DIR/$notice" ]] && cp -f "$JEPLO_DIR/$notice" "$JEPLO_OUT/$notice"
+done
+copy_clean "$USD_DIR" "$PKG/repo/data/assets/go2_arx5"
+cp -f "$REACHABLE" "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz"
+cp -f "$V21" "$PKG/box_data/s22/checkpoints/v21_model_20513.pt"
+cp -f "$V2" "$PKG/box_data/s22/checkpoints/v2_model_18965.pt"
+cp -f "$REPLAY_ARM" "$PKG/box_data/s22/body/replay_arm.npz"
+
+refuse_check "$PKG" || exit $?
+
+python3 - "$PKG" "$SHA" "$COMMIT" <<'PY'
+import hashlib, json, sys
+from pathlib import Path
+pkg, sha, ref = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+files = []
+for path in sorted(pkg.rglob("*")):
+    if not path.is_file():
+        continue
+    rel = path.relative_to(pkg).as_posix()
+    if rel == "manifest.json":
+        continue
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    files.append({"path": rel, "size": path.stat().st_size, "sha256": h.hexdigest()})
+manifest = {
+    "schema": "cerberus.s22.code_package/1",
+    "commit": sha,
+    "requested_ref": ref,
+    "files": files,
+    "box_unpack": "scripts/box/provision.sh --commit <sha>",
+    "layout": {
+        "repo/": "git archive of the commit (no .git, no uncommitted files)",
+        "box_data/s22/checkpoints/": "v2.1 and v2 checkpoints",
+        "box_data/s22/body/": "replay_arm.npz",
+        "repo/third_party/jeplo/": "lejepa, go2_parkour + mid360.npy, rsl_rl, JEPLO LICENSE/README/DISCLAIMER",
+        "repo/data/assets/go2_arx5/": "go2_arx5 USD/URDF assets",
+        "repo/outputs/arm_aware_v2/reachable_pose_set/": "reachable_pose_set.npz",
+    },
+    "never_includes": [".env", "any key", "GRScenes asset files", "any file over 200 MB"],
+}
+(pkg / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+                                   encoding="utf-8")
+print(f"[package] manifest: {len(files)} files, {sum(f['size'] for f in files)} bytes")
+PY
+
+tar -C "$PKG" -czf "$TARBALL" .
+SHA256="$(sha256sum "$TARBALL" | cut -d' ' -f1)"
+SIZE="$(stat -c %s "$TARBALL")"
+echo "[package] built $TARBALL ($SIZE bytes, sha256 $SHA256)"
+python3 - "$TARBALL" <<'PY'
+import json, tarfile, sys
+from pathlib import Path
+tar = Path(sys.argv[1])
+with tarfile.open(tar) as tf:
+    members = {m.name.lstrip("./"): m for m in tf.getmembers() if m.isfile()}
+    assert "manifest.json" in members, "manifest missing"
+    manifest = json.load(tf.extractfile(members["manifest.json"]))
+    names = set(members)
+for entry in manifest["files"]:
+    assert entry["path"] in names, f"manifest path missing: {entry['path']}"
+    print(f"{entry['size']:>12}  {entry['sha256'][:16]}  {entry['path']}")
+print(f"[package] verified {len(manifest['files'])} manifest entries")
+PY

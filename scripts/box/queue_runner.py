@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Unattended box queue runner (pure Python; CPU-testable with fake jobs and fake nvidia-smi).
+"""Unattended box queue runner (pure Python; CPU-testable with fake jobs, nvidia-smi, ps and docker).
 
-queue.yaml jobs carry id, cmd, needs, when, timeout_s, retries, max_parallel_group, gpu_mem_gb,
-result and on_fail. Starts jobs whose needs are done and GPU memory is < 60%, retries Kit crashes
-up to 3x, runs at most 3 heavy jobs at once, writes queue_status.json with job states/GPU/disk,
-syncs results/logs/checkpoints to R2 from a mode-600 rclone config (R2_* env only), resumes from
-the status file without rerunning done jobs, and writes QUEUE_DONE (never powers off the box).
+Runs one queue from scripts/box/queue_s22.yaml on a rented box: one GPU job at a time (lane/group),
+launch checks (driver, leftovers, disk, shader cache) then an asynchronous smoke launch, timeouts and
+kills stop the named docker container too, resume never reruns a job whose valid result is newer than
+its start, checkpoints sync every 15 min and everything else every 30 min plus at every job end, and
+QUEUE_DONE is uploaded last (the box is never powered off and holds no provider key).
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,9 +37,13 @@ if str(_HOST_TOOLS) not in sys.path:
 HEAVY_MAX = 3
 GPU_USED_FRACTION_MAX = 0.60
 GPU_IDLE_FRACTION_MAX = 0.05
-OPTIONAL_START_LIMIT_HOURS = 8.0
-REQUIRED_START_LIMIT_HOURS = 10.5
 CRASH_RETRY_LIMIT = 3
+START_DEADLINE_BOX_HOUR = 10.6
+STOP_ALL_BOX_HOUR = 10.7
+STARTUP_WINDOW_S = 1500
+CONTAINER_PREFIX = "cerberus_q_"
+MIN_LAUNCH_TRAINING_S = 600.0
+MIN_LAUNCH_OTHER_S = 300.0
 STATUS_SCHEMA = "cerberus.box.queue_status/1"
 CRASH_EXIT_CODES = {75, 134, 137, 139, -6, -9, -11}
 CRASH_PATTERNS = (
@@ -48,8 +53,9 @@ CRASH_PATTERNS = (
 ALLOWED_ON_FAIL = ("continue", "abort_lane")
 TERMINAL_STATES = ("done", "failed", "skipped", "aborted")
 DEFAULT_ALLOWED_FIELDS = {
-    "id", "cmd", "needs", "when", "timeout_s", "retries", "max_parallel_group",
-    "gpu_mem_gb", "result", "on_fail", "optional", "smoke_cmd", "smoke_timeout_s",
+    "id", "cmd", "needs", "needs_finished", "needs_finished_any", "when", "timeout_s", "retries",
+    "max_parallel_group", "gpu_mem_gb", "result", "on_fail", "optional", "smoke_cmd",
+    "smoke_timeout_s", "stop_by_box_hour", "min_minutes_left", "launch_margin_min",
 }
 SECRET_ENV_RE = re.compile(r"(^R2_|SECRET|TOKEN|PASSWORD|API_KEY)", re.IGNORECASE)
 CONDITION_RE = re.compile(
@@ -58,7 +64,7 @@ CONDITION_RE = re.compile(
 
 
 class QueueError(ValueError):
-    """Raised for invalid queue definitions or status files."""
+    """Raised for invalid queue definitions, status files or a held runner lock."""
 
 
 @dataclass
@@ -66,7 +72,7 @@ class Job:
     id: str
     cmd: str
     needs: list[str]
-    when: str | None
+    when: str | list[str] | None
     timeout_s: float
     retries: int
     max_parallel_group: str | None
@@ -76,6 +82,11 @@ class Job:
     optional: bool = False
     smoke_cmd: str | None = None
     smoke_timeout_s: float = 600.0
+    needs_finished: list[str] = field(default_factory=list)
+    needs_finished_any: list[str] = field(default_factory=list)
+    stop_by_box_hour: float | None = None
+    min_minutes_left: float = 0.0
+    launch_margin_min: float = 0.0
 
     @property
     def heavy(self) -> bool:
@@ -94,6 +105,9 @@ class RunningJob:
     started_epoch: float
     attempt: int
     reader: threading.Thread
+    timeout_s: float
+    kind: str = "job"
+    container_name: str = ""
 
     @property
     def pid(self) -> int:
@@ -111,6 +125,16 @@ def _utc(epoch: float | None = None) -> str:
     return datetime.fromtimestamp(time.time() if epoch is None else epoch, UTC).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
+
+
+def _parse_utc(text: str) -> float:
+    raw = str(text).strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    dt = datetime.fromisoformat(raw)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.timestamp()
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -136,11 +160,25 @@ def redact(text: str, secrets: list[str] | None = None) -> str:
     return out
 
 
-def _validate_condition(expr: str, where: str) -> None:
+def _validate_condition(expr: Any, where: str) -> None:
+    if isinstance(expr, list):
+        if not expr:
+            raise QueueError(f"{where}: when list must be non-empty")
+        for item in expr:
+            _validate_condition(item, where)
+        return
     if not isinstance(expr, str) or not CONDITION_RE.match(expr):
         raise QueueError(
-            f"{where}: when must look like 'results/T1.json:no_fall >= 0.95', got {expr!r}"
+            f"{where}: when must look like 'results/J1.json:setup_ok == true', got {expr!r}"
         )
+
+
+def _id_list(raw: Any, where: str, field_name: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(n, str) for n in raw):
+        raise QueueError(f"{where}: {field_name} must be a list of job ids")
+    return list(raw)
 
 
 def job_from_dict(raw: dict[str, Any], where: str = "job") -> Job:
@@ -160,9 +198,9 @@ def job_from_dict(raw: dict[str, Any], where: str = "job") -> Job:
         cmd = shlex.join(cmd)
     if not isinstance(cmd, str) or not cmd.strip():
         raise QueueError(f"{where}: cmd must be a non-empty string or argv list")
-    needs = raw.get("needs", [])
-    if not isinstance(needs, list) or not all(isinstance(n, str) for n in needs):
-        raise QueueError(f"{where}: needs must be a list of job ids")
+    needs = _id_list(raw.get("needs", []), where, "needs")
+    needs_finished = _id_list(raw.get("needs_finished", []), where, "needs_finished")
+    needs_finished_any = _id_list(raw.get("needs_finished_any", []), where, "needs_finished_any")
     when = raw.get("when")
     if when is not None:
         _validate_condition(when, where)
@@ -193,10 +231,25 @@ def job_from_dict(raw: dict[str, Any], where: str = "job") -> Job:
     smoke_timeout_s = raw.get("smoke_timeout_s", 600.0)
     if not isinstance(smoke_timeout_s, (int, float)) or isinstance(smoke_timeout_s, bool) or smoke_timeout_s <= 0:
         raise QueueError(f"{where}: smoke_timeout_s must be > 0")
+    stop_by_box_hour = raw.get("stop_by_box_hour")
+    if stop_by_box_hour is not None and (
+        isinstance(stop_by_box_hour, bool) or not isinstance(stop_by_box_hour, (int, float))
+        or stop_by_box_hour <= 0
+    ):
+        raise QueueError(f"{where}: stop_by_box_hour must be > 0")
+    min_minutes_left = raw.get("min_minutes_left", 0.0)
+    if isinstance(min_minutes_left, bool) or not isinstance(min_minutes_left, (int, float)) or min_minutes_left < 0:
+        raise QueueError(f"{where}: min_minutes_left must be >= 0")
+    launch_margin_min = raw.get("launch_margin_min", 0.0)
+    if (isinstance(launch_margin_min, bool) or not isinstance(launch_margin_min, (int, float))
+            or launch_margin_min < 0):
+        raise QueueError(f"{where}: launch_margin_min must be >= 0")
     return Job(
         id=job_id,
         cmd=cmd.strip(),
-        needs=list(needs),
+        needs=needs,
+        needs_finished=needs_finished,
+        needs_finished_any=needs_finished_any,
         when=when,
         timeout_s=float(timeout_s),
         retries=int(retries),
@@ -207,6 +260,9 @@ def job_from_dict(raw: dict[str, Any], where: str = "job") -> Job:
         optional=optional,
         smoke_cmd=smoke_cmd.strip() if isinstance(smoke_cmd, str) else None,
         smoke_timeout_s=float(smoke_timeout_s),
+        stop_by_box_hour=float(stop_by_box_hour) if stop_by_box_hour is not None else None,
+        min_minutes_left=float(min_minutes_left),
+        launch_margin_min=float(launch_margin_min),
     )
 
 
@@ -219,7 +275,7 @@ def _check_dag(jobs: list[Job]) -> None:
                 raise QueueError(f"duplicate job id {job.id!r}")
             seen.add(job.id)
     for job in jobs:
-        for need in job.needs:
+        for need in [*job.needs, *job.needs_finished, *job.needs_finished_any]:
             if need not in by_id:
                 raise QueueError(f"job {job.id}: unknown need {need!r}")
             if need == job.id:
@@ -234,6 +290,8 @@ def _check_dag(jobs: list[Job]) -> None:
             raise QueueError(f"dependency cycle involving {node!r}")
         visiting.add(node)
         for need in by_id[node].needs:
+            visit(need)
+        for need in [*by_id[node].needs_finished, *by_id[node].needs_finished_any]:
             visit(need)
         visiting.remove(node)
         done.add(node)
@@ -310,9 +368,23 @@ def _compare(actual: Any, op: str, target: Any) -> bool:
     raise QueueError(f"unsupported operator {op!r}")
 
 
-def evaluate_when(expr: str | None, work_dir: str | Path) -> bool:
+def _parse_target(raw: str) -> Any:
+    # A quoted string is a literal string ('MEASURED'), not JSON.
+    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ("'", '"'):
+        return raw[1:-1]
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return raw
+
+
+def evaluate_when(
+    expr: str | list[str] | None, work_dir: str | Path, log=None
+) -> bool:
     if not expr:
         return True
+    if isinstance(expr, list):
+        return all(evaluate_when(item, work_dir, log=log) for item in expr)
     match = CONDITION_RE.match(expr)
     if not match:
         raise QueueError(f"invalid when expression {expr!r}")
@@ -320,16 +392,20 @@ def evaluate_when(expr: str | None, work_dir: str | Path) -> bool:
     path = Path(rel) if Path(rel).is_absolute() else Path(work_dir) / rel
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError as exc:
+        if log:
+            log(f"when false {expr!r}: cannot read {path}: {exc}")
+        return False
+    except ValueError as exc:
+        if log:
+            log(f"when false {expr!r}: invalid json in {path}: {exc}")
         return False
     found, actual = _resolve_json_path(doc, match.group("jsonpath"))
     if not found:
+        if log:
+            log(f"when false {expr!r}: path {match.group('jsonpath')!r} missing in {path}")
         return False
-    raw_value = match.group("value").strip()
-    try:
-        target: Any = json.loads(raw_value)
-    except ValueError:
-        target = raw_value
+    target = _parse_target(match.group("value").strip())
     return _compare(actual, match.group("op"), target)
 
 
@@ -363,6 +439,20 @@ def query_gpu(nvidia_smi: str = "nvidia-smi") -> dict[str, Any]:
     except QueueError as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": True, **parsed}
+
+
+def query_driver(nvidia_smi: str = "nvidia-smi") -> dict[str, Any]:
+    try:
+        proc = subprocess.run(
+            [nvidia_smi, "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True, text=True, timeout=15, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "error": redact(f"driver query failed: {exc}")}
+    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+    if proc.returncode != 0 or not lines or not re.match(r"^\d", lines[0]):
+        return {"ok": False, "error": redact(f"driver query exit {proc.returncode}: {proc.stderr[:200]}")}
+    return {"ok": True, "version": lines[0]}
 
 
 def parse_ps_tree(text: str) -> dict[int, dict[str, Any]]:
@@ -421,14 +511,34 @@ def find_stale_kit_processes(
     return stale
 
 
-def shader_cache_ok(path: str | Path) -> bool:
-    p = Path(os.path.expanduser(str(path)))
-    if not p.is_dir():
-        return False
+def list_running_containers(docker_bin: str = "docker") -> list[str]:
     try:
-        return any(p.rglob("*"))
-    except OSError:
-        return False
+        proc = subprocess.run([docker_bin, "ps", "--format", "{{.Names}}"], capture_output=True,
+                              text=True, timeout=15, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if proc.returncode != 0:
+        return []
+    return [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+
+
+def active_container_pids(docker_bin: str, names: list[str]) -> set[int]:
+    pids: set[int] = set()
+    for name in names:
+        try:
+            proc = subprocess.run([docker_bin, "inspect", "-f", "{{.State.Pid}}", name],
+                                  capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        raw = proc.stdout.strip()
+        if proc.returncode == 0 and raw.isdigit() and int(raw) > 0:
+            pids.add(int(raw))
+    return pids
+
+
+def shader_cache_ok(path: str | Path) -> bool:
+    # A cold cache folder is allowed; only its presence is required.
+    return Path(os.path.expanduser(str(path))).is_dir()
 
 
 def disk_free_gb(path: str | Path) -> float:
@@ -445,21 +555,39 @@ def preflight_kit(
     shader_cache_dir: str | Path,
     fresh_gpu: bool,
     active_pids: set[int] | None = None,
+    active_containers: set[str] | None = None,
+    docker_bin: str = "docker",
     require_smoke: bool = True,
     has_smoke: bool = True,
 ) -> dict[str, Any]:
     checks: dict[str, dict[str, Any]] = {}
     gpu = query_gpu(nvidia_smi)
-    gpu_ok = bool(gpu.get("ok")) and (
-        gpu["used_fraction"] < (GPU_IDLE_FRACTION_MAX if fresh_gpu else GPU_USED_FRACTION_MAX)
-    )
     limit = GPU_IDLE_FRACTION_MAX if fresh_gpu else GPU_USED_FRACTION_MAX
+    gpu_ok = bool(gpu.get("ok")) and gpu["used_fraction"] < limit
     checks["nvidia_smi"] = {
         "ok": gpu_ok,
         "detail": gpu.get("error") or f"used_fraction={gpu['used_fraction']:.4f} limit={limit:.2f}",
         "permanent": False,
     }
-    stale = find_stale_kit_processes(ps_bin, exclude_pids=active_pids)
+    driver = query_driver(nvidia_smi)
+    checks["driver"] = {
+        "ok": bool(driver.get("ok")),
+        "detail": driver.get("error") or f"driver={driver['version']}",
+        "permanent": False,
+    }
+    active = set(active_containers or set())
+    names = list_running_containers(docker_bin)
+    stale_containers = [n for n in names if n.startswith(CONTAINER_PREFIX) and n not in active]
+    checks["no_stale_containers"] = {
+        "ok": not stale_containers,
+        "detail": "clean" if not stale_containers else f"{len(stale_containers)} stale: "
+        + ", ".join(stale_containers[:3]),
+        "permanent": False,
+    }
+    exclude = set(active_pids or set())
+    if active_containers:
+        exclude |= active_container_pids(docker_bin, sorted(active_containers))
+    stale = find_stale_kit_processes(ps_bin, exclude_pids=exclude)
     checks["no_stale_kit"] = {
         "ok": not stale,
         "detail": "clean" if not stale else f"{len(stale)} stale process(es): "
@@ -473,10 +601,17 @@ def preflight_kit(
     except OSError as exc:
         disk_ok, disk_detail = False, str(exc)
     checks["disk_free"] = {"ok": disk_ok, "detail": disk_detail, "permanent": False}
-    cache_ok = shader_cache_ok(shader_cache_dir)
-    checks["shader_cache"] = {
-        "ok": cache_ok, "detail": str(shader_cache_dir), "permanent": False,
-    }
+    cache_path = Path(os.path.expanduser(str(shader_cache_dir)))
+    cache_ok = cache_path.is_dir()
+    if cache_ok:
+        try:
+            entries = sum(1 for _ in cache_path.iterdir())
+            cache_detail = f"{cache_path} entries={entries}" + (" (cold)" if entries == 0 else "")
+        except OSError as exc:
+            cache_detail = f"{cache_path} entries=unknown ({exc})"
+    else:
+        cache_detail = f"{cache_path} missing"
+    checks["shader_cache"] = {"ok": cache_ok, "detail": cache_detail, "permanent": False}
     smoke_ok = bool(has_smoke) or not require_smoke
     checks["smoke_run"] = {
         "ok": smoke_ok,
@@ -497,14 +632,19 @@ class QueueRunner:
         logs_dir: str | Path | None = None,
         nvidia_smi: str = "nvidia-smi",
         ps_bin: str = "ps",
+        docker_bin: str = "docker",
         disk_path: str | Path | None = None,
-        min_disk_free_gb: float = 100.0,
+        min_disk_free_gb: float = 60.0,
         shader_cache_dir: str | Path | None = None,
         status_interval_s: float = 60.0,
         sync_interval_s: float = 1800.0,
+        checkpoint_sync_interval_s: float = 900.0,
         r2_prefix: str | None = None,
         checkpoint_dirs: list[str | Path] | None = None,
         box_start_epoch: float | None = None,
+        box_created: str | None = None,
+        min_launch_training_s: float = MIN_LAUNCH_TRAINING_S,
+        min_launch_other_s: float = MIN_LAUNCH_OTHER_S,
         clock=time.time,
         sleep=time.sleep,
     ) -> None:
@@ -517,8 +657,10 @@ class QueueRunner:
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.status_path = Path(status_path) if status_path else self.work_dir / "queue_status.json"
         self.done_path = self.work_dir / "QUEUE_DONE"
+        self.lock_path = self.work_dir / "queue_runner.lock"
         self.nvidia_smi = nvidia_smi
         self.ps_bin = ps_bin
+        self.docker_bin = docker_bin
         self.disk_path = Path(disk_path) if disk_path else self.work_dir
         self.min_disk_free_gb = float(min_disk_free_gb)
         self.shader_cache_dir = Path(
@@ -529,8 +671,9 @@ class QueueRunner:
         )
         self.status_interval_s = float(status_interval_s)
         self.sync_interval_s = float(sync_interval_s)
+        self.checkpoint_sync_interval_s = float(checkpoint_sync_interval_s)
         self.r2_prefix = r2_prefix if r2_prefix is not None else str(
-            self.spec.sync.get("r2_prefix", "s21/box/queue")
+            self.spec.sync.get("r2_prefix", "s22/box_a")
         )
         cp_raw = checkpoint_dirs if checkpoint_dirs is not None else self.spec.sync.get("checkpoint_dirs", [])
         if isinstance(cp_raw, str):
@@ -538,28 +681,50 @@ class QueueRunner:
         self.checkpoint_dirs = [Path(os.path.expanduser(str(p))) for p in cp_raw]
         self.clock = clock
         self.sleep = sleep
-        self.box_start_epoch = self._resolve_box_start(box_start_epoch)
+        self.min_launch_training_s = float(min_launch_training_s)
+        self.min_launch_other_s = float(min_launch_other_s)
+        prior = self._read_status_file()
+        self.box_start_epoch = self._resolve_box_start(box_start_epoch, box_created, prior)
+        self.box_created_iso = _utc(self.box_start_epoch)
+        self._prior_run_id = str(prior.get("run_id")) if isinstance(prior, dict) and prior.get("run_id") else None
+        self.run_id = self._prior_run_id or uuid.uuid4().hex[:12]
         self.running: dict[str, RunningJob] = {}
+        self.smokes: dict[str, RunningJob] = {}
+        self.smoke_state: dict[str, str] = {}
         self.jobs_by_id = {j.id: j for j in self.spec.jobs}
-        self.state = self._load_or_init_state()
+        self.state = self._load_or_init_state(prior)
         self._last_status_write = 0.0
-        self._last_sync = float(self.clock())
+        now = float(self.clock())
+        self._last_sync = now
+        self._last_ckpt_sync = now
+        self._last_sync_at: str | None = None
+        self._last_sync_ok: bool | None = None
+        self._force_sync = False
         self._last_preflight: dict[str, Any] | None = None
         self._aborted_lanes: set[str] = set()
+        self._when_logged: set[tuple[str, str]] = set()
         self._stopping = False
+        self._lock_held = False
 
-    def _resolve_box_start(self, override: float | None) -> float:
+    def _resolve_box_start(
+        self, override: float | None, box_created: str | None, prior: dict[str, Any] | None
+    ) -> float:
         if override is not None:
             return float(override)
-        env = os.environ.get("BOX_START_EPOCH")
-        if env:
+        if box_created:
             try:
-                return float(env)
-            except ValueError:
-                pass
-        existing = self._read_status_file()
-        if isinstance(existing, dict) and isinstance(existing.get("box_start_epoch"), (int, float)):
-            return float(existing["box_start_epoch"])
+                return _parse_utc(box_created)
+            except ValueError as exc:
+                raise QueueError(f"--box-created is not an ISO time: {box_created!r}") from exc
+        for env_name in ("BOX_CREATED", "BOX_START_EPOCH"):
+            env = os.environ.get(env_name)
+            if env:
+                try:
+                    return _parse_utc(env) if env_name == "BOX_CREATED" else float(env)
+                except ValueError:
+                    pass
+        if isinstance(prior, dict) and isinstance(prior.get("box_start_epoch"), (int, float)):
+            return float(prior["box_start_epoch"])
         return float(self.clock())
 
     def _read_status_file(self) -> dict[str, Any] | None:
@@ -571,54 +736,95 @@ class QueueRunner:
             return None
         return data if isinstance(data, dict) else None
 
-    def _load_or_init_state(self) -> dict[str, dict[str, Any]]:
-        prior = self._read_status_file()
-        prior_jobs = prior.get("jobs", {}) if isinstance(prior, dict) else {}
-        jobs: dict[str, dict[str, Any]] = {}
-        for job in self.spec.jobs:
-            old = prior_jobs.get(job.id, {}) if isinstance(prior_jobs, dict) else {}
-            state = old.get("state", "pending") if isinstance(old, dict) else "pending"
-            if state not in ("pending", "running", "done", "failed", "skipped", "aborted"):
-                state = "pending"
-            if state == "running":
-                state = "pending"  # interrupted by a previous runner exit/kill
-            if state == "done" and not self._result_valid(job):
-                state = "pending"
-            jobs[job.id] = {
-                "state": state,
-                "attempts": int(old.get("attempts", 0)) if isinstance(old, dict) else 0,
-                "retries": int(old.get("retries", 0)) if isinstance(old, dict) else 0,
-                "start": old.get("start") if isinstance(old, dict) else None,
-                "end": old.get("end") if isinstance(old, dict) else None,
-                "exit_code": old.get("exit_code") if isinstance(old, dict) else None,
-                "reason": old.get("reason", "") if isinstance(old, dict) else "",
-                "log": old.get("log") if isinstance(old, dict) else None,
-                "result": job.result,
-            }
-        return jobs
-
     def _result_path(self, job: Job) -> Path:
         p = Path(job.result)
         return p if p.is_absolute() else self.work_dir / p
 
-    def _result_valid(self, job: Job) -> bool:
+    def _result_doc(self, job: Job) -> dict[str, Any] | None:
         path = self._result_path(job)
         if not path.is_file():
-            return False
+            return None
         try:
-            json.loads(path.read_text(encoding="utf-8"))
+            doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
+            return None
+        return doc if isinstance(doc, dict) else None
+
+    def _result_valid(self, job: Job) -> bool:
+        doc = self._result_doc(job)
+        if doc is None:
             return False
-        return True
+        if doc.get("job") != job.id:
+            return False
+        if doc.get("run_id") != self.run_id:
+            return False
+        status = doc.get("status")
+        return isinstance(status, str) and status != "FAILED"
+
+    def _load_or_init_state(self, prior: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+        if prior is None:
+            prior = self._read_status_file()
+        prior_jobs = prior.get("jobs", {}) if isinstance(prior, dict) else {}
+        jobs: dict[str, dict[str, Any]] = {}
+        for job in self.spec.jobs:
+            old = prior_jobs.get(job.id, {}) if isinstance(prior_jobs, dict) else {}
+            if not isinstance(old, dict):
+                old = {}
+            state = old.get("state", "pending")
+            if state not in ("pending", "running", "done", "failed", "skipped", "aborted"):
+                state = "pending"
+            start_epoch = old.get("start_epoch")
+            if state == "running":
+                # A result newer than the interrupted start means the job finished before the crash.
+                rpath = self._result_path(job)
+                mtime = rpath.stat().st_mtime if rpath.is_file() else None
+                if (
+                    self._result_valid(job)
+                    and isinstance(start_epoch, (int, float))
+                    and mtime is not None and mtime >= float(start_epoch)
+                ):
+                    state = "done"
+                else:
+                    state = "pending"
+            elif state == "done" and not self._result_valid(job):
+                state = "pending"
+            elif state in ("skipped", "aborted"):
+                state = "pending"  # re-evaluate conditions/lanes on resume
+            elif state == "failed":
+                # A fresh resume gives a failed job another full attempt budget.
+                state = "pending"
+            jobs[job.id] = {
+                "state": state,
+                "attempts": int(old.get("attempts", 0)) if isinstance(old.get("attempts"), int) else 0,
+                "retries": int(old.get("retries", 0)) if isinstance(old.get("retries"), int) else 0,
+                "start": old.get("start"),
+                "start_epoch": start_epoch,
+                "end": old.get("end"),
+                "exit_code": old.get("exit_code"),
+                "reason": old.get("reason", ""),
+                "log": old.get("log"),
+                "result": job.result,
+                "elapsed_s": float(old.get("elapsed_s", 0.0) or 0.0),
+                "blocked_since_epoch": old.get("blocked_since_epoch"),
+                "blocked_cleaned": bool(old.get("blocked_cleaned", False)),
+            }
+        return jobs
 
     def box_hours(self) -> float:
         return max(0.0, (self.clock() - self.box_start_epoch) / 3600.0)
 
     def _active_heavy(self) -> int:
-        return sum(1 for item in self.running.values() if item.job.heavy)
+        return sum(1 for item in self.running.values() if item.kind == "job" and item.job.heavy)
 
     def _active_pids(self) -> set[int]:
-        return {item.pid for item in self.running.values()}
+        return {item.pid for item in self.running.values()} | {item.pid for item in self.smokes.values()}
+
+    def _active_containers(self) -> set[str]:
+        return {
+            item.container_name
+            for item in list(self.running.values()) + list(self.smokes.values())
+            if item.container_name
+        }
 
     def _gpu(self) -> dict[str, Any]:
         return query_gpu(self.nvidia_smi)
@@ -635,14 +841,16 @@ class QueueRunner:
         payload = {
             "schema": STATUS_SCHEMA,
             "queue": self.spec.queue,
+            "run_id": self.run_id,
             "queue_path": str(self.queue_path),
             "updated_at": _utc(now),
             "box_start_epoch": self.box_start_epoch,
+            "box_created": self.box_created_iso,
             "box_hours": round(self.box_hours(), 4),
             "gpu": gpu,
             "disk_free_gb": None if free is None else round(free, 3),
-            "r2_last_sync": getattr(self, "_last_sync_at", None),
-            "r2_last_sync_ok": getattr(self, "_last_sync_ok", None),
+            "r2_last_sync": self._last_sync_at,
+            "r2_last_sync_ok": self._last_sync_ok,
             "preflight": self._last_preflight,
             "jobs": {
                 job.id: {
@@ -662,15 +870,25 @@ class QueueRunner:
         os.replace(tmp, self.status_path)
         self._last_status_write = now
 
-    def _sync_to_r2(self, force: bool = False) -> None:
+    def _upload_dir(self, local: Path, remote_prefix: str, *, check: bool = False):
+        from scripts.box_a import r2_transfer
+
+        return r2_transfer.upload(local, remote_prefix, check=check)
+
+    def _sync_to_r2(self, *, full: bool, force: bool = False) -> bool:
         now = self.clock()
-        if not force and now - self._last_sync < self.sync_interval_s:
-            return
-        self._last_sync = now
-        sources: list[tuple[str, Path]] = [
-            ("results", self.results_dir),
-            ("logs", self.logs_dir),
-        ]
+        if full:
+            if not force and now - self._last_sync < self.sync_interval_s:
+                return True
+            self._last_sync = now
+            self._last_ckpt_sync = now
+        else:
+            if not force and now - self._last_ckpt_sync < self.checkpoint_sync_interval_s:
+                return True
+            self._last_ckpt_sync = now
+        sources: list[tuple[str, Path]] = []
+        if full:
+            sources.extend([("results", self.results_dir), ("logs", self.logs_dir)])
         for i, path in enumerate(self.checkpoint_dirs):
             sources.append((f"checkpoints/{path.name or f'ckpt{i}'}", path))
         ok = True
@@ -682,19 +900,16 @@ class QueueRunner:
             try:
                 self._upload_dir(local, remote)
                 details.append(f"{name}:ok")
-            except Exception as exc:  # noqa: BLE001 - sync failure must not stop the queue
+            except Exception as exc:  # noqa: BLE001 - sync failure must never stop a job
                 ok = False
                 details.append(f"{name}:failed({redact(str(exc))[:160]})")
         self._last_sync_at = _utc(now)
         self._last_sync_ok = ok
-        line = redact(f"[queue] r2 sync prefix={self.r2_prefix}: " + ", ".join(details))
-        with (self.logs_dir / "queue.log").open("a", encoding="utf-8") as fh:
-            fh.write(f"{_utc(now)} {line}\n")
-
-    def _upload_dir(self, local: Path, remote_prefix: str) -> None:
-        from scripts.box_a import r2_transfer
-
-        r2_transfer.upload(local, remote_prefix, check=False)
+        if details:
+            line = redact(f"[queue] r2 sync prefix={self.r2_prefix}: " + ", ".join(details))
+            with (self.logs_dir / "queue.log").open("a", encoding="utf-8") as fh:
+                fh.write(f"{_utc(now)} {line}\n")
+        return ok
 
     def _log(self, message: str) -> None:
         line = redact(f"[queue {_utc()}] {message}")
@@ -702,12 +917,47 @@ class QueueRunner:
         with (self.logs_dir / "queue.log").open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 
-    def _expand_cmd(self, cmd: str, job: Job) -> str:
-        return (
+    def _expand_cmd(self, cmd: str, job: Job, *, max_minutes: float | None = None) -> str:
+        text = (
             cmd.replace("{work_dir}", str(self.work_dir))
             .replace("{result}", str(self._result_path(job)))
             .replace("{job_id}", job.id)
+            .replace("{run_id}", self.run_id)
         )
+        if max_minutes is not None:
+            text = text.replace("{max_minutes}", f"{max_minutes:.3f}")
+        return text
+
+    def _job_env(self, job: Job, attempt: int, container_name: str, max_minutes: float | None) -> dict[str, str]:
+        allowed = {
+            "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TERM", "SHELL",
+            "PYTHONPATH", "VIRTUAL_ENV",
+        }
+        env = {k: v for k, v in os.environ.items() if k in allowed}
+        # CERBERUS_* config is needed by the box jobs; R2_*/secret variables never reach them.
+        for key, value in os.environ.items():
+            if key.startswith("CERBERUS_") and not SECRET_ENV_RE.search(key):
+                env[key] = value
+        env.update({
+            "QUEUE_WORK_DIR": str(self.work_dir),
+            "QUEUE_RESULT_DIR": str(self.work_dir / "results"),
+            "QUEUE_RESULT_FILE": str(self._result_path(job)),
+            "QUEUE_JOB_ID": job.id,
+            "QUEUE_RUN_ID": self.run_id,
+            "QUEUE_ATTEMPT": str(attempt),
+            "QUEUE_CONTAINER_NAME": container_name,
+            "QUEUE_BOX_CREATED": self.box_created_iso,
+            "QUEUE_BOX_HOURS": f"{self.box_hours():.4f}",
+            "CERBERUS_CONTAINER_NAME": container_name,
+            "CERBERUS_STARTUP_WINDOW_S": str(STARTUP_WINDOW_S),
+        })
+        if max_minutes is not None:
+            env["QUEUE_MAX_MINUTES"] = f"{max_minutes:.3f}"
+        return env
+
+    def _container_name(self, job: Job, attempt: int) -> str:
+        safe = re.sub(r"[^A-Za-z0-9_.-]", "_", job.id)
+        return f"{CONTAINER_PREFIX}{self.run_id[:6]}_{safe}_a{attempt}"[:120]
 
     def _start_reader(self, proc: subprocess.Popen, log_path: Path, secrets: list[str]) -> threading.Thread:
         def pump() -> None:
@@ -724,14 +974,14 @@ class QueueRunner:
         thread.start()
         return thread
 
-    def _spawn(self, job: Job, cmd: str, attempt_log: Path, secrets: list[str]) -> RunningJob:
-        attempt_log.parent.mkdir(parents=True, exist_ok=True)
-        header = redact(f"[job {job.id}] attempt {self.state[job.id]['attempts']} cmd={cmd}\n", secrets)
-        attempt_log.write_text(header, encoding="utf-8")
-        env = os.environ.copy()
-        env["QUEUE_WORK_DIR"] = str(self.work_dir)
-        env["QUEUE_RESULT_DIR"] = str(self.work_dir / "results")
-        env["QUEUE_JOB_ID"] = job.id
+    def _spawn_common(
+        self, job: Job, cmd: str, log_path: Path, secrets: list[str], *, kind: str,
+        attempt: int, timeout_s: float, container_name: str, max_minutes: float | None,
+    ) -> RunningJob:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        header = redact(f"[{kind} {job.id}] attempt {attempt} cmd={cmd}\n", secrets)
+        log_path.write_text(header, encoding="utf-8")
+        env = self._job_env(job, attempt, container_name, max_minutes)
         proc = subprocess.Popen(
             shlex.split(cmd),
             cwd=str(_REPO_ROOT),
@@ -742,37 +992,208 @@ class QueueRunner:
             bufsize=1,
             start_new_session=True,
         )
-        reader = self._start_reader(proc, attempt_log, secrets)
-        return RunningJob(job, proc, attempt_log, self.clock(), int(self.state[job.id]["attempts"]), reader)
+        reader = self._start_reader(proc, log_path, secrets)
+        return RunningJob(job, proc, log_path, self.clock(), attempt, reader, timeout_s,
+                          kind=kind, container_name=container_name)
 
-    def _run_smoke(self, job: Job, cmd: str, secrets: list[str]) -> tuple[bool, str]:
-        log_path = self.logs_dir / f"{job.id}.smoke.log"
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.Popen(
-            shlex.split(cmd),
-            cwd=str(_REPO_ROOT),
-            env={**os.environ, "QUEUE_WORK_DIR": str(self.work_dir), "QUEUE_JOB_ID": job.id},
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            start_new_session=True,
+    def _effective_deadline_hour(self, job: Job) -> float:
+        return job.stop_by_box_hour if job.stop_by_box_hour is not None else START_DEADLINE_BOX_HOUR
+
+    def _min_launch_s(self, job: Job) -> float:
+        return self.min_launch_training_s if job.launch_margin_min > 0 else self.min_launch_other_s
+
+    def _remaining_budget_s(self, job: Job) -> float:
+        used = float(self.state[job.id].get("elapsed_s", 0.0) or 0.0)
+        return max(0.0, job.timeout_s - used)
+
+    def _available_s(self, job: Job) -> float:
+        left = max(0.0, (self._effective_deadline_hour(job) - self.box_hours()) * 3600.0)
+        return min(self._remaining_budget_s(job), left)
+
+    def _job_max_minutes(self, job: Job) -> float | None:
+        if job.stop_by_box_hour is None and job.launch_margin_min <= 0:
+            return None
+        minutes = self._available_s(job) / 60.0 - job.launch_margin_min
+        return minutes if minutes > 0 else None
+
+    def _launch(self, job: Job, secrets: list[str]) -> None:
+        st = self.state[job.id]
+        st["state"] = "running"
+        st["attempts"] += 1
+        st["start_epoch"] = float(self.clock())
+        st["start"] = _utc(st["start_epoch"])
+        st["end"] = None
+        st["exit_code"] = None
+        st["reason"] = ""
+        log_path = self.logs_dir / f"{job.id}.attempt{st['attempts']}.log"
+        st["log"] = str(log_path)
+        max_minutes = self._job_max_minutes(job)
+        cmd = self._expand_cmd(job.cmd, job, max_minutes=max_minutes)
+        timeout_s = max(1.0, self._available_s(job))
+        st["blocked_since_epoch"] = None
+        st["blocked_cleaned"] = False
+        container = self._container_name(job, st["attempts"])
+        running = self._spawn_common(
+            job, cmd, log_path, secrets, kind="job", attempt=st["attempts"],
+            timeout_s=timeout_s, container_name=container, max_minutes=max_minutes,
         )
-        timer_expired = False
+        self.running[job.id] = running
+        self._log(f"start job={job.id} attempt={st['attempts']} pid={running.pid} "
+                  f"container={container} timeout_s={timeout_s:.0f} cmd={cmd}")
+        self._write_status(force=True)
 
-        def kill_after() -> None:
-            nonlocal timer_expired
-            timer_expired = True
-            self._kill_proc(proc)
+    def _start_smoke(self, job: Job, secrets: list[str]) -> None:
+        assert job.smoke_cmd is not None
+        st = self.state[job.id]
+        attempt = st["attempts"] + 1
+        log_path = self.logs_dir / f"{job.id}.smoke.log"
+        cmd = self._expand_cmd(job.smoke_cmd, job)
+        container = self._container_name(job, attempt)
+        running = self._spawn_common(
+            job, cmd, log_path, secrets, kind="smoke", attempt=attempt,
+            timeout_s=job.smoke_timeout_s, container_name=container, max_minutes=None,
+        )
+        self.smokes[job.id] = running
+        self._log(f"smoke start job={job.id} pid={running.pid} container={container} "
+                  f"timeout_s={job.smoke_timeout_s:.0f} cmd={cmd}")
+        self._write_status(force=True)
 
-        timer = threading.Timer(job.smoke_timeout_s, kill_after)
-        timer.daemon = True
-        timer.start()
-        output = proc.communicate()[0] or ""
-        timer.cancel()
-        log_path.write_text(redact(output, secrets), encoding="utf-8")
-        ok = proc.returncode == 0 and not timer_expired
-        detail = "timeout" if timer_expired else f"exit={proc.returncode}"
-        return ok, detail
+    def _finish_smoke(self, running: RunningJob) -> None:
+        job = running.job
+        self.smokes.pop(job.id, None)
+        rc = running.proc.returncode
+        running.reader.join(timeout=5)
+        try:
+            log_text = running.log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log_text = ""
+        signature = self._crash_signature(log_text)
+        elapsed = self.clock() - running.started_epoch
+        if rc == 0:
+            self.smoke_state[job.id] = "ok"
+            self._log(f"smoke ok job={job.id} elapsed_s={elapsed:.2f}")
+            return
+        self.smoke_state[job.id] = "failed"
+        crash = rc in CRASH_EXIT_CODES or bool(signature)
+        reason = f"smoke_failed:kit_crash:{signature}" if signature else f"smoke_failed:exit_{rc}"
+        self._finish_failure(job, reason=reason, crash=crash, exit_code=rc)
+
+    def _finish_failure(self, job: Job, *, reason: str, crash: bool, exit_code: int | None = None) -> None:
+        st = self.state[job.id]
+        st["exit_code"] = exit_code
+        st["end"] = _utc(self.clock())
+        st["reason"] = reason
+        retry_limit = min(job.retries, CRASH_RETRY_LIMIT) if crash else job.retries
+        budget_ok = self._remaining_budget_s(job) >= self._min_launch_s(job)
+        if st["retries"] < retry_limit and budget_ok:
+            st["retries"] += 1
+            st["state"] = "pending"
+            st["start"] = None
+            st["start_epoch"] = None
+            st["end"] = None
+            st["reason"] = f"retry_after:{reason}"
+            self.smoke_state.pop(job.id, None)
+            self._log(f"retry job={job.id} retries={st['retries']}/{retry_limit} "
+                      f"budget_left_s={self._remaining_budget_s(job):.0f} reason={reason}")
+            if job.heavy:
+                self._cleanup_leftovers()
+        else:
+            if st["retries"] < retry_limit and not budget_ok:
+                reason = f"timeout_budget_exhausted_after:{reason}"
+                st["reason"] = reason
+            st["state"] = "failed"
+            self._log(f"fail job={job.id} exit={exit_code} reason={reason}")
+            if job.on_fail == "abort_lane":
+                self._aborted_lanes.add(job.lane)
+                self._log(f"abort_lane lane={job.lane} after job={job.id}")
+        self._force_sync = True
+        self._write_status(force=True)
+
+    def _apply_upload_check(self, job: Job) -> None:
+        """Run an upload check requested by a job result and record queue_ok (R2 env stays in the runner)."""
+        path = self._result_path(job)
+        doc = self._result_doc(job)
+        if not isinstance(doc, dict) or not isinstance(doc.get("upload_check"), str):
+            return
+        probe = Path(doc["upload_check"])
+        if not probe.is_absolute():
+            probe = self.work_dir / probe
+        ok = False
+        try:
+            remote = f"{self.r2_prefix.strip('/')}/upload_check/{probe.name}"
+            self._upload_dir(probe, remote, check=True)
+            ok = True
+        except Exception as exc:  # noqa: BLE001 - a failed upload check sets queue_ok false
+            self._log(f"upload_check failed job={job.id}: {redact(str(exc))[:200]}")
+        doc["queue_ok"] = ok
+        _atomic_write_json(path, doc)
+        self._log(f"upload_check job={job.id} path={probe.name} ok={ok}")
+
+    def _finish_running(self, running: RunningJob) -> None:
+        job = running.job
+        st = self.state[job.id]
+        rc = running.proc.returncode
+        running.reader.join(timeout=5)
+        self.running.pop(job.id, None)
+        log_text = ""
+        try:
+            log_text = running.log_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            pass
+        signature = self._crash_signature(log_text)
+        elapsed = self.clock() - running.started_epoch
+        st["elapsed_s"] = float(st.get("elapsed_s", 0.0) or 0.0) + max(0.0, elapsed)
+        result_ok = self._result_valid(job)
+        if rc == 0 and result_ok:
+            self._apply_upload_check(job)
+            st["state"] = "done"
+            st["exit_code"] = rc
+            st["end"] = _utc(self.clock())
+            st["reason"] = "ok"
+            self._log(f"done job={job.id} elapsed_s={elapsed:.2f}")
+            self._force_sync = True
+            self._write_status(force=True)
+            return
+        crash = rc in CRASH_EXIT_CODES or bool(signature)
+        if rc == 0 and not result_ok:
+            doc = self._result_doc(job)
+            if doc is None:
+                reason = "result_missing" if not self._result_path(job).is_file() else "result_invalid"
+            elif doc.get("job") != job.id:
+                reason = "result_wrong_job"
+            elif doc.get("run_id") != self.run_id:
+                reason = "result_wrong_run_id"
+            else:
+                reason = "result_status_failed"
+            crash = crash or bool(signature)
+        elif signature:
+            reason = f"kit_crash:{signature}"
+        else:
+            reason = f"exit_{rc}"
+        self._finish_failure(job, reason=reason, crash=crash, exit_code=rc)
+
+    def _kill_container(self, name: str) -> None:
+        if not name:
+            return
+        names = {name}
+        names.update(n for n in list_running_containers(self.docker_bin)
+                     if n.startswith(name + "_"))
+        for container in sorted(names):
+            try:
+                subprocess.run([self.docker_bin, "kill", container], capture_output=True, text=True,
+                               timeout=30, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def _kill(self, running: RunningJob) -> None:
+        # Stop the named container first so docker run's client dying cannot leave it running.
+        self._kill_container(running.container_name)
+        self._kill_proc(running.proc)
+        try:
+            running.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        self._kill_container(running.container_name)
 
     @staticmethod
     def _kill_proc(proc: subprocess.Popen) -> None:
@@ -782,6 +1203,26 @@ class QueueRunner:
             try:
                 proc.kill()
             except OSError:
+                pass
+
+    def _cleanup_leftovers(self) -> None:
+        active = self._active_containers()
+        for name in list_running_containers(self.docker_bin):
+            if name.startswith(CONTAINER_PREFIX) and name not in active:
+                self._kill_container(name)
+                try:
+                    subprocess.run([self.docker_bin, "rm", "-f", name], capture_output=True,
+                                   text=True, timeout=30, check=False)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+        exclude = self._active_pids() | {os.getpid(), os.getppid()}
+        if self._active_containers():
+            exclude |= active_container_pids(self.docker_bin, sorted(active))
+        for row in find_stale_kit_processes(self.ps_bin, exclude_pids=exclude):
+            try:
+                os.kill(int(row["pid"]), signal.SIGKILL)
+                self._log(f"killed leftover pid={row['pid']}")
+            except (OSError, ValueError):
                 pass
 
     def _crash_signature(self, text: str) -> str:
@@ -805,16 +1246,49 @@ class QueueRunner:
     def _group_allows(self, job: Job) -> bool:
         if not job.max_parallel_group:
             return True
-        return not any(
-            item.job.max_parallel_group == job.max_parallel_group for item in self.running.values()
+        busy = any(
+            item.kind == "job" and item.job.max_parallel_group == job.max_parallel_group
+            for item in self.running.values()
         )
+        return not busy
+
+    def _finished(self, job_id: str) -> bool:
+        st = self.state[job_id]
+        if st["state"] in ("done", "failed"):
+            return True
+        return st["state"] in ("skipped", "aborted") and st.get("attempts", 0) > 0
 
     def _needs_ready(self, job: Job) -> tuple[bool, str]:
         for need in job.needs:
             state = self.state[need]["state"]
             if state != "done":
                 return False, f"need:{need}:{state}"
+        for need in job.needs_finished:
+            if not self._finished(need):
+                return False, f"need_finished:{need}:{self.state[need]['state']}"
+        if job.needs_finished_any and not any(self._finished(n) for n in job.needs_finished_any):
+            return False, "need_finished_any:" + ",".join(
+                f"{n}:{self.state[n]['state']}" for n in job.needs_finished_any
+            )
         return True, ""
+
+    def _deadline_blocked(self, job: Job) -> str | None:
+        hours = self.box_hours()
+        deadline = self._effective_deadline_hour(job)
+        if hours >= deadline:
+            return f"box_hours_limit_{hours:.2f}>={deadline:.1f}"
+        if job.min_minutes_left > 0 and (deadline - hours) * 60.0 < job.min_minutes_left:
+            return f"box_min_minutes_left_{(deadline - hours) * 60.0:.0f}<{job.min_minutes_left:.0f}"
+        budget_left = self._remaining_budget_s(job)
+        min_launch = self._min_launch_s(job)
+        if budget_left < min_launch:
+            return f"timeout_budget_left_{budget_left / 60.0:.0f}m<{min_launch / 60.0:.0f}m"
+        if job.stop_by_box_hour is None and hours + budget_left / 3600.0 > deadline + 1e-9:
+            return (f"cannot_end_before_box_hour_{deadline:.1f} "
+                    f"({hours + budget_left / 3600.0:.2f})")
+        if self._available_s(job) < min_launch:
+            return f"under_min_launch_min_{self._available_s(job) / 60.0:.0f}"
+        return None
 
     def _can_launch(self, job: Job) -> tuple[bool, str]:
         ready, reason = self._needs_ready(job)
@@ -822,197 +1296,275 @@ class QueueRunner:
             return False, reason
         if self._aborted_lanes and job.lane in self._aborted_lanes:
             return False, "lane_aborted"
-        hours = self.box_hours()
-        limit = OPTIONAL_START_LIMIT_HOURS if job.optional else REQUIRED_START_LIMIT_HOURS
-        if hours >= limit:
-            return False, f"box_hours_limit_{hours:.2f}>={limit:.1f}"
+        blocked = self._deadline_blocked(job)
+        if blocked:
+            return False, blocked
         if not self._group_allows(job):
             return False, "max_parallel_group_busy"
         if not self._gpu_allows(job):
             return False, "gpu_busy"
         if job.heavy:
-            if not job.smoke_cmd:
-                return False, "preflight_missing_smoke_cmd"
             active = self._active_pids() | {os.getpid(), os.getppid()}
             pf = preflight_kit(
                 nvidia_smi=self.nvidia_smi,
                 ps_bin=self.ps_bin,
+                docker_bin=self.docker_bin,
                 disk_path=self.disk_path,
                 min_disk_free_gb=self.min_disk_free_gb,
                 shader_cache_dir=self.shader_cache_dir,
                 fresh_gpu=self._active_heavy() == 0,
                 active_pids=active,
-                require_smoke=True,
-                has_smoke=bool(job.smoke_cmd),
+                active_containers=self._active_containers(),
+                require_smoke=False,
+                has_smoke=True,
             )
             self._last_preflight = {"job": job.id, "time": _utc(), **pf}
             if not pf["ok"]:
                 permanent = any(c["permanent"] and not c["ok"] for c in pf["checks"].values())
                 return False, "preflight:permanent" if permanent else "preflight:blocked"
+            if job.smoke_cmd and self.smoke_state.get(job.id) != "ok":
+                if job.id in self.smokes:
+                    return False, "smoke_running"
+                return True, "needs_smoke"
         return True, "ok"
 
-    def _launch(self, job: Job, secrets: list[str]) -> None:
+    def _note_preflight_blocked(self, job: Job) -> None:
         st = self.state[job.id]
-        if job.smoke_cmd:
-            ok, detail = self._run_smoke(job, self._expand_cmd(job.smoke_cmd, job), secrets)
-            self._log(f"preflight smoke job={job.id} ok={ok} {detail}")
-            if not ok:
-                self._finish_failure(job, reason=f"smoke_failed:{detail}", crash=False)
-                return
-        st["state"] = "running"
-        st["attempts"] += 1
-        st["start"] = _utc(self.clock())
-        st["end"] = None
-        st["exit_code"] = None
-        st["reason"] = ""
-        log_path = self.logs_dir / f"{job.id}.attempt{st['attempts']}.log"
-        st["log"] = str(log_path)
-        cmd = self._expand_cmd(job.cmd, job)
-        running = self._spawn(job, cmd, log_path, secrets)
-        self.running[job.id] = running
-        self._log(f"start job={job.id} attempt={st['attempts']} pid={running.pid} cmd={cmd}")
-        self._write_status(force=True)
-
-    def _finish_failure(self, job: Job, *, reason: str, crash: bool, exit_code: int | None = None) -> None:
-        st = self.state[job.id]
-        st["exit_code"] = exit_code
-        st["end"] = _utc(self.clock())
-        st["reason"] = reason
-        retry_limit = min(job.retries, CRASH_RETRY_LIMIT) if crash else job.retries
-        if st["retries"] < retry_limit:
-            st["retries"] += 1
-            st["state"] = "pending"
-            st["start"] = None
-            st["end"] = None
-            st["reason"] = f"retry_after:{reason}"
-            self._log(f"retry job={job.id} retries={st['retries']}/{retry_limit} reason={reason}")
-        else:
-            st["state"] = "failed"
-            self._log(f"fail job={job.id} exit={exit_code} reason={reason}")
-            if job.on_fail == "abort_lane":
-                self._aborted_lanes.add(job.lane)
-                self._log(f"abort_lane lane={job.lane} after job={job.id}")
-        self._write_status(force=True)
-
-    def _finish_running(self, running: RunningJob) -> None:
-        job = running.job
-        st = self.state[job.id]
-        rc = running.proc.returncode
-        running.reader.join(timeout=5)
-        self.running.pop(job.id, None)
-        log_text = ""
-        try:
-            log_text = running.log_path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            pass
-        signature = self._crash_signature(log_text)
-        elapsed = self.clock() - running.started_epoch
-        result_ok = self._result_valid(job)
-        if rc == 0 and result_ok:
-            st["state"] = "done"
-            st["exit_code"] = rc
-            st["end"] = _utc(self.clock())
-            st["reason"] = "ok"
-            self._log(f"done job={job.id} elapsed_s={elapsed:.2f}")
-            self._write_status(force=True)
+        now = self.clock()
+        since = st.get("blocked_since_epoch")
+        if not isinstance(since, (int, float)):
+            since = now
+            st["blocked_since_epoch"] = now
+            st["blocked_cleaned"] = False
+            self._log(f"preflight blocked job={job.id}; timer starts")
             return
-        crash = rc in CRASH_EXIT_CODES or bool(signature) or (rc == 0 and not result_ok and bool(signature))
-        if rc == 0 and not result_ok:
-            reason = "result_missing" if not self._result_path(job).is_file() else "result_invalid"
-            crash = bool(signature)
-        elif signature:
-            reason = f"kit_crash:{signature}"
-        else:
-            reason = f"exit_{rc}"
-        self._finish_failure(job, reason=reason, crash=crash, exit_code=rc)
+        waited = now - float(since)
+        if waited >= 1200.0:
+            st["retries"] = job.retries
+            self._finish_failure(job, reason="preflight_blocked_20min", crash=False)
+        elif waited >= 600.0 and not st.get("blocked_cleaned"):
+            st["blocked_cleaned"] = True
+            self._log(f"preflight blocked job={job.id} for {waited / 60.0:.0f} min; cleaning leftovers")
+            self._cleanup_leftovers()
 
-    def _poll_running(self) -> None:
-        for job_id, running in list(self.running.items()):
-            proc = running.proc
-            rc = proc.poll()
-            if rc is None:
-                if self.clock() - running.started_epoch > running.job.timeout_s:
-                    self._kill_proc(proc)
-                    try:
-                        proc.wait(timeout=10)
-                    except subprocess.TimeoutExpired:
-                        pass
-                    self.running.pop(job_id, None)
-                    running.reader.join(timeout=2)
-                    self._log(f"timeout job={job_id} timeout_s={running.job.timeout_s}")
-                    self._finish_failure(
-                        running.job,
-                        reason=f"timeout_{running.job.timeout_s:g}s",
-                        crash=False,
-                        exit_code=proc.returncode,
-                    )
-                continue
-            self._finish_running(running)
+    def _when_ready(self, job: Job) -> bool:
+        ready, _ = self._needs_ready(job)
+        return ready
 
     def _terminal(self) -> bool:
-        if self.running:
+        if self.running or self.smokes:
             return False
         return all(self.state[j.id]["state"] in TERMINAL_STATES for j in self.spec.jobs)
+
+    def _skip(self, job: Job, reason: str, *, state: str = "skipped") -> None:
+        st = self.state[job.id]
+        st["state"] = state
+        st["reason"] = reason
+        st["end"] = _utc(self.clock())
+        self._log(f"{state} job={job.id} reason={reason}")
 
     def _finalize_skipped(self) -> None:
         for job in self.spec.jobs:
             st = self.state[job.id]
-            if st["state"] != "pending":
+            if st["state"] != "pending" or job.id in self.running or job.id in self.smokes:
                 continue
-            ready, _ = self._needs_ready(job)
+            ready, need_reason = self._needs_ready(job)
             if not ready:
+                if job.needs_finished or job.needs_finished_any or job.needs:
+                    # A prerequisite that can never finish blocks this job.
+                    ids = job.needs + job.needs_finished + job.needs_finished_any
+                    dead = [n for n in ids if self.state[n]["state"] in TERMINAL_STATES
+                            and not self._finished(n) and self.state[n]["state"] != "done"]
+                    if dead and all(self.state[n]["state"] in TERMINAL_STATES for n in ids):
+                        self._skip(job, f"blocked_by:{','.join(dead)}")
                 continue
-            hours = self.box_hours()
-            limit = OPTIONAL_START_LIMIT_HOURS if job.optional else REQUIRED_START_LIMIT_HOURS
-            if hours >= limit:
-                st["state"] = "skipped"
-                st["reason"] = f"box_hours_limit_{hours:.2f}>={limit:.1f}"
-                st["end"] = _utc(self.clock())
-                continue
-            if job.when and not evaluate_when(job.when, self.work_dir):
-                st["state"] = "skipped"
-                st["reason"] = "when_false"
-                st["end"] = _utc(self.clock())
-                continue
-            if job.heavy and not job.smoke_cmd:
-                st["state"] = "failed"
-                st["reason"] = "preflight_missing_smoke_cmd"
-                st["end"] = _utc(self.clock())
+            blocked = self._deadline_blocked(job)
+            if blocked:
+                self._skip(job, blocked)
                 continue
             if job.lane in self._aborted_lanes:
-                st["state"] = "aborted"
-                st["reason"] = "lane_aborted"
-                st["end"] = _utc(self.clock())
+                self._skip(job, "lane_aborted", state="aborted")
+                continue
+            if job.when and not evaluate_when(job.when, self.work_dir, log=self._when_log_once(job.id)):
+                self._skip(job, f"when_false:{job.when}")
+                continue
+
+    def _when_log_once(self, job_id: str):
+        def log(message: str) -> None:
+            key = (job_id, message)
+            if key not in self._when_logged:
+                self._when_logged.add(key)
+                self._log(f"job={job_id} {message}")
+        return log
 
     def _mark_dependents_blocked(self) -> None:
-        terminal_bad = {j.id for j in self.spec.jobs if self.state[j.id]["state"] in ("failed", "aborted", "skipped")}
-        if not terminal_bad:
-            return
         changed = True
         while changed:
             changed = False
             for job in self.spec.jobs:
                 st = self.state[job.id]
-                if st["state"] != "pending":
+                if st["state"] != "pending" or job.id in self.running or job.id in self.smokes:
                     continue
-                bad = [n for n in job.needs if self.state[n]["state"] in ("failed", "aborted", "skipped")]
-                if bad and not self.running.get(job.id):
-                    st["state"] = "skipped"
-                    st["reason"] = f"blocked_by:{','.join(bad)}"
-                    st["end"] = _utc(self.clock())
-                    changed = True
+                for need in job.needs:
+                    if self.state[need]["state"] in ("failed", "aborted", "skipped"):
+                        self._skip(job, f"blocked_by:{need}")
+                        changed = True
+                        break
+
+    def _acquire_lock(self) -> None:
+        for attempt in range(2):
+            try:
+                fd = os.open(self.lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+                with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                    fh.write(f"{os.getpid()}\n")
+                self._lock_held = True
+                return
+            except FileExistsError:
+                pid = None
+                try:
+                    pid = int(self.lock_path.read_text(encoding="utf-8").strip() or "0")
+                except (OSError, ValueError):
+                    pid = None
+                alive = False
+                if pid and pid > 0:
+                    try:
+                        os.kill(pid, 0)
+                        alive = True
+                    except ProcessLookupError:
+                        alive = False
+                    except PermissionError:
+                        alive = True
+                if alive and attempt == 0:
+                    raise QueueError(f"another queue runner holds {self.lock_path} (pid {pid})")
+                try:
+                    self.lock_path.unlink()
+                except OSError:
+                    pass
+        raise QueueError(f"cannot acquire lock {self.lock_path}")
+
+    def _release_lock(self) -> None:
+        if self._lock_held:
+            try:
+                self.lock_path.unlink()
+            except OSError:
+                pass
+            self._lock_held = False
+
+    def _poll_smokes(self) -> None:
+        for job_id, running in list(self.smokes.items()):
+            proc = running.proc
+            if proc.poll() is None:
+                if self.clock() - running.started_epoch > running.timeout_s:
+                    self._kill(running)
+                    self._log(f"smoke timeout job={job_id} elapsed_s="
+                              f"{self.clock() - running.started_epoch:.1f}")
+                    self.smokes.pop(job_id, None)
+                    self.smoke_state[job_id] = "failed"
+                    self._finish_failure(running.job,
+                                         reason=f"smoke_timeout_{running.timeout_s:g}s",
+                                         crash=False, exit_code=proc.returncode)
+                continue
+            self._finish_smoke(running)
+
+    def _poll_running(self) -> None:
+        self._poll_smokes()
+        for job_id, running in list(self.running.items()):
+            proc = running.proc
+            rc = proc.poll()
+            if rc is None:
+                if self.clock() - running.started_epoch > running.timeout_s:
+                    self._kill(running)
+                    self.running.pop(job_id, None)
+                    running.reader.join(timeout=2)
+                    elapsed = self.clock() - running.started_epoch
+                    self.state[job_id]["elapsed_s"] = float(
+                        self.state[job_id].get("elapsed_s", 0.0) or 0.0) + max(0.0, elapsed)
+                    self._log(f"timeout job={job_id} timeout_s={running.timeout_s:.0f}")
+                    self.state[job_id]["retries"] = running.job.retries  # a timeout is not retried
+                    self._finish_failure(running.job,
+                                         reason=f"timeout_{running.timeout_s:g}s",
+                                         crash=False, exit_code=proc.returncode)
+                continue
+            self._finish_running(running)
+
+    def _stop_all_running(self) -> None:
+        stopped = list(self.running.values()) + list(self.smokes.values())
+        for running in stopped:
+            self._kill(running)
+
+        def mark_stopped(running: RunningJob) -> None:
+            st = self.state[running.job.id]
+            st["state"] = "failed"
+            st["reason"] = "box_stop_hour_10.7"
+            st["exit_code"] = running.proc.returncode
+            st["end"] = _utc(self.clock())
+            self._log(f"box_stop job={running.job.id} reason=box_stop_hour_10.7")
+
+        for running in list(self.running.values()):
+            self.running.pop(running.job.id, None)
+            mark_stopped(running)
+        for running in list(self.smokes.values()):
+            self.smokes.pop(running.job.id, None)
+            mark_stopped(running)
+        self._force_sync = True
+
+    def _write_done(self) -> None:
+        jobs: dict[str, Any] = {}
+        for job in self.spec.jobs:
+            st = self.state[job.id]
+            doc = self._result_doc(job)
+            jobs[job.id] = {
+                "state": st["state"],
+                "reason": st["reason"],
+                "exit_code": st["exit_code"],
+                "start": st["start"],
+                "end": st["end"],
+                "attempts": st["attempts"],
+                "result_path": job.result,
+                "result": doc,
+            }
+        summary = {
+            "schema": STATUS_SCHEMA,
+            "queue": self.spec.queue,
+            "run_id": self.run_id,
+            "message": "DELETE THE BOX NOW, it costs 1.09 USD per hour",
+            "done_at": _utc(self.clock()),
+            "box_start_epoch": self.box_start_epoch,
+            "box_hours": round(self.box_hours(), 4),
+            "jobs": jobs,
+        }
+        self.done_path.write_text(redact(json.dumps(summary, indent=2, sort_keys=True,
+                                                    default=str) + "\n"), encoding="utf-8")
+        try:
+            remote = f"{self.r2_prefix.strip('/')}/QUEUE_DONE"
+            self._upload_dir(self.done_path, remote, check=True)
+            self._last_sync_ok = True
+        except Exception as exc:  # noqa: BLE001 - upload failure must not lose the local done file
+            self._last_sync_ok = False
+            self._log(f"QUEUE_DONE upload failed: {redact(str(exc))[:200]}")
+        self._log(f"QUEUE_DONE written {self.done_path}: "
+                  f"DELETE THE BOX NOW, it costs 1.09 USD per hour (machine never powers off itself)")
 
     def run(self, *, max_seconds: float | None = None, poll_s: float = 0.05) -> int:
         secrets = _secret_values()
         started = self.clock()
-        self._log(f"runner start queue={self.spec.queue} jobs={len(self.spec.jobs)} work_dir={self.work_dir}")
-        self._write_status(force=True)
         try:
+            self._acquire_lock()
+            if self.done_path.exists():
+                self.done_path.unlink()
+            self._log(f"runner start queue={self.spec.queue} run_id={self.run_id} "
+                      f"jobs={len(self.spec.jobs)} work_dir={self.work_dir} "
+                      f"box_created={self.box_created_iso}")
+            self._write_status(force=True)
             while True:
                 if max_seconds is not None and self.clock() - started >= max_seconds:
                     self._log("runner max_seconds reached; leaving state for resume")
                     self._write_status(force=True)
                     return 0
+                if self.box_hours() >= STOP_ALL_BOX_HOUR:
+                    self._log(f"box hour {self.box_hours():.2f} >= {STOP_ALL_BOX_HOUR}: stopping all")
+                    self._stop_all_running()
+                    break
                 self._poll_running()
                 self._finalize_skipped()
                 self._mark_dependents_blocked()
@@ -1021,38 +1573,42 @@ class QueueRunner:
                         continue
                     can, reason = self._can_launch(job)
                     if can:
-                        self._launch(job, secrets)
-                    elif reason.startswith("preflight:permanent"):
+                        if reason == "needs_smoke":
+                            self._start_smoke(job, secrets)
+                        else:
+                            self._launch(job, secrets)
+                    elif reason == "preflight:permanent":
                         self._finish_failure(job, reason=reason, crash=False)
-                    elif reason.startswith("need:"):
-                        continue
+                    elif reason == "preflight:blocked":
+                        self._note_preflight_blocked(job)
                 if self._terminal():
                     break
-                self._sync_to_r2()
+                if self._force_sync:
+                    self._force_sync = False
+                    self._sync_to_r2(full=True, force=True)
+                else:
+                    self._sync_to_r2(full=False)
+                    self._sync_to_r2(full=True)
                 self._write_status()
-                if not self.running:
+                if not self.running and not self.smokes:
                     self.sleep(poll_s)
                 else:
                     self.sleep(min(poll_s, 0.05))
+            self._poll_running()
             self._finalize_skipped()
             self._mark_dependents_blocked()
-            self._sync_to_r2(force=True)
+            self._sync_to_r2(full=True, force=True)
             self._write_status(force=True)
-            summary = {
-                "schema": STATUS_SCHEMA,
-                "queue": self.spec.queue,
-                "done_at": _utc(self.clock()),
-                "jobs": {jid: self.state[jid]["state"] for jid in self.jobs_by_id},
-            }
-            self.done_path.write_text(redact(json.dumps(summary, indent=2, sort_keys=True) + "\n"), encoding="utf-8")
-            self._log(f"QUEUE_DONE written {self.done_path} (machine left powered on)")
+            self._write_done()
             return 0
         except KeyboardInterrupt:
-            self._log("interrupted; leaving running jobs marked in status for resume")
-            for item in self.running.values():
-                self._kill_proc(item.proc)
+            self._log("interrupted; stopping running containers and leaving state for resume")
+            for item in list(self.running.values()) + list(self.smokes.values()):
+                self._kill(item)
             self._write_status(force=True)
             return 130
+        finally:
+            self._release_lock()
 
     def status(self) -> dict[str, Any]:
         return json.loads(self.status_path.read_text(encoding="utf-8"))
@@ -1060,18 +1616,21 @@ class QueueRunner:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--queue", default=str(_REPO_ROOT / "scripts" / "box" / "queue.yaml"))
-    ap.add_argument("--work-dir", default=os.environ.get("QUEUE_WORK_DIR", str(_REPO_ROOT / "outputs" / "s21_status" / "queue")))
+    ap.add_argument("--queue", default=str(_REPO_ROOT / "scripts" / "box" / "queue_s22.yaml"))
+    ap.add_argument("--work-dir", default=os.environ.get("QUEUE_WORK_DIR", str(_REPO_ROOT / "outputs" / "s22_status" / "queue")))
     ap.add_argument("--status", default=None, help="status JSON path (default: <work-dir>/queue_status.json)")
     ap.add_argument("--nvidia-smi", default=os.environ.get("NVIDIA_SMI_BIN", "nvidia-smi"))
     ap.add_argument("--ps-bin", default=os.environ.get("PS_BIN", "ps"))
+    ap.add_argument("--docker-bin", default=os.environ.get("DOCKER_BIN", "docker"))
     ap.add_argument("--disk-path", default=None)
-    ap.add_argument("--min-disk-free-gb", type=float, default=100.0)
+    ap.add_argument("--min-disk-free-gb", type=float, default=60.0)
     ap.add_argument("--shader-cache-dir", default=None)
     ap.add_argument("--status-interval-s", type=float, default=60.0)
     ap.add_argument("--sync-interval-s", type=float, default=1800.0)
+    ap.add_argument("--checkpoint-sync-interval-s", type=float, default=900.0)
     ap.add_argument("--r2-prefix", default=None)
     ap.add_argument("--checkpoint-dir", action="append", default=None)
+    ap.add_argument("--box-created", default=None, help="VM creation ISO time (box hour 0)")
     ap.add_argument("--box-start-epoch", type=float, default=None)
     ap.add_argument("--max-seconds", type=float, default=None)
     ap.add_argument("--dry-run", action="store_true", help="validate queue and print jobs without running")
@@ -1087,22 +1646,27 @@ def main(argv: list[str] | None = None) -> int:
             status_path=args.status,
             nvidia_smi=args.nvidia_smi,
             ps_bin=args.ps_bin,
+            docker_bin=args.docker_bin,
             disk_path=args.disk_path,
             min_disk_free_gb=args.min_disk_free_gb,
             shader_cache_dir=args.shader_cache_dir,
             status_interval_s=args.status_interval_s,
             sync_interval_s=args.sync_interval_s,
+            checkpoint_sync_interval_s=args.checkpoint_sync_interval_s,
             r2_prefix=args.r2_prefix,
             checkpoint_dirs=args.checkpoint_dir,
             box_start_epoch=args.box_start_epoch,
+            box_created=args.box_created,
         )
     except QueueError as exc:
         print(f"queue_runner: {exc}", file=sys.stderr)
         return 2
     if args.dry_run:
         for job in runner.spec.jobs:
-            print(f"{job.id:20s} needs={','.join(job.needs) or '-'} heavy={int(job.heavy)} "
-                  f"group={job.max_parallel_group or '-'} optional={int(job.optional)} on_fail={job.on_fail}")
+            print(f"{job.id:8s} needs={','.join(job.needs) or '-'} "
+                  f"finished={','.join(job.needs_finished + job.needs_finished_any) or '-'} "
+                  f"heavy={int(job.heavy)} group={job.max_parallel_group or '-'} "
+                  f"timeout_h={job.timeout_s / 3600.0:.2f} when={job.when or '-'}")
         return 0
     return runner.run(max_seconds=args.max_seconds)
 

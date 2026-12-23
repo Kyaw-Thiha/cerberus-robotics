@@ -24,7 +24,10 @@ mkdir -p "$DATA/cache/kit$CACHE_SUFFIX" "$DATA/cache/shader$CACHE_SUFFIX" "$DATA
 
 # CERBERUS_GPUS lets one host run two jobs, one per GPU ("device=0" / "device=1"); default keeps "all".
 GPUS="${CERBERUS_GPUS:-all}"
-exec docker run --rm --gpus "$GPUS" --ipc host --network host \
+# A queue job names its container so the runner can docker kill it on timeout/crash.
+NAME_ARGS=()
+if [[ -n "${CERBERUS_CONTAINER_NAME:-}" ]]; then NAME_ARGS=(--name "$CERBERUS_CONTAINER_NAME"); fi
+exec docker run --rm "${NAME_ARGS[@]}" --gpus "$GPUS" --ipc host --network host \
     -v "$REPO":/workspace/cerberus \
     -v "$DATA":/workspace/cerberus-data \
     -v "$DATA/cache/kit$CACHE_SUFFIX":/isaac-sim/kit/cache \

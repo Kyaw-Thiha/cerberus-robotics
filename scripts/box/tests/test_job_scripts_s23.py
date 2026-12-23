@@ -598,6 +598,11 @@ def test_every_s23_job_dry_run_uses_real_script_parser(tmp_path):
         assert cmds, f"{sub}: no container command printed"
         for script, argv in cmds:
             _assert_real_parser(script, argv)
+            if "--config" in argv:
+                # The parser accepts any name; the trainer needs both config files to exist.
+                config = argv[argv.index("--config") + 1]
+                assert (_REPO / f"policy/locomotion/tasks/whole_body_v1/configs/{config}.yaml").is_file(), config
+                assert (_REPO / f"policy/locomotion/plugins/jeplo_lab3/configs/whole_body_{config}.yaml").is_file(), config
             assert script in (
                 "scripts/box/box_task_probe.py",
                 "scripts/box/camera_stills.py",

@@ -65,6 +65,10 @@ if [[ $DRY -eq 1 ]]; then
     exit 0
 fi
 
+# Ubuntu's automatic updates restart services (NVIDIA daemon, Docker) under a running job.
+as_root systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades >/dev/null 2>&1 || true
+for _ in $(seq 1 60); do pgrep -f '/usr/bin/unattended-upgrade$' >/dev/null || break; as_root pkill -TERM -x unattended-upgr; sleep 3; done
+
 # The runner requires the shader cache folder; it is empty on a fresh box.
 mkdir -p "$STATE_DIR" "$REPO_DIR" "$HOST_DATA/cache/shader"
 

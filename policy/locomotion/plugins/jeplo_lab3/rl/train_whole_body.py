@@ -112,11 +112,8 @@ def load_training_config(config_arg: str | None) -> dict:
         extends = cfg.pop("extends")
         if not isinstance(extends, str) or not extends:
             raise ValueError(f"training config {path} extends must be a config name")
-        try:
-            from policy.locomotion.tasks.whole_body_v1.config import deep_merge
-        except ImportError:
-            deep_merge = _load_task_config_module().deep_merge
-        cfg = deep_merge(load_training_config(extends), cfg)
+        # By path: importing the policy package here would start Isaac Lab before the simulator app.
+        cfg = _load_task_config_module().deep_merge(load_training_config(extends), cfg)
     _validate_training_config(cfg, path)
     return cfg
 

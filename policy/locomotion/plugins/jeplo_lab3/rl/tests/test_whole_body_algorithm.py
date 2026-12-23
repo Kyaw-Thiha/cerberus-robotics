@@ -6,6 +6,7 @@ import copy
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import types
 from pathlib import Path
@@ -1134,3 +1135,19 @@ def test_s22_checkpoint_loads_under_v2_and_matches_v1_actions(tmp_path):
     assert torch.allclose(a1, a2, atol=1e-6, rtol=0.0)
     assert torch.allclose(s1, s2, atol=1e-6, rtol=0.0)
     assert torch.allclose(r1.policy.std, r2.policy.std, atol=1e-7, rtol=0.0)
+
+
+def test_loading_v2_configs_imports_no_policy_package_before_the_simulator_app():
+    """Importing ``policy.locomotion`` starts Isaac Lab modules; before AppLauncher that breaks CUDA."""
+    repo = Path(__file__).resolve().parents[6]
+    script = repo / "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py"
+    code = (
+        "import importlib.util, sys\n"
+        f"spec = importlib.util.spec_from_file_location('trainer', {str(script)!r})\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "m.load_task_config('joint_body_v2_angle'); m.load_training_config('joint_body_v2_angle')\n"
+        "bad = [n for n in sys.modules if n == 'policy' or n.startswith(('policy.', 'isaaclab'))]\n"
+        "assert not bad, bad\n"
+    )
+    result = subprocess.run([sys.executable, "-c", code], cwd=repo, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr

@@ -634,7 +634,7 @@ def cmd_setup_proof_s23(args: argparse.Namespace) -> int:
     smoke_result = smoke_dir / "smoke_result.json"
     smoke_inner = container_inner(
         "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
-        ["--smoke", "--config", JOINT_BODY_V2, "--num-envs", "64",
+        ["--smoke", "--config", "joint_body_v2", "--num-envs", "64",
          "--init", ckpt_cont, "--out", to_container(smoke_dir, data),
          "--result", to_container(smoke_result, data), "--headless"],
         data_dir=data, marker="[train_whole_body] STARTED",

@@ -364,12 +364,14 @@ class FakeRobot:
         jids = self._ids(body_ids)
         eids = self._ids(env_ids)
         m = torch.as_tensor(masses, dtype=torch.float32)
+        assert m.shape == (len(eids), len(jids)), f"Masses: Shape mismatch {tuple(m.shape)}"
         self._raw["body_mass"][eids[:, None], jids[None, :]] = m
 
     def set_inertias_index(self, inertias, body_ids, env_ids):
         jids = self._ids(body_ids)
         eids = self._ids(env_ids)
         val = torch.as_tensor(inertias, dtype=torch.float32)
+        assert val.shape == (len(eids), len(jids), 9), f"Inertias: Shape mismatch {tuple(val.shape)}"
         self._raw["body_inertia"][eids[:, None], jids[None, :], :] = val
 
     def reset_state(self, ids: torch.Tensor):

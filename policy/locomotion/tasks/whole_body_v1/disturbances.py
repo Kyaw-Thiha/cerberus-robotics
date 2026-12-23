@@ -1,4 +1,4 @@
-"""Batched payload and hand-force disturbance sampling."""
+"""Batched hand-force disturbance sampling (the payload mass is a startup event of the env)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _ids(env_ids: torch.Tensor | Sequence[int] | None, num_envs: int, device: to
 
 
 class DisturbanceSampler:
-    """Per-episode payload mass and hand-force pulses, gated by the stage clock."""
+    """Per-episode hand-force pulses, gated by the stage clock."""
 
     def __init__(
         self,
@@ -31,14 +31,12 @@ class DisturbanceSampler:
         self._num_envs = int(num_envs)
         self._device = torch.device(device)
         self._generator = generator
-        self._payload_range = tuple(float(v) for v in self._dist["payload_mass_kg"])
         self._force_prob = float(self._dist["hand_force_probability"])
         self._force_max = float(self._dist["hand_force_max_n"])
         self._force_interval = tuple(float(v) for v in self._dist["hand_force_interval_s"])
         self._force_duration = float(self._dist["hand_force_duration_s"])
 
         n = self._num_envs
-        self._payload = torch.zeros(n, dtype=torch.float32, device=self._device)
         self._force_active = torch.zeros(n, dtype=torch.bool, device=self._device)
         self._event_timer = torch.zeros(n, dtype=torch.float32, device=self._device)
         self._pulse_remaining = torch.zeros(n, dtype=torch.float32, device=self._device)
@@ -61,20 +59,13 @@ class DisturbanceSampler:
         return lo + (hi - lo) * self._rand((count,))
 
     def sample_episode(self, env_ids: torch.Tensor | Sequence[int] | None, stage: str) -> None:
-        """Sample payload mass and hand-force episode flags for ``env_ids``."""
+        """Sample hand-force episode flags for ``env_ids``."""
         if stage not in self._cfg["stages"]["order"]:
             raise ValueError(f"unknown stage {stage!r}")
-        spec = self._cfg["stages"][stage]
         ids = _ids(env_ids, self._num_envs, self._device)
         n = ids.numel()
         if n == 0:
             return
-        payload_prob = float(spec["payload_probability"])
-        lo, hi = self._payload_range
-        has_payload = self._rand((n,)) < payload_prob
-        mass = (lo + (hi - lo) * self._rand((n,))) * has_payload.to(torch.float32)
-        self._payload[ids] = mass
-
         active = self._rand((n,)) < self._force_prob
         self._force_active[ids] = active
         self._event_timer[ids] = self._draw_interval(n)
@@ -120,10 +111,6 @@ class DisturbanceSampler:
         self._force = torch.where(active.unsqueeze(-1), self._pulse_force, torch.zeros_like(self._pulse_force))
         # Non-finite guards are unnecessary: magnitudes are bounded by the configured maximum.
         return self._force
-
-    def payload(self) -> torch.Tensor:
-        """Payload mass per env (N,), kg."""
-        return self._payload
 
     def hand_force(self) -> torch.Tensor:
         """Last hand force per env (N,3), base frame, N."""

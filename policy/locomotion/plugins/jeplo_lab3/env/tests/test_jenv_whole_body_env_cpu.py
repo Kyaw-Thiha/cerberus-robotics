@@ -1132,6 +1132,7 @@ def test_set_payload_mass_writes_all_envs_in_one_call(env_ctx):
             self.mass_calls.append((masses.clone(), body_ids.clone(), env_ids.clone()))
 
         def set_inertias_index(self, inertias, body_ids, env_ids):
+            assert inertias.shape == (env_ids.numel(), body_ids.numel(), 9)  # Lab's own check
             self.inertia_calls.append((inertias.clone(), body_ids.clone(), env_ids.clone()))
 
     asset = _Asset()
@@ -1155,6 +1156,6 @@ def test_set_payload_mass_writes_all_envs_in_one_call(env_ctx):
     inertias, body_ids_i, env_ids_i = asset.inertia_calls[0]
     ratios = ((base_mass[:, 1] + payload) / base_mass[:, 1]).unsqueeze(-1)
     expected_inertia = base_inertia[:, 1, :] * ratios
-    assert torch.allclose(inertias, expected_inertia, atol=1e-5)
+    assert torch.allclose(inertias[:, 0], expected_inertia, atol=1e-5)
     assert body_ids_i.tolist() == [1] and env_ids_i.tolist() == [0, 1, 2, 3]
     assert torch.allclose(term.payload_mass, payload, atol=1e-6)

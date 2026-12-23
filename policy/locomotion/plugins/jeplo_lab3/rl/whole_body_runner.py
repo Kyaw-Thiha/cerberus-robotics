@@ -912,15 +912,25 @@ class WholeBodyRunner:
         self.restart_count = int(loaded.get("restart_count", self.restart_count))
         self.alg.set_iteration(self.current_learning_iteration)
 
+        if whole_body_only:
+            # Rollback inside a run: only the weights go back, the clock and the deadline keep running.
+            self._last_env_stage = None
+            self.last_good_checkpoint = path
+            return loaded.get("infos")
+
         saved_run_stage = loaded.get("run_stage")
         clock_state = (loaded.get("curriculum_state") or {}).get("stage_clock")
         if saved_run_stage == self.run_stage == "long" and clock_state is not None:
             saved_budget = clock_state.get("time_budget_s")
             saved_elapsed = float(clock_state.get("elapsed_total_s", 0.0))
-            remaining = None if saved_budget is None else max(0.0, float(saved_budget) - saved_elapsed)
+            # This process stops at the earlier of its own limit and what is left of the saved budget.
+            limits = [] if saved_budget is None else [max(0.0, float(saved_budget) - saved_elapsed)]
+            if self.time_budget_s is not None:
+                limits.append(float(self.time_budget_s))
+            remaining = min(limits) if limits else None
             restored = dict(clock_state)
-            restored["elapsed_total_s"] = 0.0
-            restored["time_budget_s"] = remaining
+            # Elapsed time stays cumulative, so the last-third disturbances start at the right moment.
+            restored["time_budget_s"] = None if remaining is None else saved_elapsed + remaining
             restored.pop("stage_log", None)
             self.stage_clock = StageClock.from_dict(self.task_cfg, restored)
             self.time_budget_s = remaining

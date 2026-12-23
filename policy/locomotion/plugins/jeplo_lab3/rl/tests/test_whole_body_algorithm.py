@@ -634,9 +634,28 @@ def test_resume_long_from_long_checkpoint_restores_clock_and_remaining_budget(tm
     resumed, _, _, _ = _make_runner(tmp_path / "b", "shared_mlp", stage="long", time_budget_s=100.0)
     resumed.load(ckpt, load_optimizer=True)
     assert resumed.stage_clock.stage == "reach"
-    assert resumed.stage_clock.elapsed_total_s == 0.0
-    assert resumed.stage_clock.time_budget_s == pytest.approx(60.0)
+    assert resumed.stage_clock.elapsed_total_s == pytest.approx(40.0)
+    assert resumed.stage_clock.time_budget_s == pytest.approx(100.0)
     assert resumed.max_minutes == pytest.approx(1.0)
+
+    # The queue gives a retry less time than the saved budget has left: the shorter limit wins.
+    late, _, _, _ = _make_runner(tmp_path / "c", "shared_mlp", stage="long", time_budget_s=30.0)
+    late.load(ckpt, load_optimizer=True)
+    assert late.max_minutes == pytest.approx(0.5)
+    assert late.stage_clock.time_budget_s == pytest.approx(70.0)
+
+
+def test_rollback_keeps_clock_and_deadline(tmp_path):
+    runner, _, _, _ = _make_runner(
+        tmp_path, "shared_mlp", stage="long", time_budget_s=100.0, max_minutes=100.0 / 60.0
+    )
+    runner.stage_clock.step(40.0)
+    runner._save_checkpoint("model_5.pt")
+    runner.stage_clock.step(20.0)
+    clock = runner.stage_clock
+    assert runner._handle_failure(nan=True, collapse=False)
+    assert runner.stage_clock is clock and clock.elapsed_total_s == pytest.approx(60.0)
+    assert runner.max_minutes == pytest.approx(100.0 / 60.0)
 
 
 def test_short_stage_quick_test_at_quarter_and_end_errors_in_result(tmp_path, monkeypatch):

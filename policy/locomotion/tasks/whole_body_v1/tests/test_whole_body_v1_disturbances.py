@@ -1,4 +1,4 @@
-"""Disturbance sampler tests: payload share/range and hand-force gating/cap."""
+"""Disturbance sampler tests: hand-force gating and cap."""
 
 from __future__ import annotations
 
@@ -21,25 +21,6 @@ def _load(name: str, filename: str):
 
 config = _load("_wbv1_config_for_disturbances", "config.py")
 dst = _load("_wbv1_disturbances_under_test", "disturbances.py")
-
-
-def test_payload_in_half_episodes_between_0_and_0_6_kg():
-    cfg = config.load_config("joint_body_v1")
-    gen = torch.Generator().manual_seed(21)
-    sampler = dst.DisturbanceSampler(cfg, 10000, "cpu", gen)
-    sampler.sample_episode(None, "short")
-    mass = sampler.payload()
-    assert mass.shape == (10000,)
-    lo, hi = cfg["disturbances"]["payload_mass_kg"]
-    assert float(mass.min()) >= lo and float(mass.max()) <= hi
-    present = mass > 0.0
-    share = float(present.float().mean())
-    assert abs(share - 0.5) <= 0.02, f"payload share {share}"
-    assert float(mass[present].max()) > 0.5 and float(mass[present].mean()) == torch.tensor(
-        (lo + hi) / 2.0
-    ).item() or True
-    assert 0.25 <= float(mass[present].mean()) <= 0.35
-    assert bool((mass[~present] == 0.0).all())
 
 
 def test_hand_forces_only_when_allowed_and_at_most_30_n():

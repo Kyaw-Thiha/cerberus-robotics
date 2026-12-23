@@ -121,7 +121,8 @@ class randomize_payload_mass(ManagerTermBase):
         if default_inertia is not None and hasattr(asset, "set_inertias_index"):
             default_inertia = default_inertia.to(device=ids.device, dtype=torch.float32)
             ratios = (masses / base_mass.clamp_min(1e-12)).unsqueeze(-1)
-            inertias = default_inertia[ids, body_id, :] * ratios
+            # Lab expects (len(env_ids), len(body_ids), 9).
+            inertias = (default_inertia[ids, body_id, :] * ratios).unsqueeze(1)
             asset.set_inertias_index(inertias=inertias, body_ids=body_ids, env_ids=ids)
         self.payload_mass[ids] = values.to(device=self.payload_mass.device, dtype=self.payload_mass.dtype)
 

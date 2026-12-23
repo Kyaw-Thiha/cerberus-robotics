@@ -172,7 +172,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             raise RuntimeError(
                 f"observation_space {cfg.observation_space} != whole-body layout {layout.observation_space}"
             )
-        self._layout = layout
+        self._whole_body_layout = layout
         self._body_cfg = dict(cfg.body_config or body_config.load_config(cfg.config_name))
         body_config.validate_config(self._body_cfg)
         self._stage = str(cfg.stage)
@@ -181,14 +181,13 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._quick_active = False
         self._quick_saved_stage = self._stage
         self._quick_saved_disturb = False
-        self._quick_saved_quick_ids: torch.Tensor | None = None
-        self._quick_saved_payload = torch.zeros(self.num_envs, device=self.device)
         super().__init__(cfg, render_mode, **kwargs)
         self._after_init()
 
     # ------------------------------------------------------------------ setup
     def _after_init(self):
-        layout = self._layout
+        layout = getattr(self, "_whole_body_layout", self._layout)
+        self._layout = layout
         if layout.frame_slices["arm_extra"] != slice(45, 62) or layout.frame_slices["hand"] != slice(62, 77):
             raise RuntimeError(f"unexpected whole-body frame slices: {layout.frame_slices}")
         if layout.priv_slices["payload_mass"] != slice(84, 85) or layout.priv_slices["mode"] != slice(88, 89):
@@ -411,7 +410,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             "target_quat_b": target_qb,
         }
 
-    def _arm_block_obs(self) -> torch.Tensor:
+    def _arm_block_obs(self, frames=None) -> torch.Tensor:
         arch = self._arm_q()
         default_q = _to_torch(self._robot.data.default_joint_pos)[:, self._arm_joint_ids_t].to(torch.float32)
         qd = _to_torch(self._robot.data.joint_vel)[:, self._arm_joint_ids_t].to(torch.float32)
@@ -419,12 +418,15 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         vel = qd * self._arm_vel_scale
         pos_cur, _ = self._torch_ops.forward_kinematics(arch)
         jac = self._torch_ops.geometric_jacobian(arch)
-        goal_pos = self._dcpc_goal_pos_b(device=pos_cur.device, dtype=pos_cur.dtype)
+        goal_pos = self._dcpc_goal_pos_b(
+            device=pos_cur.device, dtype=pos_cur.dtype, frames=frames
+        )
         dcpc = self._torch_ops.dcpc_message(goal_pos, pos_cur, jac) * self._dcpc_scale
         return torch.cat([pos, vel, dcpc.to(pos.dtype)], dim=-1)
 
-    def _dcpc_goal_pos_b(self, device, dtype):
-        frames = self._hand_and_target_frames()
+    def _dcpc_goal_pos_b(self, device, dtype, frames=None):
+        if frames is None:
+            frames = self._hand_and_target_frames()
         goal = frames["target_pos_b"].to(device=device, dtype=dtype)
         if bool(self._arm_override_mask.any()):
             q = self._arm_override_q.to(device=device, dtype=dtype).clamp(
@@ -436,8 +438,9 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             goal = torch.where(mask, override_pos.to(dtype), goal)
         return goal
 
-    def _hand_block_obs(self) -> torch.Tensor:
-        frames = self._hand_and_target_frames()
+    def _hand_block_obs(self, frames=None) -> torch.Tensor:
+        if frames is None:
+            frames = self._hand_and_target_frames()
         return body_observation.hand_block(
             frames["hand_pos_b"],
             frames["hand_quat_b"],
@@ -449,19 +452,38 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         )
 
     # ------------------------------------------------------------------ observation hooks
+    def _get_observations(self, pure: bool = False) -> dict:
+        # Arm/hand blocks are identical for the proprio and privileged vectors of one call.
+        self._extra_cache = None
+        try:
+            return super()._get_observations(pure=pure)
+        finally:
+            self._extra_cache = None
+
     def _proprio_extra(self):
-        extra = torch.cat([self._arm_block_obs(), self._hand_block_obs()], dim=-1)
+        frames = self._hand_and_target_frames()
+        arm_block = self._arm_block_obs(frames)
+        hand_block = self._hand_block_obs(frames)
+        extra = torch.cat([arm_block, hand_block], dim=-1)
         if extra.shape[1] != self._layout.frame_dim - 45:
             raise RuntimeError(f"proprio extra width {extra.shape[1]} != {self._layout.frame_dim - 45}")
+        self._extra_cache = (arm_block, hand_block)
         return extra
 
     def _proprio_noise_extra(self):
         return torch.zeros(self._layout.frame_dim - 45, device=self.device)
 
     def _privileged_extra(self):
-        arm_block = self._arm_block_obs()
+        cache = getattr(self, "_extra_cache", None)
+        if cache is None:
+            frames = self._hand_and_target_frames()
+            arm_block = self._arm_block_obs(frames)
+            hand = self._hand_block_obs(frames)
+            self._extra_cache = (arm_block, hand)
+        else:
+            arm_block, hand = cache
         contact = (self._arm_contact_forces() * 0.01).to(device=arm_block.device, dtype=arm_block.dtype)
-        hand = self._hand_block_obs().to(device=arm_block.device, dtype=arm_block.dtype)
+        hand = hand.to(device=arm_block.device, dtype=arm_block.dtype)
         payload = self.payload_mass().to(device=arm_block.device, dtype=arm_block.dtype).unsqueeze(-1)
         hand_force = (
             self._hand_force_base.to(device=arm_block.device, dtype=arm_block.dtype) / 30.0
@@ -950,7 +972,8 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         measured_height = self._measured_base_height()
         self._fall_mask = died | (measured_height < _GROUND_HIT_THRESHOLD_M)
         self._reset_buf[:] = died
-        self._terminal_obs[:] = self._get_observations(pure=True)["policy"]
+        if bool(died.any() or time_out.any()):
+            self._terminal_obs[:] = self._get_observations(pure=True)["policy"]
         return died, time_out
 
     # ------------------------------------------------------------------ reset
@@ -1220,11 +1243,11 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._quick_saved_quick_ids = quick_ids
         self._quick_saved_payload = self.payload_mass().clone()
         self._quick_active = True
-        groups = self.quick_test_groups
-        groups.fill_(-1)
+        groups = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
         groups[:n] = 0
         groups[n : 2 * n] = 1
         groups[2 * n : 3 * n] = 2
+        self.quick_test_groups = groups
         # Clean episode: zero payload on the quick groups; targets start from the reset arm pose.
         self.set_payload_mass(0.0, env_ids=quick_ids)
         self.reset()
@@ -1236,7 +1259,10 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         quick_ids = self._quick_saved_quick_ids
         saved_payload = self._quick_saved_payload
         self._quick_active = False
-        self.quick_test_groups.fill_(-1)
+        # Replace (do not mutate) the tensor: callers hold it as their group snapshot.
+        self.quick_test_groups = torch.full(
+            (self.num_envs,), -1, dtype=torch.long, device=self.device
+        )
         self._stage = self._quick_saved_stage
         self._disturbances_allowed = self._quick_saved_disturb
         if quick_ids is not None and quick_ids.numel() > 0:

@@ -17,7 +17,8 @@ switches:
 
 observation:
   nominal_base_height_m: 0.38
-  history_length: 5
+  # Env observation history (10 frames); WholeBodySharedMLP uses its first 5 itself.
+  history_length: 10
 
 robot:
   leg_action_scale: 0.25

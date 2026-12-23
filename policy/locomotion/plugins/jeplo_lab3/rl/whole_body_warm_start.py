@@ -33,7 +33,7 @@ from policy.locomotion.jeplo_layout.whole_body_layout import (
 )
 
 from . import checkpoint_io
-from .whole_body_policy import ARM_ACTIONS, LEG_ACTIONS, WholeBodyActorCritic
+from .whole_body_policy import ARM_ACTIONS, LEG_ACTIONS, build_whole_body_policy
 
 INIT_FILENAME = "go2_arx5_joint_body_v1_init.pt"
 REPORT_FILENAME = "go2_arx5_joint_body_v1_init_report.json"
@@ -101,7 +101,7 @@ def warm_start_policy_state_dict(
     """Build the whole-body policy state dict (tensors) and the per-tensor report."""
     import torch
 
-    fresh_policy = WholeBodyActorCritic(layout=new_layout, **(policy_cfg or {}))
+    fresh_policy = build_whole_body_policy("jeplo_cts", new_layout, policy_cfg)
     fresh = fresh_policy.state_dict()
     arrays, expanded_keys = expand_first_layers(policy_sd, old_layout, new_layout)
 

@@ -46,7 +46,7 @@ def test_loads_both_configs_with_expected_switches():
         "reward_table": "paper",
     }
     assert v1["observation"]["history_length"] == 10
-    assert debug["observation"]["history_length"] == 5
+    assert debug["observation"]["history_length"] == 10
     assert config.load_config(_ROOT / "configs" / "joint_body_v1.yaml")["name"] == "joint_body_v1"
 
 

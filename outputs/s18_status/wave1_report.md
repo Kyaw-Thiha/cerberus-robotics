@@ -13,7 +13,7 @@ Blocked: none. Next: wave 2 (Box D pick_place IL, Box E drawer teacher). Spend: 
 | v2 gate b velocity tracking | 0.3249 vs same-eval arm-stowed v1 0.3186 (ratio 1.02, limit 1.25) PASS; vs recorded Phase 0 0.1220 (different stack and protocol) ratio 2.66 FAIL | MEASURED; same-eval baseline obtained post hoc, both shown |
 | v2 gate c push recovery (8 trials/cell, 144 envs) | mean 0.486 vs recorded Phase 0 0.744 (100 trials/cell, other stack) | MEASURED, small sample, not comparable 1:1 |
 | v2 arm-stowed navigation case | no-fall 0.9897, vel err 0.3176 (4096 eps) | MEASURED |
-| v1 arm-stowed under random arm motion (arm-blind comparison) | no-fall 0.9888, vel err 0.3186 | MEASURED |
+| v1 arm-stowed, NO arm motion (the same-eval baseline; v1 under random arm motion is NOT RUN) | no-fall 0.9888, vel err 0.3186 | MEASURED |
 | Joint-target interface (256 eps) | no-fall 0.8242, vel err 0.3828 | MEASURED; DCPC-from-FK stays INFERRED |
 | Adversarial gate | NOT RUN | |
 | Place strict n=10 | original recorder 0/10 (never released); with strict_place_flow 10/10, rest 2.05 s, trace-only, scripted, seed 1, yaw 0 | MEASURED (scripted expert, no camera) |

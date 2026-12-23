@@ -1,0 +1,50 @@
+schema: 1
+robot: go2_arx5
+sensors:
+- mid360_lidar
+- height_scan
+command:
+  spec: hand_pose_base_vel
+  dim: 10
+  fields:
+  - name: hand_pos
+    dim: 3
+    unit: m
+    frame: heading
+    low: -1.5
+    high: 1.5
+  - name: hand_quat
+    dim: 4
+    unit: '-'
+    frame: heading
+    low: -1.0
+    high: 1.0
+  - name: base_lin_vel
+    dim: 2
+    unit: m/s
+    frame: base
+    low: -1.5
+    high: 1.5
+  - name: base_yaw_rate
+    dim: 1
+    unit: rad/s
+    frame: base
+    low: -3.0
+    high: 3.0
+rate_hz: 50
+name: go2_arx5_locomotion_v2_1
+backend: policy.locomotion.plugins.jeplo_lab3.rl.eval.body_adapters:JeploV21Body
+checkpoint_path: s20/box_k/v21/checkpoints/2026-12-21_22-06-41_go2_arx5_locomotion_v2_1_candidate/model_20513.pt
+checkpoint_available: false
+licence: GPL-3.0
+native_task_id: Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2-JointTargets
+task_config: arm_aware_v2
+reference_no_fall: 0.766
+reference_no_fall_n: 256
+historical_reference_no_fall:
+  v2: 0.738
+  v2_1: 0.766
+trained_leg_gains:
+  stiffness: 25.0
+  damping: 0.5
+  relative_range: 0.1

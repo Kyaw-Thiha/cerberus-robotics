@@ -1,0 +1,622 @@
+"""CPU tests for the joint-body eval helpers (intervals, replay streams, cards, plans, logs)."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import types
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+_EVAL = Path(__file__).resolve().parents[1]
+_REPO = _EVAL.parents[2]
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+common = _load("_body_eval_test_common", _EVAL / "body_common.py")
+fall_test = _load("_body_fall_test_for_eval_tests", _EVAL / "body_fall_test.py")
+body_test = _load("_body_test_for_eval_tests", _EVAL / "body_test.py")
+setup_check = _load("_body_setup_check_for_eval_tests", _EVAL / "body_setup_check.py")
+videos = _load("_body_videos_for_eval_tests", _EVAL / "body_videos.py")
+bodies_pkg = _load("_body_bodies_pkg_for_eval_tests", _EVAL.parents[0] / "bodies" / "__init__.py")
+
+
+def _stub_isaaclab_app(monkeypatch):
+    events = []
+
+    class AppLauncher:
+        @staticmethod
+        def add_app_launcher_args(parser):
+            return None
+
+        def __init__(self, args):
+            events.append(("launcher", bool(getattr(args, "enable_cameras", False))))
+            self.app = SimpleNamespace(close=lambda: events.append(("close",)))
+
+    isaaclab = types.ModuleType("isaaclab")
+    isaaclab.__path__ = []
+    app = types.ModuleType("isaaclab.app")
+    app.AppLauncher = AppLauncher
+    monkeypatch.setitem(sys.modules, "isaaclab", isaaclab)
+    monkeypatch.setitem(sys.modules, "isaaclab.app", app)
+    return events
+
+
+def _synthetic_replay(delta: float = 0.15, frames: int = 40) -> dict:
+    t = np.arange(frames, dtype=np.float64)[:, None]
+    q = (t * delta) * np.ones((1, 6))
+    return {
+        "joint_positions": q,
+        "episode_bounds": np.array([[0, frames]], dtype=np.int64),
+        "joint_names": [f"joint{i}" for i in range(1, 7)],
+        "dt": 0.05,
+        "source_path": "synthetic",
+        "source_sha256": "a" * 64,
+    }
+
+
+def _write_replay_npz(path: Path, replay: dict) -> Path:
+    np.savez(
+        path,
+        joint_positions=replay["joint_positions"].astype(np.float32),
+        episode_bounds=replay["episode_bounds"],
+        joint_names=np.asarray(replay["joint_names"]),
+        dt=np.asarray(replay["dt"]),
+        source_path=np.asarray(replay["source_path"]),
+        source_sha256=np.asarray(replay["source_sha256"]),
+    )
+    return path
+
+
+def test_wilson_intervals_match_known_values():
+    lo, hi = common.wilson_interval_95(189, 256)
+    assert round(lo, 3) == 0.681 and round(hi, 3) == 0.788
+    lo, hi = common.wilson_interval_95(196, 256)
+    assert round(lo, 3) == 0.710 and round(hi, 3) == 0.813
+    report = common.wilson_report(189, 256)
+    assert report["successes"] == 189 and report["n"] == 256 and report["rate"] == pytest.approx(189 / 256)
+
+
+def test_newcombe_matches_published_table_ii_examples():
+    r1 = common.newcombe_diff_interval(56, 70, 48, 80)
+    assert r1["diff"] == pytest.approx(0.20)
+    assert r1["lo"] == pytest.approx(0.0524, abs=2e-4)
+    assert r1["hi"] == pytest.approx(0.3339, abs=2e-4)
+    r2 = common.newcombe_diff_interval(9, 10, 3, 10)
+    assert r2["diff"] == pytest.approx(0.60)
+    assert r2["lo"] == pytest.approx(0.1705, abs=2e-4)
+    assert r2["hi"] == pytest.approx(0.8090, abs=2e-4)
+    rows = common.compare_pairs({"a": {"no_fall": 9, "n": 10}, "b": {"no_fall": 3, "n": 10}}, ["a-b"])
+    assert rows[0]["pair"] == "a-b" and rows[0]["lo"] == pytest.approx(r2["lo"])
+    with pytest.raises(KeyError):
+        common.compare_pairs({"a": {"no_fall": 1, "n": 2}}, ["a-z"])
+
+
+def test_rate_limiter_reports_clipped_share_for_too_fast_motion():
+    replay = _synthetic_replay(delta=0.15, frames=60)
+    slow = common.rate_limit_targets(common.replay_stream(replay, 2, 8, 0.4))
+    normal = common.rate_limit_targets(common.replay_stream(replay, 2, 8, 1.0))
+    fast = common.rate_limit_targets(common.replay_stream(replay, 2, 8, 2.0))
+    assert slow["clipped_share"] == 0.0
+    assert fast["clipped_share"] > 0.8
+    assert normal["clipped_share"] < fast["clipped_share"]
+    raw = np.random.default_rng(0).normal(0.0, 0.5, size=(6, 3, 6))
+    ours = common.rate_limit_targets(raw)["limited"]
+    theirs = common.replay_eval_core().rate_limit_arm_targets(raw, initial_q=np.zeros(6))
+    np.testing.assert_allclose(ours, theirs, atol=1e-12)
+
+
+def test_replay_resample_speed_and_static_poses(tmp_path):
+    replay = _synthetic_replay(delta=0.1, frames=20)
+    t = common.resample_joint_trajectory(replay["joint_positions"], 5, 1.0)
+    np.testing.assert_allclose(t[:, 0], [0.0, 0.1, 0.2, 0.3, 0.4])
+    np.testing.assert_allclose(common.resample_joint_trajectory(replay["joint_positions"], 5, 0.5)[:, 0], [0.0, 0.05, 0.1, 0.15, 0.2])
+    np.testing.assert_allclose(common.resample_joint_trajectory(replay["joint_positions"], 5, 0.4)[:, 0], [0.0, 0.04, 0.08, 0.12, 0.16])
+    np.testing.assert_allclose(common.resample_joint_trajectory(replay["joint_positions"], 5, 2.0)[:, 0], [0.0, 0.2, 0.4, 0.6, 0.8])
+    held = common.resample_joint_trajectory(replay["joint_positions"], 25, 2.0)
+    np.testing.assert_allclose(held[-1], replay["joint_positions"][-1])
+    p1 = common.sample_static_poses(replay, 16, 42)
+    p2 = common.sample_static_poses(replay, 16, 42)
+    np.testing.assert_array_equal(p1, p2)
+    assert p1.shape == (16, 6) and len(np.unique(p1[:, 0])) == 16
+
+    path = _write_replay_npz(tmp_path / "replay_arm.npz", replay)
+    loaded = common.load_replay_arm(path)
+    assert len(common.replay_episodes(loaded)) == 1 and loaded["dt"] == 0.05
+    bad = tmp_path / "bad.npz"
+    np.savez(bad, joint_positions=np.zeros((5, 6)))
+    with pytest.raises(ValueError):
+        common.load_replay_arm(bad)
+
+
+def test_cards_do_not_copy_joint_names_or_action_and_mapping_reads_sources():
+    names = common.available_cards()
+    assert names == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
+    v1 = common.load_card("go2_arx5_joint_body_v1")
+    v21 = common.load_card("go2_arx5_locomotion_v2_1")
+    for card in (v1, v21):
+        assert "joint_names" not in card and "action" not in card
+        assert card["trained_leg_gains"] == {"stiffness": 25.0, "damping": 0.5, "relative_range": 0.1}
+        assert card["task_config"] and card["rate_hz"] == 50
+        assert card["sensors"] == ["mid360_lidar", "height_scan"]
+        assert card["licence"] == "GPL-3.0" and ":" in card["backend"]
+    assert v1["reference_no_fall"] is None and v21["reference_no_fall"] == 0.766
+    assert v21["backend"].endswith("body_adapters:JeploV21Body")
+    debug = common.load_card("go2_arx5_joint_body_debug")
+    assert debug["backend"].endswith("joint_body:JointBodyV1")
+    assert debug["task_config"] == "joint_body_debug"
+    assert debug["native_task_id"] == "Isaac-WholeBody-JeploLab3-Play-v1"
+    assert debug["checkpoint_path"] == "policy/locomotion/checkpoints/whole_body/go2_arx5_joint_body_debug.pt"
+    assert "JepoV21Body" not in Path(v21["_path"]).read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match="must not copy"):
+        common.validate_card({**v1, "joint_names": ["x"]})
+    with pytest.raises(ValueError, match="must not copy"):
+        common.validate_card({**v1, "action": {}})
+
+    joints = common.policy_joint_names()
+    assert joints[:12] == ["FL_hip_joint", "FR_hip_joint", "RL_hip_joint", "RR_hip_joint",
+                           "FL_thigh_joint", "FR_thigh_joint", "RL_thigh_joint", "RR_thigh_joint",
+                           "FL_calf_joint", "FR_calf_joint", "RL_calf_joint", "RR_calf_joint"]
+    assert joints[12:] == ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"]
+    assert common.expected_joint_names() == joints
+    mapping = common.action_mapping("joint_body_v1")
+    np.testing.assert_allclose(mapping["offset"][:12], [0.1, -0.1, 0.1, -0.1, 0.8, 0.8, 1.0, 1.0, -1.5, -1.5, -1.5, -1.5])
+    np.testing.assert_allclose(mapping["scale"][:12], 0.25)
+    np.testing.assert_allclose(mapping["scale"][12:], 0.20)
+    np.testing.assert_allclose(mapping["arm_soft_low"], [-1.57, 0.0, 0.0, -1.5, -1.6, -1.5])
+    np.testing.assert_allclose(mapping["arm_soft_high"], [1.57, 3.0, 3.0, 1.5, 1.6, 1.5])
+
+
+def test_action_mapping_round_trip_and_clip():
+    mapping = common.action_mapping("joint_body_v1")
+    rng = np.random.default_rng(1)
+    actions = rng.normal(0.0, 1.0, size=(5, 18))
+    targets = common.actions_to_targets(actions, mapping)
+    back = common.targets_to_actions(targets, mapping)
+    np.testing.assert_allclose(back, actions, atol=1e-9)
+    outside = np.zeros((1, 18))
+    outside[:, 12:] = 100.0
+    clipped = common.actions_to_targets(outside / 0.2, mapping)
+    np.testing.assert_allclose(clipped[0, 12:], mapping["arm_soft_high"])
+
+
+def test_static_target_family_bounds():
+    low = common.sample_hand_targets("low", 64, 202)
+    high = common.sample_hand_targets("high", 64, 203)
+    assert low["hand_pos"].shape == (64, 3) and low["hand_quat"].shape == (64, 4)
+    assert np.all(low["hand_pos"][:, 2] >= 0.05 - 0.38 - 1e-9)
+    assert np.all(low["hand_pos"][:, 2] <= 0.22 - 0.38 + 1e-9)
+    assert np.all(high["hand_pos"][:, 2] >= 0.62 - 0.38 - 1e-9)
+    assert np.all(high["hand_pos"][:, 2] <= 0.78 - 0.38 + 1e-9)
+    assert np.all(low["hand_pos"][:, 0] > 0.12)
+    np.testing.assert_allclose(np.linalg.norm(low["hand_quat"], axis=1), 1.0, atol=1e-6)
+    stowed = common.sample_hand_targets("stowed", 3, 0)
+    assert np.allclose(stowed["hand_pos"], common.stowed_hand_pose(np.zeros(6))[0])
+
+
+def test_register_bodies():
+    from common.cerberus_policies import registry
+
+    registry._reset_for_tests()
+    try:
+        assert registry.available_backends("body") == []
+        assert bodies_pkg.register_bodies() == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
+        assert bodies_pkg.register_bodies() == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
+        assert registry.available_backends("body") == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
+    finally:
+        registry._reset_for_tests()
+
+
+def test_log_plan_select_and_size_under_2gb():
+    plan = common.log_size_plan(cells=17, envs=256, steps=1000)
+    assert plan["under_2gb"] is True
+    assert plan["ring_buffer_bytes"] == 256 * 1000 * 96 * 4
+    assert plan["total_saved_bytes_uncompressed"] == 17 * 64 * 1000 * 96 * 4
+    assert {"base_pos", "joint_pos", "joint_targets", "torques", "foot_contact", "hand_pos", "hand_target_pos", "command", "fall_reason"} <= set(plan["fields"])
+    selection = common.select_log_episodes([5, -1, 2, -1, 2, -1])
+    assert selection["falling"] == [2, 4, 0] and selection["surviving"] == [1, 3, 5]
+
+
+def test_fall_test_plan_cells_seeds_and_speed_mapping(tmp_path):
+    args = SimpleNamespace(body="go2_arx5_locomotion_v2_1", replay_arm=str(tmp_path / "missing.npz"),
+                           checkpoint=None, random_init=False, seed=42, num_envs=256, dry_run=True)
+    plan = fall_test.build_plan(args)
+    cells = {c["id"]: c for c in plan["cells"]}
+    assert list(cells) == [str(i) for i in range(1, 11)] + ["R1", "R2", "P", "PG", "1o", "2o", "8o"]
+    assert all(c["n"] == 256 for c in cells.values())
+    assert cells["1"]["column"] == "standing" and cells["2"]["column"] == "walking"
+    assert cells["1"]["arm"] == "stowed" and cells["3"]["arm"] == "static_poses"
+    assert cells["5"]["speed_vs_recorded"] == 1.25 and cells["7"]["speed_vs_recorded"] == 2.5
+    assert cells["9"]["speed_vs_recorded"] == 5.0
+    assert cells["R1"]["speed_vs_recorded"] == 1.0 and cells["R2"]["speed_vs_recorded"] == 1.0
+    assert cells["P"]["steps"] == 600 and cells["P"]["duration_s"] == 12.0 and cells["P"]["seed"] == 42
+    assert cells["P"]["commands"] == "capability" and cells["P"]["leg_gains"] == "old_test"
+    assert cells["PG"]["leg_gains"] == "training" and cells["PG"]["seed"] == 42
+    assert cells["1o"]["leg_gains"] == "old_test" and cells["2o"]["leg_gains"] == "old_test"
+    assert cells["8o"]["leg_gains"] == "old_test" and cells["8o"]["replay_speed"] == 1.0
+    seeds = [c["seed"] for c in plan["cells"] if c["id"] != "PG"]
+    assert len(set(seeds)) == len(seeds)
+    for cid in [str(i) for i in range(1, 11)] + ["R1", "R2"]:
+        assert cells[cid]["leg_gains"] == "training"
+    assert plan["pairs"] == ["1-3", "2-4", "3-7", "4-8", "5-7", "6-8", "7-9", "8-10", "1-2", "3-4",
+                             "7-8", "R1-7", "R2-8", "P-PG", "1-1o", "2-2o", "8-8o"]
+    assert plan["logs"]["under_2gb"] is True
+    assert plan["status"] == "DRY_RUN" and plan["label"] == "NOT RUN"
+    assert len(plan["config_hash"]) == 12 and plan["simulator_status"] == "UNTESTED IN SIMULATOR"
+
+
+def test_fall_test_harness_bool_and_newcombe_pairs():
+    cfg = common.load_eval_config("body_fall_test.yaml")
+    cells = {
+        "1": {"no_fall_rate": 0.95, "no_fall": 243, "n": 256, "no_fall_old_rule_rate": 0.95},
+        "2": {"no_fall_rate": 0.93, "no_fall": 238, "n": 256, "no_fall_old_rule_rate": 0.93},
+        "P": {"no_fall_rate": 0.75, "no_fall": 192, "n": 256, "no_fall_old_rule_rate": 0.766},
+    }
+    harness = fall_test.evaluate_harness(cells, cfg, {"reference_no_fall": 0.766})
+    assert harness["ok"] is True and harness["p_within_tolerance"] is True
+    assert fall_test.evaluate_harness(cells, cfg, {"reference_no_fall": None})["ok"] is False
+    bad = dict(cells, P={"no_fall_rate": 0.5, "no_fall": 128, "n": 256, "no_fall_old_rule_rate": 0.5})
+    assert fall_test.evaluate_harness(bad, cfg, {"reference_no_fall": 0.766})["ok"] is False
+    pairs = common.compare_pairs(cells, ["1-2", "P-1"])
+    assert len(pairs) == 2 and pairs[1]["lo"] < 0.0
+
+
+def test_body_test_plan_scenarios_gates_and_checkpoint_override(tmp_path):
+    args = SimpleNamespace(
+        body=["go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"],
+        replay_arm=str(tmp_path / "missing.npz"),
+        checkpoint=["go2_arx5_joint_body_v1=/ckpt/j.pt", "default.pt"],
+        random_init=False, seed=42, dry_run=True,
+    )
+    plan = body_test.build_plan(args)
+    by_name = {s["name"]: s for s in plan["scenarios"]}
+    assert list(by_name) == ["standing_reachable", "low", "high", "replay_path_old", "replay_path_true",
+                             "walking_stowed", "walking_stretched_0p3kg"]
+    assert by_name["standing_reachable"]["n"] == 1024 and by_name["low"]["n"] == 256
+    assert by_name["high"]["n"] == 256 and by_name["walking_stowed"]["n"] == 1024
+    assert by_name["replay_path_old"]["speed_vs_recorded"] == 2.5
+    assert by_name["replay_path_true"]["speed_vs_recorded"] == 1.0
+    assert by_name["walking_stretched_0p3kg"]["payload_kg"] == 0.3
+    assert by_name["standing_reachable"]["steps"] == 500
+    assert len({s["seed"] for s in plan["scenarios"]}) == 7
+    assert plan["bodies"]["go2_arx5_joint_body_v1"]["checkpoint"] == "/ckpt/j.pt"
+    assert plan["bodies"]["go2_arx5_locomotion_v2_1"]["checkpoint"] == "default.pt"
+    assert plan["bodies"]["go2_arx5_joint_body_v1"]["config_hash"] != plan["bodies"]["go2_arx5_locomotion_v2_1"]["config_hash"]
+    assert "quick" not in plan and plan["status"] == "DRY_RUN" and plan["simulator_status"] == "UNTESTED IN SIMULATOR"
+    assert plan["joint_names"] == common.policy_joint_names()
+    assert plan["logs"]["under_2gb"] is True
+
+
+def test_body_test_gates_bool_and_table():
+    cfg = common.load_eval_config("body_test.yaml")
+
+    def rows(no_fall: int, n: int = 256) -> dict:
+        base = {"no_fall": no_fall, "n": n, "no_fall_rate": no_fall / n, "no_fall_wilson": common.wilson_report(no_fall, n)}
+        return {name: dict(base) for name in ("standing_reachable", "low", "replay_path_old", "replay_path_true", "walking_stowed")}
+
+    good = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": rows(250)},
+                                          "go2_arx5_locomotion_v2_1": {"scenarios": rows(196)}})
+    assert good["go2_arx5_joint_body_v1"]["gates_ok"] is True
+    assert good["go2_arx5_joint_body_v1"]["replay_comparison_ok"] is True
+    assert good["go2_arx5_locomotion_v2_1"]["gates_ok"] is False  # v2.1 below 0.95 no-fall gate
+    both_good = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": rows(250)},
+                                               "go2_arx5_locomotion_v2_1": {"scenarios": rows(250)}})
+    assert both_good["go2_arx5_locomotion_v2_1"]["gates_ok"] is True
+    assert both_good["go2_arx5_joint_body_v1"]["replay_comparison_ok"] is False
+    assert both_good["go2_arx5_joint_body_v1"]["gates_ok"] is False
+    alone = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": rows(250)}})
+    assert alone["go2_arx5_joint_body_v1"]["gates_ok"] is False
+    assert alone["go2_arx5_joint_body_v1"]["replay_comparison"]["status"].startswith("NOT RUN")
+    missing = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": {"low": rows(250)["low"]}}})
+    assert missing["go2_arx5_joint_body_v1"]["no_fall_ok"] is False
+
+
+def test_setup_check_plan_pure_measurements(tmp_path):
+    args = SimpleNamespace(body="go2_arx5_joint_body_v1", replay_arm=str(tmp_path / "missing.npz"),
+                           checkpoint=None, random_init=False, torque_envs=16, seed=42, dry_run=True)
+    plan = setup_check.build_plan(args)
+    checks = plan["checks"]
+    assert checks["mass"]["total_mass_kg"] == pytest.approx(18.472278, abs=1e-4)
+    assert checks["mass"]["arm_mass_kg"] == pytest.approx(3.454278, abs=1e-4)
+    assert checks["mass"]["n_joints"] == 26
+    rows = checks["joint_limits_gains_torque_limits"]["per_joint"]
+    assert len(rows) == 18 and list(rows)[:12] == common.policy_joint_names()[:12]
+    assert rows["joint2"]["lower_rad"] == 0.0 and rows["joint2"]["upper_rad"] == 3.14
+    assert rows["joint2"]["effort_limit_nm"] == 20.0
+    assert rows["FL_hip_joint"]["effort_limit_nm"] == 23.5
+    assert rows["FL_hip_joint"]["stiffness"] == 25.0 and rows["FL_hip_joint"]["relative_range"] == 0.1
+    assert checks["joint_limits_gains_torque_limits"]["arm_soft_limits_within_hard"] is True
+    assert checks["quaternion_order_90deg_yaw"]["ok"] is True
+    assert checks["quaternion_order_90deg_yaw"]["x_axis_maps_to"][1] == pytest.approx(1.0)
+    assert checks["self_collision"]["enabled"] is False
+    assert "self-collision is OFF" in checks["arm_body_clearance"]["self_collision_note"]
+    assert checks["arm_body_clearance"]["n_poses"] >= 2 and checks["arm_body_clearance"]["min_clearance_m"] > 0.0
+    assert checks["rates"]["expected_physics_hz"] == 200 and checks["rates"]["expected_control_hz"] == 50
+    assert checks["trained_leg_gains"]["card"]["stiffness"] == 25.0
+    assert checks["torque_saturation_standing_stretched"]["status"].startswith("NOT RUN")
+    assert plan["setup_ok"] is None and plan["label"] == "NOT RUN" and len(plan["config_hash"]) == 12
+    assert plan["blocking"] == [] and plan["warnings"] == ["simulator checks NOT RUN in --dry-run"]
+    stowed = np.asarray(checks["com"]["stowed"]["com_base_xyz_m"])
+    stretched = np.asarray(checks["com"]["stretched"]["com_base_xyz_m"])
+    assert stretched[0] > stowed[0] and stretched[2] > stowed[2]
+
+
+def test_strict_helpers_raise_on_missing_interfaces(tmp_path):
+    class Bare:
+        pass
+
+    with pytest.raises(AttributeError):
+        common.apply_leg_gains(Bare(), common.leg_gain_spec("training"))
+    with pytest.raises(AttributeError):
+        common.read_leg_gains(Bare())
+    with pytest.raises(KeyError):
+        common.state_value(None, {"root_pos_w": np.zeros((2, 3))}, "missing", None, (2, 3))
+    with pytest.raises(AttributeError):
+        common.read_robot_extras(Bare(), None, None, 2)
+    with pytest.raises(AttributeError):
+        common.seed_env(Bare(), 1)
+    with pytest.raises(FileNotFoundError):
+        common.file_sha256(tmp_path / "absent.yaml")
+    h = common.config_hash({"a": 1, "b": [1, 2]})
+    assert h == common.config_hash({"b": [1, 2], "a": 1}) and len(h) == 12
+    path = tmp_path / "r.json"
+    common.write_json(path, {"config_hash": h, "value": 3})
+    assert common.load_resume(path, h)["value"] == 3
+    assert common.load_resume(path, "0" * 12) is None
+    assert common.load_resume(tmp_path / "missing.json", h) is None
+
+
+def test_setup_finding_classification_thresholds():
+    masses = {"total_mass_kg": 18.0, "arm_mass_kg": 3.0}
+    assert setup_check.classify_mass_findings(18.0, 3.0, masses)[:2] == ([], [])
+    block, warn, td, ad = setup_check.classify_mass_findings(18.0 * 1.06, 3.0, masses)
+    assert len(block) == 1 and "total mass off" in block[0] and td == pytest.approx(1.08)
+    block, warn, _, _ = setup_check.classify_mass_findings(18.0 * 1.02, 3.0, masses)
+    assert block == [] and len(warn) == 1 and "small total mass" in warn[0]
+    block, warn, _, _ = setup_check.classify_mass_findings(18.0, 3.0 * 1.11, masses)
+    assert len(block) == 1 and "arm mass off" in block[0]
+    block, warn, _, _ = setup_check.classify_mass_findings(18.0, 3.0 * 1.02, masses)
+    assert block == [] and len(warn) == 1 and "small arm mass" in warn[0]
+    block, warn, _, _ = setup_check.classify_mass_findings(float("nan"), 3.0, masses)
+    assert block == ["NaN in body mass"]
+    assert setup_check.classify_torque_warning({}, 0.0) == []
+    warning = setup_check.classify_torque_warning({"joint2": {"share_over_95pct": 0.2}}, 0.2)
+    assert len(warning) == 1 and "torque saturation share 0.2000" in warning[0] and "joint2" in warning[0]
+
+
+def test_result_schema_key_sets_and_video_plan(tmp_path):
+    for key in ("schema", "script", "status", "label", "simulator_status", "config_hash"):
+        assert key in fall_test.RESULT_KEYS and key in body_test.RESULT_KEYS and key in setup_check.RESULT_KEYS
+    assert "harness_ok" in fall_test.RESULT_KEYS and "cells" in fall_test.RESULT_KEYS
+    assert "gates_ok" in body_test.RESULT_KEYS and "bodies" in body_test.RESULT_KEYS
+    assert "setup_ok" in setup_check.RESULT_KEYS and "blocking" in setup_check.RESULT_KEYS
+    assert "warnings" in setup_check.RESULT_KEYS and "reasons" not in setup_check.RESULT_KEYS
+    plan = videos.plan_videos(["go2_arx5_joint_body_v1"], tmp_path / "a", tmp_path / "b", tmp_path / "c")
+    assert plan["status"] == "DRY_RUN" and plan["videos_ok"] is False and plan["clips"] == [] and plan["notes"]
+
+
+def test_fall_compose_partial_is_bool_safe_and_resumable(tmp_path):
+    cfg = common.load_eval_config("body_fall_test.yaml")
+    card = common.load_card("go2_arx5_locomotion_v2_1")
+    replay = _synthetic_replay()
+    cells = fall_test.resolve_cells(cfg)
+    ctx = {
+        "cfg": cfg, "card": card, "replay": replay, "cells": cells,
+        "replay_source": "synthetic", "config_hash": common.config_hash({"x": 1}),
+    }
+    args = SimpleNamespace(body="go2_arx5_locomotion_v2_1", replay_arm="replay_arm.npz",
+                           checkpoint=None, random_init=False, seed=42, num_envs=256,
+                           out_dir=str(tmp_path), dry_run=False, resume=False, no_logs=True, cell=None)
+    row = {"id": "1", "no_fall_rate": 0.9, "no_fall_old_rule_rate": 0.9, "no_fall": 230,
+           "n": 256, "no_fall_wilson": common.wilson_report(230, 256), "log": {"path": None, "bytes": 0}}
+    payload = fall_test.compose_payload(ctx, args, {"1": row}, status="PARTIAL", wall_clock_s=1.5)
+    assert payload["status"] == "PARTIAL" and payload["harness_ok"] is False
+    assert payload["simulator_status"] == "RAN IN SIMULATOR"
+    assert isinstance(payload["harness"]["ok"], bool) and payload["pairs"] == []
+    out = common.write_json(tmp_path / "body_fall_test_go2_arx5_locomotion_v2_1.json", payload)
+    resumed = common.load_resume(out, ctx["config_hash"])
+    assert resumed is not None and resumed["cells"]["1"]["no_fall_rate"] == 0.9
+
+
+def test_resume_skips_finished_cells_without_launching_simulator(tmp_path, monkeypatch):
+    _stub_isaaclab_app(monkeypatch)
+    replay = _synthetic_replay()
+    replay_path = _write_replay_npz(tmp_path / "replay_arm.npz", replay)
+    body = "go2_arx5_locomotion_v2_1"
+    card = common.load_card(body)
+    cfg = common.load_eval_config("body_fall_test.yaml")
+    cells = fall_test.resolve_cells(cfg)
+    args = SimpleNamespace(
+        body=body, replay_arm=str(replay_path), checkpoint=None, random_init=False,
+        seed=42, num_envs=256, cell=None, dry_run=False, out_dir=str(tmp_path),
+    )
+    ctx = fall_test.load_context(args)
+    rows = {
+        c["id"]: {"id": c["id"], "n": c["n"], "no_fall": c["n"], "no_fall_rate": 1.0,
+                  "no_fall_old_rule_rate": 1.0, "no_fall_wilson": common.wilson_report(c["n"], c["n"]),
+                  "log": None}
+        for c in cells
+    }
+    payload = fall_test.compose_payload(ctx, args, rows, status="MEASURED", wall_clock_s=12.5)
+    out = common.write_json(tmp_path / f"body_fall_test_{body}.json", payload)
+    assert fall_test.main(["--body", body, "--replay-arm", str(replay_path), "--out-dir", str(tmp_path),
+                           "--resume", "--no-logs"]) == 0
+    resumed = json.loads(out.read_text())
+    assert len(resumed["cells"]) == len(cells) and resumed["status"] == "MEASURED"
+    assert resumed["wall_clock_s"] == pytest.approx(12.5)
+
+    # body_test resume: all scenarios present for one body -> no simulator needed.
+    bcfg = common.load_eval_config("body_test.yaml")
+    scenarios = body_test.resolve_scenarios(bcfg)
+    bargs = SimpleNamespace(body=[body], checkpoint=None, random_init=False, seed=42)
+    h = body_test._body_identity(bargs, body, card, bcfg, replay, scenarios)
+    b_rows = {
+        s["name"]: {"name": s["name"], "n": s["n"], "no_fall": s["n"], "no_fall_rate": 1.0,
+                    "no_fall_wilson": common.wilson_report(s["n"], s["n"]), "log": None}
+        for s in scenarios
+    }
+    b_payload = body_test._compose_body_payload(
+        bargs, body, card, bcfg, b_rows, [s["name"] for s in scenarios], config_hash=h, wall_clock_s=9.0
+    )
+    common.write_json(tmp_path / f"body_test_{body}.json", b_payload)
+    assert body_test.main(["--body", body, "--replay-arm", str(replay_path), "--out-dir", str(tmp_path),
+                           "--resume", "--no-logs"]) == 0
+    resumed_body = json.loads((tmp_path / f"body_test_{body}.json").read_text())
+    assert len(resumed_body["bodies"][body]["scenarios"]) == len(scenarios)
+    assert isinstance(resumed_body["gates_ok"], bool)
+
+    # setup check resume: a bool setup_ok with the same config hash skips the simulator.
+    sargs = SimpleNamespace(
+        body="go2_arx5_joint_body_v1", replay_arm=str(replay_path), checkpoint=None,
+        random_init=False, torque_envs=16, seed=42, dry_run=False,
+    )
+    scan = setup_check.build_plan(sargs)
+    common.write_json(
+        tmp_path / "body_setup_check_go2_arx5_joint_body_v1.json",
+        {"config_hash": scan["config_hash"], "setup_ok": True},
+    )
+    assert setup_check.main(["--body", "go2_arx5_joint_body_v1", "--replay-arm", str(replay_path),
+                             "--out-dir", str(tmp_path), "--resume"]) == 0
+
+
+def test_videos_resume_skips_recorded_clips(tmp_path, monkeypatch):
+    _stub_isaaclab_app(monkeypatch)
+    name = "go2_arx5_joint_body_v1"
+    body_dir = tmp_path / "body_test"
+    fall_dir = tmp_path / "body_fall"
+    out_dir = tmp_path / "clips"
+    body_dir.mkdir()
+    fall_dir.mkdir()
+    out_dir.mkdir()
+
+    def make_log(path: Path, fell_ids: list[int]) -> str:
+        ids = np.arange(4, dtype=np.int64)
+        fell = np.array([1 if i in fell_ids else 0 for i in ids], dtype=np.int8)
+        fall_step = np.array([1 if i in fell_ids else -1 for i in ids], dtype=np.int64)
+        np.savez(path, episode_ids=ids, fell=fell, fall_step_index=fall_step,
+                 fall_reason_code=np.where(fell > 0, 3, 0).astype(np.int64))
+        return str(path)
+
+    scenarios = {s: {"no_fall_rate": 0.75, "n": 4, "log": {"path": make_log(tmp_path / f"b_{s}.npz", [3, 2])}}
+                 for s in ("low", "replay_path_old", "walking_stowed")}
+    (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scenarios}}}))
+    cells = {cid: {"no_fall_rate": rate, "n": 4, "log": {"path": make_log(tmp_path / f"c_{cid}.npz", [2, 3])}}
+             for cid, rate in (("7", 0.75), ("9", 0.50))}
+    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
+    replay = _synthetic_replay()
+    replay_path = _write_replay_npz(tmp_path / "replay_arm.npz", replay)
+    plan = videos.plan_videos([name], body_dir, fall_dir, out_dir, stride=2, fps=25)
+    assert len(plan["clips"]) >= 8
+    for clip in plan["clips"]:
+        Path(clip["out"]).write_bytes(b"x")
+        clip["status"] = "RECORDED (UNTESTED IN SIMULATOR)"
+    card = common.load_card(name)
+    identity = {
+        "script": "body_videos",
+        "bodies": [name],
+        "clips": [{k: c[k] for k in ("name", "body", "source", "scenario", "kind", "episode_id", "fall_step", "log")} for c in plan["clips"]],
+        "replay_sha": common.file_sha256(replay_path),
+        "checkpoints": {name: card["checkpoint_path"]},
+        "random_init": False,
+        "stride": 2,
+        "fps": 25,
+        "standing_only": False,
+    }
+    cfg_hash = common.config_hash(identity)
+    common.write_json(out_dir / "body_videos.json", {**plan, "config_hash": cfg_hash, "status": "MEASURED"})
+    assert videos.main([
+        "--body", name, "--body-json", str(body_dir), "--fall-json", str(fall_dir),
+        "--replay-arm", str(replay_path), "--out-dir", str(out_dir), "--resume",
+    ]) == 0
+    resumed = json.loads((out_dir / "body_videos.json").read_text())
+    assert resumed["videos_ok"] is True and resumed["status"] == "MEASURED"
+    assert resumed["simulator_status"] == "RAN IN SIMULATOR"
+
+
+def test_main_creates_launcher_before_setup_and_no_marker_on_setup_failure(tmp_path, monkeypatch, capsys):
+    class _Stop(BaseException):
+        pass
+
+    def _fake_exit(code):
+        assert code == 3
+        raise _Stop
+
+    monkeypatch.setattr(os, "_exit", _fake_exit)
+    events = _stub_isaaclab_app(monkeypatch)
+
+    def _setup_fails(*args, **kwargs):
+        events.append(("setup",))
+        raise _Stop("setup-failure")
+
+    replay = _write_replay_npz(tmp_path / "replay_arm.npz", _synthetic_replay())
+    body = "go2_arx5_locomotion_v2_1"
+    monkeypatch.setattr(fall_test.common, "setup_whole_body_play", _setup_fails)
+    with pytest.raises(_Stop):
+        fall_test.main(["--body", body, "--replay-arm", str(replay), "--out-dir", str(tmp_path / "fall"), "--no-logs"])
+    assert events == [("launcher", False), ("setup",), ("close",)]
+    assert "[body_fall_test] STARTED" not in capsys.readouterr().out
+
+    events.clear()
+    monkeypatch.setattr(body_test.common, "setup_whole_body_play", _setup_fails)
+    with pytest.raises(_Stop):
+        body_test.main(["--body", body, "--replay-arm", str(replay), "--out-dir", str(tmp_path / "body"), "--no-logs"])
+    assert events == [("launcher", False), ("setup",), ("close",)]
+    assert "[body_test] STARTED" not in capsys.readouterr().out
+
+    events.clear()
+    name = "go2_arx5_joint_body_v1"
+    body_dir = tmp_path / "body_test"
+    fall_dir = tmp_path / "body_fall"
+    body_dir.mkdir()
+    fall_dir.mkdir()
+    log = tmp_path / "log.npz"
+    np.savez(log, episode_ids=np.arange(4), fell=np.array([0, 0, 1, 1]), fall_step_index=np.array([-1, -1, 2, 3]),
+             fall_reason_code=np.array([0, 0, 3, 3]))
+    scen = {s: {"no_fall_rate": 0.5, "n": 4, "log": {"path": str(log)}} for s in ("low", "replay_path_old", "walking_stowed")}
+    (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scen}}}))
+    cells = {"7": {"no_fall_rate": 0.5, "n": 4, "column": "standing", "log": {"path": str(log)}},
+             "9": {"no_fall_rate": 0.4, "n": 4, "column": "standing", "log": {"path": str(log)}}}
+    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
+    monkeypatch.setattr(videos.common, "setup_whole_body_play", _setup_fails)
+    with pytest.raises(_Stop):
+        videos.main(["--body", name, "--body-json", str(body_dir), "--fall-json", str(fall_dir),
+                     "--replay-arm", str(replay), "--out-dir", str(tmp_path / "videos")])
+    assert events == [("launcher", True), ("setup",), ("close",)]
+    assert "[body_videos] STARTED" not in capsys.readouterr().out
+
+
+def test_videos_standing_only_selection(tmp_path):
+    name = "go2_arx5_joint_body_v1"
+    body_dir = tmp_path / "body_test"
+    fall_dir = tmp_path / "body_fall"
+    body_dir.mkdir()
+    fall_dir.mkdir()
+    log = tmp_path / "log.npz"
+    np.savez(log, episode_ids=np.arange(4), fell=np.array([0, 1, 0, 1]),
+             fall_step_index=np.array([-1, 2, -1, 3]), fall_reason_code=np.array([0, 3, 0, 3]))
+    names = ("standing_reachable", "low", "replay_path_old", "replay_path_true", "walking_stowed")
+    scen = {s: {"no_fall_rate": 0.5, "n": 4, "log": {"path": str(log)}} for s in names}
+    (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scen}}}))
+    cells = {"1": {"no_fall_rate": 0.9, "n": 4, "column": "standing", "log": {"path": str(log)}},
+             "2": {"no_fall_rate": 0.1, "n": 4, "column": "walking", "log": {"path": str(log)}}}
+    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
+    plan = videos.plan_videos([name], body_dir, fall_dir, tmp_path / "clips", standing_only=True)
+    labels = {c["label"] for c in plan["clips"]}
+    assert "standing_reachable" in labels and "replay_path_true" in labels and "walking" not in labels
+    assert {c["scenario"] for c in plan["clips"] if c["source"] == "body_fall"} == {"1"}
+    assert plan["standing_only"] is True

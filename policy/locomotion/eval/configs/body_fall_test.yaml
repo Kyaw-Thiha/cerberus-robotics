@@ -1,0 +1,68 @@
+# Fall-test cells for a body card: 5 rows x 2 columns (cells 1-10), old-test P, true-speed R1/R2,
+# training-gain P (PG) and old-test-gain 1o/2o/8o. Leg gains: training = 25/0.5 +/-10%,
+# old_test = 30/1.0 +/-30% (what the old Play tests actually used).
+schema: 1
+name: body_fall_test
+step_dt_s: 0.02
+num_envs: 256
+walking_speed_mps: 0.5
+static_pose_count: 16
+static_pose_seed: 42
+replay_arm_filename: replay_arm.npz
+rate_limiter: on
+leg_gains_specs:
+  training: {stiffness: 25.0, damping: 0.5, relative_range: 0.1}
+  old_test: {stiffness: 30.0, damping: 1.0, relative_range: 0.3}
+fall:
+  tilt_deg: 45.0
+  drop_m: 0.15
+harness:
+  p_reference_tolerance: 0.10
+  reference_cells: ["1", "2"]
+  reference_min_no_fall: 0.90
+cells:
+  - {id: "1", column: standing, arm: stowed, duration_s: 20.0, n: 256, seed: 101, leg_gains: training}
+  - {id: "2", column: walking, arm: stowed, duration_s: 20.0, n: 256, seed: 102, leg_gains: training}
+  - {id: "3", column: standing, arm: static_poses, duration_s: 20.0, n: 256, seed: 103, leg_gains: training}
+  - {id: "4", column: walking, arm: static_poses, duration_s: 20.0, n: 256, seed: 104, leg_gains: training}
+  - {id: "5", column: standing, arm: replay, replay_speed: 0.5, duration_s: 20.0, n: 256, seed: 105, leg_gains: training}
+  - {id: "6", column: walking, arm: replay, replay_speed: 0.5, duration_s: 20.0, n: 256, seed: 106, leg_gains: training}
+  - {id: "7", column: standing, arm: replay, replay_speed: 1.0, duration_s: 20.0, n: 256, seed: 107, leg_gains: training}
+  - {id: "8", column: walking, arm: replay, replay_speed: 1.0, duration_s: 20.0, n: 256, seed: 108, leg_gains: training}
+  - {id: "9", column: standing, arm: replay, replay_speed: 2.0, duration_s: 20.0, n: 256, seed: 109, leg_gains: training}
+  - {id: "10", column: walking, arm: replay, replay_speed: 2.0, duration_s: 20.0, n: 256, seed: 110, leg_gains: training}
+  - {id: R1, column: standing, arm: replay, replay_speed: 0.4, duration_s: 20.0, n: 256, seed: 111, leg_gains: training}
+  - {id: R2, column: walking, arm: replay, replay_speed: 0.4, duration_s: 20.0, n: 256, seed: 112, leg_gains: training}
+  - id: P
+    protocol: old_test
+    column: capability
+    arm: replay
+    replay_speed: 1.0
+    duration_s: 12.0
+    steps: 600
+    n: 256
+    seed: 42
+    commands: capability
+    arm_rate_limiter: on
+    leg_gains: old_test
+  - id: PG
+    protocol: old_test
+    column: capability
+    arm: replay
+    replay_speed: 1.0
+    duration_s: 12.0
+    steps: 600
+    n: 256
+    seed: 42
+    commands: capability
+    arm_rate_limiter: on
+    leg_gains: training
+  - {id: 1o, column: standing, arm: stowed, duration_s: 20.0, n: 256, seed: 113, leg_gains: old_test}
+  - {id: 2o, column: walking, arm: stowed, duration_s: 20.0, n: 256, seed: 114, leg_gains: old_test}
+  - {id: 8o, column: walking, arm: replay, replay_speed: 1.0, duration_s: 20.0, n: 256, seed: 115, leg_gains: old_test}
+pairs:
+  ["1-3", "2-4", "3-7", "4-8", "5-7", "6-8", "7-9", "8-10", "1-2", "3-4", "7-8", "R1-7", "R2-8",
+   "P-PG", "1-1o", "2-2o", "8-8o"]
+log:
+  n_fall: 32
+  n_survive: 32

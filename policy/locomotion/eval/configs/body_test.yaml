@@ -1,0 +1,35 @@
+# Whole-body body test scenarios and gates (same seeds for both bodies).
+schema: 1
+name: body_test
+step_dt_s: 0.02
+duration_s: 10.0
+seed: 42
+max_envs: 1024
+walking_speed_mps: 0.5
+error_thresholds_m: {within_3cm: 0.03, within_5cm: 0.05}
+scenarios:
+  - {name: standing_reachable, n: 1024, family: reachable, command: standing, seed: 201}
+  - {name: low, n: 256, family: low, command: standing, seed: 202}
+  - {name: high, n: 256, family: high, command: standing, seed: 203}
+  - {name: replay_path_old, n: 256, family: replay, replay_speed: 1.0, command: standing, seed: 204}
+  - {name: replay_path_true, n: 256, family: replay, replay_speed: 0.4, command: standing, seed: 205}
+  - {name: walking_stowed, n: 1024, family: stowed, command: walking, seed: 206}
+  - name: walking_stretched_0p3kg
+    n: 256
+    family: stretched
+    command: walking
+    payload_kg: 0.3
+    seed: 207
+stretched_arm_q: [0.0, 1.3, 1.0, 0.0, 0.0, 0.0]
+replay_target: hand_path
+gates:
+  min_no_fall: 0.95
+  no_fall_scenarios:
+    [standing_reachable, low, replay_path_old, replay_path_true, walking_stowed]
+  replay_comparison:
+    scenarios: [replay_path_old, replay_path_true]
+    versus_body: go2_arx5_locomotion_v2_1
+    rule: newcombe_lower_above_zero
+log:
+  n_fall: 32
+  n_survive: 32

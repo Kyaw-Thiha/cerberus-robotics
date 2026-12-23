@@ -115,6 +115,8 @@ class QueueSpec:
     queue: str
     jobs: list[Job]
     sync: dict[str, Any] = field(default_factory=dict)
+    start_deadline_box_hour: float = START_DEADLINE_BOX_HOUR
+    stop_all_box_hour: float = STOP_ALL_BOX_HOUR
 
 
 def _utc(epoch: float | None = None) -> str:
@@ -299,7 +301,8 @@ def load_queue(path: str | Path) -> QueueSpec:
         raise QueueError(f"cannot read queue file {queue_path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise QueueError("queue.yaml root must be a mapping")
-    unknown_top = sorted(set(raw) - {"queue", "version", "jobs", "sync"})
+    unknown_top = sorted(set(raw) - {"queue", "version", "jobs", "sync",
+                                     "start_deadline_box_hour", "stop_all_box_hour"})
     if unknown_top:
         raise QueueError(f"queue.yaml: unknown top-level fields: {unknown_top}")
     if raw.get("version", 1) != 1:
@@ -312,7 +315,17 @@ def load_queue(path: str | Path) -> QueueSpec:
     sync = raw.get("sync") or {}
     if not isinstance(sync, dict):
         raise QueueError("queue.yaml: sync must be a mapping")
-    return QueueSpec(queue=str(raw.get("queue", queue_path.stem)), jobs=jobs, sync=dict(sync))
+    deadlines = {}
+    for key, default in (("start_deadline_box_hour", START_DEADLINE_BOX_HOUR),
+                         ("stop_all_box_hour", STOP_ALL_BOX_HOUR)):
+        value = raw.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise QueueError(f"queue.yaml: {key} must be > 0, got {value!r}")
+        deadlines[key] = float(value)
+    if deadlines["stop_all_box_hour"] <= deadlines["start_deadline_box_hour"]:
+        raise QueueError("queue.yaml: stop_all_box_hour must be after start_deadline_box_hour")
+    return QueueSpec(queue=str(raw.get("queue", queue_path.stem)), jobs=jobs, sync=dict(sync),
+                     **deadlines)
 
 
 def _resolve_json_path(doc: Any, jsonpath: str) -> tuple[bool, Any]:
@@ -633,6 +646,8 @@ class QueueRunner:
         sleep=time.sleep,
     ) -> None:
         self.spec = load_queue(queue_path)
+        self.start_deadline_box_hour = self.spec.start_deadline_box_hour
+        self.stop_all_box_hour = self.spec.stop_all_box_hour
         self.queue_path = Path(queue_path)
         self.work_dir = Path(work_dir)
         self.work_dir.mkdir(parents=True, exist_ok=True)
@@ -758,6 +773,7 @@ class QueueRunner:
             if state not in ("pending", "running", "done", "failed", "skipped", "aborted"):
                 state = "pending"
             start_epoch = old.get("start_epoch")
+            elapsed_s = float(old.get("elapsed_s", 0.0) or 0.0)
             if state == "running":
                 # A result newer than the interrupted start means the job finished before the crash.
                 rpath = self._result_path(job)
@@ -770,6 +786,9 @@ class QueueRunner:
                     state = "done"
                 else:
                     state = "pending"
+                    # A killed runner must not hand the retry a full budget again.
+                    if isinstance(start_epoch, (int, float)):
+                        elapsed_s += max(0.0, float(self.clock()) - float(start_epoch))
             elif state == "done" and not self._result_valid(job):
                 state = "pending"
             elif state in ("skipped", "aborted"):
@@ -788,7 +807,7 @@ class QueueRunner:
                 "reason": old.get("reason", ""),
                 "log": old.get("log"),
                 "result": job.result,
-                "elapsed_s": float(old.get("elapsed_s", 0.0) or 0.0),
+                "elapsed_s": elapsed_s,
                 "blocked_since_epoch": old.get("blocked_since_epoch"),
                 "blocked_cleaned": bool(old.get("blocked_cleaned", False)),
             }
@@ -981,7 +1000,7 @@ class QueueRunner:
                           kind=kind, container_name=container_name)
 
     def _effective_deadline_hour(self, job: Job) -> float:
-        return job.stop_by_box_hour if job.stop_by_box_hour is not None else START_DEADLINE_BOX_HOUR
+        return job.stop_by_box_hour if job.stop_by_box_hour is not None else self.start_deadline_box_hour
 
     def _min_launch_s(self, job: Job) -> float:
         return self.min_launch_training_s if job.launch_margin_min > 0 else self.min_launch_other_s
@@ -1481,13 +1500,15 @@ class QueueRunner:
         for running in stopped:
             self._kill(running)
 
+        stop_reason = f"box_stop_hour_{self.stop_all_box_hour:g}"
+
         def mark_stopped(running: RunningJob) -> None:
             st = self.state[running.job.id]
             st["state"] = "failed"
-            st["reason"] = "box_stop_hour_10.7"
+            st["reason"] = stop_reason
             st["exit_code"] = running.proc.returncode
             st["end"] = _utc(self.clock())
-            self._log(f"box_stop job={running.job.id} reason=box_stop_hour_10.7")
+            self._log(f"box_stop job={running.job.id} reason={stop_reason}")
 
         for running in list(self.running.values()):
             self.running.pop(running.job.id, None)
@@ -1550,8 +1571,8 @@ class QueueRunner:
                     self._log("runner max_seconds reached; leaving state for resume")
                     self._write_status(force=True)
                     return 0
-                if self.box_hours() >= STOP_ALL_BOX_HOUR:
-                    self._log(f"box hour {self.box_hours():.2f} >= {STOP_ALL_BOX_HOUR}: stopping all")
+                if self.box_hours() >= self.stop_all_box_hour:
+                    self._log(f"box hour {self.box_hours():.2f} >= {self.stop_all_box_hour:g}: stopping all")
                     self._stop_all_running()
                     break
                 self._poll_running()

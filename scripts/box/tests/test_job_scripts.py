@@ -259,7 +259,7 @@ def test_provision_dry_run_no_secret_and_clean_rclone_handling(tmp_path):
     assert proc.returncode == 0, proc.stderr
     blob = proc.stdout + proc.stderr
     assert secret not in blob and agent not in blob
-    assert "outputs/s22_status/queue" in blob
+    assert "outputs/s23_status/queue" in blob
 
 
 def test_package_refusals_and_check_tree(tmp_path):
@@ -298,7 +298,9 @@ def test_package_build_manifest_contents_and_job_paths(tmp_path):
     assets = [
         SCRATCH / "r2" / "v21_model_20513.pt",
         SCRATCH / "r2" / "v2_model_18965.pt",
-        SCRATCH / "r2" / "reachable_pose_set.npz",
+        SCRATCH / "r2" / "ckpt" / "checkpoint" / "model_3494.pt",
+        _REPO / "outputs" / "arm_aware_v2" / "reachable_pose_set" / "reachable_pose_set.npz",
+        _REPO / "outputs" / "whole_body_v2" / "target_pool.npz",
         SCRATCH / "tests" / "replay_arm.npz",
         _REPO / "data" / "assets" / "go2_arx5" / "go2_arx5.usd",
         _REPO / "third_party" / "jeplo" / "training" / "lejepa",
@@ -319,8 +321,10 @@ def test_package_build_manifest_contents_and_job_paths(tmp_path):
     for path in (
         "box_data/s22/checkpoints/v21_model_20513.pt",
         "box_data/s22/checkpoints/v2_model_18965.pt",
+        "box_data/s22/checkpoints/s22_model_3494.pt",
         "box_data/s22/body/replay_arm.npz",
         "repo/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz",
+        "repo/outputs/whole_body_v2/target_pool.npz",
         "repo/data/assets/go2_arx5/go2_arx5.usd",
         "repo/third_party/jeplo/training/lejepa/pyproject.toml",
         "repo/third_party/jeplo/training/go2_parkour/go2_parkour/sensor/scan_mode/mid360.npy",
@@ -336,6 +340,7 @@ def test_package_build_manifest_contents_and_job_paths(tmp_path):
     assert box_jobs.V21_CKPT_REL == "s22/checkpoints/v21_model_20513.pt"
     assert "box_data/s22/" + box_jobs.V21_CKPT_REL.split("/", 1)[1] in listed
     assert "box_data/s22/" + box_jobs.V2_CKPT_REL.split("/", 1)[1] in listed
+    assert "box_data/s22/" + box_jobs.S22_CKPT_REL.split("/", 1)[1] in listed
     assert "box_data/s22/" + box_jobs.REPLAY_ARM_REL.split("/", 1)[1] in listed
     out.unlink(missing_ok=True)
 

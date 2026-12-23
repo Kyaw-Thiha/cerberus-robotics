@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Thin job commands for scripts/box/queue_s22.yaml; each writes the queue result JSON.
+"""Thin job commands for the S22 and S23 box queues; each writes the queue result JSON.
 
 Simulator launches run through vm_container.sh + kit_retry.sh and are UNTESTED IN SIMULATOR.
 """
@@ -30,13 +30,16 @@ ISAACLAB_SH = "/workspace/isaaclab/isaaclab.sh"
 DATA_S22 = "s22"
 V21_CKPT_REL = "s22/checkpoints/v21_model_20513.pt"
 V2_CKPT_REL = "s22/checkpoints/v2_model_18965.pt"
+S22_CKPT_REL = "s22/checkpoints/s22_model_3494.pt"
 REPLAY_ARM_REL = "s22/body/replay_arm.npz"
 REACHABLE_REL = "s22/body/reachable_pose_set.npz"
 USD_DIR_REL = "s22/assets/go2_arx5"
 
 JOINT_BODY = "go2_arx5_joint_body_v1"
 JOINT_BODY_DEBUG = "go2_arx5_joint_body_debug"
+JOINT_BODY_V2 = "go2_arx5_joint_body_v2"
 V21_BODY = "go2_arx5_locomotion_v2_1"
+GO_RULE_PATH = _REPO_ROOT / "scripts" / "box" / "go_rule_s23.yaml"
 CRASH_EXIT_CODES = {75, 134, 137, 139, -6, -9, -11}
 CRASH_PATTERNS = (
     "libcarb.tasking", "make_fcontext", "A crash has occurred", "Segmentation fault",
@@ -56,7 +59,7 @@ def host_data_dir(args: argparse.Namespace | None = None) -> Path:
 
 def work_dir_of(args: argparse.Namespace) -> Path:
     raw = getattr(args, "work_dir", None) or os.environ.get("QUEUE_WORK_DIR")
-    return Path(raw) if raw else _REPO_ROOT / "outputs" / "s22_status" / "queue"
+    return Path(raw) if raw else _REPO_ROOT / "outputs" / "s23_status" / "queue"
 
 
 def result_path_of(args: argparse.Namespace, job_id: str) -> Path:
@@ -89,6 +92,13 @@ def to_host(container_path: str | Path, data_dir: Path) -> Path:
 
 def data_rel(rel: str, data_dir: Path) -> Path:
     return data_dir / rel
+
+
+def resolve_data_path(raw: str | Path, data_dir: Path) -> Path:
+    text = str(raw)
+    if text.startswith("data:"):
+        return data_rel(text[len("data:"):], data_dir)
+    return Path(text).expanduser()
 
 
 def container_inner(
@@ -208,6 +218,63 @@ def run_inner(
     return 1, last_out
 
 
+def _checkpoint_from_jobs(work: Path, names: list[str]) -> Path | None:
+    for name in names:
+        doc = read_json(work / "results" / f"{name}.json") or {}
+        raw = doc.get("last_checkpoint")
+        if isinstance(raw, str) and Path(raw).is_file():
+            return Path(raw)
+    return None
+
+
+def _checkpoint_container(spec: str, work: Path, data: Path, *, dry_run: bool) -> tuple[str | None, str]:
+    """Resolve data:REL, from_jobs:A,B, or a host path to the container path for --checkpoint."""
+    if spec.startswith("from_jobs:"):
+        names = [n for n in spec[len("from_jobs:"):].split(",") if n]
+        ckpt = _checkpoint_from_jobs(work, names)
+        if ckpt is None:
+            if dry_run:
+                return to_container(data / f"missing-{'_'.join(names)}.pt", data), "missing"
+            return None, f"no checkpoint from jobs {names}"
+        return to_container(ckpt, data), f"from_jobs:{','.join(names)}"
+    path = resolve_data_path(spec, data)
+    if not path.is_file():
+        if dry_run:
+            return to_container(path, data), "dry-run"
+        return None, f"missing:{path}"
+    return to_container(path, data), str(path)
+
+
+def _resolve_checkpoints(specs: list[str], work: Path, data: Path, *, dry_run: bool
+                         ) -> tuple[dict[str, str], dict[str, str], dict[str, str], list[str]]:
+    checkpoints: dict[str, str] = {}
+    hosts: dict[str, str] = {}
+    notes: dict[str, str] = {}
+    errors: list[str] = []
+    for spec in specs:
+        if "=" not in spec:
+            errors.append(f"checkpoint needs NAME=PATH: {spec}")
+            continue
+        name, value = spec.split("=", 1)
+        cpath, note = _checkpoint_container(value, work, data, dry_run=dry_run)
+        notes[name] = note
+        if cpath is None:
+            errors.append(f"{name}:{note}")
+            continue
+        checkpoints[name] = cpath
+        if value.startswith("from_jobs:"):
+            names = [n for n in value[len("from_jobs:"):].split(",") if n]
+            host = _checkpoint_from_jobs(work, names)
+            hosts[name] = str(host) if host is not None else ""
+        else:
+            hosts[name] = str(resolve_data_path(value, data))
+    return checkpoints, hosts, notes, errors
+
+
+def _replay_arm_host(data: Path, raw: str | None = None) -> Path:
+    return resolve_data_path(raw, data) if raw else data_rel(REPLAY_ARM_REL, data)
+
+
 def read_json(path: Path) -> dict[str, Any] | None:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
@@ -243,6 +310,208 @@ def _latest_checkpoint(root: Path) -> Path | None:
     return max(ckpts, key=version) if ckpts else None
 
 
+def _maybe_float(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _scenario_metrics(doc: dict[str, Any] | None, body: str, scenarios: list[str]) -> dict[str, dict[str, float | None]]:
+    payload = ((doc or {}).get("bodies") or {}).get(body) if isinstance(doc, dict) else None
+    rows = payload.get("scenarios") if isinstance(payload, dict) else None
+    out: dict[str, dict[str, float | None]] = {}
+    for name in scenarios:
+        row = rows.get(name) if isinstance(rows, dict) else None
+        row = row if isinstance(row, dict) else {}
+        pos = row.get("hand_position_error_m")
+        ang = row.get("hand_orientation_error_deg")
+        out[name] = {
+            "no_fall_rate": _maybe_float(row.get("no_fall_rate")),
+            "position_median_m": _maybe_float(pos.get("median") if isinstance(pos, dict) else None),
+            "angle_median_deg": _maybe_float(ang.get("median") if isinstance(ang, dict) else None),
+        }
+    return out
+
+
+def _clip_ok(clip: dict[str, Any]) -> bool:
+    status = str(clip.get("status", "")).upper()
+    return status.startswith(("OK", "DONE", "WRITTEN", "SUCCESS", "RECORDED"))
+
+
+def _videos_ok(doc: dict[str, Any] | None) -> bool:
+    if not isinstance(doc, dict):
+        return False
+    clips = doc.get("clips") if isinstance(doc.get("clips"), list) else []
+    clip_ok = bool(clips) and all(_clip_ok(c) for c in clips if isinstance(c, dict))
+    top = doc.get("videos_ok")
+    return bool(clip_ok and (top is True if top is not None else True))
+
+
+def _summarize_body_doc(doc: dict[str, Any] | None, body: str) -> dict[str, Any]:
+    payload = ((doc or {}).get("bodies") or {}).get(body) if isinstance(doc, dict) else None
+    scenarios = payload.get("scenarios") if isinstance(payload, dict) else None
+    complete = bool(
+        isinstance(doc, dict)
+        and doc.get("status") == "MEASURED"
+        and isinstance(scenarios, dict)
+        and scenarios
+    )
+    summary: dict[str, Any] = {}
+    for name, row in sorted((scenarios or {}).items()) if isinstance(scenarios, dict) else []:
+        if not isinstance(row, dict):
+            continue
+        pos = row.get("hand_position_error_m")
+        ang = row.get("hand_orientation_error_deg")
+        summary[name] = {
+            "no_fall_rate": _maybe_float(row.get("no_fall_rate")),
+            "reached_rate": _maybe_float(row.get("reached_rate")),
+            "position_median_m": _maybe_float(pos.get("median") if isinstance(pos, dict) else None),
+            "angle_median_deg": _maybe_float(ang.get("median") if isinstance(ang, dict) else None),
+        }
+    return {
+        "complete": complete,
+        "status": doc.get("status") if isinstance(doc, dict) else None,
+        "goals_met": doc.get("goals_met") if isinstance(doc, dict) else None,
+        "missed_goals": doc.get("missed_goals") if isinstance(doc, dict) else None,
+        "scenarios": summary,
+    }
+
+
+def load_go_rule(path: str | Path | None = None) -> dict[str, Any]:
+    import yaml
+
+    rule_path = Path(path) if path else GO_RULE_PATH
+    try:
+        rule = yaml.safe_load(rule_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise JobError(f"cannot read go rule {rule_path}: {exc}") from exc
+    required = ("scenarios", "n_override", "baseline_body", "candidate_body", "no_fall_min",
+                "angle_scenario", "angle_min_reduction", "position_scenario",
+                "position_max_delta_m", "main_config", "variants")
+    if not isinstance(rule, dict) or any(key not in rule for key in required):
+        raise JobError(f"go rule {rule_path} missing one of {required}")
+    if not isinstance(rule["variants"], dict) or not {"steady", "angle"} <= set(rule["variants"]):
+        raise JobError(f"go rule {rule_path} needs variants.steady and variants.angle")
+    return rule
+
+
+def evaluate_go_rule(rule: dict[str, Any], baseline: dict[str, dict[str, Any]],
+                     candidate: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Pure J3 decision: no_fall, angle improvement and position growth from rule thresholds."""
+    scenarios = [str(name) for name in rule["scenarios"]]
+    no_fall_min = float(rule["no_fall_min"])
+    no_fall: dict[str, dict[str, Any]] = {}
+    for name in scenarios:
+        value = candidate.get(name, {}).get("no_fall_rate")
+        ok = value is not None and float(value) >= no_fall_min
+        no_fall[name] = {"value": value, "min": no_fall_min, "ok": bool(ok)}
+
+    angle_scenario = str(rule["angle_scenario"])
+    base_angle = baseline.get(angle_scenario, {}).get("angle_median_deg")
+    cand_angle = candidate.get(angle_scenario, {}).get("angle_median_deg")
+    max_ratio = 1.0 - float(rule["angle_min_reduction"])
+    angle_ratio = None
+    if base_angle is not None and cand_angle is not None and float(base_angle) > 0.0:
+        angle_ratio = float(cand_angle) / float(base_angle)
+    angle_ok = bool(
+        base_angle is not None and cand_angle is not None
+        and float(cand_angle) <= float(base_angle) * max_ratio + 1e-9
+    )
+    angle = {
+        "scenario": angle_scenario,
+        "baseline_deg": base_angle,
+        "candidate_deg": cand_angle,
+        "max_ratio": max_ratio,
+        "ratio": angle_ratio,
+        "min_reduction": float(rule["angle_min_reduction"]),
+        "ok": angle_ok,
+    }
+
+    pos_scenario = str(rule["position_scenario"])
+    base_pos = baseline.get(pos_scenario, {}).get("position_median_m")
+    cand_pos = candidate.get(pos_scenario, {}).get("position_median_m")
+    max_delta = float(rule["position_max_delta_m"])
+    delta = None if base_pos is None or cand_pos is None else float(cand_pos) - float(base_pos)
+    pos_ok = bool(delta is not None and delta <= max_delta + 1e-9)
+    position = {
+        "scenario": pos_scenario,
+        "baseline_m": base_pos,
+        "candidate_m": cand_pos,
+        "delta_m": delta,
+        "max_delta_m": max_delta,
+        "ok": pos_ok,
+    }
+
+    no_fall_failed = [name for name, entry in no_fall.items() if not entry["ok"]]
+    go = bool(not no_fall_failed and angle_ok and pos_ok)
+    variant = None
+    if not go:
+        key = "steady" if (no_fall_failed or not pos_ok) else "angle"
+        variant = str(rule["variants"][key])
+    config = str(rule["main_config"] if go else variant)
+    return {
+        "go": go,
+        "measured": True,
+        "config": config,
+        "variant": variant,
+        "conditions": {"no_fall": no_fall, "angle": angle, "position": position},
+        "failed_conditions": (
+            [f"no_fall:{name}" for name in no_fall_failed]
+            + ([] if angle_ok else [f"angle:{angle_scenario}"])
+            + ([] if pos_ok else [f"position:{pos_scenario}"])
+        ),
+    }
+
+
+def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
+                   out_dir: Path, bodies: list[str], checkpoints: dict[str, str],
+                   *, extra: list[str] | None = None, replay_raw: str | None = None,
+                   label: str | None = None) -> tuple[int, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    replay = _replay_arm_host(data, replay_raw)
+    argv = ["--body", *bodies, "--replay-arm", to_container(replay, data),
+            "--out-dir", to_container(out_dir, data)]
+    for name in bodies:
+        if checkpoints.get(name):
+            argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
+    argv += list(extra or [])
+    argv.append("--resume")
+    inner = container_inner("policy/locomotion/eval/body_test.py", argv, data_dir=data,
+                            marker="[body_test] STARTED")
+    tag = label or job_id
+    rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    return rc, out_dir
+
+
+def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
+                     out_dir: Path, bodies: list[str], checkpoints: dict[str, str],
+                     body_json_dir: Path, *, extra: list[str] | None = None,
+                     replay_raw: str | None = None, label: str | None = None) -> tuple[int, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    replay = _replay_arm_host(data, replay_raw)
+    argv = ["--body", *bodies, "--body-json", to_container(body_json_dir, data),
+            "--fall-json", to_container(body_json_dir, data),
+            "--replay-arm", to_container(replay, data),
+            "--out-dir", to_container(out_dir, data)]
+    for name in bodies:
+        if checkpoints.get(name):
+            argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
+    argv += list(extra or [])
+    argv.append("--resume")
+    inner = container_inner("policy/locomotion/eval/body_videos.py", argv, data_dir=data,
+                            marker="[body_videos] STARTED")
+    tag = label or job_id
+    rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    return rc, out_dir
+
+
 def _add_common(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--work-dir", default=None)
     ap.add_argument("--result", default=None)
@@ -258,6 +527,28 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
 
 
 # ---- J0 setup proof ------------------------------------------------------------------------------
+def _forced_crash_retried(data: Path, logs: Path, base: str, job_id: str) -> bool:
+    """One forced crash that must be retried: the marker makes attempt 2 succeed inside kit_retry."""
+    marker_host = data / "box_queue" / f"{job_id.lower()}_forced_crash"
+    marker_host.parent.mkdir(parents=True, exist_ok=True)
+    marker_host.unlink(missing_ok=True)
+    crash_script = (
+        f"f={to_container(marker_host, data)}; "
+        "if [ -e \"$f\" ]; then echo retried-ok; exit 0; "
+        "else mkdir -p \"$(dirname \"$f\")\"; touch \"$f\"; echo 'Segmentation fault (forced)'; exit 75; fi"
+    )
+    inner = (
+        f"cd {CONTAINER_REPO} && export TERM=xterm HEADLESS=1 PYTHONUNBUFFERED=1 "
+        f"CERBERUS_MAX_LAUNCHES=4 CERBERUS_STARTUP_WINDOW_S=1500 && "
+        f"exec bash scripts/host/kit_retry.sh -- bash -lc {shlex.quote(crash_script)}"
+    )
+    rc_crash, out_crash = run_inner(f"{job_id}_forced_crash", inner,
+                                    logs / f"{job_id}_forced_crash.log",
+                                    retries=1, container_prefix=base)
+    return bool(rc_crash == 0 and "retried-ok" in out_crash and "launch 2/" in out_crash
+                and "LAUNCH_FAIL" in out_crash)
+
+
 def cmd_setup_proof(args: argparse.Namespace) -> int:
     job_id = "J0"
     work, data, logs = _paths(args)
@@ -293,24 +584,7 @@ def cmd_setup_proof(args: argparse.Namespace) -> int:
                      launches=launches, queue_ok=None)
         return 0
 
-    # One forced crash that must be retried: the marker makes attempt 2 succeed inside kit_retry.
-    marker_host = data / "box_queue" / "j0_forced_crash"
-    marker_host.parent.mkdir(parents=True, exist_ok=True)
-    marker_host.unlink(missing_ok=True)
-    crash_script = (
-        f"f={to_container(marker_host, data)}; "
-        "if [ -e \"$f\" ]; then echo retried-ok; exit 0; "
-        "else mkdir -p \"$(dirname \"$f\")\"; touch \"$f\"; echo 'Segmentation fault (forced)'; exit 75; fi"
-    )
-    inner = (
-        f"cd {CONTAINER_REPO} && export TERM=xterm HEADLESS=1 PYTHONUNBUFFERED=1 "
-        f"CERBERUS_MAX_LAUNCHES=4 CERBERUS_STARTUP_WINDOW_S=1500 && "
-        f"exec bash scripts/host/kit_retry.sh -- bash -lc {shlex.quote(crash_script)}"
-    )
-    rc_crash, out_crash = run_inner("forced_crash", inner, logs / f"{job_id}_forced_crash.log",
-                                    retries=1, container_prefix=base)
-    crash_retried = (rc_crash == 0 and "retried-ok" in out_crash and "launch 2/" in out_crash
-                     and "LAUNCH_FAIL" in out_crash)
+    crash_retried = _forced_crash_retried(data, logs, base, job_id)
     if not crash_retried:
         failed = True
 
@@ -329,6 +603,71 @@ def cmd_setup_proof(args: argparse.Namespace) -> int:
     print(f"[box_jobs] J0 setup_proof launches={launches} crash_retried={crash_retried} "
           f"result={result}", flush=True)
     return 0 if not failed else 1
+
+
+def cmd_setup_proof_s23(args: argparse.Namespace) -> int:
+    job_id = "J0"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    runs = work / "runs" / job_id
+    runs.mkdir(parents=True, exist_ok=True)
+    base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}j0")
+    ckpt_host = data_rel(S22_CKPT_REL, data)
+    ckpt_cont = to_container(ckpt_host, data)
+
+    smoke_dir = runs / "smoke"
+    smoke_dir.mkdir(parents=True, exist_ok=True)
+    smoke_result = smoke_dir / "smoke_result.json"
+    smoke_inner = container_inner(
+        "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
+        ["--smoke", "--config", JOINT_BODY_V2, "--num-envs", "64",
+         "--init", ckpt_cont, "--out", to_container(smoke_dir, data),
+         "--result", to_container(smoke_result, data), "--headless"],
+        data_dir=data, marker="[train_whole_body] STARTED",
+    )
+    rc_smoke, _ = run_inner(f"{job_id}_smoke", smoke_inner, logs / f"{job_id}_smoke.log",
+                            container_prefix=base, dry_run=args.dry_run)
+
+    body_dir = runs / "body_test"
+    body_extra = ["--scenarios", "standing_normal,walking_reach", "--n-override", "64"]
+    rc_body, _ = _run_body_test(args, work, data, logs, job_id, body_dir, [JOINT_BODY],
+                                {JOINT_BODY: ckpt_cont}, extra=body_extra, label=f"{job_id}_body_test")
+
+    video_dir = runs / "video_clip"
+    video_extra = ["--scenarios", "standing_normal,walking_reach", "--max-clips", "1",
+                   "--stride", "4"]
+    rc_video, _ = _run_body_videos(
+        args, work, data, logs, job_id, video_dir, [JOINT_BODY], {JOINT_BODY: ckpt_cont},
+        body_dir, extra=video_extra, label=f"{job_id}_video",
+    )
+
+    if args.dry_run:
+        print("[dry-run] forced crash retry proof and upload check probe")
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     smoke_ok=None, body_test_ok=None, forced_crash_retried=None,
+                     video_ok=None, queue_ok=None)
+        return 0
+
+    smoke_doc = read_json(smoke_result) or {}
+    smoke_ok = bool(rc_smoke == 0 and smoke_doc.get("smoke_ok") is True
+                    and smoke_doc.get("status", "OK") != "FAILED")
+    body_doc = read_json(body_dir / f"body_test_{JOINT_BODY}.json")
+    body_summary = _summarize_body_doc(body_doc, JOINT_BODY)
+    body_ok = bool(rc_body == 0 and body_summary["complete"])
+    crash_ok = _forced_crash_retried(data, logs, base, job_id)
+    video_doc = read_json(video_dir / "body_videos.json")
+    video_ok = bool(rc_video == 0 and _videos_ok(video_doc))
+    probe = work / "results" / f"{job_id}_probe.txt"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text(f"job={job_id} run_id={os.environ.get('QUEUE_RUN_ID')} "
+                     f"box_created={os.environ.get('QUEUE_BOX_CREATED')}\n", encoding="utf-8")
+    core_ok = smoke_ok and body_ok and crash_ok
+    write_result(result, job_id, ok=core_ok, smoke_ok=smoke_ok, body_test_ok=body_ok,
+                 body_test=body_summary, forced_crash_retried=crash_ok, video_ok=video_ok,
+                 upload_check=f"results/{job_id}_probe.txt", queue_ok=None)
+    print(f"[box_jobs] J0 setup_proof_s23 smoke_ok={smoke_ok} body_test_ok={body_ok} "
+          f"crash_retried={crash_ok} video_ok={video_ok} result={result}", flush=True)
+    return 0 if core_ok else 1
 
 
 # ---- J1 body_setup_check -------------------------------------------------------------------------
@@ -472,22 +811,35 @@ def cmd_smoke_probe(args: argparse.Namespace) -> int:
 
 # ---- J4 short run --------------------------------------------------------------------------------
 def _train_cmd(args: argparse.Namespace, work: Path, data: Path, job_id: str, *,
-               config: str, stage: str, envs: int, max_minutes: float,
+               config: str, stage: str, envs: int | None, max_minutes: float,
                resume_host: Path | None, init_host: Path | None,
-               iterations: int, quick_test_minutes: float) -> tuple[str, Path, Path]:
-    run_dir = work / "runs" / job_id / "train"
+               iterations: int | None = 100000000, quick_test_minutes: float | None = 10.0,
+               fresh_clock: bool = False, out_dir: Path | None = None,
+               save_interval: int | None = 250, seed: int | None = 42) -> tuple[str, Path, Path]:
+    run_dir = out_dir or (work / "runs" / job_id / "train")
     run_dir.mkdir(parents=True, exist_ok=True)
     result_file = run_dir / "training_result.json"
-    argv = ["--config", config, "--stage", stage, "--num-envs", str(envs),
-            "--iterations", str(iterations), "--max-minutes", f"{max_minutes:g}",
-            "--out", to_container(run_dir, data),
-            "--result", to_container(result_file, data),
-            "--save-interval", "250", "--quick-test-minutes", f"{quick_test_minutes:g}",
-            "--seed", "42", "--headless"]
+    argv = ["--config", config, "--stage", stage]
+    if envs is not None:
+        argv += ["--num-envs", str(envs)]
+    if iterations is not None:
+        argv += ["--iterations", str(iterations)]
+    argv += ["--max-minutes", f"{max_minutes:g}",
+             "--out", to_container(run_dir, data),
+             "--result", to_container(result_file, data)]
+    if save_interval is not None:
+        argv += ["--save-interval", str(save_interval)]
+    if quick_test_minutes is not None:
+        argv += ["--quick-test-minutes", f"{quick_test_minutes:g}"]
+    if seed is not None:
+        argv += ["--seed", str(seed)]
+    argv.append("--headless")
     if resume_host is not None:
         argv += ["--resume", to_container(resume_host, data)]
     elif init_host is not None:
         argv += ["--init", to_container(init_host, data)]
+    if fresh_clock:
+        argv.append("--fresh-clock")
     inner = container_inner(
         "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py", argv,
         data_dir=data, marker="[train_whole_body] STARTED",
@@ -638,10 +990,140 @@ def cmd_long_run(args: argparse.Namespace) -> int:
     return 0 if long_ok else 1
 
 
+def _resolve_config(config: str | None, config_from: str | None, work: Path) -> str:
+    if config:
+        return str(config)
+    if not config_from or ":" not in config_from:
+        raise JobError("train needs --config or --config-from PATH:JSONPATH")
+    rel, jsonpath = config_from.split(":", 1)
+    path = Path(rel) if Path(rel).is_absolute() else work / rel
+    doc: Any = read_json(path)
+    for part in [p for p in jsonpath.split(".") if p]:
+        if not isinstance(doc, dict) or part not in doc:
+            raise JobError(f"{path}: missing {jsonpath!r}")
+        doc = doc[part]
+    if not isinstance(doc, str) or not doc:
+        raise JobError(f"{path}: {jsonpath!r} is not a config name")
+    return doc
+
+
+def cmd_train(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None)
+    if not job_id:
+        raise JobError("train needs --job-id")
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    run_dir = work / "runs" / job_id / "train"
+    config = _resolve_config(args.config, args.config_from, work)
+    own = _latest_checkpoint(run_dir)
+    fresh = own is None
+    if own is not None:
+        resume_host = own
+        resumed_from = f"own:{own}"
+    else:
+        ckpt = None
+        if args.from_job:
+            ckpt = _checkpoint_from_jobs(work, [args.from_job])
+            if ckpt is None:
+                raise JobError(f"no checkpoint in results/{args.from_job}.json")
+        elif args.seed:
+            path = resolve_data_path(args.seed, data)
+            if not path.is_file():
+                if args.dry_run:
+                    ckpt = path
+                else:
+                    raise JobError(f"seed checkpoint missing: {path}")
+            else:
+                ckpt = path
+        if ckpt is None:
+            raise JobError("train needs --seed or --from-job")
+        resume_host = ckpt
+        resumed_from = f"seed:{ckpt}"
+    inner, run_dir, train_result = _train_cmd(
+        args, work, data, job_id, config=config, stage=args.stage, envs=args.num_envs,
+        max_minutes=float(args.max_minutes), resume_host=resume_host, init_host=None,
+        iterations=None, quick_test_minutes=args.quick_test_minutes, fresh_clock=fresh,
+        out_dir=run_dir, save_interval=None, seed=None,
+    )
+    rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, config=config,
+                     stage=args.stage, fresh_clock=fresh, resumed_from=resumed_from,
+                     max_minutes=float(args.max_minutes), has_checkpoint=None,
+                     last_checkpoint=None)
+        return 0
+    doc = read_json(train_result) or {}
+    # A failed ONNX export is reported in export_ok but never fails the job.
+    ok = bool(rc == 0 and doc and doc.get("status", "OK") != "FAILED")
+    last_ckpt, ckpt_note = _resolve_checkpoint(doc.get("last_checkpoint"), run_dir, data)
+    has_checkpoint = bool(last_ckpt and Path(last_ckpt).is_file())
+    write_result(result, job_id, ok=ok, config=config, stage=args.stage,
+                 fresh_clock=fresh, resumed_from=resumed_from,
+                 max_minutes=float(args.max_minutes), last_checkpoint=last_ckpt,
+                 last_checkpoint_note=ckpt_note, has_checkpoint=has_checkpoint,
+                 export_ok=doc.get("export_ok"), trainer_status=doc.get("status"),
+                 short_ok=doc.get("short_ok"), updates_per_hour=doc.get("updates_per_hour"),
+                 num_envs=doc.get("num_envs"), minutes=doc.get("minutes"),
+                 updates_done=doc.get("updates_done"),
+                 stopped_by_time=doc.get("stopped_by_time"), stage_log=doc.get("stage_log"))
+    print(f"[box_jobs] {job_id} train rc={rc} ok={ok} config={config} stage={args.stage} "
+          f"fresh_clock={fresh} has_checkpoint={has_checkpoint} max_minutes={args.max_minutes:g}",
+          flush=True)
+    return 0 if ok else 1
+
+
 # ---- J6 body_test --------------------------------------------------------------------------------
 def cmd_body_test(args: argparse.Namespace) -> int:
-    job_id = "J6"
     work, data, logs = _paths(args)
+    if getattr(args, "body", None):
+        job_id = getattr(args, "job_id", None) or "J6"
+        result = result_path_of(args, job_id)
+        bodies = list(args.body)
+        out_dir = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+        checkpoints, hosts, notes, errors = _resolve_checkpoints(
+            list(getattr(args, "checkpoint", None) or []), work, data, dry_run=args.dry_run)
+        for name in bodies:
+            if name not in notes:
+                errors.append(f"{name}: no --checkpoint given")
+        if errors:
+            write_result(result, job_id, ok=False, complete=False, test_ok=False,
+                         bodies={}, errors=errors, checkpoints=notes)
+            print(f"[box_jobs] {job_id} body_test checkpoint errors={errors}", flush=True)
+            return 1
+        extra: list[str] = []
+        if getattr(args, "scenarios", None):
+            extra += ["--scenarios", str(args.scenarios)]
+        if getattr(args, "n_override", None) is not None:
+            extra += ["--n-override", str(args.n_override)]
+        rc, _ = _run_body_test(
+            args, work, data, logs, job_id, out_dir, bodies, checkpoints,
+            extra=extra, replay_raw=getattr(args, "replay_arm", None),
+        )
+        if args.dry_run:
+            write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                         test_ok=None, complete=None, checkpoints=notes)
+            return 0
+        summaries = {
+            name: _summarize_body_doc(read_json(out_dir / f"body_test_{name}.json"), name)
+            for name in bodies
+        }
+        complete = bool(rc == 0 and all(item["complete"] for item in summaries.values()))
+        last_checkpoint = hosts.get(JOINT_BODY_V2) or next(iter(hosts.values()), None)
+        fields: dict[str, Any] = {
+            "bodies": summaries, "out_dir": str(out_dir), "complete": complete,
+            "test_ok": complete, "checkpoints": hosts, "checkpoint_notes": notes,
+            "last_checkpoint": last_checkpoint,
+        }
+        if JOINT_BODY in summaries:
+            fields["s22_body_result"] = bool(summaries[JOINT_BODY]["complete"])
+        write_result(result, job_id, ok=complete, **fields)
+        print(f"[box_jobs] {job_id} body_test complete={complete} rc={rc} "
+              f"bodies={','.join(bodies)}", flush=True)
+        return 0 if complete else 1
+
+    job_id = "J6"
     result = result_path_of(args, job_id)
     j5 = read_json(work / "results" / "J5.json") or {}
     ckpt_raw = j5.get("last_checkpoint")
@@ -690,10 +1172,133 @@ def cmd_body_test(args: argparse.Namespace) -> int:
     return 0 if complete else 1
 
 
+# ---- J3 go/no_go ---------------------------------------------------------------------------------
+def cmd_go_no_go(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J3"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    try:
+        rule = load_go_rule(getattr(args, "go_rule", None))
+    except JobError as exc:
+        write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
+                     config=None, variant=None, error=str(exc))
+        print(f"[box_jobs] {job_id} go_no_go rule error: {exc}", flush=True)
+        return 1
+    baseline_body = str(rule["baseline_body"])
+    candidate_body = str(rule["candidate_body"])
+    scenarios = [str(name) for name in rule["scenarios"]]
+    out_dir = work / "runs" / (getattr(args, "out_subdir", None) or f"{job_id}/body_test")
+    from_job = getattr(args, "from_job", None) or "J2"
+    ckpt_host = _checkpoint_from_jobs(work, [from_job])
+    if ckpt_host is None and not args.dry_run:
+        write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
+                     config=None, variant=None,
+                     error=f"no checkpoint in results/{from_job}.json")
+        print(f"[box_jobs] {job_id} go_no_go: no checkpoint from {from_job}", flush=True)
+        return 1
+    ckpt = ckpt_host if ckpt_host is not None else work / "missing_j2_checkpoint.pt"
+    if not args.dry_run:
+        # A killed or timed-out J3 must still leave a valid default for J4.
+        write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
+                     config=str(rule["main_config"]), variant=None)
+    extra = ["--scenarios", ",".join(scenarios), "--n-override", str(int(rule["n_override"]))]
+    rc, _ = _run_body_test(args, work, data, logs, job_id, out_dir, [candidate_body],
+                           {candidate_body: to_container(ckpt, data)}, extra=extra,
+                           replay_raw=getattr(args, "replay_arm", None))
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, go=None,
+                     measured=None)
+        return 0
+    baseline_json = Path(args.baseline_json) if getattr(args, "baseline_json", None) else (
+        work / "runs" / "body_test_full" / f"body_test_{baseline_body}.json"
+    )
+    if not baseline_json.is_absolute():
+        baseline_json = work / baseline_json
+    candidate_json = out_dir / f"body_test_{candidate_body}.json"
+    baseline_doc = read_json(baseline_json)
+    candidate_doc = read_json(candidate_json)
+    baseline_metrics = _scenario_metrics(baseline_doc, baseline_body, scenarios)
+    candidate_metrics = _scenario_metrics(candidate_doc, candidate_body, scenarios)
+    angle_scenario = str(rule["angle_scenario"])
+    pos_scenario = str(rule["position_scenario"])
+    measured = bool(
+        rc == 0 and isinstance(candidate_doc, dict)
+        and isinstance(baseline_doc, dict)
+        and baseline_metrics[angle_scenario]["angle_median_deg"] is not None
+        and baseline_metrics[pos_scenario]["position_median_m"] is not None
+        and all(candidate_metrics[name]["no_fall_rate"] is not None for name in scenarios)
+        and candidate_metrics[angle_scenario]["angle_median_deg"] is not None
+        and candidate_metrics[pos_scenario]["position_median_m"] is not None
+    )
+    inputs = {"baseline": baseline_metrics, "candidate": candidate_metrics,
+              "thresholds": rule, "baseline_json": str(baseline_json),
+              "candidate_json": str(candidate_json)}
+    if not measured:
+        write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
+                     config=str(rule["main_config"]), variant=None, inputs=inputs, rc=rc)
+        print(f"[box_jobs] {job_id} go_no_go not measured; treating as go=true", flush=True)
+        return 1
+    evaluation = evaluate_go_rule(rule, baseline_metrics, candidate_metrics)
+    write_result(result, job_id, ok=True, note="", measured=True, inputs=inputs,
+                 conditions=evaluation["conditions"],
+                 failed_conditions=evaluation["failed_conditions"],
+                 go=evaluation["go"], variant=evaluation["variant"],
+                 config=evaluation["config"])
+    print(f"[box_jobs] {job_id} go_no_go go={evaluation['go']} config={evaluation['config']} "
+          f"failed={evaluation['failed_conditions']}", flush=True)
+    return 0
+
+
 # ---- J7 body_videos ------------------------------------------------------------------------------
 def cmd_body_videos(args: argparse.Namespace) -> int:
-    job_id = "J7"
     work, data, logs = _paths(args)
+    if getattr(args, "body", None):
+        job_id = getattr(args, "job_id", None) or "J7"
+        result = result_path_of(args, job_id)
+        bodies = list(args.body)
+        out_dir = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+        body_json_dir = work / "runs" / (
+            getattr(args, "body_json_subdir", None) or "body_test_full"
+        )
+        checkpoints, hosts, notes, errors = _resolve_checkpoints(
+            list(getattr(args, "checkpoint", None) or []), work, data, dry_run=args.dry_run)
+        for name in bodies:
+            if name not in notes:
+                errors.append(f"{name}: no --checkpoint given")
+        if errors:
+            write_result(result, job_id, ok=False, complete=False, videos_ok=False,
+                         errors=errors, checkpoints=notes)
+            print(f"[box_jobs] {job_id} body_videos checkpoint errors={errors}", flush=True)
+            return 1
+        extra: list[str] = []
+        for attr, flag in (("scenarios", "--scenarios"), ("stride", "--stride"),
+                           ("fps", "--fps"), ("max_clips", "--max-clips")):
+            value = getattr(args, attr, None)
+            if value is not None:
+                extra += [flag, str(value)]
+        if getattr(args, "standing_only", False):
+            extra.append("--standing-only")
+        rc, _ = _run_body_videos(
+            args, work, data, logs, job_id, out_dir, bodies, checkpoints, body_json_dir,
+            extra=extra, replay_raw=getattr(args, "replay_arm", None),
+        )
+        if args.dry_run:
+            write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                         videos_ok=None, complete=None, checkpoints=notes)
+            return 0
+        doc = read_json(out_dir / "body_videos.json")
+        clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
+        complete = bool(rc == 0 and isinstance(doc, dict) and isinstance(doc.get("clips"), list))
+        videos_ok = bool(complete and _videos_ok(doc))
+        write_result(result, job_id, ok=complete, videos_ok=videos_ok, clips=clips,
+                     replay_differs=(doc or {}).get("replay_differs"),
+                     notes=(doc or {}).get("notes"), complete=complete, checkpoints=hosts,
+                     checkpoint_notes=notes, out_dir=str(out_dir))
+        print(f"[box_jobs] {job_id} body_videos complete={complete} videos_ok={videos_ok} "
+              f"clips={len(clips)} rc={rc}", flush=True)
+        return 0 if complete else 1
+
+    job_id = "J7"
     result = result_path_of(args, job_id)
     out_dir = work / "runs" / job_id
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -756,13 +1361,8 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
         return 0
     doc = read_json(out_dir / "body_videos.json")
     clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
-
-    def _clip_ok(clip: dict[str, Any]) -> bool:
-        status = str(clip.get("status", "")).upper()
-        return status.startswith(("OK", "DONE", "WRITTEN", "SUCCESS", "RECORDED"))
-
     complete = bool(rc == 0 and isinstance(doc, dict) and isinstance(doc.get("clips"), list))
-    videos_ok = bool(complete and clips and all(_clip_ok(c) for c in clips if isinstance(c, dict)))
+    videos_ok = bool(complete and _videos_ok(doc))
     write_result(result, job_id, ok=complete, videos_ok=videos_ok,
                  clips=clips, notes=(doc or {}).get("notes"), complete=complete,
                  standing_only=not normal)
@@ -771,25 +1371,104 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
     return 0 if complete else 1
 
 
+# ---- camera stills --------------------------------------------------------------------------------
+def cmd_camera_stills(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J7"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}{job_id.lower()}")
+    out_root = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+    results: dict[str, Any] = {}
+    for setup in ("drawer", "pick_place"):
+        out_dir = out_root / setup
+        out_dir.mkdir(parents=True, exist_ok=True)
+        argv = ["--render", "--setup", setup, "--out", to_container(out_dir, data), "--headless"]
+        inner = container_inner("scripts/box/camera_stills.py", argv, data_dir=data,
+                                python_exe=ISAACLAB_SH)
+        rc, _ = run_inner(f"{job_id}_{setup}", inner, logs / f"{job_id}_{setup}.log",
+                          container_prefix=base, dry_run=args.dry_run)
+        if args.dry_run:
+            results[setup] = {"rc": rc}
+            continue
+        doc = read_json(out_dir / f"stills_{setup}.json")
+        ok = bool(rc == 0 and isinstance(doc, dict) and doc.get("setup") == setup)
+        results[setup] = {
+            "rc": rc, "ok": ok, "out": str(out_dir),
+            "json": str(out_dir / f"stills_{setup}.json"),
+            "images": (doc or {}).get("images"),
+        }
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, stills_ok=None)
+        return 0
+    stills_ok = all(item.get("ok") for item in results.values())
+    write_result(result, job_id, ok=True, stills_ok=stills_ok, optional=True, setups=results)
+    print(f"[box_jobs] {job_id} camera_stills stills_ok={stills_ok} optional=True", flush=True)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="job", required=True)
     for name, func, extra in (
         ("setup_proof", cmd_setup_proof, None),
+        ("setup_proof_s23", cmd_setup_proof_s23, None),
         ("setup_check", cmd_setup_check, None),
         ("fall_test", cmd_fall_test, None),
         ("smoke_probe", cmd_smoke_probe, None),
         ("short_run", cmd_short_run, ("max_minutes", 57.0)),
         ("debug_run", cmd_debug_run, ("max_minutes", 87.0)),
         ("long_run", cmd_long_run, ("max_minutes", 270.0)),
+        ("train", cmd_train, ("max_minutes", 57.0)),
         ("body_test", cmd_body_test, None),
         ("body_videos", cmd_body_videos, None),
+        ("go_no_go", cmd_go_no_go, None),
+        ("camera_stills", cmd_camera_stills, None),
     ):
         sp = sub.add_parser(name)
         _add_common(sp)
         if extra:
             sp.add_argument(f"--{extra[0].replace('_', '-')}", type=float, default=extra[1])
         sp.set_defaults(func=func)
+    for name in ("train",):
+        sp = sub.choices[name]
+        sp.add_argument("--job-id", default=None)
+        sp.add_argument("--config", default=None)
+        sp.add_argument("--config-from", default=None)
+        sp.add_argument("--stage", choices=("short", "long"), default="short")
+        sp.add_argument("--from-job", default=None)
+        sp.add_argument("--seed", default=None)
+        sp.add_argument("--num-envs", type=int, default=None)
+        sp.add_argument("--quick-test-minutes", type=float, default=None)
+    sp = sub.choices["body_test"]
+    sp.add_argument("--job-id", default=None)
+    sp.add_argument("--body", nargs="+", default=None)
+    sp.add_argument("--checkpoint", action="append", default=None)
+    sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--scenarios", default=None)
+    sp.add_argument("--n-override", type=int, default=None)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["body_videos"]
+    sp.add_argument("--job-id", default=None)
+    sp.add_argument("--body", nargs="+", default=None)
+    sp.add_argument("--checkpoint", action="append", default=None)
+    sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--body-json-subdir", default=None)
+    sp.add_argument("--scenarios", default=None)
+    sp.add_argument("--max-clips", type=int, default=None)
+    sp.add_argument("--stride", type=int, default=None)
+    sp.add_argument("--fps", type=int, default=None)
+    sp.add_argument("--standing-only", action="store_true")
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["go_no_go"]
+    sp.add_argument("--job-id", default="J3")
+    sp.add_argument("--go-rule", default=None)
+    sp.add_argument("--baseline-json", default=None)
+    sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--from-job", default="J2")
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["camera_stills"]
+    sp.add_argument("--job-id", default="J7")
+    sp.add_argument("--out-subdir", default=None)
     return ap
 
 

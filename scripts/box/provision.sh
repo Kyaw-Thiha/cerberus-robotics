@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Provision a fresh S22 GPU box and start the queue detached (idempotent; safe to re-run after reboot).
+# Provision a fresh S23 GPU box and start the queue detached (idempotent; safe to re-run after reboot).
 # Does: NVIDIA 580 driver + GL (reboot marker on first install), rclone, ffmpeg, docker image pull,
 # rclone config file mode 600 outside the repo (built from R2_* env, never printed), package download
 # and sha256 check, asset install, then starts scripts/box/queue_runner.py with nohup/setsid.
 # Exit 0 = ready and queue started (or already running), 42 = reboot required, 1 = failed check.
 #
 # Usage: provision.sh --commit <full-sha> [--box-created ISO] [--work-dir DIR] [--data-dir DIR]
-#                     [--repo-dir DIR] [--r2-prefix s22/box_a] [--dry-run] [--no-start]
+#                     [--repo-dir DIR] [--r2-prefix s23/box_a] [--queue FILE] [--dry-run] [--no-start]
 set -uo pipefail
 
 COMMIT=""
@@ -14,7 +14,8 @@ BOX_CREATED="${BOX_CREATED:-}"
 HOST_DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 REPO_DIR="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
 WORK_DIR=""
-R2_PREFIX="s22/box_a"
+R2_PREFIX="s23/box_a"
+QUEUE_FILE=""
 DRY=0
 NO_START=0
 while [[ $# -gt 0 ]]; do
@@ -25,6 +26,7 @@ while [[ $# -gt 0 ]]; do
         --data-dir) HOST_DATA="$2"; shift 2 ;;
         --repo-dir) REPO_DIR="$2"; shift 2 ;;
         --r2-prefix) R2_PREFIX="$2"; shift 2 ;;
+        --queue) QUEUE_FILE="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         --no-start) NO_START=1; shift ;;
         -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
@@ -33,16 +35,17 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$COMMIT" ]] || { echo "provision: --commit <full-sha> is required" >&2; exit 2; }
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "provision: --commit must be a full 40-char sha" >&2; exit 2; }
-WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s22_status/queue}"
+WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s23_status/queue}"
+QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s23.yaml}"
 STATE_DIR="$WORK_DIR/state"
 REBOOT_MARKER="$STATE_DIR/reboot_required"
 R2_CONFIG="${S22_R2_CONFIG:-$HOME/.config/cerberus/rclone.conf}"
 IMAGE="${CERBERUS_IMAGE:-kevinkyawthiha/cerberus-remote-v6:v6-ga}"
 R2_BUCKET_ENV="${R2_BUCKET:-}"
-REMOTE_NAME="cerberus_s22"
-PACKAGE_REMOTE="s22/code/$COMMIT/code.tar.gz"
+REMOTE_NAME="cerberus_s23"
+PACKAGE_REMOTE="s23/code/$COMMIT/code.tar.gz"
 
-say() { echo "[s22-prov $(date -u +%H:%M:%S)] $*"; }
+say() { echo "[s23-prov $(date -u +%H:%M:%S)] $*"; }
 FAILS=0
 record() { echo "$1 $2 $3"; [[ "$2" == PASS || "$2" == SKIP ]] || FAILS=$((FAILS + 1)); }
 as_root() { if [[ "$(id -u)" == "0" ]]; then "$@"; else sudo -n "$@"; fi; }
@@ -58,7 +61,7 @@ if [[ $DRY -eq 1 ]]; then
     echo "[provision] driver 580 packages, reboot marker $REBOOT_MARKER, rclone, ffmpeg, docker pull $IMAGE"
     echo "[provision] R2 config $R2_CONFIG mode 600 outside repo, package rclone copyto $PACKAGE_REMOTE (sha256 checked)"
     echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/s22/{checkpoints,body,assets/go2_arx5}"
-    echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue scripts/box/queue_s22.yaml --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
+    echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue $QUEUE_FILE --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
     exit 0
 fi
 
@@ -129,7 +132,7 @@ from pathlib import Path
 path = Path(sys.argv[1])
 path.parent.mkdir(parents=True, exist_ok=True)
 content = (
-    "[cerberus_s22]\n"
+    "[cerberus_s23]\n"
     "type = s3\n"
     "provider = Cloudflare\n"
     f"access_key_id = {os.environ['R2_ACCESS_KEY_ID']}\n"
@@ -153,7 +156,7 @@ else
 fi
 
 # ---- package download + sha256/manifest check --------------------------------------------------
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/s22-package.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/s23-package.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 REMOTE="${REMOTE_NAME}:${R2_BUCKET_ENV}"
 say "downloading $PACKAGE_REMOTE"
@@ -244,7 +247,7 @@ else
     mkdir -p "$(dirname "$LOG")"
     # R2_* stay in the inherited environment only; nothing secret is placed on a command line.
     nohup setsid python3 "$REPO_DIR/scripts/box/queue_runner.py" \
-        --queue "$REPO_DIR/scripts/box/queue_s22.yaml" \
+        --queue "$QUEUE_FILE" \
         --work-dir "$WORK_DIR" --box-created "$BOX_CREATED" --r2-prefix "$R2_PREFIX" \
         --docker-bin docker --ps-bin ps --nvidia-smi nvidia-smi \
         >>"$LOG" 2>&1 </dev/null &

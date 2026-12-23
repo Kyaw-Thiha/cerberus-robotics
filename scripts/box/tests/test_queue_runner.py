@@ -272,7 +272,7 @@ def test_resume_skips_job_whose_valid_result_is_newer_than_start(tmp_path):
     cmd = _ok_job_cmd(tmp_path, "job", counter=counter)
     q = _queue(tmp_path, [_job("J1", cmd)])
     work = tmp_path / "work"
-    start = time.time() - 100
+    start = time.time() - 1
     result = work / "results" / "J1.json"
     result.parent.mkdir(parents=True)
     result.write_text(json.dumps({"job": "J1", "run_id": "run-1", "status": "MEASURED"}),
@@ -301,7 +301,7 @@ def test_resume_reruns_stale_invalid_or_failed_result(tmp_path, doc, age):
     cmd = _ok_job_cmd(tmp_path, "job", counter=counter)
     q = _queue(tmp_path, [_job("J1", cmd)])
     work = tmp_path / "work"
-    start = time.time() - 100
+    start = time.time() - 1
     result = work / "results" / "J1.json"
     result.parent.mkdir(parents=True)
     result.write_text(json.dumps(doc), encoding="utf-8")

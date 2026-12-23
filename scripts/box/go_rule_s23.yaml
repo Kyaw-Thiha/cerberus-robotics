@@ -1,0 +1,15 @@
+# J3 halfway go/no-go rule for the S23 queue (thresholds and names, no code constants).
+schema: 1
+scenarios: [standing_normal, standing_low, walking_reach]
+n_override: 256
+baseline_body: go2_arx5_joint_body_v1
+candidate_body: go2_arx5_joint_body_v2
+no_fall_min: 0.95
+angle_scenario: standing_normal
+angle_min_reduction: 0.20
+position_scenario: standing_normal
+position_max_delta_m: 0.02
+main_config: joint_body_v2
+variants:
+  steady: joint_body_v2_steady
+  angle: joint_body_v2_angle

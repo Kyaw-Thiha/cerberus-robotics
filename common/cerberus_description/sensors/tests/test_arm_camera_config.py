@@ -27,9 +27,9 @@ def _norm(v):
 
 
 # --- config composition -------------------------------------------------------------------------------------
-def test_defaults_are_fixed_224_no_randomization():
+def test_defaults_are_body_224_no_randomization():
     spec = cam.CameraRigSpec()
-    assert spec.camera_mode == "fixed"
+    assert spec.camera_mode == "body"
     assert spec.camera_resolution == 224
     assert spec.resolution_xy == (224, 224)
     assert spec.camera_randomization == "off"
@@ -37,13 +37,19 @@ def test_defaults_are_fixed_224_no_randomization():
     assert spec.camera_names == ("wrist_cam", "global_cam")
 
 
-@pytest.mark.parametrize("mode", ["fixed", "body", "none"])
-def test_every_camera_mode_composes(mode):
+@pytest.mark.parametrize("mode", ["body", "none"])
+def test_policy_camera_modes_compose(mode):
     spec = cam.CameraRigSpec(camera_mode=mode)
     rig = cam.camera_rig_placeholders(spec, (1.5, -2.6))
     assert "wrist_cam" in rig
     assert ("global_cam" in rig) is (mode != "none")
     assert cam.CAMERA_MODES == ("fixed", "body", "none")
+
+
+def test_fixed_room_camera_is_rejected_as_a_policy_camera():
+    spec = cam.CameraRigSpec(camera_mode="fixed")
+    with pytest.raises(ValueError, match="not attached to the robot"):
+        cam.camera_rig_placeholders(spec, (1.5, -2.6))
 
 
 def test_resolution_is_configurable_and_square():
@@ -86,15 +92,47 @@ def test_resolution_override_applies_to_wrist_and_global():
 
 
 def test_global_camera_shapes():
-    fixed = cam.camera_rig_placeholders(cam.CameraRigSpec(camera_mode="fixed"), (1.5, -2.6))
-    assert fixed["global_cam"]["prim_path"] == cam.FIXED_GLOBAL_CAMERA_PRIM_PATH
-    assert not fixed["global_cam"]["prim_path"].startswith("{ENV_REGEX_NS}/Robot")
-    assert fixed["global_cam"]["parent_link"] is None
+    fixed = {
+        "global_cam": {
+            "prim_path": cam.FIXED_GLOBAL_CAMERA_PRIM_PATH,
+            "parent_link": None,
+        }
+    }
+    with pytest.raises(ValueError, match="not attached to the robot"):
+        cam.validate_policy_cameras(fixed)
 
     body = cam.camera_rig_placeholders(cam.CameraRigSpec(camera_mode="body"), (1.5, -2.6))
     assert body["global_cam"]["prim_path"] == cam.BODY_GLOBAL_CAMERA_PRIM_PATH
-    assert body["global_cam"]["mount"].pos_xyz == (0.32, 0.0, 0.05)
+    assert body["global_cam"]["parent_link"] == cam.BODY_GLOBAL_CAMERA_LINK == "base"
+    assert body["global_cam"]["mount"].pos_xyz == pytest.approx((0.32715, -0.00003, 0.04297))
     assert body["global_cam"]["mount"].rot_xyzw == cam.ROS_FRONT_ROT_XYZW
+
+
+def test_body_front_camera_pose_comes_from_the_go2_description(tmp_path):
+    if not cam.ROBOT_DESCRIPTION_XACRO.is_file():
+        pytest.skip(f"description xacro not present: {cam.ROBOT_DESCRIPTION_XACRO}")
+    origin = cam.read_joint_origin(cam.ROBOT_DESCRIPTION_XACRO, cam.BODY_FRONT_CAMERA_JOINT_NAME)
+    assert origin == pytest.approx((0.32715, -0.00003, 0.04297))
+    assert cam.BODY_GLOBAL_CAMERA_POS_XYZ == pytest.approx(origin)
+    assert cam.body_front_camera_mount().pos_xyz == pytest.approx(origin)
+    # The nav stereo mid-baseline (0.32, 0, 0.05) is 7 mm away; the description camera is the source.
+    assert cam.body_front_camera_pos_xyz(tmp_path / "missing.urdf") == pytest.approx(
+        cam.BODY_FRONT_CAMERA_POS_XYZ_FALLBACK
+    )
+
+
+def test_validate_policy_cameras_passes_wrist_and_body_rig():
+    rig = cam.camera_rig_placeholders(cam.CameraRigSpec(), (1.5, -2.6))
+    cam.validate_policy_cameras(rig)
+    assert set(rig) == {"wrist_cam", "global_cam"}
+    with pytest.raises(ValueError, match="not attached to the robot"):
+        cam.validate_policy_cameras(
+            {"global_cam": {"prim_path": cam.BODY_GLOBAL_CAMERA_PRIM_PATH, "parent_link": None}}
+        )
+    with pytest.raises(ValueError, match="not attached to the robot"):
+        cam.validate_policy_cameras(
+            {"global_cam": {"prim_path": "{ENV_REGEX_NS}/GlobalCam", "parent_link": "base"}}
+        )
 
 
 def test_randomization_profiles_are_stored_but_inert():
@@ -337,7 +375,7 @@ def test_embodiment_cli_helper_adds_camera_flags_and_skips_arena_enable_cameras(
     emb.add_environment_cli_args(parser)
     defaults = parser.parse_args([])
     assert defaults.enable_cameras is False
-    assert defaults.camera_mode == "fixed"
+    assert defaults.camera_mode == "body"
     assert defaults.camera_resolution == 224
     assert defaults.camera_randomization == "off"
     args = parser.parse_args(

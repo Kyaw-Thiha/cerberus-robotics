@@ -84,7 +84,9 @@ from common.cerberus_description.sensors.arm_camera_config import (
     DEFAULT_CAMERA_MODE,
     DEFAULT_CAMERA_RANDOMIZATION,
     DEFAULT_CAMERA_RESOLUTION,
+    GLOBAL_CAMERA_OPTICS,
     RANDOMIZATION_PROFILES,
+    WRIST_CAMERA_OPTICS,
     CameraRigSpec,
     camera_rig_placeholders,
 )
@@ -293,7 +295,8 @@ def add_camera_cli_args(parser: argparse.ArgumentParser) -> None:
             "--camera_mode",
             choices=CAMERA_MODES,
             default=DEFAULT_CAMERA_MODE,
-            help="global camera: fixed (scene camera at the counter), body (Go2 front camera) or none (wrist only)",
+            help="global policy camera: body (Go2 front camera, default), none (wrist only); "
+            "fixed (scene camera) is debug-only and rejected as a policy input",
         )
     if "--camera_resolution" not in existing:
         group.add_argument(
@@ -663,21 +666,10 @@ def _build_arena_classes() -> dict[str, type]:
     # vertical_aperture entirely (fy = fx), so a 3.024 (16:9) value would both crop the square view
     # vertically and make data.intrinsic_matrices disagree with the render (rev2, MAJOR).
     def _wrist_spawn() -> Any:
-        return sim_utils.PinholeCameraCfg(
-            focal_length=2.8,
-            focus_distance=28.0,
-            horizontal_aperture=5.376,
-            clipping_range=(0.02, 1.0e3),
-        )
+        return sim_utils.PinholeCameraCfg(**WRIST_CAMERA_OPTICS)
 
-    # SHOWCASE_CAMERA_CFG's scene-camera optics (wide, long clipping range).
     def _global_spawn() -> Any:
-        return sim_utils.PinholeCameraCfg(
-            focal_length=24.0,
-            focus_distance=400.0,
-            horizontal_aperture=20.955,
-            clipping_range=(0.1, 1.0e5),
-        )
+        return sim_utils.PinholeCameraCfg(**GLOBAL_CAMERA_OPTICS)
 
     def _camera_cfg(
         prim_path: str,

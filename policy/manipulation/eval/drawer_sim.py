@@ -14,6 +14,7 @@ from typing import Any
 
 import numpy as np
 
+from common.cerberus_description.sensors.arm_camera_config import DEFAULT_CAMERA_MODE
 from policy.manipulation.eval.contract import EvalContractError
 
 _DEFAULT_EVAL = {
@@ -242,7 +243,7 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "control_rate_hz": 1.0 / control_dt,
         "resolution": resolution,
         "image_resolution": [resolution, resolution],
-        "camera_mode": "fixed",
+        "camera_mode": DEFAULT_CAMERA_MODE,
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
         "env_id": str(rec.TASK_ID_DRAWER),
         "scene": str(eval_cfg.get("scene", "lab_cabinet_drawer")),

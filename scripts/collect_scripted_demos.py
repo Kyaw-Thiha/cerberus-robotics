@@ -44,6 +44,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
+from common.cerberus_description.sensors.arm_camera_config import DEFAULT_CAMERA_MODE
 from policy.manipulation.datasets.schema import DATA_SOURCES
 from policy.manipulation.demo_collection.sources.base import (
     stamp_episode_data_source,
@@ -160,7 +161,7 @@ def build_place_spec(cfg: Mapping[str, Any], *, grasp_yaw_deg: float | None = No
         "max_episode_steps": int(cfg["recorder"].get("max_episode_steps", 600)),
         "stills": False,
         "enable_cameras": True,
-        "camera_mode": "fixed",
+        "camera_mode": DEFAULT_CAMERA_MODE,
         "camera_resolution": int(cam["resolution"]),
     }
     if pf.get("place_rot_tol") is not None:

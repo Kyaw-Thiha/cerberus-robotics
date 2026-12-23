@@ -104,11 +104,12 @@ def test_drawer_camera_specs_are_224_rgb_tiled_cameras():
         assert norm == pytest.approx(1.0, abs=1e-6)
     assert specs["wrist_cam"]["prim_path"].endswith("/link5/wrist_cam")
     assert specs["wrist_cam"]["pos"] == pytest.approx((0.0, 0.0, 0.190026), abs=1e-4)
-    assert specs["global_cam"]["prim_path"] == "{ENV_REGEX_NS}/GlobalCam"
-    assert specs["global_cam"]["pos"] == pytest.approx((-0.35, -1.15, 0.95))
-    # Global camera optical +Z points from the eye to the handle region target.
-    forward = np.array([0.42, 0.0, 0.55]) - np.array([-0.35, -1.15, 0.95])
-    forward = forward / np.linalg.norm(forward)
+    assert specs["wrist_cam"]["parent_link"] == "link5"
+    assert specs["global_cam"]["prim_path"] == "{ENV_REGEX_NS}/Robot/Geometry/base/front_cam"
+    assert specs["global_cam"]["parent_link"] == "base"
+    assert specs["global_cam"]["pos"] == pytest.approx((0.32715, -0.00003, 0.04297))
+    # Global camera optical +Z points along the robot body's +X axis.
+    forward = np.array([1.0, 0.0, 0.0])
     eye_q = specs["global_cam"]["rot"]
     optical_z = np.array(
         [
@@ -119,6 +120,15 @@ def test_drawer_camera_specs_are_224_rgb_tiled_cameras():
     )
     # quaternion (x,y,z,w): R[:,2] = (2xz+2yw, 2yz-2xw, 1-2x^2-2y^2)
     np.testing.assert_allclose(optical_z, forward, atol=1e-6)
+
+
+def test_fixed_room_camera_is_rejected_as_a_policy_input():
+    from common.cerberus_description.sensors.arm_camera_config import validate_policy_cameras
+
+    with pytest.raises(ValueError, match="not attached to the robot"):
+        validate_policy_cameras(
+            {"global_cam": {"prim_path": "{ENV_REGEX_NS}/GlobalCam", "parent_link": None}}
+        )
 
 
 def test_lab_reward_weights_match_reference_franka_task():

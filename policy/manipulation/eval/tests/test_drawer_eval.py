@@ -93,7 +93,7 @@ def test_drawer_contract_load_predicate_parity_and_abort(tmp_path):
     assert runtime == {
         "env_id": "Cerberus-Go2Arx5-ArticulatedOpen-v0",
         "scene": "lab_cabinet_drawer",
-        "camera_mode": "fixed",
+        "camera_mode": "body",
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
         "image_resolution": [224, 224],
         "control_rate_hz": 20,

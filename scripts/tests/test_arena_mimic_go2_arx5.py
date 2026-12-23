@@ -248,7 +248,7 @@ def test_smoke_dry_run_resolves_the_plan(capsys):
     assert len(e["joint_groups"]["legs"]) == 12
     assert plan["environment"]["name"] == emb.ENV_NAME and plan["environment"]["options"]["pick_object"] == "sweet_potato"
     assert plan["environment"]["geometry"]["robot_yaw_rad"] == 0.0
-    assert plan["cameras"]["enabled"] is False and plan["cameras"]["camera_mode"] == "fixed"
+    assert plan["cameras"]["enabled"] is False and plan["cameras"]["camera_mode"] == "body"
     assert plan["cameras"]["camera_resolution"] == 224 and plan["cameras"]["camera_randomization"] == "off"
     assert plan["steps"] == 30 and plan["env_kind"] == "mimic" and plan["problems"] == []
 

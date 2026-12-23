@@ -15,6 +15,7 @@ from typing import Any
 
 import numpy as np
 
+from common.cerberus_description.sensors.arm_camera_config import DEFAULT_CAMERA_MODE
 from policy.manipulation.eval.contract import EvalContractError
 
 _DEFAULT_EVAL = {
@@ -149,7 +150,7 @@ def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "strict_place_rest_s": float(strict.get("rest_time_s", 1.0)),
         "strict_place_half_extents_m": [float(plate_half[0]), float(plate_half[1])],
         "strict_place_z_tol_m": float(strict.get("place_z_tol_m", 0.015)),
-        "camera_mode": "fixed",
+        "camera_mode": DEFAULT_CAMERA_MODE,
         "camera_resolution": int(cam.get("resolution", 224)),
         "enable_cameras": True,
         "pre_settle_steps": int(rec.get("pre_settle_steps", DEFAULT_PRE_SETTLE_STEPS)),
@@ -221,7 +222,7 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "record", "--headless", "--overwrite", "--pick_kind", "arena", "--pick_object", "dex_cube",
         "--num_envs", str(num_envs), "--num_demos", "1", "--max_attempts", "1",
         "--output", str(out_dir / "eval_dummy.hdf5"), "--seed", str(seed), "--device", device,
-        "--enable_cameras", "--camera_mode", "fixed", "--camera_resolution", str(resolution),
+        "--enable_cameras", "--camera_mode", DEFAULT_CAMERA_MODE, "--camera_resolution", str(resolution),
         "--hold_mode", str(spec.get("hold", "as_run")),
         "--lift_speed_m_s", str(float(spec.get("lift_speed_m_s", 0.10))),
         "--lift_speed_scale", str(float(spec.get("lift_speed_scale", 1.0))),
@@ -281,7 +282,7 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "dt": dt,
         "control_rate_hz": control_rate_hz,
         "image_resolution": [resolution, resolution],
-        "camera_mode": "fixed",
+        "camera_mode": DEFAULT_CAMERA_MODE,
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
         "env_id": name,
         "scene": plan["scene_id"],

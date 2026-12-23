@@ -22,7 +22,7 @@ expert:
   drawer_axis_in_handle_frame: [0.0, 0.0, -1.0]
 recording:
   resolution: 224
-  camera_mode: fixed
+  camera_mode: body
   recorder_keys: [wrist_cam_rgb, wrist_cam_depth, global_cam_rgb]
   max_steps: 600
   fps: 20

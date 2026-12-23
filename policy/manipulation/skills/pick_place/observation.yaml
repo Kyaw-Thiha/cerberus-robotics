@@ -13,7 +13,7 @@ env:
   scene: "lightwheel:1:1"
   robot: go2_arx5
   base: fixed                 # pinned fixed-base Go2 + ARX5; legs parked, no leg actions
-  camera_mode: fixed
+  camera_mode: body
   camera_sensors: {wrist: wrist_cam, global: global_cam}
   image_resolution: [224, 224]
   control_rate_hz: 20

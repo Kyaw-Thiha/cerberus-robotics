@@ -140,7 +140,7 @@ def test_place_spec_and_q4_command():
     assert spec["grasp_yaw_deg"] == 0.0
     assert spec["asset"] == "padboxes" and spec["pad_box_thickness_mm"] == 5.0
     assert spec["hold"] == "as_run" and spec["procedure"] == "pick_pipeline"
-    assert spec["enable_cameras"] is True and spec["camera_mode"] == "fixed"
+    assert spec["enable_cameras"] is True and spec["camera_mode"] == "body"
     assert spec["camera_resolution"] == 224 and spec["stills"] is False
     assert spec["grasp_forward_offset_m"] == 0.0 and spec["place_forward_offset_m"] == 0.0
     cmd = csd.build_q4_command(cfg, 80, "/tmp/shard", python="/isaac-sim/python.sh")

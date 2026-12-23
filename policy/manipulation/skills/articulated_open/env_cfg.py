@@ -22,9 +22,14 @@ from common.cerberus_description.go2_arx5_spec import (
     with_actuator_velocity_limit,
 )
 from common.cerberus_description.sensors.arm_camera_config import (
-    FIXED_GLOBAL_CAMERA_PRIM_PATH,
+    BODY_GLOBAL_CAMERA_LINK,
+    BODY_GLOBAL_CAMERA_PRIM_PATH,
+    GLOBAL_CAMERA_OPTICS,
+    WRIST_CAMERA_LINK,
+    WRIST_CAMERA_OPTICS,
     WRIST_CAMERA_PRIM_PATH,
-    look_at_quat_xyzw,
+    body_front_camera_mount,
+    validate_policy_cameras,
     wrist_camera_mount,
 )
 from policy.interfaces.structured_arm_rollpitch import StructuredArmRollPitch
@@ -91,53 +96,44 @@ FINGER_FRAME_OFFSET_XYZ = {
 
 # Optional drawer teacher camera rig (recipe.cameras=false by default; training unaffected).
 DRAWER_CAMERA_RESOLUTION = 224
-# Fixed global view from in front-above the cabinet; matches the eval_teacher video eye/target so
-# both the arm, cabinet and handle region are in frame (env-local metres, ROS optical rotation).
-DRAWER_GLOBAL_CAMERA_EYE_XYZ: tuple[float, float, float] = (-0.35, -1.15, 0.95)
-DRAWER_GLOBAL_CAMERA_TARGET_XYZ: tuple[float, float, float] = (0.42, 0.0, 0.55)
 
 
 def drawer_camera_specs() -> dict[str, dict[str, Any]]:
-    """Pure description of the optional 224x224 TiledCamera rig (wrist_cam + global_cam).
+    """Pure description of the optional 224x224 TiledCamera rig (wrist_cam + body global_cam).
 
     Wrist pose is the canonical `arm_camera_config.wrist_camera_mount()` used by the pick_place
-    Go2+ARX5 embodiment (common/cerberus_description/sensors/arm_camera_config.py; the old
-    `sensor_configs.WRIST_CAMERA_CFG` is None). The global camera is a fixed scene camera at
-    `{ENV_REGEX_NS}/GlobalCam`, eye/target as in scripts/eval_teacher.py. Both sensors are RGB
-    only (wrist depth omitted to save memory; layout supports optional wrist depth later).
+    Go2+ARX5 embodiment; global_cam is the Go2 front camera on the robot body (`base`), the same
+    mount as the pick_place policy camera. Both sensors are RGB only (wrist depth omitted to save
+    memory; layout supports optional wrist depth later).
     """
     wrist = wrist_camera_mount()
-    global_rot = look_at_quat_xyzw(
-        DRAWER_GLOBAL_CAMERA_EYE_XYZ, DRAWER_GLOBAL_CAMERA_TARGET_XYZ
-    )
-    return {
+    body = body_front_camera_mount()
+    specs = {
         "wrist_cam": {
             "prim_path": WRIST_CAMERA_PRIM_PATH,
+            "parent_link": WRIST_CAMERA_LINK,
             "pos": tuple(float(v) for v in wrist.pos_xyz),
             "rot": tuple(float(v) for v in wrist.rot_xyzw),
             "convention": "ros",
             "height": DRAWER_CAMERA_RESOLUTION,
             "width": DRAWER_CAMERA_RESOLUTION,
             "data_types": ["rgb"],
-            "focal_length": 2.8,
-            "focus_distance": 28.0,
-            "horizontal_aperture": 5.376,
-            "clipping_range": (0.02, 1.0e3),
+            **WRIST_CAMERA_OPTICS,
         },
         "global_cam": {
-            "prim_path": FIXED_GLOBAL_CAMERA_PRIM_PATH,
-            "pos": tuple(float(v) for v in DRAWER_GLOBAL_CAMERA_EYE_XYZ),
-            "rot": tuple(float(v) for v in global_rot),
+            "prim_path": BODY_GLOBAL_CAMERA_PRIM_PATH,
+            "parent_link": BODY_GLOBAL_CAMERA_LINK,
+            "pos": tuple(float(v) for v in body.pos_xyz),
+            "rot": tuple(float(v) for v in body.rot_xyzw),
             "convention": "ros",
             "height": DRAWER_CAMERA_RESOLUTION,
             "width": DRAWER_CAMERA_RESOLUTION,
             "data_types": ["rgb"],
-            "focal_length": 24.0,
-            "focus_distance": 400.0,
-            "horizontal_aperture": 20.955,
-            "clipping_range": (0.1, 1.0e5),
+            **GLOBAL_CAMERA_OPTICS,
         },
     }
+    validate_policy_cameras(specs)
+    return specs
 
 
 def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:

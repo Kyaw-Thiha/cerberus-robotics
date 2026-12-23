@@ -23,7 +23,7 @@ env:
   scene: lab_cabinet_drawer
   robot: go2_arx5
   base: fixed                 # pinned Go2 base (pin_base), arm-only; no leg actions
-  camera_mode: fixed
+  camera_mode: body
   camera_sensors: {wrist: wrist_cam, global: global_cam}
   image_resolution: [224, 224]
   control_rate_hz: 20          # env_cfg: sim.dt=0.01 s * decimation=5 -> dt=0.05 s

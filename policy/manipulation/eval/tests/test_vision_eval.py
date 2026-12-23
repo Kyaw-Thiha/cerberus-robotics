@@ -411,7 +411,7 @@ def test_effective_eval_spec_reports_padboxes_and_flags():
     assert eff["strict_place_half_extents_m"] == [0.05, 0.05]
     assert eff["strict_place_z_tol_m"] == 0.015
     assert eff["strict_place_rest_s"] == 1.0
-    assert eff["camera_mode"] == "fixed"
+    assert eff["camera_mode"] == "body"
     assert eff["camera_resolution"] == 224
     assert eff["enable_cameras"] is True
     assert eff["pre_settle_steps"] == 10
@@ -574,7 +574,7 @@ def test_env_adapter_reset_slots_converts_numpy_initial_state_to_torch():
         "plate_thickness_m": 0.01,
         "env_id": "go2_arx5_kitchen_pick_and_place",
         "scene": "lightwheel:1:1",
-        "camera_mode": "fixed",
+        "camera_mode": "body",
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
         "image_resolution": [224, 224],
         "control_rate_hz": 20.0,
@@ -728,7 +728,7 @@ def _free_base_state(
         "plate_thickness_m": 0.01,
         "env_id": "go2_arx5_kitchen_pick_and_place",
         "scene": "lightwheel:1:1",
-        "camera_mode": "fixed",
+        "camera_mode": "body",
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
         "image_resolution": [224, 224],
         "control_rate_hz": 20.0,

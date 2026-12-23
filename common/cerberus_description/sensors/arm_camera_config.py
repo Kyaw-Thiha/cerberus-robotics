@@ -11,8 +11,9 @@ Two cameras make up the rig
   from ``joint6`` (the wrist joint), aimed by look-at at the TCP/pad midpoint so the jaws sit at
   the lower edge of the frame instead of occluding it. See :func:`wrist_camera_mount`.
 * ``global_cam`` -- selected by :data:`CAMERA_MODES`:
-  ``"fixed"`` (default) a scene camera outside the robot looking at the counter/pick area,
-  ``"body"`` the existing Go2 body front camera, or ``"none"`` (wrist only).
+  ``"body"`` (default, the only policy input) the Go2 body front camera from the robot
+  description, ``"fixed"`` a scene camera outside the robot (debug/videos only, rejected as a
+  policy input), or ``"none"`` (wrist only).
 
 Quaternion order
 ----------------
@@ -31,14 +32,14 @@ from __future__ import annotations
 
 import math
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 # --- switches ------------------------------------------------------------------------------------------------
 CAMERA_MODES: tuple[str, ...] = ("fixed", "body", "none")
-DEFAULT_CAMERA_MODE = "fixed"
+DEFAULT_CAMERA_MODE = "body"
 RANDOMIZATION_PROFILES: tuple[str, ...] = ("off", "light", "full")
 DEFAULT_CAMERA_RANDOMIZATION = "off"
 DEFAULT_CAMERA_RESOLUTION = 224
@@ -46,6 +47,19 @@ MIN_CAMERA_RESOLUTION = 16
 MAX_CAMERA_RESOLUTION = 8192
 # Camera rate = control rate: 0.0 asks Lab to update the sensor every env step.
 CAMERA_UPDATE_PERIOD_S = 0.0
+# Pinhole optics shared by the embodiment, the drawer rig and the stills projection.
+WRIST_CAMERA_OPTICS: dict[str, Any] = {
+    "focal_length": 2.8,
+    "focus_distance": 28.0,
+    "horizontal_aperture": 5.376,
+    "clipping_range": (0.02, 1.0e3),
+}
+GLOBAL_CAMERA_OPTICS: dict[str, Any] = {
+    "focal_length": 24.0,
+    "focus_distance": 400.0,
+    "horizontal_aperture": 20.955,
+    "clipping_range": (0.1, 1.0e5),
+}
 
 # --- prim paths ----------------------------------------------------------------------------------------------
 _ENV_NS = "{ENV_REGEX_NS}"
@@ -56,12 +70,18 @@ WRIST_CAMERA_PRIM_PATH = (
     ROBOT_PRIM_PATH
     + "/Geometry/base/base_link/link1/link2/link3/link4/link5/wrist_cam"
 )
-# Same body-front shape as sensor_configs.FRONT_CAMERA_LEFT_CFG (mid-baseline y instead of -0.06).
+# Attached to the Go2 body `base` prim; its pose comes from the Go2 description's front camera.
 BODY_GLOBAL_CAMERA_PRIM_PATH = ROBOT_PRIM_PATH + "/Geometry/base/front_cam"
+BODY_GLOBAL_CAMERA_LINK = "base"
 # Outside the robot on purpose (SHOWCASE_CAMERA_CFG shape): a rigid parent-child offset would
 # inherit the Go2 body's roll/pitch, contradicting a level third-person view.
 FIXED_GLOBAL_CAMERA_PRIM_PATH = _ENV_NS + "/GlobalCam"
-BODY_GLOBAL_CAMERA_POS_XYZ: tuple[float, float, float] = (0.32, 0.0, 0.05)
+# Single source: the Go2 description xacro (`front_camera_joint` on trunk, coincident with `base`).
+# The stock Go2 front camera sits at (0.32715, -0.00003, 0.04297); the nav stereo in
+# sensor_configs.FRONT_CAMERA_LEFT_CFG is at (0.32, -0.06, 0.05) (mid-baseline 0.32, 0, 0.05).
+ROBOT_DESCRIPTION_XACRO = Path(__file__).resolve().parents[1] / "urdf" / "go2.urdf.xacro"
+BODY_FRONT_CAMERA_JOINT_NAME = "front_camera_joint"
+BODY_FRONT_CAMERA_POS_XYZ_FALLBACK: tuple[float, float, float] = (0.32715, -0.00003, 0.04297)
 
 # --- wrist mount maths ---------------------------------------------------------------------------------------
 WRIST_JOINT_NAME = "joint6"
@@ -307,6 +327,25 @@ def wrist_camera_mount(
     return CameraMount(pos_xyz=eye, rot_xyzw=look_at_quat_xyzw(eye, target))  # type: ignore[arg-type]
 
 
+# --- body front camera mount --------------------------------------------------------------------------------
+def body_front_camera_pos_xyz(
+    description_path: str | Path | None = None,
+) -> tuple[float, float, float]:
+    """Go2 front camera position on ``base`` from the description xacro (documented fallback when absent)."""
+    path = ROBOT_DESCRIPTION_XACRO if description_path is None else Path(description_path)
+    if path.is_file():
+        return read_joint_origin(path, BODY_FRONT_CAMERA_JOINT_NAME)
+    return BODY_FRONT_CAMERA_POS_XYZ_FALLBACK
+
+
+BODY_GLOBAL_CAMERA_POS_XYZ: tuple[float, float, float] = body_front_camera_pos_xyz()
+
+
+def body_front_camera_mount(description_path: str | Path | None = None) -> CameraMount:
+    """Robot-mounted front camera pose on ``base`` (position from the description, ROS optical axes)."""
+    return CameraMount(body_front_camera_pos_xyz(description_path), ROS_FRONT_ROT_XYZW)
+
+
 # --- fixed global camera pose -------------------------------------------------------------------------------
 # Third-person view of the pick area, env-local. The robot sits at KitchenOptions.robot_xy with
 # identity yaw (layout.py); the pick/plate region is robot + (0.32..0.36, +-0.06..0.12, ~0.33).
@@ -346,6 +385,20 @@ def validate_camera_resolution(resolution: Any) -> int:
             f"camera_resolution must be in [{MIN_CAMERA_RESOLUTION}, {MAX_CAMERA_RESOLUTION}], got {resolution}"
         )
     return resolution
+
+
+def validate_policy_cameras(cameras: Mapping[str, Mapping[str, Any]]) -> None:
+    """Raise if any policy input camera is not rigidly attached to the robot."""
+    for name, camera in cameras.items():
+        parent = camera.get("parent_link")
+        prim_path = str(camera.get("prim_path", ""))
+        if parent is None or not prim_path.startswith(ROBOT_PRIM_PATH + "/"):
+            raise ValueError(
+                f"policy input camera {name!r} is not attached to the robot: "
+                f"parent_link={parent!r}, prim_path={prim_path!r} (must be under {ROBOT_PRIM_PATH}/). "
+                "A room-fixed camera is never a policy input; old datasets/checkpoints made with "
+                "camera_mode 'fixed' must be re-recorded/retrained with camera_mode 'body'."
+            )
 
 
 def validate_randomization_profile(profile: Any) -> str:
@@ -438,11 +491,12 @@ def camera_rig_placeholders(spec: CameraRigSpec, robot_xy: Sequence[float]) -> d
     elif spec.camera_mode == "body":
         rig["global_cam"] = {
             "prim_path": BODY_GLOBAL_CAMERA_PRIM_PATH,
-            "parent_link": "base",
+            "parent_link": BODY_GLOBAL_CAMERA_LINK,
             "data_types": ["rgb"],
             "height": height,
             "width": width,
             "update_period": CAMERA_UPDATE_PERIOD_S,
-            "mount": CameraMount(BODY_GLOBAL_CAMERA_POS_XYZ, ROS_FRONT_ROT_XYZW),
+            "mount": body_front_camera_mount(),
         }
+    validate_policy_cameras(rig)
     return rig

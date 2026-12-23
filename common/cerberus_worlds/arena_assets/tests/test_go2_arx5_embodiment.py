@@ -496,12 +496,17 @@ def test_object_grasped_by_gripper_with_fakes():
 
 def test_wrist_camera_spawn_uses_a_square_aperture():
     """No 16:9 vertical aperture on a square frame: Lab ignores it in the intrinsics and crops the view."""
+    from common.cerberus_description.sensors import arm_camera_config as cam
+
     source = (ROOT / "common" / "cerberus_worlds" / "arena_assets" / "go2_arx5_embodiment.py").read_text()
     function = source.split("def _wrist_spawn()", 1)[1].split("def _global_spawn()", 1)[0]
     assert "vertical_aperture" not in function
-    assert "horizontal_aperture=5.376" in function
+    assert "**WRIST_CAMERA_OPTICS" in function
+    assert cam.WRIST_CAMERA_OPTICS["horizontal_aperture"] == 5.376
+    assert "vertical_aperture" not in cam.WRIST_CAMERA_OPTICS
     global_function = source.split("def _global_spawn()", 1)[1].split("def _camera_cfg(", 1)[0]
-    assert "vertical_aperture" not in global_function
+    assert "**GLOBAL_CAMERA_OPTICS" in global_function
+    assert "vertical_aperture" not in cam.GLOBAL_CAMERA_OPTICS
 
 
 def test_camera_spec_composition_wires_embodiment_and_cli_flags():

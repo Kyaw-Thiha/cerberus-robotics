@@ -163,6 +163,9 @@ def run_inner(
     dry_run: bool = False,
 ) -> tuple[int, str]:
     """Run one container command, retrying crashes up to `retries` and cleaning leftovers between tries."""
+    # kit_retry writes the simulator output here; one folder per launch label keeps it for the R2 sync.
+    kit_dir = log_path.parent / "kit" / log_path.stem
+    inner = f"export CERBERUS_KIT_ATTEMPT_DIR={shlex.quote(to_container(kit_dir, host_data_dir()))} && {inner}"
     cmd = host_command(inner)
     if dry_run:
         print(f"[dry-run] {label}: {shlex.join(cmd)}")

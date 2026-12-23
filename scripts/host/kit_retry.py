@@ -27,7 +27,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CSV_PATH = REPO_ROOT / "outputs" / "launch_probe.csv"
-ATTEMPT_DIR = REPO_ROOT / "outputs" / "kit_launches"
+ATTEMPT_DIR = Path(os.environ.get("CERBERUS_KIT_ATTEMPT_DIR") or REPO_ROOT / "outputs" / "kit_launches")
 STDOUT_TAIL = REPO_ROOT / "outputs" / "kit_retry.log"
 
 STARTUP_MARKER = os.environ.get("CERBERUS_STARTED_MARKER", "Simulation App Startup Complete")

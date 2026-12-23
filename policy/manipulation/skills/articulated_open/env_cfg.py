@@ -99,12 +99,9 @@ DRAWER_CAMERA_RESOLUTION = 224
 
 
 def drawer_camera_specs() -> dict[str, dict[str, Any]]:
-    """Pure description of the optional 224x224 TiledCamera rig (wrist_cam + body global_cam).
+    """Optional 224x224 TiledCamera rig: canonical wrist mount and robot-mounted front camera.
 
-    Wrist pose is the canonical `arm_camera_config.wrist_camera_mount()` used by the pick_place
-    Go2+ARX5 embodiment; global_cam is the Go2 front camera on the robot body (`base`), the same
-    mount as the pick_place policy camera. Both sensors are RGB only (wrist depth omitted to save
-    memory; layout supports optional wrist depth later).
+    Both sensors are RGB only; the mount helpers in ``arm_camera_config`` supply their poses.
     """
     wrist = wrist_camera_mount()
     body = body_front_camera_mount()

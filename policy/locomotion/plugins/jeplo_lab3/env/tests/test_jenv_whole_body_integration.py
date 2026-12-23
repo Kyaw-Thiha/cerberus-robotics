@@ -1428,7 +1428,7 @@ def test_body_fall_and_body_test_scripts_with_real_env(sim_ctx):
         results[cid] = res
     assert "P" in results and capability_cfg is not None
 
-    # low scenario in body_test, n=24 / steps=30 copies, both bodies
+    # standing_low scenario in body_test, n=24 / steps=30 copies, both bodies
     tcfg = common.load_eval_config("body_test.yaml")
     scen = {s["name"]: s for s in btest.resolve_scenarios(tcfg)}["standing_low"]
     scen = copy.deepcopy(scen)

@@ -141,10 +141,6 @@ def _hand_pose_tracking(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, An
     ) * torch.exp(-rot_err / float(hp["rotation_scale_rad"]))
 
 
-def _flat_base_orientation(inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
-    return torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"])
-
-
 def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], standing: torch.Tensor) -> torch.Tensor:
     if "target_family" not in inputs:
         raise KeyError("reward inputs missing 'target_family' (N,) while rewards.level_body is configured")
@@ -153,7 +149,8 @@ def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], stan
     off_family = torch.zeros_like(standing)
     for name in off_names:
         off_family |= family == FAMILIES.index(name)
-    rate = _flat_base_orientation(inputs)
+    # Standing poses in exempt families skip the flat-body penalty.
+    rate = torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"])
     return torch.where(standing & off_family, torch.zeros_like(rate), rate)
 
 
@@ -317,7 +314,7 @@ def paper_reward_rates(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any
         "swing_foot_clearance_error": torch.sum(
             torch.square(inputs["foot_height"] - clearance) * swing_mask.to(dtype), dim=-1
         ),
-        "flat_base_orientation": _flat_base_orientation(inputs),
+        "flat_base_orientation": torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"]),
         "leg_posture_deviation_during_locomotion": leg_deviation * moving.to(dtype),
         "foot_contact_during_manipulation": (contact.all(dim=-1) & standing).to(dtype),
         "standing_leg_posture_deviation": leg_deviation * standing.to(dtype),

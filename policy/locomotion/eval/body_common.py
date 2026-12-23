@@ -1287,13 +1287,10 @@ def restore_start_state(
     env_id: int,
     tolerance: Mapping[str, float],
 ) -> dict[str, Any]:
-    """Write a recorded episode start state into one env, commit, and report read-back differences.
+    """Write a recorded episode start state into one env and return read-back differences.
 
-    Isaac Lab 3.0 writes use the index APIs. Root pose is the root link pose; root velocity is the
-    root centre-of-mass velocity in the world frame (``data.root_lin_vel_b``/``root_ang_vel_b`` are
-    COM velocities expressed in the root-link frame, so they are rotated by the root quaternion).
-    The read-back differences are returned, not raised: filming continues and marks REPLAY DIFFERS.
-    Only errors while writing propagate.
+    Root velocity is recorded as COM velocity in the root-link frame, so rotate it to world before
+    writing. Read-back mismatches are returned (filming marks REPLAY DIFFERS), not raised.
     """
     robot = getattr(raw_env, "_robot", None)
     if robot is None:

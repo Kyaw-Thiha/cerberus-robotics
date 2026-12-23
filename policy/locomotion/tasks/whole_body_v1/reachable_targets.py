@@ -1,9 +1,6 @@
-"""Build a pool of low/high hand targets that are reachable by construction.
+"""Build low/high hand-target pools that are reachable by construction.
 
-Samples body pose and arm joints inside the task limits, computes the hand pose with the
-existing arm FK, and keeps it when it is inside the family bounds, clear of the trunk and
-floor, and the planted feet remain reachable. Robot-specific numbers come from the task
-config, the arm collision config and the ``robot_facts`` argument.
+Samples body/arm poses within task limits and keeps those inside family, collision, floor and planted-foot bounds.
 """
 
 from __future__ import annotations
@@ -51,22 +48,6 @@ def _load_repo_modules():
     return torch_ops, torch_mask
 
 
-def _load_task_config(name_or_path: str | Path) -> dict:
-    config = _load_module("_wb_reachable_task_config", Path(__file__).with_name("config.py"))
-    if Path(name_or_path).suffix:
-        return config.load_config(name_or_path)
-    return config.load_config(_TASK_CONFIG_DIR / f"{name_or_path}.yaml")
-
-
-def _config_hash(task_cfg: Mapping) -> str:
-    config = _load_module("_wb_reachable_task_config_hash", Path(__file__).with_name("config.py"))
-    return config.config_hash(task_cfg)
-
-
-def _normalize_quat(q: torch.Tensor) -> torch.Tensor:
-    return q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
-
-
 def _quat_from_matrix(rot: torch.Tensor) -> torch.Tensor:
     """xyzw quaternion from rotation matrices (..., 3, 3)."""
     m = rot
@@ -76,6 +57,7 @@ def _quat_from_matrix(rot: torch.Tensor) -> torch.Tensor:
     y = (m[..., 0, 2] - m[..., 2, 0]) / (4.0 * w)
     z = (m[..., 1, 0] - m[..., 0, 1]) / (4.0 * w)
     quat = torch.stack([x, y, z, w], dim=-1)
+    # Use the trace branch unless the rotation is near 180 degrees.
     small = trace < -0.99
     if bool(small.any()):
         m_s = m[small]
@@ -95,7 +77,7 @@ def _quat_from_matrix(rot: torch.Tensor) -> torch.Tensor:
             q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
         quat = quat.clone()
         quat[small] = q_s
-    return _normalize_quat(quat)
+    return quat / torch.linalg.norm(quat, dim=-1, keepdim=True).clamp_min(1e-12)
 
 
 def _rpy_matrix(roll: torch.Tensor, pitch: torch.Tensor, yaw: torch.Tensor) -> torch.Tensor:
@@ -115,13 +97,6 @@ def _rpy_matrix(roll: torch.Tensor, pitch: torch.Tensor, yaw: torch.Tensor) -> t
     return rz @ ry @ rx
 
 
-def _euler_from_matrix(rot: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    pitch = torch.asin((-rot[..., 2, 0]).clamp(-1.0, 1.0))
-    roll = torch.atan2(rot[..., 2, 1], rot[..., 2, 2])
-    yaw = torch.atan2(rot[..., 1, 0], rot[..., 0, 0])
-    return roll, pitch, yaw
-
-
 def _leg_violation_one(foot: torch.Tensor, leg: Mapping) -> torch.Tensor:
     hip = torch.as_tensor(leg["hip_origin"], dtype=_DT)
     side = float(leg["side"])
@@ -137,6 +112,7 @@ def _leg_violation_one(foot: torch.Tensor, leg: Mapping) -> torch.Tensor:
     r_min = 2.0 * l1 * math.cos(float(lower[2]) / 2.0)
     r_max = 2.0 * l1 * math.cos(float(upper[2]) / 2.0)
     best = torch.full_like(dx, 10.0)
+    # Take the closer of the two knee-bend branches.
     for sign in (1.0, -1.0):
         z = sign * torch.sqrt(torch.clamp(rad * rad - lateral * lateral, min=0.0))
         qh = torch.atan2(dz, dy) - torch.atan2(z, torch.full_like(z, lateral))
@@ -256,7 +232,11 @@ def _family_bounds_ok(
     psi = torch.rad2deg(torch.atan2(pos[:, 1], pos[:, 0]))
     psi_lo, psi_hi = (float(v) for v in targets["psi_deg"])
     ok &= (psi >= psi_lo) & (psi <= psi_hi)
-    orient = torch.rad2deg(torch.stack(_euler_from_matrix(_quat_to_matrix(quat)), dim=-1))
+    rot = _quat_to_matrix(quat)
+    pitch = torch.asin((-rot[..., 2, 0]).clamp(-1.0, 1.0))
+    roll = torch.atan2(rot[..., 2, 1], rot[..., 2, 2])
+    yaw = torch.atan2(rot[..., 1, 0], rot[..., 0, 0])
+    orient = torch.rad2deg(torch.stack([roll, pitch, yaw], dim=-1))
     o_lo, o_hi = (float(v) for v in targets["orientation_deg"])
     ok &= ((orient >= o_lo) & (orient <= o_hi)).all(dim=-1)
     ok &= pos[:, 0] >= float(targets["x_min_m"])
@@ -358,6 +338,7 @@ def _thin(pos, quat, body, arm, family, task_cfg, count, seed):
     order = order[sort_idx]
     cells_sorted = cells_ordered[sort_idx]
     unique, counts = torch.unique_consecutive(cells_sorted, return_counts=True)
+    # Keep at most one fair share per cell, then top up from leftover cells.
     quota = max(1, math.ceil(count / int(unique.numel())))
     thin: list[torch.Tensor] = []
     at_quota: list[torch.Tensor] = []
@@ -425,7 +406,8 @@ def generate_pool(
     legs = list(facts["legs"])
     feet = torch.tensor([leg["planted_foot"] for leg in legs], dtype=_DT)
     nominal_h = float(task_cfg["observation"]["nominal_base_height_m"])
-    result: dict[str, torch.Tensor] = {"seed": seed, "config_hash": _config_hash(task_cfg)}
+    config = _load_module("_wb_reachable_task_config_hash", Path(__file__).with_name("config.py"))
+    result: dict[str, torch.Tensor] = {"seed": seed, "config_hash": config.config_hash(task_cfg)}
     if robot_facts_sha256 is not None:
         result["robot_facts_sha256"] = robot_facts_sha256
     for family_index, family in enumerate(("low", "high")):
@@ -485,7 +467,9 @@ def validate_pool(pool: Mapping[str, np.ndarray], task_cfg: Mapping, sample: int
     report = {}
     for family in ("low", "high"):
         pos = torch.as_tensor(pool[f"{family}_pos"], dtype=_DT)
-        quat = _normalize_quat(torch.as_tensor(pool[f"{family}_quat"], dtype=_DT))
+        # Normalise stored quaternions before comparing angles.
+        quat = torch.as_tensor(pool[f"{family}_quat"], dtype=_DT)
+        quat = quat / torch.linalg.norm(quat, dim=-1, keepdim=True).clamp_min(1e-12)
         body = torch.as_tensor(pool[f"{family}_body"], dtype=_DT)
         arm = torch.as_tensor(pool[f"{family}_arm"], dtype=_DT)
         idx = torch.randperm(pos.shape[0], generator=gen)[: min(sample, pos.shape[0])]
@@ -548,7 +532,11 @@ def main(argv=None) -> int:
     parser.add_argument("--max-candidates", type=int, default=80_000_000)
     args = parser.parse_args(argv)
 
-    task_cfg = _load_task_config(args.config)
+    config_module = _load_module("_wb_reachable_task_config", Path(__file__).with_name("config.py"))
+    if Path(args.config).suffix:
+        task_cfg = config_module.load_config(args.config)
+    else:
+        task_cfg = config_module.load_config(_TASK_CONFIG_DIR / f"{args.config}.yaml")
     facts_path = Path(args.robot_facts)
     if not facts_path.is_absolute():
         facts_path = REPO_ROOT / facts_path

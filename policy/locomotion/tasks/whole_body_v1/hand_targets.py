@@ -174,6 +174,7 @@ class HandTargetSampler:
         if value is None:
             return {}
         path = Path(value)
+        # Relative pool paths resolve from the repo root.
         if not path.is_absolute():
             path = _REPO_ROOT / path
         if not path.is_file():
@@ -227,6 +228,7 @@ class HandTargetSampler:
             return self._draw_reachable_once(count)
         out_pos = torch.zeros((count, 3), dtype=self._dtype, device=self._device)
         out_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self._device).expand(count, 4).clone()
+        # Retry until every perturbed target stays right of x_min_m.
         unresolved = torch.arange(count, device=self._device, dtype=torch.long)
         for _ in range(self._max_tries):
             if unresolved.numel() == 0:
@@ -287,6 +289,7 @@ class HandTargetSampler:
         name = _FAMILIES[family_index]
         if name == "reachable":
             return self._draw_reachable(count)
+        # An explicit npz pool replaces the synthetic low/high sampler.
         if name in self._pool:
             pos, quat = self._pool[name]
             index = torch.randint(0, pos.shape[0], (count,), device=self._device, generator=self._generator)

@@ -180,12 +180,6 @@ def _body_identity(
     )
 
 
-def _env_count(cfg: dict[str, Any], scenarios: list[dict[str, Any]]) -> int:
-    if not scenarios:
-        return 0
-    return int(max(s["n"] for s in scenarios))
-
-
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     cfg = common.load_eval_config("body_test.yaml")
     replay, replay_source = _replay_for_plan(args)
@@ -195,7 +189,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         n_override=getattr(args, "n_override", None),
     )
     bodies = {}
-    env_count = _env_count(cfg, scenarios)
+    env_count = int(max(s["n"] for s in scenarios)) if scenarios else 0
     max_allowed = int(cfg["max_envs"])
     for name in args.body:
         card = common.load_card(name)
@@ -252,13 +246,6 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
-def _target_x_min(cfg: dict[str, Any], task_name: str) -> float:
-    targets = common.task_config(task_name).get("targets", {})
-    if "x_min_m" in targets:
-        return float(targets["x_min_m"])
-    return float(cfg.get("target_x_min_m", 0.0))
-
-
 def _scenario_command(
     scenario: dict[str, Any],
     num_envs: int,
@@ -275,10 +262,6 @@ def _scenario_command(
         hand_pos = path["hand_pos"].astype(np.float32)
         hand_quat = path["hand_quat"].astype(np.float32)
         static_smooth = False
-        if check_forward:
-            common.assert_targets_forward(
-                hand_pos, _target_x_min(cfg, target_task), scenario["name"]
-            )
     else:
         if family == "stretched":
             pos, quat = common.stowed_hand_pose(np.asarray(cfg["stretched_arm_q"], dtype=np.float64))
@@ -295,10 +278,12 @@ def _scenario_command(
             hand_pos = sampled["hand_pos"].astype(np.float32)
             hand_quat = sampled["hand_quat"].astype(np.float32)
         static_smooth = True
-        if check_forward:
-            common.assert_targets_forward(
-                hand_pos, _target_x_min(cfg, target_task), scenario["name"]
-            )
+    if check_forward:
+        # Task config x_min_m wins; cfg target_x_min_m is the fallback no-behind limit.
+        x_min = common.task_config(target_task).get("targets", {}).get("x_min_m")
+        if x_min is None:
+            x_min = cfg.get("target_x_min_m", 0.0)
+        common.assert_targets_forward(hand_pos, float(x_min), scenario["name"])
     if scenario["command"] == "walking":
         lin_vel = np.zeros((num_envs, 2), dtype=np.float32)
         lin_vel[:, 0] = float(scenario["walking_speed_mps"])
@@ -909,7 +894,7 @@ def main(argv: list[str] | None = None) -> int:
         name: _body_identity(args, name, card_by_body[name], cfg, replay, ordered_scenarios) for name in args.body
     }
     out_dir = Path(args.out_dir)
-    env_count = _env_count(cfg, ordered_scenarios)
+    env_count = int(max(s["n"] for s in ordered_scenarios)) if ordered_scenarios else 0
     video_scenarios = set(str(v) for v in cfg.get("video_scenarios", []))
     env = None
     app = None

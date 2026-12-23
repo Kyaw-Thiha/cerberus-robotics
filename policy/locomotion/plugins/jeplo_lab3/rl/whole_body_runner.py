@@ -855,6 +855,7 @@ class WholeBodyRunner:
             "run_stage": self.run_stage,
             "infos": None,
         }
+        # Write to a temp file and atomically replace so a crash keeps the previous checkpoint.
         tmp_path = path + f".tmp.{os.getpid()}"
         try:
             torch.save(saved, tmp_path)
@@ -912,7 +913,13 @@ class WholeBodyRunner:
             flush=True,
         )
 
-    def load(self, path: str, load_optimizer: bool = True, whole_body_only: bool = False, fresh_clock: bool = False):
+    def load(
+        self,
+        path: str,
+        load_optimizer: bool = True,
+        whole_body_only: bool = False,
+        fresh_clock: bool = False,
+    ):
         loaded = torch.load(path, map_location=self.device, weights_only=False)
         policy_sd = checkpoint_io.extract_policy_state_dict(loaded)
         if loaded.get("network") == self.network or is_whole_body_state_dict(policy_sd):

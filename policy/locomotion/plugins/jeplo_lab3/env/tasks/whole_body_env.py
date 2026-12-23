@@ -1002,6 +1002,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         reachable = families.index("reachable")
         low = families.index("low")
         family = self._hand_target_sampler.current_family().clone()
+        # External ops and quick-test groups override the sampler's family.
         family[self._external_mask] = reachable
         if self._quick_active:
             quick = self.quick_test_groups

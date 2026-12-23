@@ -93,7 +93,6 @@ def test_v2_overlays_deep_merge_and_validate():
         2.2, 1.0, 0.8, 0.25,
     )
     assert v2["rewards"]["level_body"]["off_when_standing_families"] == ["low", "high"]
-    # inherited sections stay from v1
     assert v2["robot"] == v1["robot"] and v2["commands"] == v1["commands"]
 
     angle = config.load_config("joint_body_v2_angle")
@@ -277,7 +276,7 @@ def test_level_body_follows_sampler_family_after_resample():
     inputs["standing"] = torch.tensor([True, True, True])
     inputs["target_family"] = sampler.current_family()
     torch.testing.assert_close(rw.added_reward_rates(inputs, cfg)["level_body"], torch.full((3,), 0.25))
-    # Force the next resample to draw the low family, then check the standing gate switches off.
+    # Resample into low (family 1) and check the standing gate.
     sampler._family_probs[:] = torch.tensor([0.0, 1.0, 0.0, 0.0])
     sampler._wait[:] = 0.0
     sampler.step(0.02)
@@ -303,7 +302,7 @@ def test_hand_angle_reward_is_clearly_steeper_than_v1():
     pose = rw.added_reward_rates(inputs, v1)["hand_pose_tracking"]
     assert float(pose[0] - pose[2]) < 0.2
     assert float(angle[0] - angle[2]) > 4.0 * float(pose[0] - pose[2])
-    # exact split-term values at the three angles
+    # Expected split-term values.
     expected = torch.stack(
         [2.2 * torch.exp(-inputs["hand_rot_err"] / 1.0), 0.8 * torch.exp(-inputs["hand_rot_err"] / 0.25)], dim=-1
     ).sum(dim=-1)

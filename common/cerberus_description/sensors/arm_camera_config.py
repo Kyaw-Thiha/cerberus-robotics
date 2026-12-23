@@ -10,10 +10,8 @@ Two cameras make up the rig
 * ``wrist_cam`` -- RGB + depth on ``link5``, on a short mast above the link5 housing ~10.8 cm
   from ``joint6`` (the wrist joint), aimed by look-at at the TCP/pad midpoint so the jaws sit at
   the lower edge of the frame instead of occluding it. See :func:`wrist_camera_mount`.
-* ``global_cam`` -- selected by :data:`CAMERA_MODES`:
-  ``"body"`` (default, the only policy input) the Go2 body front camera from the robot
-  description, ``"fixed"`` a scene camera outside the robot (debug/videos only, rejected as a
-  policy input), or ``"none"`` (wrist only).
+* ``global_cam`` -- selected by :data:`CAMERA_MODES`: ``"body"`` (default, only policy input),
+  ``"fixed"`` scene camera (debug/videos only, rejected as policy input), or ``"none"``.
 
 Quaternion order
 ----------------
@@ -76,9 +74,7 @@ BODY_GLOBAL_CAMERA_LINK = "base"
 # Outside the robot on purpose (SHOWCASE_CAMERA_CFG shape): a rigid parent-child offset would
 # inherit the Go2 body's roll/pitch, contradicting a level third-person view.
 FIXED_GLOBAL_CAMERA_PRIM_PATH = _ENV_NS + "/GlobalCam"
-# Single source: the Go2 description xacro (`front_camera_joint` on trunk, coincident with `base`).
-# The stock Go2 front camera sits at (0.32715, -0.00003, 0.04297); the nav stereo in
-# sensor_configs.FRONT_CAMERA_LEFT_CFG is at (0.32, -0.06, 0.05) (mid-baseline 0.32, 0, 0.05).
+# Description xacro is the source of truth; fallback is the stock `front_camera_joint` origin.
 ROBOT_DESCRIPTION_XACRO = Path(__file__).resolve().parents[1] / "urdf" / "go2.urdf.xacro"
 BODY_FRONT_CAMERA_JOINT_NAME = "front_camera_joint"
 BODY_FRONT_CAMERA_POS_XYZ_FALLBACK: tuple[float, float, float] = (0.32715, -0.00003, 0.04297)
@@ -331,7 +327,7 @@ def wrist_camera_mount(
 def body_front_camera_pos_xyz(
     description_path: str | Path | None = None,
 ) -> tuple[float, float, float]:
-    """Go2 front camera position on ``base`` from the description xacro (documented fallback when absent)."""
+    """Front camera position on ``base`` from the description xacro, or the fallback when absent."""
     path = ROBOT_DESCRIPTION_XACRO if description_path is None else Path(description_path)
     if path.is_file():
         return read_joint_origin(path, BODY_FRONT_CAMERA_JOINT_NAME)
@@ -342,7 +338,7 @@ BODY_GLOBAL_CAMERA_POS_XYZ: tuple[float, float, float] = body_front_camera_pos_x
 
 
 def body_front_camera_mount(description_path: str | Path | None = None) -> CameraMount:
-    """Robot-mounted front camera pose on ``base`` (position from the description, ROS optical axes)."""
+    """Front camera pose on ``base`` from the description, with ROS optical axes."""
     return CameraMount(body_front_camera_pos_xyz(description_path), ROS_FRONT_ROT_XYZW)
 
 

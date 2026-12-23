@@ -47,14 +47,6 @@ def _body_scenarios(body_json: dict[str, Any] | None, body: str) -> dict[str, An
     return payload.get("scenarios") or {}
 
 
-def _episode_ids_for(row: dict[str, Any] | None) -> list[int]:
-    if not row:
-        return []
-    if row.get("video_episode_ids") is not None:
-        return [int(v) for v in row["video_episode_ids"]]
-    return [int(r["episode_id"]) for r in row.get("episode_records") or []]
-
-
 def _scenario_filter(raw: Any) -> list[str] | None:
     if raw is None:
         return None
@@ -146,7 +138,11 @@ def plan_videos(
         ref_ids: list[int] | None = None
         for body in bodies:
             row = _body_scenarios(data_by_body[body], body).get(scenario_name)
-            ids = _episode_ids_for(row)
+            # body_test stores video_episode_ids, else the chosen episode_records.
+            if row and row.get("video_episode_ids") is not None:
+                ids = [int(v) for v in row["video_episode_ids"]]
+            else:
+                ids = [int(r["episode_id"]) for r in (row or {}).get("episode_records") or []]
             if ids:
                 ref_ids = ids
                 break
@@ -236,9 +232,11 @@ def _show_only(raw_env: Any, env_index: int) -> None:
 
 
 def _quat_mul(a: Any, b: Any) -> Any:
+    import torch
+
     ax, ay, az, aw = a[..., 0], a[..., 1], a[..., 2], a[..., 3]
     bx, by, bz, bw = b[..., 0], b[..., 1], b[..., 2], b[..., 3]
-    return __import__("torch").stack(
+    return torch.stack(
         [
             aw * bx + ax * bw + ay * bz - az * by,
             aw * by - ax * bz + ay * bw + az * bx,
@@ -250,21 +248,12 @@ def _quat_mul(a: Any, b: Any) -> Any:
 
 
 def _quat_apply(quat: Any, vec: Any) -> Any:
-    torch = __import__("torch")
+    import torch
+
     q_vec = quat[..., :3]
     q_w = quat[..., 3:4]
     t = 2.0 * torch.linalg.cross(q_vec, vec, dim=-1)
     return vec + q_w * t + torch.linalg.cross(q_vec, t, dim=-1)
-
-
-def _axis_align_quats(torch: Any, device: Any, dtype: Any) -> Any:
-    """Rotation taking cylinder local +z onto +x, +y, +z (xyzw quaternions)."""
-    s = math.sqrt(0.5)
-    return torch.tensor(
-        [[0.0, s, 0.0, s], [-s, 0.0, 0.0, s], [0.0, 0.0, 0.0, 1.0]],
-        device=device,
-        dtype=dtype,
-    )
 
 
 def _make_markers(video_cfg: dict[str, Any]) -> dict[str, Any]:
@@ -304,10 +293,15 @@ def _make_markers(video_cfg: dict[str, Any]) -> dict[str, Any]:
 
 
 def _draw_axes(markers: dict[str, Any], owner: str, point: Any, quat: Any, video_cfg: dict[str, Any]) -> None:
-    torch = __import__("torch")
+    import torch
+
     length = float(video_cfg["axis_length_m"])
     device, dtype = point.device, point.dtype
-    align = _axis_align_quats(torch, device, dtype)
+    # Rotations taking cylinder local +z onto +x, +y, +z (xyzw).
+    s = math.sqrt(0.5)
+    align = torch.tensor(
+        [[0.0, s, 0.0, s], [-s, 0.0, 0.0, s], [0.0, 0.0, 0.0, 1.0]], device=device, dtype=dtype
+    )
     for idx, axis in enumerate(("x", "y", "z")):
         local = torch.zeros(1, 3, device=device, dtype=dtype)
         local[0, idx] = length * 0.5
@@ -318,7 +312,8 @@ def _draw_axes(markers: dict[str, Any], owner: str, point: Any, quat: Any, video
 
 def _update_scene(raw_env: Any, env_index: int, markers: dict[str, Any], video_cfg: dict[str, Any]) -> None:
     """Put markers on target ball/axes and hand axes, and frame feet, hand and target."""
-    torch = __import__("torch")
+    import torch
+
     state = raw_env.body_state()
     i = slice(int(env_index), int(env_index) + 1)
     root_pos = state["root_pos_w"][i]

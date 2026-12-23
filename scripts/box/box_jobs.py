@@ -243,8 +243,9 @@ def _checkpoint_from_jobs(work: Path, names: list[str]) -> Path | None:
     return None
 
 
-def _resolve_checkpoint_spec(spec: str, work: Path, data: Path, *, dry_run: bool
-                            ) -> tuple[str | None, str | None, str]:
+def _resolve_checkpoint_spec(
+    spec: str, work: Path, data: Path, *, dry_run: bool
+) -> tuple[str | None, str | None, str]:
     """Resolve data:REL, from_jobs:A,B, or a host path to container path, host path and note."""
     if spec.startswith("from_jobs:"):
         names = [n for n in spec[len("from_jobs:"):].split(",") if n]
@@ -263,8 +264,9 @@ def _resolve_checkpoint_spec(spec: str, work: Path, data: Path, *, dry_run: bool
     return to_container(path, data), str(path), str(path)
 
 
-def _resolve_checkpoints(specs: list[str], work: Path, data: Path, *, dry_run: bool
-                         ) -> tuple[dict[str, str], dict[str, str], dict[str, str], list[str]]:
+def _resolve_checkpoints(
+    specs: list[str], work: Path, data: Path, *, dry_run: bool
+) -> tuple[dict[str, str], dict[str, str], dict[str, str], list[str]]:
     checkpoints: dict[str, str] = {}
     hosts: dict[str, str] = {}
     notes: dict[str, str] = {}
@@ -283,10 +285,6 @@ def _resolve_checkpoints(specs: list[str], work: Path, data: Path, *, dry_run: b
         if host is not None:
             hosts[name] = host
     return checkpoints, hosts, notes, errors
-
-
-def _replay_arm_host(data: Path, raw: str | None = None) -> Path:
-    return resolve_data_path(raw, data) if raw else data_rel(REPLAY_ARM_REL, data)
 
 
 def read_json(path: Path) -> dict[str, Any] | None:
@@ -351,16 +349,15 @@ def _scenario_metrics(doc: dict[str, Any] | None, body: str, scenarios: list[str
     return out
 
 
-def _clip_ok(clip: dict[str, Any]) -> bool:
-    status = str(clip.get("status", "")).upper()
-    return status.startswith(("OK", "DONE", "WRITTEN", "SUCCESS", "RECORDED"))
-
-
 def _videos_ok(doc: dict[str, Any] | None) -> bool:
     if not isinstance(doc, dict):
         return False
     clips = doc.get("clips") if isinstance(doc.get("clips"), list) else []
-    clip_ok = bool(clips) and all(_clip_ok(c) for c in clips if isinstance(c, dict))
+    # Any accepted terminal status counts as a written clip.
+    clip_ok = bool(clips) and all(
+        str(c.get("status", "")).upper().startswith(("OK", "DONE", "WRITTEN", "SUCCESS", "RECORDED"))
+        for c in clips if isinstance(c, dict)
+    )
     top = doc.get("videos_ok")
     return bool(clip_ok and (top is True if top is not None else True))
 
@@ -486,7 +483,8 @@ def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path,
                    *, extra: list[str] | None = None, replay_raw: str | None = None,
                    label: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    replay = _replay_arm_host(data, replay_raw)
+    # data:REL or host path, defaulting to the packaged replay arm.
+    replay = resolve_data_path(replay_raw, data) if replay_raw else data_rel(REPLAY_ARM_REL, data)
     argv = ["--body", *bodies, "--replay-arm", to_container(replay, data),
             "--out-dir", to_container(out_dir, data)]
     for name in bodies:
@@ -508,7 +506,8 @@ def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Pat
                      body_json_dir: Path, *, extra: list[str] | None = None,
                      replay_raw: str | None = None, label: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    replay = _replay_arm_host(data, replay_raw)
+    # data:REL or host path, defaulting to the packaged replay arm.
+    replay = resolve_data_path(replay_raw, data) if replay_raw else data_rel(REPLAY_ARM_REL, data)
     argv = ["--body", *bodies, "--body-json", to_container(body_json_dir, data),
             "--fall-json", to_container(body_json_dir, data),
             "--replay-arm", to_container(replay, data),
@@ -1459,16 +1458,15 @@ def build_parser() -> argparse.ArgumentParser:
         if extra:
             sp.add_argument(f"--{extra[0].replace('_', '-')}", type=float, default=extra[1])
         sp.set_defaults(func=func)
-    for name in ("train",):
-        sp = sub.choices[name]
-        sp.add_argument("--job-id", default=None)
-        sp.add_argument("--config", default=None)
-        sp.add_argument("--config-from", default=None)
-        sp.add_argument("--stage", choices=("short", "long"), default="short")
-        sp.add_argument("--from-job", default=None)
-        sp.add_argument("--seed", default=None)
-        sp.add_argument("--num-envs", type=int, default=None)
-        sp.add_argument("--quick-test-minutes", type=float, default=None)
+    sp = sub.choices["train"]
+    sp.add_argument("--job-id", default=None)
+    sp.add_argument("--config", default=None)
+    sp.add_argument("--config-from", default=None)
+    sp.add_argument("--stage", choices=("short", "long"), default="short")
+    sp.add_argument("--from-job", default=None)
+    sp.add_argument("--seed", default=None)
+    sp.add_argument("--num-envs", type=int, default=None)
+    sp.add_argument("--quick-test-minutes", type=float, default=None)
     sp = sub.choices["body_test"]
     sp.add_argument("--job-id", default=None)
     sp.add_argument("--body", nargs="+", default=None)

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Render one still per robot-mounted policy camera for the drawer and pick_place start states.
 
-Simulator path is UNTESTED IN SIMULATOR (Isaac Lab is not on the laptop); --dry-run and the CPU
-projection helpers do not import Isaac. The wrapper launches the simulator through the same
-container/kit_retry path as scripts/box/box_jobs.py. No GRScenes data is used: the drawer uses the
-stock Lab cabinet and pick_place uses the Lightwheel kitchen in the Arena image.
+The simulator path is UNTESTED IN SIMULATOR; --dry-run and the CPU projections do not import Isaac.
 """
 
 from __future__ import annotations
@@ -104,12 +101,6 @@ def project_point(
     }
 
 
-def _drawer_cameras() -> dict[str, dict[str, Any]]:
-    from policy.manipulation.skills.articulated_open.env_cfg import drawer_camera_specs
-
-    return drawer_camera_specs()
-
-
 def _spec_mount(camera: dict[str, Any]) -> CameraMount:
     """Camera mount from either descriptor shape (embodiment ``mount`` or drawer ``pos``/``rot``)."""
     if "mount" in camera:
@@ -117,19 +108,14 @@ def _spec_mount(camera: dict[str, Any]) -> CameraMount:
     return CameraMount(camera["pos"], camera["rot"])
 
 
-def _pick_place_cameras(resolution: int) -> dict[str, dict[str, Any]]:
-    rig = camera_rig_placeholders(
-        CameraRigSpec(camera_mode=DEFAULT_CAMERA_MODE, camera_resolution=resolution), (0.0, 0.0)
-    )
-    return rig
-
-
 def start_state_plan(setup: str, resolution: int) -> dict[str, Any]:
     """Pure start-state geometry: robot pose, known target position and camera projections."""
     from policy.manipulation.go2_arx5_stack import layout
 
     if setup == "drawer":
-        cameras = _drawer_cameras()
+        from policy.manipulation.skills.articulated_open.env_cfg import drawer_camera_specs
+
+        cameras = drawer_camera_specs()
         resolution = int(cameras["wrist_cam"]["height"])
         robot_pos = tuple(float(v) for v in layout.ROBOT_BASE_POS)
         target_name = "drawer_handle"
@@ -137,7 +123,9 @@ def start_state_plan(setup: str, resolution: int) -> dict[str, Any]:
     elif setup == "pick_place":
         from common.cerberus_worlds.arena_assets import go2_arx5_embodiment as emb
 
-        cameras = _pick_place_cameras(resolution)
+        cameras = camera_rig_placeholders(
+            CameraRigSpec(camera_mode=DEFAULT_CAMERA_MODE, camera_resolution=resolution), (0.0, 0.0)
+        )
         opts = emb.KitchenOptions(pick_kind=emb.PICK_KIND_ARENA, pick_object="dex_cube")
         geometry = emb.kitchen_geometry(opts)
         robot_pos = tuple(float(v) for v in geometry["robot_pos"])
@@ -236,7 +224,14 @@ def _camera_records(
     resolution: int,
     target_pos: tuple[float, float, float],
 ) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    cameras = _drawer_cameras() if setup == "drawer" else _pick_place_cameras(resolution)
+    if setup == "drawer":
+        from policy.manipulation.skills.articulated_open.env_cfg import drawer_camera_specs
+
+        cameras = drawer_camera_specs()
+    else:
+        cameras = camera_rig_placeholders(
+            CameraRigSpec(camera_mode=DEFAULT_CAMERA_MODE, camera_resolution=resolution), (0.0, 0.0)
+        )
     out: dict[str, Any] = {}
     for name, camera in cameras.items():
         mount = _spec_mount(camera)
@@ -260,8 +255,6 @@ def _camera_records(
 
 
 def _render_drawer(out_dir: Path, resolution: int, seed: int, device: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    import argparse
-
     from policy.manipulation.skills.articulated_open import env_cfg as drawer_env_cfg
     from policy.manipulation.skills.articulated_open import register
     from scripts.box_g import record_teacher_rollouts as rec

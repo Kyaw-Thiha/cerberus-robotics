@@ -301,7 +301,7 @@ def test_s23_dryrun_late_box_training_cut_at_6_5_and_j5_runs(tmp_path):
     runner = _runner(tmp_path, q, work_dir=work, box_created=created, clock=clock)
     assert runner.run() == 0
     args_doc = json.loads((work / "j4_args.json").read_text(encoding="utf-8"))
-    assert float(args_doc["max_minutes"]) == pytest.approx(21.0, abs=0.01)
+    assert float(args_doc["max_minutes"]) == pytest.approx(18.0, abs=0.01)
     assert runner.state["J4"]["state"] == "failed"
     assert runner.state["J4"]["reason"].startswith("timeout_")
     assert runner.state["J5"]["state"] == "done"

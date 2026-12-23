@@ -488,6 +488,7 @@ def _replay_body(
             f"test: {scenario_name}   body: {entry['body']}",
             f"hand err {float(pos_err[step]) * 100:.1f} cm   angle err {float(np.degrees(ori_err[step])):.1f} deg",
             f"roll {float(np.degrees(rolls[step])):.1f} deg   pitch {float(np.degrees(pitches[step])):.1f} deg",
+            f"{body_test_mod.ROLL_SIGN_TEXT}; {body_test_mod.PITCH_SIGN_TEXT}",
             f"label: {label.replace('_', ' ')}",
         ]
         if differs:

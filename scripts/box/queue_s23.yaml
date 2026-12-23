@@ -78,9 +78,9 @@ jobs:
       --quick-test-minutes 60 --max-minutes {max_minutes}
     needs_finished: [J3]
     when: "results/J3.json:go == true"
-    timeout_s: 11160
+    timeout_s: 11340
     retries: 3
-    launch_margin_min: 9
+    launch_margin_min: 12
     stop_by_box_hour: 6.5
     max_parallel_group: gpu
     gpu_mem_gb: 16
@@ -96,9 +96,9 @@ jobs:
       --quick-test-minutes 60 --max-minutes {max_minutes}
     needs_finished: [J3]
     when: "results/J3.json:go == false"
-    timeout_s: 11160
+    timeout_s: 11340
     retries: 3
-    launch_margin_min: 9
+    launch_margin_min: 12
     stop_by_box_hour: 6.5
     max_parallel_group: gpu
     gpu_mem_gb: 16

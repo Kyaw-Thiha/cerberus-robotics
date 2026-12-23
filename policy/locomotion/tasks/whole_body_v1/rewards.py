@@ -11,6 +11,8 @@ from typing import Any
 
 import torch
 
+from policy.locomotion.tasks.whole_body_v1.hand_targets import FAMILIES
+
 TERM_HEAD: dict[str, str] = {
     # JEPLO leg terms
     "track_lin_vel_xy_exp": "loco",
@@ -143,10 +145,6 @@ def _flat_base_orientation(inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
     return torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"])
 
 
-# Index order must match the hand-target sampler families.
-TARGET_FAMILIES: tuple[str, ...] = ("reachable", "low", "high", "stowed")
-
-
 def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], standing: torch.Tensor) -> torch.Tensor:
     if "target_family" not in inputs:
         raise KeyError("reward inputs missing 'target_family' (N,) while rewards.level_body is configured")
@@ -154,7 +152,7 @@ def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], stan
     family = inputs["target_family"].long()
     off_family = torch.zeros_like(standing)
     for name in off_names:
-        off_family |= family == TARGET_FAMILIES.index(name)
+        off_family |= family == FAMILIES.index(name)
     rate = _flat_base_orientation(inputs)
     return torch.where(standing & off_family, torch.zeros_like(rate), rate)
 

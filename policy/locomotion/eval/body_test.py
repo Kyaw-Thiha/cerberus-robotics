@@ -353,6 +353,15 @@ def _label(no_fall: bool, reached: bool) -> str:
     return "reached" if reached else "not_reached"
 
 
+ROLL_SIGN_TEXT = "positive roll = +y (left) side up / right side down"
+PITCH_SIGN_TEXT = "positive pitch = nose down"
+ATTITUDE_SIGN_CONVENTION = (
+    "root_quat_w xyzw; R = Rz(yaw) @ Ry(pitch) @ Rx(roll); "
+    "roll = atan2(2(wx+yz), 1-2(x^2+y^2)), pitch = asin(2(wy-xz)); "
+    f"{ROLL_SIGN_TEXT}; {PITCH_SIGN_TEXT}; degrees"
+)
+
+
 def _tilt_report(
     rolls_rad: np.ndarray,
     pitches_rad: np.ndarray,
@@ -380,11 +389,7 @@ def _tilt_report(
         mean_roll = mean_pitch = spread_roll = spread_pitch = None
         ci_roll = ci_pitch = None
     return {
-        "sign_convention": (
-            "root_quat_w xyzw; R = Rz(yaw) @ Ry(pitch) @ Rx(roll); "
-            "roll = atan2(2(wx+yz), 1-2(x^2+y^2)), pitch = asin(2(wy-xz)); "
-            "positive roll = +y (left) side up / right side down; positive pitch = nose up; degrees"
-        ),
+        "sign_convention": ATTITUDE_SIGN_CONVENTION,
         "mean_roll": {
             "mean": mean_roll,
             "spread": spread_roll,
@@ -638,7 +643,10 @@ def run_scenario(
             "env_fall": int((reason_np == 3).sum()),
         },
         "reached_rule": {
-            "no_fall": "episode did not fall (tilt, drop or env fall mask)",
+            "no_fall": (
+                "episode did not fall: tilt above tilt_deg from vertical or env fall mask; "
+                "a crouch drop is allowed and not scored"
+            ),
             "reached": (
                 "no_fall AND hand position error <= position_m AND hand angle error <= orientation_deg "
                 "for hold_s in a row; static targets: after the target move (move_duration_s), "

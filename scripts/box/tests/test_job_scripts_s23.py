@@ -101,16 +101,18 @@ def test_queue_s23_structure_limits_conditions_and_margins():
     assert hours["J1"] == pytest.approx(0.75)
     assert hours["J2"] == pytest.approx(1.1)
     assert hours["J3"] == pytest.approx(0.25)
-    assert hours["J4"] == pytest.approx(3.1)
-    assert hours["J4B"] == pytest.approx(3.1)
+    assert hours["J4"] == pytest.approx(3.15)
+    assert hours["J4B"] == pytest.approx(3.15)
     assert hours["J5"] == pytest.approx(0.6)
     assert hours["J6"] == pytest.approx(0.8)
     assert hours["J7"] == pytest.approx(0.4)
     for jid in ("J4", "J4B"):
         assert by_id[jid].stop_by_box_hour == pytest.approx(6.5)
-        assert by_id[jid].launch_margin_min == 9
+        assert by_id[jid].launch_margin_min == 12
         assert by_id[jid].min_minutes_left == 0
+        assert by_id[jid].timeout_s / 60.0 - by_id[jid].launch_margin_min == pytest.approx(177.0)
     assert by_id["J2"].launch_margin_min == 9
+    assert by_id["J2"].timeout_s / 60.0 - by_id["J2"].launch_margin_min == pytest.approx(57.0)
     for jid in ("J5", "J6", "J7"):
         assert by_id[jid].stop_by_box_hour is None
         assert by_id[jid].min_minutes_left == 0
@@ -419,9 +421,10 @@ def test_train_first_start_from_job_uses_fresh_clock(tmp_path, monkeypatch):
     data = tmp_path / "data"
     res = work / "results"
     res.mkdir(parents=True)
-    seed = tmp_path / "j2_model.pt"
+    seed = work / "runs" / "J2" / "train" / "model_100.pt"
+    seed.parent.mkdir(parents=True)
     seed.write_text("j2", encoding="utf-8")
-    (res / "J2.json").write_text(json.dumps({"last_checkpoint": str(seed)}), encoding="utf-8")
+    (seed.parent / "model_150.pt.tmp").write_text("partial", encoding="utf-8")
     calls: list[str] = []
     writer = _train_writer(work, "J4")
 
@@ -440,6 +443,8 @@ def test_train_first_start_from_job_uses_fresh_clock(tmp_path, monkeypatch):
     assert f"--resume {box_jobs.to_container(seed, data)}" in inner
     assert "--fresh-clock" in inner
     assert "--max-minutes 177" in inner
+    doc = json.loads((res / "J4.json").read_text(encoding="utf-8"))
+    assert doc["checkpoint_note"] == "disk_fallback:runs/J2/train/model_100.pt"
 
 
 @pytest.mark.parametrize("variant", ["joint_body_v2_angle", "joint_body_v2_steady"])
@@ -474,6 +479,89 @@ def test_j6_uses_j4_checkpoint_when_j5_result_missing(tmp_path):
     script, argv = cmds[0]
     _assert_real_parser(script, argv)
     assert f"{box_jobs.JOINT_BODY_V2}={ckpt}" in argv
+
+
+def test_checkpoint_from_jobs_prefers_result_then_newest_disk_checkpoint(tmp_path):
+    work = tmp_path / "work"
+    res = work / "results"
+    res.mkdir(parents=True)
+    train = work / "runs" / "J4" / "train"
+    train.mkdir(parents=True)
+    older = train / "model_40.pt"
+    newer = train / "model_100.pt"
+    partial = train / "model_150.pt.tmp"
+    for path in (older, newer, partial):
+        path.write_text("ckpt", encoding="utf-8")
+    (res / "J4.json").write_text(json.dumps({"last_checkpoint": str(partial)}),
+                                 encoding="utf-8")
+    assert box_jobs._checkpoint_from_jobs(work, ["J4"]) == newer
+    path, note = box_jobs._checkpoint_from_job(work, "J4")
+    assert path == newer
+    assert note == "disk_fallback:runs/J4/train/model_100.pt"
+    (res / "J4.json").write_text(json.dumps({"last_checkpoint": str(older)}),
+                                 encoding="utf-8")
+    assert box_jobs._checkpoint_from_jobs(work, ["J4"]) == older
+
+
+def test_j4_killed_without_result_j5_tests_newest_disk_ckpt_and_j6_films_same(
+        tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    data = tmp_path / "data"
+    res = work / "results"
+    res.mkdir(parents=True)
+    data.mkdir(parents=True)
+    v1_ckpt = data / "s22" / "checkpoints" / "s22_model_3494.pt"
+    v1_ckpt.parent.mkdir(parents=True)
+    v1_ckpt.write_text("ckpt", encoding="utf-8")
+    train = work / "runs" / "J4" / "train"
+    train.mkdir(parents=True)
+    old = train / "model_40.pt"
+    newest = train / "model_100.pt"
+    partial = train / "model_150.pt.tmp"
+    for path in (old, newest, partial):
+        path.write_text("ckpt", encoding="utf-8")
+    calls: list[str] = []
+    j5_prewritten: list[dict] = []
+
+    def fake_run_inner(label, inner, log_path, **kwargs):
+        calls.append(inner)
+        if "eval/body_test.py" in inner:
+            j5_prewritten.append(json.loads((res / "J5.json").read_text(encoding="utf-8")))
+            return 1, "partial body test"
+        if "eval/body_videos.py" in inner:
+            return 1, "partial video"
+        return 0, ""
+
+    monkeypatch.setattr(box_jobs, "run_inner", fake_run_inner)
+    rc5 = box_jobs.main([
+        "body_test", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J5.json"), "--job-id", "J5",
+        "--out-subdir", "body_test_full", "--body", box_jobs.JOINT_BODY_V2,
+        "--checkpoint", f"{box_jobs.JOINT_BODY_V2}=from_jobs:J4,J4B",
+    ])
+    assert rc5 == 1
+    doc5 = json.loads((res / "J5.json").read_text(encoding="utf-8"))
+    assert doc5["status"] == "FAILED" and doc5["complete"] is False
+    assert doc5["last_checkpoint"] == str(newest)
+    assert doc5["checkpoints"][box_jobs.JOINT_BODY_V2] == str(newest)
+    assert "disk_fallback:runs/J4/train/model_100.pt" in (
+        doc5["checkpoint_notes"][box_jobs.JOINT_BODY_V2])
+    assert j5_prewritten and j5_prewritten[0]["last_checkpoint"] == str(newest)
+    assert f"--checkpoint {box_jobs.JOINT_BODY_V2}={box_jobs.to_container(newest, data)}" in calls[0]
+
+    rc6 = box_jobs.main([
+        "body_videos", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J6.json"), "--job-id", "J6", "--out-subdir", "J6",
+        "--body-json-subdir", "body_test_full",
+        "--body", box_jobs.JOINT_BODY, box_jobs.JOINT_BODY_V2,
+        "--checkpoint", f"{box_jobs.JOINT_BODY}=data:s22/checkpoints/s22_model_3494.pt",
+        "--checkpoint", f"{box_jobs.JOINT_BODY_V2}=from_jobs:J5,J4,J4B",
+    ])
+    assert rc6 == 1
+    doc6 = json.loads((res / "J6.json").read_text(encoding="utf-8"))
+    assert doc6["checkpoints"][box_jobs.JOINT_BODY_V2] == str(newest)
+    assert doc6["checkpoint_notes"][box_jobs.JOINT_BODY_V2] == "from_jobs:J5:result"
+    assert f"--checkpoint {box_jobs.JOINT_BODY_V2}={box_jobs.to_container(newest, data)}" in calls[1]
 
 
 def test_every_s23_job_dry_run_uses_real_script_parser(tmp_path):

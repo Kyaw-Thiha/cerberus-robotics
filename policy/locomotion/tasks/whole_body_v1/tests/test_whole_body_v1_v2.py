@@ -341,6 +341,45 @@ def _sampler(cfg, n: int, poses_q: torch.Tensor | None = None, fk=None, seed: in
     )
 
 
+def test_thin_keeps_all_thin_cells_and_caps_crowded_cell():
+    cfg = config.load_config("joint_body_v2")
+    targets = cfg["targets"]
+    nominal = float(cfg["observation"]["nominal_base_height_m"])
+    h_lo, h_hi = (float(v) for v in targets["low"]["height_m"])
+    r_lo, r_hi = (float(v) for v in targets["radius_m"])
+    p_lo, p_hi = (float(v) for v in targets["psi_deg"])
+    h = h_lo + 0.5 / 12.0 * (h_hi - h_lo)
+    radius = r_lo + 0.5 / 12.0 * (r_hi - r_lo)
+    cell_pos, cell_counts = [], []
+    for ia in range(10):
+        psi = math.radians(p_lo + (ia + 0.5) / 12.0 * (p_hi - p_lo))
+        cell_pos.append([radius * math.cos(psi), radius * math.sin(psi), h - nominal])
+        cell_counts.append(100 if ia == 0 else 5)
+    pos = torch.tensor(
+        [cell_pos[cell] for cell, n in enumerate(cell_counts) for _ in range(n)], dtype=torch.float32
+    )
+    ids = torch.arange(pos.shape[0], dtype=torch.float32)
+    quat = torch.stack([ids, torch.zeros_like(ids), torch.zeros_like(ids), torch.ones_like(ids)], dim=-1)
+    body = torch.zeros((pos.shape[0], 5))
+    arm = torch.zeros((pos.shape[0], 6))
+    count = 50
+    out_pos, out_quat, out_body, out_arm = rt._thin(pos, quat, body, arm, "low", cfg, count, seed=3)
+    assert out_pos.shape[0] == out_quat.shape[0] == out_body.shape[0] == out_arm.shape[0] == count
+    selected_ids = out_quat[:, 0].long().tolist()
+    start = 0
+    quota = math.ceil(count / len(cell_counts))
+    per_cell = []
+    for cell, n in enumerate(cell_counts):
+        cell_ids = set(range(start, start + n))
+        chosen = sum(1 for i in selected_ids if i in cell_ids)
+        per_cell.append(chosen)
+        if cell != 0:
+            assert chosen == n, f"thin cell {cell} kept {chosen}/{n}"
+        start += n
+    assert max(per_cell) <= quota and per_cell[0] == quota
+    assert per_cell[0] < cell_counts[0]
+
+
 def test_pool_file_entries_are_valid_and_rebuild_below_tolerance():
     assert _POOL_PATH.is_file(), f"target pool missing at {_POOL_PATH}"
     cfg = config.load_config("joint_body_v2")
@@ -430,6 +469,21 @@ def test_normal_family_pose_filter_and_x_rejection_when_key_present():
     v1 = config.load_config("joint_body_v1")
     unfiltered = _sampler(v1, 8, poses_q=poses, fk=fk, seed=5)
     assert unfiltered._poses_q.shape[0] == 4 and not unfiltered._reachable_x_filter
+
+
+def test_family_index_map_comes_from_hand_targets():
+    assert rw.FAMILIES == ht.FAMILIES == ("reachable", "low", "high", "stowed")
+    assert not hasattr(rw, "TARGET_FAMILIES")
+    cfg = config.load_config("joint_body_v2")
+    inputs = _reward_inputs(4)
+    inputs["base_roll"] = torch.full((4,), 0.4)
+    inputs["base_pitch"] = torch.zeros(4)
+    inputs["standing"] = torch.ones(4, dtype=torch.bool)
+    for name in ("reachable", "low", "high", "stowed"):
+        inputs["target_family"] = torch.full((4,), ht.FAMILIES.index(name), dtype=torch.long)
+        rate = rw.added_reward_rates(inputs, cfg)["level_body"]
+        expected = 0.0 if name in ("low", "high") else 0.16
+        torch.testing.assert_close(rate, torch.full((4,), expected))
 
 
 def test_missing_pool_file_is_an_error_not_a_fallback(tmp_path):

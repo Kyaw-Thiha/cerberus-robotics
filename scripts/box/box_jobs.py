@@ -218,31 +218,49 @@ def run_inner(
     return 1, last_out
 
 
+def _usable_checkpoint(path: Path | None) -> bool:
+    return bool(path is not None and path.is_file() and not path.name.endswith(".tmp"))
+
+
+def _checkpoint_from_job(work: Path, name: str) -> tuple[Path | None, str]:
+    doc = read_json(work / "results" / f"{name}.json") or {}
+    raw = doc.get("last_checkpoint")
+    if isinstance(raw, str) and raw:
+        path = Path(raw)
+        if _usable_checkpoint(path):
+            return path, "result"
+    disk = _latest_checkpoint(work / "runs" / name / "train")
+    if disk is not None:
+        return disk, f"disk_fallback:runs/{name}/train/{disk.name}"
+    return None, "missing"
+
+
 def _checkpoint_from_jobs(work: Path, names: list[str]) -> Path | None:
     for name in names:
-        doc = read_json(work / "results" / f"{name}.json") or {}
-        raw = doc.get("last_checkpoint")
-        if isinstance(raw, str) and Path(raw).is_file():
-            return Path(raw)
+        path, _ = _checkpoint_from_job(work, name)
+        if path is not None:
+            return path
     return None
 
 
-def _checkpoint_container(spec: str, work: Path, data: Path, *, dry_run: bool) -> tuple[str | None, str]:
-    """Resolve data:REL, from_jobs:A,B, or a host path to the container path for --checkpoint."""
+def _resolve_checkpoint_spec(spec: str, work: Path, data: Path, *, dry_run: bool
+                            ) -> tuple[str | None, str | None, str]:
+    """Resolve data:REL, from_jobs:A,B, or a host path to container path, host path and note."""
     if spec.startswith("from_jobs:"):
         names = [n for n in spec[len("from_jobs:"):].split(",") if n]
-        ckpt = _checkpoint_from_jobs(work, names)
-        if ckpt is None:
-            if dry_run:
-                return to_container(data / f"missing-{'_'.join(names)}.pt", data), "missing"
-            return None, f"no checkpoint from jobs {names}"
-        return to_container(ckpt, data), f"from_jobs:{','.join(names)}"
-    path = resolve_data_path(spec, data)
-    if not path.is_file():
+        for name in names:
+            ckpt, source = _checkpoint_from_job(work, name)
+            if ckpt is not None:
+                return to_container(ckpt, data), str(ckpt), f"from_jobs:{name}:{source}"
         if dry_run:
-            return to_container(path, data), "dry-run"
-        return None, f"missing:{path}"
-    return to_container(path, data), str(path)
+            return to_container(data / f"missing-{'_'.join(names)}.pt", data), None, "missing"
+        return None, None, f"no checkpoint from jobs {names}"
+    path = resolve_data_path(spec, data)
+    if not _usable_checkpoint(path):
+        if dry_run:
+            return to_container(path, data), None, "dry-run"
+        return None, None, f"missing:{path}"
+    return to_container(path, data), str(path), str(path)
 
 
 def _resolve_checkpoints(specs: list[str], work: Path, data: Path, *, dry_run: bool
@@ -256,18 +274,14 @@ def _resolve_checkpoints(specs: list[str], work: Path, data: Path, *, dry_run: b
             errors.append(f"checkpoint needs NAME=PATH: {spec}")
             continue
         name, value = spec.split("=", 1)
-        cpath, note = _checkpoint_container(value, work, data, dry_run=dry_run)
+        cpath, host, note = _resolve_checkpoint_spec(value, work, data, dry_run=dry_run)
         notes[name] = note
         if cpath is None:
             errors.append(f"{name}:{note}")
             continue
         checkpoints[name] = cpath
-        if value.startswith("from_jobs:"):
-            names = [n for n in value[len("from_jobs:"):].split(",") if n]
-            host = _checkpoint_from_jobs(work, names)
-            hosts[name] = str(host) if host is not None else ""
-        else:
-            hosts[name] = str(resolve_data_path(value, data))
+        if host is not None:
+            hosts[name] = host
     return checkpoints, hosts, notes, errors
 
 
@@ -301,7 +315,8 @@ def write_result(path: Path, job_id: str, *, ok: bool = True, **fields: Any) -> 
 def _latest_checkpoint(root: Path) -> Path | None:
     if not root.is_dir():
         return None
-    ckpts = list(root.rglob("model_*.pt"))
+    ckpts = [p for p in root.rglob("model_*.pt")
+             if p.is_file() and not p.name.endswith(".tmp")]
 
     def version(path: Path) -> tuple[int, float]:
         m = re.search(r"model_(\d+)\.pt$", path.name)
@@ -1020,12 +1035,15 @@ def cmd_train(args: argparse.Namespace) -> int:
     if own is not None:
         resume_host = own
         resumed_from = f"own:{own}"
+        resume_note = "own"
     else:
         ckpt = None
+        resume_note = "seed"
         if args.from_job:
-            ckpt = _checkpoint_from_jobs(work, [args.from_job])
+            ckpt, resume_note = _checkpoint_from_job(work, args.from_job)
             if ckpt is None:
-                raise JobError(f"no checkpoint in results/{args.from_job}.json")
+                raise JobError(f"no checkpoint for {args.from_job} in results or runs/{args.from_job}/train")
+            resumed_from = f"{args.from_job}:{ckpt}"
         elif args.seed:
             path = resolve_data_path(args.seed, data)
             if not path.is_file():
@@ -1035,10 +1053,10 @@ def cmd_train(args: argparse.Namespace) -> int:
                     raise JobError(f"seed checkpoint missing: {path}")
             else:
                 ckpt = path
+            resumed_from = f"seed:{ckpt}"
         if ckpt is None:
             raise JobError("train needs --seed or --from-job")
         resume_host = ckpt
-        resumed_from = f"seed:{ckpt}"
     inner, run_dir, train_result = _train_cmd(
         args, work, data, job_id, config=config, stage=args.stage, envs=args.num_envs,
         max_minutes=float(args.max_minutes), resume_host=resume_host, init_host=None,
@@ -1051,6 +1069,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     if args.dry_run:
         write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, config=config,
                      stage=args.stage, fresh_clock=fresh, resumed_from=resumed_from,
+                     checkpoint_note=resume_note,
                      max_minutes=float(args.max_minutes), has_checkpoint=None,
                      last_checkpoint=None)
         return 0
@@ -1061,6 +1080,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     has_checkpoint = bool(last_ckpt and Path(last_ckpt).is_file())
     write_result(result, job_id, ok=ok, config=config, stage=args.stage,
                  fresh_clock=fresh, resumed_from=resumed_from,
+                 checkpoint_note=resume_note,
                  max_minutes=float(args.max_minutes), last_checkpoint=last_ckpt,
                  last_checkpoint_note=ckpt_note, has_checkpoint=has_checkpoint,
                  export_ok=doc.get("export_ok"), trainer_status=doc.get("status"),
@@ -1087,9 +1107,11 @@ def cmd_body_test(args: argparse.Namespace) -> int:
         for name in bodies:
             if name not in notes:
                 errors.append(f"{name}: no --checkpoint given")
+        last_checkpoint = hosts.get(JOINT_BODY_V2) or next(iter(hosts.values()), None)
         if errors:
             write_result(result, job_id, ok=False, complete=False, test_ok=False,
-                         bodies={}, errors=errors, checkpoints=notes)
+                         bodies={}, errors=errors, checkpoints=hosts,
+                         checkpoint_notes=notes, last_checkpoint=last_checkpoint)
             print(f"[box_jobs] {job_id} body_test checkpoint errors={errors}", flush=True)
             return 1
         extra: list[str] = []
@@ -1097,20 +1119,25 @@ def cmd_body_test(args: argparse.Namespace) -> int:
             extra += ["--scenarios", str(args.scenarios)]
         if getattr(args, "n_override", None) is not None:
             extra += ["--n-override", str(args.n_override)]
+        if not args.dry_run:
+            # Keep the tested checkpoint on disk even if the test is killed by its timeout.
+            write_result(result, job_id, ok=False, complete=False, test_ok=False,
+                         bodies={}, checkpoints=hosts, checkpoint_notes=notes,
+                         last_checkpoint=last_checkpoint)
         rc, _ = _run_body_test(
             args, work, data, logs, job_id, out_dir, bodies, checkpoints,
             extra=extra, replay_raw=getattr(args, "replay_arm", None),
         )
         if args.dry_run:
             write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
-                         test_ok=None, complete=None, checkpoints=notes)
+                         test_ok=None, complete=None, checkpoints=hosts,
+                         checkpoint_notes=notes, last_checkpoint=last_checkpoint)
             return 0
         summaries = {
             name: _summarize_body_doc(read_json(out_dir / f"body_test_{name}.json"), name)
             for name in bodies
         }
         complete = bool(rc == 0 and all(item["complete"] for item in summaries.values()))
-        last_checkpoint = hosts.get(JOINT_BODY_V2) or next(iter(hosts.values()), None)
         fields: dict[str, Any] = {
             "bodies": summaries, "out_dir": str(out_dir), "complete": complete,
             "test_ok": complete, "checkpoints": hosts, "checkpoint_notes": notes,
@@ -1189,18 +1216,19 @@ def cmd_go_no_go(args: argparse.Namespace) -> int:
     scenarios = [str(name) for name in rule["scenarios"]]
     out_dir = work / "runs" / (getattr(args, "out_subdir", None) or f"{job_id}/body_test")
     from_job = getattr(args, "from_job", None) or "J2"
-    ckpt_host = _checkpoint_from_jobs(work, [from_job])
+    ckpt_host, ckpt_note = _checkpoint_from_job(work, from_job)
     if ckpt_host is None and not args.dry_run:
         write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
-                     config=None, variant=None,
-                     error=f"no checkpoint in results/{from_job}.json")
+                     config=str(rule["main_config"]), variant=None, checkpoint_note=ckpt_note,
+                     error=f"no checkpoint for {from_job} in results or runs/{from_job}/train")
         print(f"[box_jobs] {job_id} go_no_go: no checkpoint from {from_job}", flush=True)
         return 1
     ckpt = ckpt_host if ckpt_host is not None else work / "missing_j2_checkpoint.pt"
     if not args.dry_run:
         # A killed or timed-out J3 must still leave a valid default for J4.
         write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
-                     config=str(rule["main_config"]), variant=None)
+                     config=str(rule["main_config"]), variant=None,
+                     last_checkpoint=str(ckpt_host), checkpoint_note=ckpt_note)
     extra = ["--scenarios", ",".join(scenarios), "--n-override", str(int(rule["n_override"]))]
     rc, _ = _run_body_test(args, work, data, logs, job_id, out_dir, [candidate_body],
                            {candidate_body: to_container(ckpt, data)}, extra=extra,
@@ -1235,7 +1263,8 @@ def cmd_go_no_go(args: argparse.Namespace) -> int:
               "candidate_json": str(candidate_json)}
     if not measured:
         write_result(result, job_id, ok=False, go=True, measured=False, note="J3 not measured",
-                     config=str(rule["main_config"]), variant=None, inputs=inputs, rc=rc)
+                     config=str(rule["main_config"]), variant=None, inputs=inputs, rc=rc,
+                     last_checkpoint=str(ckpt_host), checkpoint_note=ckpt_note)
         print(f"[box_jobs] {job_id} go_no_go not measured; treating as go=true", flush=True)
         return 1
     evaluation = evaluate_go_rule(rule, baseline_metrics, candidate_metrics)
@@ -1243,7 +1272,8 @@ def cmd_go_no_go(args: argparse.Namespace) -> int:
                  conditions=evaluation["conditions"],
                  failed_conditions=evaluation["failed_conditions"],
                  go=evaluation["go"], variant=evaluation["variant"],
-                 config=evaluation["config"])
+                 config=evaluation["config"], last_checkpoint=str(ckpt_host),
+                 checkpoint_note=ckpt_note)
     print(f"[box_jobs] {job_id} go_no_go go={evaluation['go']} config={evaluation['config']} "
           f"failed={evaluation['failed_conditions']}", flush=True)
     return 0
@@ -1267,7 +1297,7 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
                 errors.append(f"{name}: no --checkpoint given")
         if errors:
             write_result(result, job_id, ok=False, complete=False, videos_ok=False,
-                         errors=errors, checkpoints=notes)
+                         errors=errors, checkpoints=hosts, checkpoint_notes=notes)
             print(f"[box_jobs] {job_id} body_videos checkpoint errors={errors}", flush=True)
             return 1
         extra: list[str] = []

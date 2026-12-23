@@ -956,6 +956,34 @@ def _runner_from_cfgs(tmp_path, task_cfg, train_cfg, *, stage="short", time_budg
     )
 
 
+def test_checkpoint_save_is_atomic_and_keeps_previous_on_crash(tmp_path, monkeypatch):
+    task_cfg = _task_cfg("shared_mlp")
+    train_cfg = _train_cfg("shared_mlp")
+    runner = _runner_from_cfgs(tmp_path, task_cfg, train_cfg, stage="short")
+    runner._save_checkpoint("model_1.pt", export_onnx=False)
+    good = Path(runner.last_checkpoint)
+    log_dir = Path(runner.log_dir)
+    assert good.is_file() and good.name == "model_1.pt"
+    before = good.read_bytes()
+
+    real_save = torch.save
+
+    def crash_during_save(obj, f, *args, **kwargs):
+        Path(f).write_bytes(b"truncated")
+        raise RuntimeError("crash during save")
+
+    monkeypatch.setattr(wb_runner.torch, "save", crash_during_save)
+    with pytest.raises(RuntimeError, match="crash during save"):
+        runner._save_checkpoint("model_2.pt", export_onnx=False)
+    assert not (log_dir / "model_2.pt").exists()
+    assert not list(log_dir.glob("model_2.pt.tmp.*"))
+    assert good.read_bytes() == before
+    monkeypatch.setattr(wb_runner.torch, "save", real_save)
+    runner._save_checkpoint("model_2.pt", export_onnx=False)
+    assert (log_dir / "model_2.pt").is_file()
+    assert not list(log_dir.glob("model_2.pt.tmp.*"))
+
+
 def test_training_config_overlays_and_fresh_clock_flag(tmp_path):
     parser = train.build_parser()
     assert parser.parse_args(["--fresh-clock"]).fresh_clock is True

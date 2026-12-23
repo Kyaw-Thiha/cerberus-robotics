@@ -893,11 +893,24 @@ def test_body_test_does_not_score_a_crouch_as_a_fall():
     )
     assert row["no_fall_rate"] == 1.0
     assert row["fall_reasons"]["drop"] == 0
+    rule_text = row["reached_rule"]["no_fall"]
+    assert "tilt" in rule_text and "env fall mask" in rule_text
+    assert "crouch drop is allowed" in rule_text
+    assert "tilt, drop" not in rule_text
     # The old rule, still used by the fall test, would have failed the lowered robots.
     assert row["no_fall_old_rule_rate"] < 1.0
 
 
-def test_roll_sign_on_known_quaternion():
+def _rotate_xyzw(quat, vec):
+    """Rotate a 3-vector by an xyzw quaternion (R = Rz @ Ry @ Rx)."""
+    x, y, z, w = quat
+    v = np.asarray(vec, dtype=np.float64)
+    q = np.array([x, y, z], dtype=np.float64)
+    t = 2.0 * np.cross(q, v)
+    return v + w * t + np.cross(q, t)
+
+
+def test_attitude_signs_on_known_quaternion_match_printed_text():
     cfg = common.load_eval_config("body_test.yaml")
     card = _card("go2_arx5_joint_body_v1")
     body = _body("go2_arx5_joint_body_v1")
@@ -910,17 +923,55 @@ def test_roll_sign_on_known_quaternion():
         "static_smooth": False,
         "payload_kg": 0.0,
     }
-    for roll_deg in (30.0, -30.0):
+
+    def measure(axis: str, angle_deg: float) -> tuple[float, float]:
         raw = FakeEnv(1, card)
-        half = math.radians(roll_deg) * 0.5
-        raw._root_quat_w = torch.tensor([[math.sin(half), 0.0, 0.0, math.cos(half)]], dtype=torch.float32)
+        half = math.radians(angle_deg) * 0.5
+        s, c = math.sin(half), math.cos(half)
+        quat = [s, 0.0, 0.0, c] if axis == "roll" else [0.0, s, 0.0, c]
+        raw._root_quat_w = torch.tensor([quat], dtype=torch.float32)
         run = common.run_eval_loop(
-            Wrapper(raw), body, body_name="go2_arx5_joint_body_v1", node_kind="probe", node_id="roll",
-            steps=2, n_score=1, dt=0.02, gains_spec=card["trained_leg_gains"], command=command,
+            Wrapper(raw), body, body_name="go2_arx5_joint_body_v1", node_kind="probe",
+            node_id=f"attitude-{axis}", steps=2, n_score=1, dt=0.02,
+            gains_spec=card["trained_leg_gains"], command=command,
             write_logs=False, capture_metrics=True,
         )
-        assert float(np.degrees(run["metrics"]["rolls"][0, 0])) == pytest.approx(roll_deg, abs=1e-4)
-        assert float(np.degrees(run["metrics"]["pitches"][0, 0])) == pytest.approx(0.0, abs=1e-4)
+        return (
+            float(np.degrees(run["metrics"]["rolls"][0, 0])),
+            float(np.degrees(run["metrics"]["pitches"][0, 0])),
+        )
+
+    sign_text = body_test.ATTITUDE_SIGN_CONVENTION
+    rule_text = body_test._tilt_report(
+        np.zeros((1, 1)), np.zeros((1, 1)), np.ones((1, 1), dtype=bool), n_samples=1
+    )["sign_convention"]
+    assert rule_text == sign_text
+    assert body_test.ROLL_SIGN_TEXT in sign_text and body_test.PITCH_SIGN_TEXT in sign_text
+    assert "positive pitch = nose down" in sign_text
+    assert "nose up" not in sign_text
+
+    for roll_deg in (30.0, -30.0):
+        roll, pitch = measure("roll", roll_deg)
+        assert roll == pytest.approx(roll_deg, abs=1e-4)
+        assert pitch == pytest.approx(0.0, abs=1e-4)
+        half = math.radians(roll_deg) * 0.5
+        quat = [math.sin(half), 0.0, 0.0, math.cos(half)]
+        # +y is the robot's left side. Positive roll lifts +y (left) and lowers -y (right).
+        left_z = _rotate_xyzw(quat, [0.0, 1.0, 0.0])[2]
+        right_z = _rotate_xyzw(quat, [0.0, -1.0, 0.0])[2]
+        assert (left_z > 0 and right_z < 0) == (roll_deg > 0)
+        assert ("left) side up" in sign_text and "right side down" in sign_text)
+
+    for pitch_deg in (30.0, -30.0):
+        roll, pitch = measure("pitch", pitch_deg)
+        assert roll == pytest.approx(0.0, abs=1e-4)
+        assert pitch == pytest.approx(pitch_deg, abs=1e-4)
+        half = math.radians(pitch_deg) * 0.5
+        quat = [0.0, math.sin(half), 0.0, math.cos(half)]
+        # +x is the nose. Positive pitch lowers the nose (z of +x is negative).
+        nose_z = _rotate_xyzw(quat, [1.0, 0.0, 0.0])[2]
+        assert (nose_z < 0) == (pitch_deg > 0)
+        assert "positive pitch = nose down" in sign_text
 
 
 def test_record_then_restore_on_fake_env_gives_same_state():
@@ -1090,3 +1141,6 @@ def test_videos_replay_restore_mismatch_marks_picture_and_keeps_filming(monkeypa
     assert result["replay_label"] == "not_reached"
     assert seen_lines and all(any("REPLAY DIFFERS" in line for line in lines) for lines in seen_lines)
     assert seen_lines[0][-1].startswith("restore root_pos_w:")
+    assert any(body_test.ROLL_SIGN_TEXT in line for line in seen_lines[0])
+    assert any(body_test.PITCH_SIGN_TEXT in line for line in seen_lines[0])
+    assert not any("nose up" in line for lines in seen_lines for line in lines)

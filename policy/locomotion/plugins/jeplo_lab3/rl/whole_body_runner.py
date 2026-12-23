@@ -855,7 +855,14 @@ class WholeBodyRunner:
             "run_stage": self.run_stage,
             "infos": None,
         }
-        torch.save(saved, path)
+        tmp_path = path + f".tmp.{os.getpid()}"
+        try:
+            torch.save(saved, tmp_path)
+            os.replace(tmp_path, path)
+        except BaseException:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
         info_path = os.path.join(self.log_dir, Path(filename).stem + ".info.yaml")
         with open(info_path, "w", encoding="utf-8") as handle:
             yaml.safe_dump(self.checkpoint_info(), handle, sort_keys=True)

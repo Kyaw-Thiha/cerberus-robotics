@@ -353,27 +353,52 @@ def _thin(pos, quat, body, arm, family, task_cfg, count, seed):
     ia = torch.clamp(((psi - psi_lo) / (psi_hi - psi_lo) * n_a).long(), 0, n_a - 1)
     cell = (ih * n_r + ir) * n_a + ia
     order = torch.randperm(n, generator=gen)
-    cells_sorted = cell[order]
+    cells_ordered = cell[order]
+    sort_idx = torch.argsort(cells_ordered, stable=True)
+    order = order[sort_idx]
+    cells_sorted = cells_ordered[sort_idx]
     unique, counts = torch.unique_consecutive(cells_sorted, return_counts=True)
     quota = max(1, math.ceil(count / int(unique.numel())))
-    chosen: list[torch.Tensor] = []
+    thin: list[torch.Tensor] = []
+    at_quota: list[torch.Tensor] = []
     leftover: list[torch.Tensor] = []
     start = 0
     for cnt in counts.tolist():
         group = order[start : start + cnt]
         start += cnt
-        take = min(cnt, quota)
-        chosen.append(group[:take])
-        if cnt > take:
-            leftover.append(group[take:])
-    selected = torch.cat(chosen)
-    if selected.numel() > count:
-        selected = selected[torch.randperm(selected.numel(), generator=gen)[:count]]
-    elif selected.numel() < count and leftover:
-        extra = torch.cat(leftover)
+        if cnt < quota:
+            thin.append(group)
+        else:
+            at_quota.append(group[:quota])
+            if cnt > quota:
+                leftover.append(group[quota:])
+    empty = order.new_empty((0,), dtype=torch.long)
+    thin_selected = torch.cat(thin) if thin else empty
+    quota_selected = torch.cat(at_quota) if at_quota else empty
+    need = count - thin_selected.numel()
+    if need <= quota_selected.numel():
+        pick = torch.randperm(quota_selected.numel(), generator=gen)[:need]
+        selected = torch.cat([thin_selected, quota_selected[pick]])
+    else:
+        selected = torch.cat([thin_selected, quota_selected]) if quota_selected.numel() else thin_selected
         need = count - selected.numel()
-        extra = extra[torch.randperm(extra.numel(), generator=gen)[:need]]
-        selected = torch.cat([selected, extra])
+        shuffled = [group[torch.randperm(group.numel(), generator=gen)] for group in leftover]
+        pointers = [0] * len(shuffled)
+        extras: list[torch.Tensor] = []
+        while need > 0:
+            progressed = False
+            for i, group in enumerate(shuffled):
+                if need <= 0:
+                    break
+                if pointers[i] < group.numel():
+                    extras.append(group[pointers[i] : pointers[i] + 1])
+                    pointers[i] += 1
+                    need -= 1
+                    progressed = True
+            if not progressed:
+                break
+        if extras:
+            selected = torch.cat([selected, torch.cat(extras)])
     selected = selected[torch.randperm(selected.numel(), generator=gen)]
     return pos[selected], quat[selected], body[selected], arm[selected]
 

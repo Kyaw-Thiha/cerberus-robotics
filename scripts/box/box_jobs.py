@@ -674,7 +674,7 @@ def cmd_body_test(args: argparse.Namespace) -> int:
     complete = rc == 0
     for body in (JOINT_BODY, V21_BODY):
         doc = read_json(out_dir / f"body_test_{body}.json")
-        gate = (doc.get("gates") or {}).get(body) if isinstance(doc, dict) and isinstance(doc.get("gates"), dict) else None
+        gate = doc.get("gates") if isinstance(doc, dict) else None
         gates_ok = gate.get("gates_ok") if isinstance(gate, dict) else None
         if not isinstance(gates_ok, bool):
             complete = False

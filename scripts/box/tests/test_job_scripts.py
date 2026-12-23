@@ -416,9 +416,9 @@ def test_gate_missed_is_done_status_ok_exit_0_and_markers_and_resume(tmp_path):
         out = work / "runs" / "J6"
         out.mkdir(parents=True, exist_ok=True)
         (out / f"body_test_{box_jobs.JOINT_BODY}.json").write_text(
-            json.dumps({"gates": {box_jobs.JOINT_BODY: {"gates_ok": False}}}), encoding="utf-8")
+            json.dumps({"gates": {"gates_ok": False}}), encoding="utf-8")
         (out / f"body_test_{box_jobs.V21_BODY}.json").write_text(
-            json.dumps({"gates": {box_jobs.V21_BODY: {"gates_ok": False}}}), encoding="utf-8")
+            json.dumps({"gates": {"gates_ok": False}}), encoding="utf-8")
     rc, doc, calls = _gate_case(tmp_path / "J6", "body_test", [], w6)
     assert rc == 0 and doc["status"] == "OK" and doc["test_ok"] is False
     assert "--resume" in calls[0] and "[body_test] STARTED" in calls[0]
@@ -427,9 +427,9 @@ def test_gate_missed_is_done_status_ok_exit_0_and_markers_and_resume(tmp_path):
         out = work / "runs" / "J6"
         out.mkdir(parents=True, exist_ok=True)
         (out / f"body_test_{box_jobs.JOINT_BODY}.json").write_text(
-            json.dumps({"gates": {box_jobs.JOINT_BODY: {"gates_ok": True}}}), encoding="utf-8")
+            json.dumps({"gates": {"gates_ok": True}}), encoding="utf-8")
         (out / f"body_test_{box_jobs.V21_BODY}.json").write_text(
-            json.dumps({"gates": {box_jobs.V21_BODY: {"gates_ok": False}}}), encoding="utf-8")
+            json.dumps({"gates": {"gates_ok": False}}), encoding="utf-8")
     # Needs J5 last checkpoint for the joint body.
     work6 = tmp_path / "J6b" / "work"
     (work6 / "results").mkdir(parents=True)
@@ -566,7 +566,7 @@ def test_j7_normal_branch_uses_both_bodies_v21_fall_json_and_checkpoints(tmp_pat
     (results / "J6.json").write_text(json.dumps({"test_ok": True, "last_checkpoint": str(j5_ckpt)}),
                                      encoding="utf-8")
     (work / "runs" / "J6" / f"body_test_{box_jobs.JOINT_BODY}.json").write_text(
-        json.dumps({"gates": {box_jobs.JOINT_BODY: {"gates_ok": True}}}), encoding="utf-8")
+        json.dumps({"gates": {"gates_ok": True}}), encoding="utf-8")
     calls = []
 
     def fake(label, inner, log_path, **kwargs):

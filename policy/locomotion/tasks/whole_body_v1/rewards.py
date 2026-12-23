@@ -30,6 +30,9 @@ TERM_HEAD: dict[str, str] = {
     "joint_pos_penalty_l1": "loco",
     # Added terms
     "hand_pose_tracking": "hand",
+    "hand_position_tracking": "hand",
+    "hand_angle_tracking": "hand",
+    "level_body": "loco",
     "feet_on_ground": "loco",
     "base_tilt_tolerance": "loco",
     "arm_action_rate": "hand",
@@ -136,6 +139,26 @@ def _hand_pose_tracking(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, An
     ) * torch.exp(-rot_err / float(hp["rotation_scale_rad"]))
 
 
+def _flat_base_orientation(inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
+    return torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"])
+
+
+# Index order must match the hand-target sampler families.
+TARGET_FAMILIES: tuple[str, ...] = ("reachable", "low", "high", "stowed")
+
+
+def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], standing: torch.Tensor) -> torch.Tensor:
+    if "target_family" not in inputs:
+        raise KeyError("reward inputs missing 'target_family' (N,) while rewards.level_body is configured")
+    off_names = cfg["rewards"]["level_body"]["off_when_standing_families"]
+    family = inputs["target_family"].long()
+    off_family = torch.zeros_like(standing)
+    for name in off_names:
+        off_family |= family == TARGET_FAMILIES.index(name)
+    rate = _flat_base_orientation(inputs)
+    return torch.where(standing & off_family, torch.zeros_like(rate), rate)
+
+
 def _tilt_tolerance(
     tilt: torch.Tensor, cfg: Mapping[str, Any], standing: torch.Tensor
 ) -> torch.Tensor:
@@ -190,17 +213,36 @@ def added_reward_rates(
         trunk_hit = torch.zeros_like(standing)
     arm_contact_rate = (force_hit | trunk_hit).to(dtype)
 
-    return {
-        "hand_pose_tracking": _hand_pose_tracking(inputs, cfg),
-        "feet_on_ground": (all_contact & standing).to(dtype),
-        "base_tilt_tolerance": tilt_rate,
-        "arm_action_rate": _arm_action_rate(inputs),
-        "arm_torque": _arm_torque(inputs),
-        "arm_acc": _arm_acc(inputs),
-        "arm_joint_limits": _arm_joint_limits(inputs),
-        "arm_contact": arm_contact_rate,
-        "foot_sliding": _foot_sliding(inputs),
-    }
+    rewards_cfg = cfg["rewards"]
+    rates: dict[str, torch.Tensor] = {}
+    if "hand_position_tracking" in rewards_cfg:
+        hp = rewards_cfg["hand_position_tracking"]
+        ha = rewards_cfg["hand_angle_tracking"]
+        pos_err = inputs["hand_pos_err"]
+        rot_err = inputs["hand_rot_err"]
+        rates["hand_position_tracking"] = float(hp["wide_amplitude"]) * torch.exp(
+            -pos_err / float(hp["wide_scale_m"])
+        ) + float(hp["narrow_amplitude"]) * torch.exp(-pos_err / float(hp["narrow_scale_m"]))
+        rates["hand_angle_tracking"] = float(ha["wide_amplitude"]) * torch.exp(
+            -rot_err / float(ha["wide_scale_rad"])
+        ) + float(ha["narrow_amplitude"]) * torch.exp(-rot_err / float(ha["narrow_scale_rad"]))
+    else:
+        rates["hand_pose_tracking"] = _hand_pose_tracking(inputs, cfg)
+    if "level_body" in rewards_cfg:
+        rates["level_body"] = _level_body(inputs, cfg, standing)
+    rates.update(
+        {
+            "feet_on_ground": (all_contact & standing).to(dtype),
+            "base_tilt_tolerance": tilt_rate,
+            "arm_action_rate": _arm_action_rate(inputs),
+            "arm_torque": _arm_torque(inputs),
+            "arm_acc": _arm_acc(inputs),
+            "arm_joint_limits": _arm_joint_limits(inputs),
+            "arm_contact": arm_contact_rate,
+            "foot_sliding": _foot_sliding(inputs),
+        }
+    )
+    return rates
 
 
 def _trot_stance_mask(gait_phase: torch.Tensor, stance_fraction: float) -> torch.Tensor:
@@ -277,7 +319,7 @@ def paper_reward_rates(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any
         "swing_foot_clearance_error": torch.sum(
             torch.square(inputs["foot_height"] - clearance) * swing_mask.to(dtype), dim=-1
         ),
-        "flat_base_orientation": torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"]),
+        "flat_base_orientation": _flat_base_orientation(inputs),
         "leg_posture_deviation_during_locomotion": leg_deviation * moving.to(dtype),
         "foot_contact_during_manipulation": (contact.all(dim=-1) & standing).to(dtype),
         "standing_leg_posture_deviation": leg_deviation * standing.to(dtype),

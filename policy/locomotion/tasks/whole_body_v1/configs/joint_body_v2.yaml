@@ -1,0 +1,34 @@
+extends: joint_body_v1
+
+name: joint_body_v2
+
+targets:
+  reachable:
+    joint1_limit_deg: 77.0
+  pool_npz: outputs/whole_body_v2/target_pool.npz
+
+stages:
+  long_start: full
+  full_disturbance_start_fraction: 0.0
+  full:
+    standing_families: {reachable: 0.45, low: 0.40, high: 0.15}
+
+rewards:
+  hand_position_tracking:
+    wide_amplitude: 1.4
+    wide_scale_m: 0.20
+    narrow_amplitude: 0.2
+    narrow_scale_m: 0.03
+  hand_angle_tracking:
+    wide_amplitude: 2.2
+    wide_scale_rad: 1.0
+    narrow_amplitude: 0.8
+    narrow_scale_rad: 0.25
+  level_body:
+    off_when_standing_families: [low, high]
+  tables:
+    jeplo_plus_hand:
+      hand_pose_tracking: 0.0
+      hand_position_tracking: 1.0
+      hand_angle_tracking: 1.0
+      level_body: -2.5

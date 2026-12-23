@@ -230,3 +230,42 @@ def test_rewards_run_with_8_leg_8_and_7_joint_arm():
     assert set(paper_rates) == set(paper_cfg["rewards"]["tables"]["paper"])
     assert torch.allclose(paper_rates["arm_action_rate"], torch.full((4,), 7.0))
     assert torch.allclose(paper_rates["leg_action_rate"], torch.full((4,), 8.0))
+
+
+def test_v2_rewards_and_sampler_run_with_7_joint_made_up_arm():
+    cfg = copy.deepcopy(config.load_config("joint_body_v2"))
+    inputs = _inputs_swap()
+    inputs["target_family"] = torch.tensor([0, 1, 2, 0])
+    jeplo = {
+        name: torch.ones(4)
+        for name in (
+            "track_lin_vel_xy_exp", "track_ang_vel_z_exp", "lin_vel_z_l2", "ang_vel_xy_l2",
+            "joint_acc_l2", "joint_power", "joint_torques_l2", "base_height_l2", "action_rate_l2",
+            "action_smoothness_l2", "undesired_contacts", "joint_pos_limits", "feet_regulation",
+            "hip_pos_penalty_l1", "joint_pos_penalty_l1",
+        )
+    }
+    rates = rw.compute_reward_rates("jeplo_plus_hand", inputs, cfg, jeplo_rates=jeplo)
+    for name in ("hand_position_tracking", "hand_angle_tracking", "level_body"):
+        assert name in rates and bool(torch.isfinite(rates[name]).all())
+    assert "hand_pose_tracking" not in rates
+    total, heads, per_term = rw.combine_rewards(
+        rates, rw.reward_weights(cfg), rw.TERM_HEAD, cfg["rewards"]["step_dt"]
+    )
+    assert total.shape == (4,) and heads.shape == (4, 2)
+    assert torch.allclose(total, heads.sum(dim=-1))
+    hand_sum = sum(v for k, v in per_term.items() if rw.TERM_HEAD[k] == "hand")
+    assert torch.allclose(heads[:, 1], hand_sum)
+
+    torch.manual_seed(4)
+    poses_q = 0.3 * torch.randn((16, 7))
+    poses_q[:, 0] = 0.0
+    sampler = ht.HandTargetSampler(
+        cfg, poses_q, _fk7, 64, "cpu", torch.Generator().manual_seed(5), default_arm_q=torch.zeros(7)
+    )
+    for family in ("reachable", "low", "high", "stowed"):
+        sampler.sample(None, family)
+        pos, quat = sampler.current()
+        assert pos.shape == (64, 3) and quat.shape == (64, 4)
+        assert bool(torch.isfinite(pos).all())
+        assert torch.allclose(torch.linalg.norm(quat, dim=-1), torch.ones(64), atol=1e-5)

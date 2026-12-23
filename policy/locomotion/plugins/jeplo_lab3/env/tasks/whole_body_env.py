@@ -804,6 +804,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
 
         return {
             "standing": self._standing_mask(),
+            "target_family": self._current_target_family(),
             "base_height": measured_base_height,
             "base_tilt_rad": tilt,
             "hand_pos_err": hand_pos_err,
@@ -995,6 +996,16 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             standing[(quick == 0) | (quick == 1)] = True
             standing[quick == 2] = False
         return standing
+
+    def _current_target_family(self) -> torch.Tensor:
+        family = self._hand_target_sampler.current_family().clone()
+        family[self._external_mask] = 0
+        if self._quick_active:
+            quick = self.quick_test_groups
+            family[quick == 0] = 0
+            family[quick == 1] = 1
+            family[quick == 2] = 0
+        return family
 
     def _arm_reset(self, env_ids: torch.Tensor):
         ids = self._env_ids(env_ids)

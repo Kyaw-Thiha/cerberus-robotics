@@ -15,6 +15,14 @@ def stage_spec(cfg: Mapping[str, Any], stage: str) -> Mapping[str, Any]:
     return cfg["stages"][stage]
 
 
+def long_start(cfg: Mapping[str, Any]) -> str:
+    """First stage of a long run: ``stages.long_start`` when set, else ``slow``."""
+    stage = str(cfg["stages"].get("long_start", "slow"))
+    if stage not in STAGES:
+        raise ValueError(f"unknown stages.long_start {stage!r}; expected one of {STAGES}")
+    return stage
+
+
 def disturbances_allowed(
     cfg: Mapping[str, Any],
     stage: str,
@@ -126,4 +134,4 @@ class StageClock:
         )
 
 
-__all__ = ["STAGES", "StageClock", "disturbances_allowed", "stage_spec"]
+__all__ = ["STAGES", "StageClock", "disturbances_allowed", "long_start", "stage_spec"]

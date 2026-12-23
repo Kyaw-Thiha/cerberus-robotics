@@ -78,6 +78,28 @@ def resolve_training_config(config_arg: str | None) -> Path:
     return CONFIG_DIR / f"whole_body_{Path(config_arg).name}.yaml"
 
 
+_TRAINING_SECTIONS = ("meta", "training", "algorithm", "policy", "estimator", "run")
+_TRAINING_TOP_KEYS = set(_TRAINING_SECTIONS) | {"task_config", "smoke"}
+
+
+def _validate_training_config(cfg: dict, path: Path) -> None:
+    unknown = sorted(set(cfg) - _TRAINING_TOP_KEYS)
+    if unknown:
+        raise ValueError(f"training config {path} has unknown key(s): {unknown}")
+    for section in _TRAINING_SECTIONS:
+        if section not in cfg or not isinstance(cfg[section], dict):
+            raise ValueError(f"training config missing section {section!r}")
+    reset = cfg["algorithm"].get("action_noise_reset")
+    if reset is not None:
+        if not isinstance(reset, dict) or not reset:
+            raise ValueError("algorithm.action_noise_reset must be a non-empty mapping of joint name to std")
+        for name, value in reset.items():
+            if not isinstance(name, str) or not name:
+                raise ValueError("algorithm.action_noise_reset keys must be joint names")
+            if float(value) <= 0.0:
+                raise ValueError(f"algorithm.action_noise_reset.{name} must be > 0")
+
+
 def load_training_config(config_arg: str | None) -> dict:
     import yaml
 
@@ -86,9 +108,16 @@ def load_training_config(config_arg: str | None) -> dict:
         cfg = yaml.safe_load(handle)
     if not isinstance(cfg, dict):
         raise ValueError(f"training config {path} did not parse to a mapping")
-    for section in ("meta", "training", "algorithm", "policy", "estimator", "run"):
-        if section not in cfg or not isinstance(cfg[section], dict):
-            raise ValueError(f"training config missing section {section!r}")
+    if "extends" in cfg:
+        extends = cfg.pop("extends")
+        if not isinstance(extends, str) or not extends:
+            raise ValueError(f"training config {path} extends must be a config name")
+        try:
+            from policy.locomotion.tasks.whole_body_v1.config import deep_merge
+        except ImportError:
+            deep_merge = _load_task_config_module().deep_merge
+        cfg = deep_merge(load_training_config(extends), cfg)
+    _validate_training_config(cfg, path)
     return cfg
 
 
@@ -121,6 +150,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--iterations", type=int, default=None)
     parser.add_argument("--max-minutes", dest="max_minutes", type=float, default=None)
     parser.add_argument("--resume", type=str, default=None, help="whole-body checkpoint to resume")
+    parser.add_argument(
+        "--fresh-clock",
+        action="store_true",
+        default=False,
+        help="with --resume start a new stage clock and time budget",
+    )
     parser.add_argument("--init", type=str, default=None, help="v2.1/v2/v1 checkpoint to warm start from")
     parser.add_argument("--out", type=str, default=None, help="output directory")
     parser.add_argument("--seed", type=int, default=None)
@@ -276,6 +311,7 @@ def run_training(
     init_path: str | None = None,
     resume_path: str | None = None,
     result_path: str | Path | None = None,
+    fresh_clock: bool = False,
 ):
     """Run the configured iterations with a live env; returns (runner, result payload)."""
     from policy.locomotion.plugins.jeplo_lab3.rl.whole_body_runner import (
@@ -296,7 +332,7 @@ def run_training(
     if init_path:
         runner.load(init_path, load_optimizer=False)
     if resume_path:
-        runner.load(resume_path, load_optimizer=True)
+        runner.load(resume_path, load_optimizer=True, fresh_clock=fresh_clock)
     updates_before = int(runner.alg.updates_done)
     started = time.monotonic()
     try:
@@ -489,7 +525,9 @@ def _run_after_launch(args, train_cfg: dict, task_cfg: dict, task_name: str, log
     register_whole_body()
     device = resolve_device(getattr(args, "device", None))
 
-    env_stage = "slow" if args.stage == "long" else args.stage
+    from policy.locomotion.tasks.whole_body_v1.stages import long_start
+
+    env_stage = long_start(task_cfg) if args.stage == "long" else args.stage
     env_cfg = WholeBodyEnvCfg(config_name=task_name, stage=env_stage, play=False)
     if getattr(args, "smoke", False):
         num_envs = int(train_cfg.get("smoke", {}).get("num_envs", 64))
@@ -541,6 +579,7 @@ def _run_after_launch(args, train_cfg: dict, task_cfg: dict, task_name: str, log
                 init_path=getattr(args, "init", None),
                 resume_path=getattr(args, "resume", None),
                 result_path=result_path,
+                fresh_clock=bool(getattr(args, "fresh_clock", False)),
             )
         write_result(getattr(args, "result", None), payload)
         return payload

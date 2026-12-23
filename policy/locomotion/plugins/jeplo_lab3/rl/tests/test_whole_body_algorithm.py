@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
+import os
 import sys
 import types
 from pathlib import Path
@@ -935,3 +937,172 @@ def test_cli_parser_configs_and_result_fields():
     assert payload["updates_this_run"] == 2 and payload["updates_total"] == 5
     assert payload["updates_done"] == 5
     assert {"smoke_ok", "updates_per_hour", "num_envs", "last_checkpoint", "stage_log", "config_hash"} <= set(payload)
+
+
+def _runner_from_cfgs(tmp_path, task_cfg, train_cfg, *, stage="short", time_budget_s=None, max_minutes=None):
+    layout = joint_body_layout(history_length=int(task_cfg["observation"]["history_length"]))
+    raw = FakeWholeBodyEnv(8, layout, seed=0)
+    raw.done_every = 4
+    env = EnvWrapper(raw)
+    return WholeBodyRunner(
+        env,
+        train_cfg,
+        task_cfg,
+        log_dir=str(tmp_path / "log"),
+        device="cpu",
+        stage=stage,
+        time_budget_s=time_budget_s,
+        max_minutes=max_minutes,
+    )
+
+
+def test_training_config_overlays_and_fresh_clock_flag(tmp_path):
+    parser = train.build_parser()
+    assert parser.parse_args(["--fresh-clock"]).fresh_clock is True
+    assert parser.parse_args([]).fresh_clock is False
+    v1 = train.load_training_config("joint_body_v1")
+    v2 = train.load_training_config("joint_body_v2")
+    assert "extends" not in v2
+    assert v2["meta"]["name"] == "whole_body_joint_body_v2"
+    assert v2["task_config"] == "joint_body_v2"
+    assert v2["training"] == v1["training"] and v2["policy"] == v1["policy"]
+    angle = train.load_training_config("joint_body_v2_angle")
+    assert angle["meta"]["name"] == "whole_body_joint_body_v2_angle"
+    assert angle["task_config"] == "joint_body_v2_angle"
+    assert angle["algorithm"]["action_noise_reset"] == {"joint4": 0.4, "joint5": 0.4, "joint6": 0.4}
+    assert "action_noise_reset" not in v2["algorithm"]
+    steady = train.load_training_config("joint_body_v2_steady")
+    assert steady["task_config"] == "joint_body_v2_steady"
+    bad = tmp_path / "bad_training.yaml"
+    bad.write_text("extends: joint_body_v1\nbogus: 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="unknown key"):
+        train.load_training_config(bad)
+    bad_reset = tmp_path / "bad_reset.yaml"
+    bad_reset.write_text(
+        "extends: joint_body_v1\nalgorithm:\n  action_noise_reset:\n    joint4: 0.0\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="action_noise_reset"):
+        train.load_training_config(bad_reset)
+
+
+def test_fresh_clock_gives_new_budget_and_full_stage_while_default_keeps_old(tmp_path):
+    from policy.locomotion.tasks.whole_body_v1.stages import StageClock
+
+    task_cfg = _task_cfg("shared_mlp")
+    task_cfg["stages"]["long_start"] = "full"
+    task_cfg["stages"]["full_disturbance_start_fraction"] = 0.0
+    train_cfg = _train_cfg("shared_mlp")
+    first = _runner_from_cfgs(
+        tmp_path / "a", task_cfg, copy.deepcopy(train_cfg), stage="long",
+        time_budget_s=7200.0, max_minutes=120.0,
+    )
+    first.alg.updates_done = 3494
+    first.current_learning_iteration = 3494
+    first.stage_clock = StageClock(task_cfg, stage="full", elapsed_stage_s=100.0, elapsed_total_s=7100.0, time_budget_s=7200.0)
+    first.stage_log = [{"stage": "full", "started_at": "x"}]
+    first._save_checkpoint("model_3494.pt")
+    ckpt = first.last_checkpoint
+
+    old = _runner_from_cfgs(
+        tmp_path / "b", task_cfg, copy.deepcopy(train_cfg), stage="long",
+        time_budget_s=7200.0, max_minutes=None,
+    )
+    old.load(ckpt, load_optimizer=True)
+    assert old.stage_clock.stage == "full"
+    assert old.stage_clock.elapsed_total_s == pytest.approx(7100.0)
+    assert old.stage_clock.time_budget_s == pytest.approx(7200.0)
+    assert old.time_budget_s == pytest.approx(100.0)
+    assert old.max_minutes == pytest.approx(100.0 / 60.0)
+
+    fresh = _runner_from_cfgs(
+        tmp_path / "c", task_cfg, copy.deepcopy(train_cfg), stage="long",
+        time_budget_s=7200.0, max_minutes=120.0,
+    )
+    fresh.load(ckpt, load_optimizer=True, fresh_clock=True)
+    assert fresh.stage_clock.stage == "full"
+    assert fresh.stage_clock.elapsed_stage_s == 0.0 and fresh.stage_clock.elapsed_total_s == 0.0
+    assert fresh.stage_clock.time_budget_s == pytest.approx(7200.0)
+    assert fresh.time_budget_s == pytest.approx(7200.0)
+    assert fresh.max_minutes == pytest.approx(120.0)
+    assert fresh.current_learning_iteration == 3494 and fresh.alg.updates_done == 3494
+    assert len(fresh.stage_log) == 1 and fresh.stage_log[0]["stage"] == "full"
+    assert fresh.resume_events == []
+
+
+def test_hash_change_restarts_critic_only_and_resets_noise_only_when_hash_differs(tmp_path):
+    task_one = _task_cfg("shared_mlp")
+    task_one["name"] = "hash_one"
+    train_cfg = _train_cfg("shared_mlp")
+    train_cfg["algorithm"]["action_noise_reset"] = {"joint4": 0.4, "joint5": 0.4, "joint6": 0.4}
+    first = _runner_from_cfgs(tmp_path / "a", task_one, copy.deepcopy(train_cfg), stage="short")
+    first.alg.updates_done = 3
+    first.current_learning_iteration = 3
+    with torch.no_grad():
+        first.policy.std.data.fill_(0.7)
+    first._save_checkpoint("model_3.pt")
+    ckpt = first.last_checkpoint
+
+    same = _runner_from_cfgs(tmp_path / "b", copy.deepcopy(task_one), copy.deepcopy(train_cfg), stage="short")
+    same.load(ckpt, load_optimizer=True)
+    assert same.resume_events == []
+    assert same.alg.critic_only_until == same.alg.critic_only_updates
+    assert torch.allclose(same.policy.std, torch.full_like(same.policy.std, 0.7))
+    assert same.alg.updates_done == 3
+
+    task_two = copy.deepcopy(task_one)
+    task_two["name"] = "hash_two"
+    diff = _runner_from_cfgs(tmp_path / "c", task_two, copy.deepcopy(train_cfg), stage="short")
+    diff.load(ckpt, load_optimizer=True)
+    assert len(diff.resume_events) == 1
+    event = diff.resume_events[0]
+    assert event["from_config_hash"] != event["to_config_hash"]
+    assert event["action_noise_reset"] == {"joint4": 0.4, "joint5": 0.4, "joint6": 0.4}
+    assert diff.alg.critic_only_until == 3 + diff.alg.critic_only_updates
+    assert diff.alg.updates_done == 3
+    name_to_index = {name: i for i, name in enumerate(wb_runner.ACTION_JOINT_NAMES)}
+    std = diff.policy.std.detach()
+    for name in ("joint4", "joint5", "joint6"):
+        assert float(std[name_to_index[name]]) == pytest.approx(0.4)
+    for name in ("joint1", "joint2", "joint3"):
+        assert float(std[name_to_index[name]]) == pytest.approx(0.7)
+    diff.learn(2)
+    assert diff.alg.updates_done == 5
+    assert diff.last_loss_dict["critic_only"] == pytest.approx(1.0)
+    diff.learn(1)
+    assert diff.last_loss_dict["critic_only"] == pytest.approx(0.0)
+
+
+@pytest.mark.skipif(not os.environ.get("CERBERUS_S22_CKPT"), reason="CERBERUS_S22_CKPT unset")
+def test_s22_checkpoint_loads_under_v2_and_matches_v1_actions(tmp_path):
+    ckpt = Path(os.environ["CERBERUS_S22_CKPT"])
+    assert ckpt.is_file(), ckpt
+    task_v1 = train.load_task_config("joint_body_v1")
+    task_v2 = train.load_task_config("joint_body_v2")
+    train_v1 = copy.deepcopy(train.load_training_config("joint_body_v1"))
+    train_v2 = copy.deepcopy(train.load_training_config("joint_body_v2"))
+    for cfg in (train_v1, train_v2):
+        cfg["training"].update(
+            {"num_envs": 8, "num_steps_per_env": 4, "iterations": 3, "save_interval": 100, "export_onnx_on_save": False}
+        )
+        cfg["algorithm"].update({"num_learning_epochs": 1, "num_mini_batches": 1})
+        cfg["estimator"].update({"sigreg_num_slices": 32})
+        cfg["run"]["quick_test_minutes"] = 1e9
+        cfg["_smoke"] = True
+    r1 = _runner_from_cfgs(tmp_path / "v1", task_v1, train_v1, stage="short")
+    r2 = _runner_from_cfgs(tmp_path / "v2", task_v2, train_v2, stage="short")
+    r1.load(str(ckpt), load_optimizer=True)
+    r2.load(str(ckpt), load_optimizer=True)
+    assert len(r2.resume_events) == 1 and r2.resume_events[0]["from_config_hash"] == "244a509f9bd6"
+    assert r1.alg.updates_done == r2.alg.updates_done
+    gen = torch.Generator().manual_seed(5)
+    obs = torch.randn(5, r1.num_obs, generator=gen)
+    high_feat = torch.randn(5, r1.high_feature_dim, generator=gen)
+    with torch.no_grad():
+        a1 = r1.policy.act_inference(obs)
+        a2 = r2.policy.act_inference(obs)
+        s1 = r1.policy.act_inference_student(obs, high_feat)
+        s2 = r2.policy.act_inference_student(obs, high_feat)
+    assert torch.allclose(a1, a2, atol=1e-6, rtol=0.0)
+    assert torch.allclose(s1, s2, atol=1e-6, rtol=0.0)
+    assert torch.allclose(r1.policy.std, r2.policy.std, atol=1e-7, rtol=0.0)

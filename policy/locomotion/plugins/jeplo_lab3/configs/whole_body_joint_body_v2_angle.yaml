@@ -1,0 +1,12 @@
+extends: joint_body_v2
+
+meta:
+  schema: 1
+  name: whole_body_joint_body_v2_angle
+task_config: joint_body_v2_angle
+
+algorithm:
+  action_noise_reset:
+    joint4: 0.4
+    joint5: 0.4
+    joint6: 0.4

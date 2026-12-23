@@ -216,6 +216,7 @@ class WholeBodyPPO:
         self.learning_rate = learning_rate
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
         self.critic_only_updates = int(critic_only_updates)
+        self.critic_only_until = self.critic_only_updates
         self.updates_done = 0
 
         self.num_envs = num_envs
@@ -317,8 +318,12 @@ class WholeBodyPPO:
                 param.requires_grad_(not freeze)
         policy.std.requires_grad_(not freeze)
 
+    def restart_critic_only(self):
+        """Run the critic-only phase again from the current update count without resetting it."""
+        self.critic_only_until = self.updates_done + self.critic_only_updates
+
     def update(self):
-        critic_only = self.updates_done < self.critic_only_updates
+        critic_only = self.updates_done < self.critic_only_until
         if critic_only:
             self._freeze_for_critic_only(True)
         try:

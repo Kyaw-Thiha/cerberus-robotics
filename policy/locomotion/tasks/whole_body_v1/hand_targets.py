@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 import torch
 
 _FAMILIES: tuple[str, ...] = ("reachable", "low", "high", "stowed")
 _FAMILY_INDEX = {name: i for i, name in enumerate(_FAMILIES)}
+_REPO_ROOT = Path(__file__).resolve().parents[4]
 
 
 def _normalize(quat: torch.Tensor) -> torch.Tensor:
@@ -133,9 +135,14 @@ class HandTargetSampler:
             raise ValueError(f"default_arm_q must be ({self._n_arm},), got {tuple(default_arm_q.shape)}")
         self._default_q = default_arm_q.to(device=self._device, dtype=self._dtype)
 
+        self._reachable_x_filter = "joint1_limit_deg" in self._targets["reachable"]
+        self._filter_reachable_poses(cfg)
+        self._pool = self._load_pool()
+
         self._initialized = torch.zeros(n, dtype=torch.bool, device=self._device)
         self._family_probs = torch.zeros((n, len(_FAMILIES)), dtype=self._dtype, device=self._device)
         self._family_probs[:, _FAMILY_INDEX["reachable"]] = 1.0
+        self._current_family = torch.zeros(n, dtype=torch.long, device=self._device)
         self._current_pos = torch.zeros((n, 3), dtype=self._dtype, device=self._device)
         self._current_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self._device).expand(n, 4).clone()
         self._start_pos = self._current_pos.clone()
@@ -145,6 +152,50 @@ class HandTargetSampler:
         self._move_elapsed = torch.zeros(n, dtype=self._dtype, device=self._device)
         self._timer = torch.zeros(n, dtype=self._dtype, device=self._device)
         self._wait = torch.full((n,), self._resample_lo, dtype=self._dtype, device=self._device)
+
+    def _filter_reachable_poses(self, cfg: Mapping[str, Any]) -> None:
+        reachable = self._targets["reachable"]
+        if "joint1_limit_deg" not in reachable:
+            return
+        limit = math.radians(float(reachable["joint1_limit_deg"]))
+        keep = self._poses_q[:, 0].abs() <= limit
+        poses = self._poses_q[keep]
+        if poses.shape[0] == 0:
+            raise ValueError("reachable pose set is empty after the joint1 limit filter")
+        pos, _ = self._fk(poses)
+        keep = pos[:, 0] - self._pos_radius > self._x_min
+        poses = poses[keep]
+        if poses.shape[0] == 0:
+            raise ValueError("reachable pose set is empty after the x_min_m filter")
+        self._poses_q = poses
+
+    def _load_pool(self) -> dict[str, tuple[torch.Tensor, torch.Tensor]]:
+        value = self._targets.get("pool_npz")
+        if value is None:
+            return {}
+        path = Path(value)
+        if not path.is_absolute():
+            path = _REPO_ROOT / path
+        if not path.is_file():
+            raise FileNotFoundError(f"target pool npz not found: {path}")
+        import numpy as np
+
+        pool: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
+        with np.load(path) as data:
+            for family in ("low", "high"):
+                pos_key, quat_key = f"{family}_pos", f"{family}_quat"
+                if pos_key not in data or quat_key not in data:
+                    raise ValueError(f"{path}: missing {pos_key!r} or {quat_key!r}")
+                pos = torch.as_tensor(data[pos_key], device=self._device, dtype=self._dtype)
+                quat = torch.as_tensor(data[quat_key], device=self._device, dtype=self._dtype)
+                if pos.ndim != 2 or pos.shape[1] != 3 or pos.shape[0] == 0:
+                    raise ValueError(f"{path}: {pos_key} must be (M,3), got {tuple(pos.shape)}")
+                if quat.shape != (pos.shape[0], 4):
+                    raise ValueError(f"{path}: {quat_key} must be ({pos.shape[0]},4), got {tuple(quat.shape)}")
+                if not bool(torch.isfinite(pos).all() and torch.isfinite(quat).all()):
+                    raise ValueError(f"{path}: {family} pool has non-finite values")
+                pool[family] = (pos, _normalize(quat))
+        return pool
 
     def _rand(self, shape: tuple[int, ...]) -> torch.Tensor:
         return torch.rand(shape, device=self._device, generator=self._generator, dtype=self._dtype)
@@ -156,7 +207,7 @@ class HandTargetSampler:
         fallback[:, 0] = 1.0
         return torch.where(norm > 1e-8, vec / norm.clamp_min(1e-8), fallback)
 
-    def _draw_reachable(self, count: int) -> tuple[torch.Tensor, torch.Tensor]:
+    def _draw_reachable_once(self, count: int) -> tuple[torch.Tensor, torch.Tensor]:
         index = torch.randint(
             0, self._poses_q.shape[0], (count,), device=self._device, generator=self._generator
         )
@@ -170,6 +221,24 @@ class HandTargetSampler:
             self._unit_sphere(count), self._rot_radius * self._rand((count,)).pow(1.0 / 3.0)
         )
         return pos + offset, _normalize(quat_mul(quat, delta_rot))
+
+    def _draw_reachable(self, count: int) -> tuple[torch.Tensor, torch.Tensor]:
+        if not self._reachable_x_filter:
+            return self._draw_reachable_once(count)
+        out_pos = torch.zeros((count, 3), dtype=self._dtype, device=self._device)
+        out_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self._device).expand(count, 4).clone()
+        unresolved = torch.arange(count, device=self._device, dtype=torch.long)
+        for _ in range(self._max_tries):
+            if unresolved.numel() == 0:
+                break
+            pos, quat = self._draw_reachable_once(unresolved.numel())
+            valid = pos[:, 0] > self._x_min
+            out_pos[unresolved[valid]] = pos[valid]
+            out_quat[unresolved[valid]] = quat[valid]
+            unresolved = unresolved[~valid]
+        if unresolved.numel() > 0:
+            raise RuntimeError("could not draw a reachable target with x > x_min_m")
+        return out_pos, out_quat
 
     def _draw_bounded(self, count: int, height_range: tuple[float, float]) -> tuple[torch.Tensor, torch.Tensor]:
         h_lo, h_hi = height_range
@@ -218,6 +287,10 @@ class HandTargetSampler:
         name = _FAMILIES[family_index]
         if name == "reachable":
             return self._draw_reachable(count)
+        if name in self._pool:
+            pos, quat = self._pool[name]
+            index = torch.randint(0, pos.shape[0], (count,), device=self._device, generator=self._generator)
+            return pos[index], quat[index]
         if name == "low":
             return self._draw_bounded(count, self._low_h)
         if name == "high":
@@ -278,6 +351,7 @@ class HandTargetSampler:
         probs = self._family_matrix(ids, family)
         self._family_probs[ids] = probs
         family_index = torch.multinomial(probs, 1, generator=self._generator).squeeze(-1)
+        self._current_family[ids] = family_index
         pos, quat = self._draw_for_ids(ids, family_index)
         self._goal_pos[ids] = pos
         self._goal_quat[ids] = quat
@@ -321,7 +395,11 @@ class HandTargetSampler:
         self._wait[ids] = self._resample_lo + (self._resample_hi - self._resample_lo) * self._rand((n,))
         self._initialized[ids] = True
         if family is not None:
-            self._family_probs[ids] = self._family_matrix(ids, family)
+            probs = self._family_matrix(ids, family)
+            self._family_probs[ids] = probs
+            self._current_family[ids] = torch.multinomial(
+                probs, 1, generator=self._generator
+            ).squeeze(-1)
 
     def step(self, dt: float) -> tuple[torch.Tensor, torch.Tensor]:
         """Advance timers; returns current position (N,3) and quaternion xyzw (N,4)."""
@@ -351,6 +429,7 @@ class HandTargetSampler:
             due_ids = torch.nonzero(due, as_tuple=False).squeeze(-1)
             probs = self._family_probs[due_ids]
             family_index = torch.multinomial(probs, 1, generator=self._generator).squeeze(-1)
+            self._current_family[due_ids] = family_index
             pos, quat = self._draw_for_ids(due_ids, family_index)
             self._start_pos[due_ids] = self._current_pos[due_ids]
             self._start_quat[due_ids] = self._current_quat[due_ids]
@@ -368,8 +447,13 @@ class HandTargetSampler:
         """Current smoothed position (N,3) and quaternion xyzw (N,4) in the heading frame."""
         return self._current_pos, self._current_quat
 
+    def current_family(self) -> torch.Tensor:
+        """Family index (N,) of each env's current goal; see FAMILIES for the order."""
+        return self._current_family
+
 
 __all__ = [
+    "FAMILIES",
     "HandTargetSampler",
     "quat_from_axis_angle",
     "quat_from_euler_xyz",
@@ -378,3 +462,5 @@ __all__ = [
     "quat_slerp",
     "quat_to_matrix",
 ]
+
+FAMILIES = _FAMILIES

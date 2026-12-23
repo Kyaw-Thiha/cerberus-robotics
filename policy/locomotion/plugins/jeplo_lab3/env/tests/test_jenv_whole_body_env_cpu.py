@@ -801,6 +801,28 @@ def test_hand_error_heading_frame_invariance_and_tilt_sink_sensitivity(env_ctx):
     assert pos_s.item() != pytest.approx(pos0.item(), abs=1e-3)
 
 
+def test_target_equal_to_current_hand_pose_gives_zero_angle_error_through_frames(env_ctx):
+    env = _make_env(env_ctx, n=2)
+    _init_episodes(env)
+    hand_pos = torch.tensor([0.5, 0.1, 0.2]).repeat(2, 1)
+    hand_quat = _quat_from_euler(0.3, -0.2, 0.4).expand(2, 4)
+    _set_state(
+        env,
+        root_pos=torch.tensor([0.3, -0.2, 0.38]),
+        root_quat=torch.tensor([0.0, 0.0, 0.0, 1.0]),
+        hand_pos=hand_pos,
+        hand_quat=hand_quat,
+    )
+    pos_h, quat_h = env.hand_state()
+    env._target_pos_h.copy_(pos_h)
+    env._target_quat_h.copy_(quat_h)
+    frames = env._hand_and_target_frames()
+    pos_err = torch.linalg.norm(frames["target_pos_b"] - frames["hand_pos_b"], dim=-1)
+    rot_err = env_ctx.mod._quat_angle(frames["hand_quat_b"], frames["target_quat_b"])
+    assert float(pos_err.max()) < 1e-5
+    assert float(rot_err.max()) < 1e-6
+
+
 # --------------------------------------------------------------------------- rewards
 def test_reward_heads_sum_and_standing_height_and_posture_penalties(env_ctx):
     env = _make_env(env_ctx, n=3)
@@ -827,6 +849,18 @@ def test_reward_heads_sum_and_standing_height_and_posture_penalties(env_ctx):
     assert env._episode_sums["hip_pos_penalty_l1"][2].item() < 0.0
     # hand head is zero when hand terms absent / zero? hand pose tracking is positive (not standing-specific)
     assert heads[0, 1].item() != 0.0
+
+
+def test_v2_rewards_log_split_hand_terms_and_level_body(env_ctx):
+    env = _make_env(env_ctx, n=3, config_name="joint_body_v2")
+    _init_episodes(env)
+    env._pre_physics_step(torch.zeros(3, 18))
+    _set_state(env, root_pos=[0.0, 0.0, 0.38])
+    env._get_rewards()
+    for name in ("hand_position_tracking", "hand_angle_tracking", "level_body"):
+        assert name in env._episode_sums, name
+    assert "hand_position_tracking" in env._reward_weights and "hand_angle_tracking" in env._reward_weights
+    assert env._reward_weights["level_body"] == -2.5
 
 
 def test_rewards_without_hand_terms_and_debug_paper_table(env_ctx):

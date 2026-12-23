@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 from collections.abc import Mapping
@@ -56,7 +57,10 @@ _TARGET_KEYS = {
     "body_box_max_m",
     "body_box_margin_m",
     "max_tries",
+    "pool_npz",
 }
+_REACHABLE_TARGET_KEYS = {"position_radius_m", "rotation_radius_deg"}
+_REACHABLE_TARGET_OPTIONAL_KEYS = {"joint1_limit_deg"}
 _STAGE_KEYS = {
     "standing_share",
     "speed_max_mps",
@@ -71,6 +75,7 @@ _STAGES_KEYS = {
     "advance_no_fall_rate",
     "max_stage_time_h",
     "full_disturbance_start_fraction",
+    "long_start",
     "short",
     "slow",
     "reach",
@@ -100,6 +105,14 @@ _REWARD_KEYS = {
     "paper_params",
     "tables",
 }
+_REWARD_OPTIONAL_KEYS = {
+    "hand_position_tracking",
+    "hand_angle_tracking",
+    "level_body",
+}
+_HAND_POSITION_KEYS = {"wide_amplitude", "wide_scale_m", "narrow_amplitude", "narrow_scale_m"}
+_HAND_ANGLE_KEYS = {"wide_amplitude", "wide_scale_rad", "narrow_amplitude", "narrow_scale_rad"}
+_LEVEL_BODY_KEYS = {"off_when_standing_families"}
 _PAPER_PARAM_KEYS = {
     "planar_vel_std",
     "yaw_rate_std",
@@ -129,6 +142,9 @@ _JEPLO_TABLE_TERMS = {
     "hip_pos_penalty_l1",
     "joint_pos_penalty_l1",
     "hand_pose_tracking",
+    "hand_position_tracking",
+    "hand_angle_tracking",
+    "level_body",
     "feet_on_ground",
     "base_tilt_tolerance",
     "arm_action_rate",
@@ -179,6 +195,14 @@ def _check_keys(node: Any, allowed: set[str], path: str) -> None:
     unknown = sorted(set(node) - allowed)
     _require(not unknown, f"unknown config key(s) at {path}: {unknown}")
     missing = sorted(allowed - set(node))
+    _require(not missing, f"missing config key(s) at {path}: {missing}")
+
+
+def _check_optional_keys(node: Any, required: set[str], optional: set[str], path: str) -> None:
+    _require(isinstance(node, Mapping), f"{path} must be a mapping")
+    unknown = sorted(set(node) - required - optional)
+    _require(not unknown, f"unknown config key(s) at {path}: {unknown}")
+    missing = sorted(required - set(node))
     _require(not missing, f"missing config key(s) at {path}: {missing}")
 
 
@@ -252,12 +276,24 @@ def validate_config(config: Mapping[str, Any]) -> None:
     )
 
     targets = config["targets"]
-    _check_keys(targets, _TARGET_KEYS, "targets")
+    _check_optional_keys(targets, _TARGET_KEYS - {"pool_npz"}, {"pool_npz"}, "targets")
     _pair(targets["resample_interval_s"], "targets.resample_interval_s")
     _require(float(targets["move_duration_s"]) > 0.0, "targets.move_duration_s must be positive")
-    _check_keys(targets["reachable"], {"position_radius_m", "rotation_radius_deg"}, "targets.reachable")
+    _check_optional_keys(
+        targets["reachable"], _REACHABLE_TARGET_KEYS, _REACHABLE_TARGET_OPTIONAL_KEYS, "targets.reachable"
+    )
     _require(float(targets["reachable"]["position_radius_m"]) >= 0.0, "targets.reachable.position_radius_m < 0")
     _require(float(targets["reachable"]["rotation_radius_deg"]) >= 0.0, "targets.reachable.rotation_radius_deg < 0")
+    if "joint1_limit_deg" in targets["reachable"]:
+        _require(
+            float(targets["reachable"]["joint1_limit_deg"]) > 0.0,
+            "targets.reachable.joint1_limit_deg must be positive",
+        )
+    if "pool_npz" in targets:
+        _require(
+            isinstance(targets["pool_npz"], str) and bool(targets["pool_npz"]),
+            "targets.pool_npz must be a non-empty path string",
+        )
     for family in ("low", "high"):
         _check_keys(targets[family], {"height_m"}, f"targets.{family}")
         _pair(targets[family]["height_m"], f"targets.{family}.height_m")
@@ -277,13 +313,15 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _require(float(commands["yaw_rate_max_rad_s"]) >= 0.0, "commands.yaw_rate_max_rad_s must be >= 0")
 
     stages = config["stages"]
-    _check_keys(stages, _STAGES_KEYS, "stages")
+    _check_optional_keys(stages, _STAGES_KEYS - {"long_start"}, {"long_start"}, "stages")
     order = list(stages["order"])
     _require(order == ["short", "slow", "reach", "full"], "stages.order must be [short, slow, reach, full]")
     _require(0.0 <= float(stages["advance_no_fall_rate"]) <= 1.0, "stages.advance_no_fall_rate out of range")
     _require(float(stages["max_stage_time_h"]) > 0.0, "stages.max_stage_time_h must be positive")
     frac = float(stages["full_disturbance_start_fraction"])
     _require(0.0 <= frac <= 1.0, "stages.full_disturbance_start_fraction out of range")
+    if "long_start" in stages:
+        _require(stages["long_start"] in order, "stages.long_start must be one of the configured stages")
     for stage_name in order:
         stage = stages[stage_name]
         _check_keys(stage, _STAGE_KEYS, f"stages.{stage_name}")
@@ -304,7 +342,7 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _require(float(disturbances["hand_force_duration_s"]) > 0.0, "hand_force_duration_s must be positive")
 
     rewards = config["rewards"]
-    _check_keys(rewards, _REWARD_KEYS, "rewards")
+    _check_optional_keys(rewards, _REWARD_KEYS, _REWARD_OPTIONAL_KEYS, "rewards")
     _require(float(rewards["step_dt"]) > 0.0, "rewards.step_dt must be positive")
     _pair(rewards["height_band_standing_m"], "rewards.height_band_standing_m")
     _require(float(rewards["base_height_target_m"]) > 0.0, "rewards.base_height_target_m must be positive")
@@ -315,6 +353,33 @@ def validate_config(config: Mapping[str, Any]) -> None:
     )
     _check_keys(rewards["base_tilt_tolerance"], {"tolerance_rad", "width_rad"}, "rewards.base_tilt_tolerance")
     _check_keys(rewards["arm_contact"], {"contact_force_threshold_n"}, "rewards.arm_contact")
+    _require(
+        ("hand_position_tracking" in rewards) == ("hand_angle_tracking" in rewards),
+        "rewards.hand_position_tracking and rewards.hand_angle_tracking must be given together",
+    )
+    if "hand_position_tracking" in rewards:
+        hp = rewards["hand_position_tracking"]
+        _check_keys(hp, _HAND_POSITION_KEYS, "rewards.hand_position_tracking")
+        for key in ("wide_scale_m", "narrow_scale_m"):
+            _require(float(hp[key]) > 0.0, f"rewards.hand_position_tracking.{key} must be positive")
+        for key in ("wide_amplitude", "narrow_amplitude"):
+            _require(float(hp[key]) >= 0.0, f"rewards.hand_position_tracking.{key} must be >= 0")
+        ha = rewards["hand_angle_tracking"]
+        _check_keys(ha, _HAND_ANGLE_KEYS, "rewards.hand_angle_tracking")
+        for key in ("wide_scale_rad", "narrow_scale_rad"):
+            _require(float(ha[key]) > 0.0, f"rewards.hand_angle_tracking.{key} must be positive")
+        for key in ("wide_amplitude", "narrow_amplitude"):
+            _require(float(ha[key]) >= 0.0, f"rewards.hand_angle_tracking.{key} must be >= 0")
+    if "level_body" in rewards:
+        lb = rewards["level_body"]
+        _check_keys(lb, _LEVEL_BODY_KEYS, "rewards.level_body")
+        families = lb["off_when_standing_families"]
+        _require(
+            isinstance(families, (list, tuple)) and sorted(families) == sorted(set(families)),
+            "rewards.level_body.off_when_standing_families must be a list of unique families",
+        )
+        unknown = sorted(set(families) - _FAMILIES)
+        _require(not unknown, f"rewards.level_body has unknown families: {unknown}")
     _check_keys(rewards["paper_params"], _PAPER_PARAM_KEYS, "rewards.paper_params")
     _require(float(rewards["paper_params"]["gait_force_sigma_n"]) > 0.0, "gait_force_sigma_n must be positive")
     _require(
@@ -337,17 +402,37 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _require("paper" in rewards["tables"], "rewards.tables.paper is required")
 
 
-def load_config(name_or_path: str | Path = "joint_body_v1") -> dict[str, Any]:
-    """Load and validate a task config by name (``joint_body_v1``) or YAML path."""
+def _resolve_path(name_or_path: str | Path) -> Path:
     path = Path(name_or_path)
     if not path.suffix:
         path = CONFIG_DIR / f"{name_or_path}.yaml"
     if not path.is_file():
         raise FileNotFoundError(f"whole-body config not found at {path}")
+    return path
+
+
+def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
+    """Deep merge ``overlay`` on ``base`` (mappings merge, other values replace)."""
+    merged = {key: copy.deepcopy(value) for key, value in base.items()}
+    for key, value in overlay.items():
+        if isinstance(value, Mapping) and isinstance(merged.get(key), Mapping):
+            merged[key] = deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
+def load_config(name_or_path: str | Path = "joint_body_v1") -> dict[str, Any]:
+    """Load and validate a task config by name (``joint_body_v1``) or YAML path; ``extends`` overlays."""
+    path = _resolve_path(name_or_path)
     with open(path, encoding="utf-8") as handle:
         data = yaml.safe_load(handle)
     if not isinstance(data, dict):
         raise ValueError(f"config {path} did not parse to a mapping")
+    if "extends" in data:
+        extends = data.pop("extends")
+        _require(isinstance(extends, str) and bool(extends), f"config {path} extends must be a config name")
+        data = deep_merge(load_config(extends), data)
     validate_config(data)
     return data
 
@@ -358,4 +443,4 @@ def config_hash(config: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
-__all__ = ["CONFIG_DIR", "config_hash", "load_config", "validate_config"]
+__all__ = ["CONFIG_DIR", "config_hash", "deep_merge", "load_config", "validate_config"]

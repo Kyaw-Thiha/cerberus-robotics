@@ -33,7 +33,7 @@ from policy.locomotion.plugins.jeplo_lab3.env.joint_names import (
     POLICY_JOINT_NAMES,
 )
 from policy.locomotion.tasks.whole_body_v1.config import config_hash
-from policy.locomotion.tasks.whole_body_v1.stages import StageClock
+from policy.locomotion.tasks.whole_body_v1.stages import StageClock, long_start
 
 from . import checkpoint_io
 from .jepa_estimator_sensor_ss import JepaEstimatorSensorSS
@@ -202,6 +202,7 @@ class WholeBodyRunner:
         self.gate_result = None
         self.export_ok = True
         self.last_quick_test = None
+        self.resume_events = []
         self._early_quick_done = False
         self._final_quick_done = False
         self._best_ep_len = None
@@ -265,7 +266,7 @@ class WholeBodyRunner:
             **self._algorithm_kwargs(),
         )
         if stage_clock is None:
-            initial = "slow" if self.run_stage == "long" else "short"
+            initial = long_start(self.task_cfg) if self.run_stage == "long" else "short"
             stage_clock = StageClock(self.task_cfg, stage=initial, time_budget_s=time_budget_s)
         self.stage_clock = stage_clock
         self.stage_log = [{"stage": self.stage_clock.stage, "started_at": datetime.now(UTC).isoformat()}]
@@ -877,7 +878,34 @@ class WholeBodyRunner:
         self.log_dir = os.path.dirname(os.path.abspath(path))
         return self._save_checkpoint(os.path.basename(path))
 
-    def load(self, path: str, load_optimizer: bool = True, whole_body_only: bool = False):
+    def _restart_after_config_change(self, old_hash: str) -> None:
+        self.alg.restart_critic_only()
+        reset = dict(self.alg_cfg.get("action_noise_reset") or {})
+        applied = {}
+        if reset:
+            name_to_index = {name: i for i, name in enumerate(ACTION_JOINT_NAMES)}
+            unknown = sorted(set(reset) - set(name_to_index))
+            if unknown:
+                raise ValueError(f"algorithm.action_noise_reset has unknown joint name(s): {unknown}")
+            with torch.no_grad():
+                for name, std in reset.items():
+                    self.policy.std.data[name_to_index[name]] = float(std)
+                    applied[name] = float(std)
+        event = {
+            "from_config_hash": old_hash,
+            "to_config_hash": self.config_hash,
+            "critic_only_updates": int(self.alg.critic_only_updates),
+            "critic_only_until": int(self.alg.critic_only_until),
+            "action_noise_reset": applied,
+        }
+        self.resume_events.append(event)
+        print(
+            f"[wb resume] config hash changed {old_hash} -> {self.config_hash}: "
+            f"critic-only for {self.alg.critic_only_updates} update(s); action_noise_reset={applied}",
+            flush=True,
+        )
+
+    def load(self, path: str, load_optimizer: bool = True, whole_body_only: bool = False, fresh_clock: bool = False):
         loaded = torch.load(path, map_location=self.device, weights_only=False)
         policy_sd = checkpoint_io.extract_policy_state_dict(loaded)
         if loaded.get("network") == self.network or is_whole_body_state_dict(policy_sd):
@@ -915,6 +943,21 @@ class WholeBodyRunner:
             self.last_good_checkpoint = path
             return loaded.get("infos")
 
+        ckpt_hash = loaded.get("config_hash")
+        if load_optimizer and ckpt_hash is not None and ckpt_hash != self.config_hash:
+            self._restart_after_config_change(str(ckpt_hash))
+
+        if fresh_clock:
+            # New run budget and stage log; weights, optimiser, estimator and counters stay loaded.
+            initial = long_start(self.task_cfg) if self.run_stage == "long" else "short"
+            self.stage_clock = StageClock(self.task_cfg, stage=initial, time_budget_s=self.time_budget_s)
+            self.stage_log = [
+                {"stage": self.stage_clock.stage, "started_at": datetime.now(UTC).isoformat()}
+            ]
+            self._last_env_stage = None
+            self.last_good_checkpoint = path
+            return loaded.get("infos")
+
         saved_run_stage = loaded.get("run_stage")
         clock_state = (loaded.get("curriculum_state") or {}).get("stage_clock")
         if saved_run_stage == self.run_stage == "long" and clock_state is not None:
@@ -942,7 +985,7 @@ class WholeBodyRunner:
             self.stage_log = [{"stage": "short", "started_at": datetime.now(UTC).isoformat()}]
         else:
             # A checkpoint from another run stage (e.g. short -> long) starts a fresh clock.
-            initial = "slow" if self.run_stage == "long" else "short"
+            initial = long_start(self.task_cfg) if self.run_stage == "long" else "short"
             self.stage_clock = StageClock(
                 self.task_cfg, stage=initial, time_budget_s=self.time_budget_s
             )

@@ -1199,6 +1199,44 @@ def _make_runner(
     return runner, env, wrapper, env_cfg, task_cfg, train_cfg, log_dir
 
 
+@pytest.mark.skipif(not os.environ.get("CERBERUS_S22_CKPT"), reason="CERBERUS_S22_CKPT unset")
+def test_v2_resume_from_s22_checkpoint_on_fake_sim_has_finite_losses(sim_ctx, tmp_path):
+    ckpt = Path(os.environ["CERBERUS_S22_CKPT"])
+    assert ckpt.is_file(), ckpt
+    saved = torch.load(ckpt, map_location="cpu", weights_only=False)
+    saved_updates = int(saved["updates_done"])
+    assert saved["config_hash"] == "244a509f9bd6"
+    runner, env, wrapper, env_cfg, task_cfg, train_cfg, log_dir = _make_runner(
+        sim_ctx, "joint_body_v2", tmp_path, stage="long", num_envs=24, num_steps=24, iterations=3,
+        time_budget_s=7200.0,
+    )
+    runner.load(str(ckpt), load_optimizer=True, fresh_clock=True)
+    assert runner.alg.updates_done == saved_updates
+    assert runner.current_learning_iteration == saved_updates
+    assert runner.stage_clock.stage == "full" and runner.stage_clock.elapsed_total_s == 0.0
+    assert runner.resume_events and runner.resume_events[0]["action_noise_reset"] == {}
+    result = runner.learn(3)
+    assert result["updates_run"] == 3
+    assert runner.alg.updates_done == saved_updates + 3
+    assert all(math.isfinite(float(v)) for v in runner.last_loss_dict.values())
+    records = [json.loads(line) for line in (log_dir / "metrics.jsonl").read_text().splitlines() if line.strip()]
+    assert len(records) == 3
+    for rec in records:
+        assert all(math.isfinite(float(v)) for v in rec["losses"].values())
+        assert rec["stage"] == "full" and rec["disturb"] is True
+    per_term = {}
+    for rec in records:
+        per_term.update(
+            {k: v for k, v in rec.get("extras_log", {}).items() if k.startswith("Episode_Reward/")}
+        )
+    for key in (
+        "Episode_Reward/hand_position_tracking",
+        "Episode_Reward/hand_angle_tracking",
+        "Episode_Reward/level_body",
+    ):
+        assert key in per_term and math.isfinite(per_term[key]), (key, sorted(per_term))
+
+
 def test_runner_short_three_updates_quick_test_save_reload_one_update(sim_ctx, tmp_path):
     import time
 
@@ -1392,7 +1430,7 @@ def test_body_fall_and_body_test_scripts_with_real_env(sim_ctx):
 
     # low scenario in body_test, n=24 / steps=30 copies, both bodies
     tcfg = common.load_eval_config("body_test.yaml")
-    scen = {s["name"]: s for s in btest.resolve_scenarios(tcfg)}["low"]
+    scen = {s["name"]: s for s in btest.resolve_scenarios(tcfg)}["standing_low"]
     scen = copy.deepcopy(scen)
     scen["n"] = 24
     scen["steps"] = 30
@@ -1410,7 +1448,7 @@ def test_body_fall_and_body_test_scripts_with_real_env(sim_ctx):
             body_name=bname,
             write_logs=False,
         )
-        assert res["name"] == "low" and res["n"] == 24 and res["steps"] == 30
+        assert res["name"] == "standing_low" and res["n"] == 24 and res["steps"] == 30
         assert res["payload_applied"] is True
         # steps=30 is 0.6 s, all inside the 2 s metric skip window
         assert res["metrics_window"]["n_samples"] == 0

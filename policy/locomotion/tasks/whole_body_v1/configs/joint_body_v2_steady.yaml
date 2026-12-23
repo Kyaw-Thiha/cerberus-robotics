@@ -1,0 +1,11 @@
+extends: joint_body_v2
+
+name: joint_body_v2_steady
+
+rewards:
+  hand_angle_tracking:
+    wide_amplitude: 1.1
+    narrow_amplitude: 0.4
+  tables:
+    jeplo_plus_hand:
+      level_body: -1.25

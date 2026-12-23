@@ -1,0 +1,8 @@
+extends: joint_body_v2
+
+name: joint_body_v2_angle
+
+rewards:
+  hand_angle_tracking:
+    wide_amplitude: 4.4
+    narrow_amplitude: 1.6

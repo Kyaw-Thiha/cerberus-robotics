@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("torch")  # rewards.py needs it
+
 _ROOT = Path(__file__).resolve().parents[1]
 
 

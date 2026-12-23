@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 from policy.interfaces.body_command import HAND_POSE_BASE_VEL, CommandField, CommandSpec
 

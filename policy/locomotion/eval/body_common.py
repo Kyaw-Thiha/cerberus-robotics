@@ -141,7 +141,14 @@ def wilson_interval_95(successes: int, n: int) -> tuple[float, float]:
 
 
 def wilson_report(successes: int, n: int) -> dict[str, Any]:
-    return boxg_common().wilson_summary(int(successes), int(n))
+    raw = boxg_common().wilson_summary(int(successes), int(n))
+    return {
+        "count": int(raw["successes"]),
+        "n": int(raw["n"]),
+        "rate": float(raw["rate"]),
+        "wilson_lo": float(raw["wilson_lo"]),
+        "wilson_hi": float(raw["wilson_hi"]),
+    }
 
 
 def _wilson_bounds(p: float, n: int, z: float) -> tuple[float, float]:
@@ -626,10 +633,24 @@ def select_log_episodes(fall_step: Sequence[int], *, max_fall: int = LOG_N_FALL,
     }
 
 
+def whole_body_config_module():
+    return _load_path(
+        "_body_eval_whole_body_config",
+        REPO_ROOT / "policy/locomotion/tasks/whole_body_v1/config.py",
+    )
+
+
 def task_config(name: str = "joint_body_v1") -> dict[str, Any]:
-    path = REPO_ROOT / "policy/locomotion/tasks/whole_body_v1/configs" / f"{name}.yaml"
-    with open(path, encoding="utf-8") as fh:
-        return yaml.safe_load(fh)
+    """Task config through the task's own loader (supports ``extends`` overlays)."""
+    return whole_body_config_module().load_config(name)
+
+
+def task_config_path(name: str = "joint_body_v1") -> Path:
+    module = whole_body_config_module()
+    path = Path(name)
+    if not path.suffix:
+        path = module.CONFIG_DIR / f"{name}.yaml"
+    return path if path.is_absolute() else REPO_ROOT / path
 
 
 def _rotation_from_axis_angle(axis: np.ndarray, angle: float) -> np.ndarray:
@@ -727,6 +748,115 @@ def sample_hand_targets(
         pos[i] = p
         quat[i] = quat_xyzw_from_matrix(r)
     return {"hand_pos": pos, "hand_quat": quat}
+
+
+def _torch_quat_xyzw_from_matrix(rot: Any) -> Any:
+    """Vectorized torch xyzw unit quaternion(s) from rotation matrix (..., 3, 3)."""
+    import torch
+
+    m = rot
+    trace = m[..., 0, 0] + m[..., 1, 1] + m[..., 2, 2]
+    w = torch.sqrt(torch.clamp(1.0 + trace, min=1e-12)) * 0.5
+    x = (m[..., 2, 1] - m[..., 1, 2]) / (4.0 * w)
+    y = (m[..., 0, 2] - m[..., 2, 0]) / (4.0 * w)
+    z = (m[..., 1, 0] - m[..., 0, 1]) / (4.0 * w)
+    q = torch.stack([x, y, z, w], dim=-1)
+    small = trace < -0.99
+    if bool(small.any()):
+        m_s = m[small]
+        diag = torch.stack([m_s[..., 0, 0], m_s[..., 1, 1], m_s[..., 2, 2]], dim=-1)
+        largest = diag.argmax(dim=-1)
+        q_s = torch.zeros(m_s.shape[:-2] + (4,), dtype=m.dtype, device=m.device)
+        for axis in range(3):
+            sel = largest == axis
+            if not bool(sel.any()):
+                continue
+            sub = m_s[sel]
+            i, j, k = axis, (axis + 1) % 3, (axis + 2) % 3
+            r = torch.sqrt(
+                torch.clamp(1.0 + sub[..., i, i] - sub[..., j, j] - sub[..., k, k], min=1e-12)
+            ) * 0.5
+            q_s[sel, i] = r
+            q_s[sel, j] = (sub[..., j, i] + sub[..., i, j]) / (4.0 * r)
+            q_s[sel, k] = (sub[..., k, i] + sub[..., i, k]) / (4.0 * r)
+            q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
+        q = torch.where(small.unsqueeze(-1), q_s, q)
+    return q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
+
+
+def reachable_pose_set_path() -> Path:
+    """Reachable pose set npz named by the arm-aware v2 config used in training."""
+    arm_cfg = yaml.safe_load(
+        (REPO_ROOT / "policy/locomotion/tasks/arm_aware_v2/configs/arm_aware_v2.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    path = Path(arm_cfg["reachable_pose_set"]["npz_path"])
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
+def draw_training_hand_targets(
+    family: str,
+    count: int,
+    seed: int,
+    task_name: str,
+    *,
+    reachable_poses_path: str | Path | None = None,
+    device: str = "cpu",
+) -> dict[str, np.ndarray]:
+    """Draw static hand targets with the training HandTargetSampler, reachable pose set and torch FK."""
+    import torch
+
+    hand_targets = _load_path(
+        "_body_eval_hand_targets",
+        REPO_ROOT / "policy/locomotion/tasks/whole_body_v1/hand_targets.py",
+    )
+    ops = torch_ops_module()
+    cfg = task_config(task_name)
+    poses_path = Path(reachable_poses_path) if reachable_poses_path is not None else reachable_pose_set_path()
+    if not poses_path.is_file():
+        raise FileNotFoundError(f"reachable pose set npz not found: {poses_path}")
+    with np.load(poses_path, allow_pickle=False) as data:
+        if "poses" not in data:
+            raise ValueError(f"{poses_path}: missing 'poses' array")
+        poses = torch.as_tensor(np.asarray(data["poses"], dtype=np.float32), device=device)
+    arm_names = list(cfg["robot"]["arm_joint_names"])
+    if poses.ndim != 2 or poses.shape[1] != len(arm_names):
+        raise ValueError(f"{poses_path}: poses must be (M, {len(arm_names)}), got {tuple(poses.shape)}")
+    if poses.shape[0] == 0 or not bool(torch.isfinite(poses).all()):
+        raise ValueError(f"{poses_path}: poses must be non-empty and finite")
+
+    def fk(q: Any) -> tuple[Any, Any]:
+        pos, rot = ops.forward_kinematics(q)
+        return pos, _torch_quat_xyzw_from_matrix(rot)
+
+    generator = torch.Generator(device=torch.device(device)).manual_seed(int(seed))
+    sampler = hand_targets.HandTargetSampler(
+        cfg,
+        poses,
+        fk,
+        int(count),
+        device,
+        generator=generator,
+        default_arm_q=torch.zeros(len(arm_names), device=device, dtype=torch.float32),
+    )
+    sampler.sample(None, family)
+    pos, quat = sampler.current()
+    return {
+        "hand_pos": pos.detach().cpu().numpy().astype(np.float64),
+        "hand_quat": quat.detach().cpu().numpy().astype(np.float64),
+    }
+
+
+def assert_targets_forward(hand_pos: Any, min_x: float, scenario_name: str) -> float:
+    """Raise unless every target x is strictly beyond ``min_x`` (no target behind the robot)."""
+    x = np.asarray(hand_pos, dtype=np.float64)[..., 0]
+    actual = float(x.min()) if x.size else float("inf")
+    if not actual > float(min_x):
+        raise ValueError(
+            f"{scenario_name}: drawn hand target x={actual:.4f} m is not > {float(min_x):.4f} m"
+        )
+    return actual
 
 
 def split_observation(obs: Any, extras: Any = None) -> tuple[Any, Any]:
@@ -1031,6 +1161,242 @@ def load_resume(path: str | Path, expected_hash: str) -> dict[str, Any] | None:
     return data
 
 
+# ---- episode start state capture / restore ---------------------------------------------------
+STATE_FIELDS = (
+    "root_pos_w",
+    "root_quat_w",
+    "root_lin_vel_b",
+    "root_ang_vel_b",
+    "joint_pos",
+    "joint_vel",
+    "leg_stiffness",
+    "leg_damping",
+    "payload_kg",
+    "env_origin",
+    "terrain_level",
+    "terrain_col",
+)
+STATE_TOLERANCE_KEYS = {
+    "root_pos_w": "root_pos_m",
+    "root_quat_w": "root_quat",
+    "root_lin_vel_b": "root_lin_vel_mps",
+    "root_ang_vel_b": "root_ang_vel_radps",
+    "joint_pos": "joint_pos_rad",
+    "joint_vel": "joint_vel_radps",
+    "leg_stiffness": "leg_gain",
+    "leg_damping": "leg_gain",
+    "payload_kg": "payload_kg",
+    "env_origin": "env_origin_m",
+    "terrain_level": "terrain_cell",
+    "terrain_col": "terrain_cell",
+}
+
+
+def _np_value(value: Any) -> np.ndarray:
+    if hasattr(value, "detach"):
+        value = value.detach().cpu().numpy()
+    return np.asarray(value)
+
+
+def capture_start_state(raw_env: Any, torch: Any, env_ids: Sequence[int] | None = None) -> dict[str, np.ndarray]:
+    """Full episode start state (robot, gains, payload, terrain) for the selected envs."""
+    del torch
+    state = _require_method(raw_env, "body_state")()
+    num_envs = int(raw_env.num_envs)
+    ids = np.arange(num_envs, dtype=np.int64) if env_ids is None else np.asarray(list(env_ids), dtype=np.int64)
+    robot = getattr(raw_env, "_robot", None)
+    data = getattr(robot, "data", None)
+    joint_pos = _np_value(getattr(data, "joint_pos", state.get("joint_pos")))
+    joint_vel = getattr(data, "joint_vel", None)
+    if joint_vel is None:
+        raise KeyError("env robot data has no joint_vel for episode recording")
+    joint_vel = _np_value(joint_vel)
+    stiffness, damping = _require_method(raw_env, "leg_gains")()
+    stiffness = _np_value(stiffness)
+    damping = _np_value(damping)
+    payload = state.get("payload_mass")
+    if payload is None:
+        payload = _require_method(raw_env, "payload_mass")()
+    payload = _np_value(payload).astype(np.float64).reshape(-1)
+    terrain = getattr(raw_env, "_terrain", None)
+    if terrain is not None:
+        env_origin = _np_value(terrain.env_origins).astype(np.float64)
+        terrain_level = _np_value(terrain.terrain_levels).astype(np.int64).reshape(-1)
+        cols = getattr(raw_env, "_env_terrain_cols", None)
+        terrain_col = (
+            _np_value(cols).astype(np.int64).reshape(-1)
+            if cols is not None
+            else np.zeros(num_envs, dtype=np.int64)
+        )
+    else:
+        env_origin = np.zeros((num_envs, 3), dtype=np.float64)
+        terrain_level = np.zeros(num_envs, dtype=np.int64)
+        terrain_col = np.zeros(num_envs, dtype=np.int64)
+    fields = {
+        "root_pos_w": _np_value(state["root_pos_w"]).astype(np.float64),
+        "root_quat_w": _np_value(state["root_quat_w"]).astype(np.float64),
+        "root_lin_vel_b": _np_value(state["root_lin_vel_b"]).astype(np.float64),
+        "root_ang_vel_b": _np_value(state["root_ang_vel_b"]).astype(np.float64),
+        "joint_pos": joint_pos.astype(np.float64),
+        "joint_vel": joint_vel.astype(np.float64),
+        "leg_stiffness": stiffness.astype(np.float64),
+        "leg_damping": damping.astype(np.float64),
+        "payload_kg": payload,
+        "env_origin": env_origin,
+        "terrain_level": terrain_level,
+        "terrain_col": terrain_col,
+    }
+    return {name: values[ids].copy() for name, values in fields.items()}
+
+
+def _quat_to_matrix_np(quat: Any) -> np.ndarray:
+    x, y, z, w = (float(v) for v in np.asarray(quat, dtype=np.float64).reshape(-1))
+    return np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ]
+    )
+
+
+def _find_gain_actuator(raw_env: Any, stiffness: Any) -> Any:
+    robot = getattr(raw_env, "_robot", None)
+    actuators = getattr(robot, "actuators", None) or {}
+    for actuator in actuators.values():
+        a_stiff = getattr(actuator, "stiffness", None)
+        if a_stiff is None or tuple(a_stiff.shape) != tuple(stiffness.shape):
+            continue
+        if getattr(actuator, "damping", None) is None:
+            continue
+        try:
+            import torch
+
+            same = torch.allclose(a_stiff.to(torch.float32), stiffness.to(torch.float32), atol=1e-5)
+        except Exception:  # noqa: BLE001 - non-tensor actuator stiffness cannot match leg_gains()
+            same = False
+        if same:
+            return actuator
+    raise AttributeError("no robot actuator matches env.leg_gains() for restore")
+
+
+def restore_start_state(
+    raw_env: Any,
+    torch: Any,
+    start_state: Mapping[str, Any],
+    env_id: int,
+    tolerance: Mapping[str, float],
+) -> dict[str, Any]:
+    """Write a recorded episode start state into one env, commit, and report read-back differences.
+
+    Isaac Lab 3.0 writes use the index APIs. Root pose is the root link pose; root velocity is the
+    root centre-of-mass velocity in the world frame (``data.root_lin_vel_b``/``root_ang_vel_b`` are
+    COM velocities expressed in the root-link frame, so they are rotated by the root quaternion).
+    The read-back differences are returned, not raised: filming continues and marks REPLAY DIFFERS.
+    Only errors while writing propagate.
+    """
+    robot = getattr(raw_env, "_robot", None)
+    if robot is None:
+        raise AttributeError("env has no _robot to restore state into")
+    device = torch.device(raw_env.device)
+    ids = torch.tensor([int(env_id)], device=device, dtype=torch.long)
+    root_pos = np.asarray(start_state["root_pos_w"], dtype=np.float64).reshape(3)
+    root_quat = np.asarray(start_state["root_quat_w"], dtype=np.float64).reshape(4) / max(
+        float(np.linalg.norm(start_state["root_quat_w"])), 1e-12
+    )
+    root_pose = torch.tensor([[*root_pos, *root_quat]], device=device, dtype=torch.float32)
+    if hasattr(robot, "write_root_pose_to_sim_index"):
+        robot.write_root_pose_to_sim_index(root_pose=root_pose, env_ids=ids)
+    else:  # Lab 2.x fallback
+        robot.write_root_pose_to_sim(root_pose, env_ids=ids)
+    rot = _quat_to_matrix_np(root_quat)
+    lin_w = rot @ np.asarray(start_state["root_lin_vel_b"], dtype=np.float64).reshape(3)
+    ang_w = rot @ np.asarray(start_state["root_ang_vel_b"], dtype=np.float64).reshape(3)
+    root_vel = torch.tensor([[*lin_w, *ang_w]], device=device, dtype=torch.float32)
+    if hasattr(robot, "write_root_velocity_to_sim_index"):
+        robot.write_root_velocity_to_sim_index(root_velocity=root_vel, env_ids=ids)
+    else:  # Lab 2.x fallback
+        robot.write_root_velocity_to_sim(root_vel, env_ids=ids)
+    joint_pos = torch.as_tensor(
+        np.asarray(start_state["joint_pos"], dtype=np.float32).reshape(1, -1), device=device
+    )
+    joint_vel = torch.as_tensor(
+        np.asarray(start_state["joint_vel"], dtype=np.float32).reshape(1, -1), device=device
+    )
+    if hasattr(robot, "write_joint_position_to_sim_index") and hasattr(
+        robot, "write_joint_velocity_to_sim_index"
+    ):
+        robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=ids)
+        robot.write_joint_velocity_to_sim_index(velocity=joint_vel, env_ids=ids)
+    else:  # Lab 2.x fallback (same fallback as whole_body_env._arm_reset)
+        robot.write_joint_state_to_sim(joint_pos, joint_vel, env_ids=ids)
+
+    stiffness_now, _damping_now = _require_method(raw_env, "leg_gains")()
+    actuator = _find_gain_actuator(raw_env, stiffness_now)
+    stiffness_target = torch.as_tensor(
+        np.asarray(start_state["leg_stiffness"], dtype=np.float32).reshape(1, -1), device=device
+    )
+    damping_target = torch.as_tensor(
+        np.asarray(start_state["leg_damping"], dtype=np.float32).reshape(1, -1), device=device
+    )
+    a_stiff = actuator.stiffness
+    a_damp = actuator.damping
+    a_stiff[ids] = stiffness_target.to(device=a_stiff.device, dtype=a_stiff.dtype)
+    a_damp[ids] = damping_target.to(device=a_damp.device, dtype=a_damp.dtype)
+
+    _require_method(raw_env, "set_payload_mass")(
+        float(np.asarray(start_state["payload_kg"]).reshape(-1)[0]), env_ids=[int(env_id)]
+    )
+    terrain = getattr(raw_env, "_terrain", None)
+    if terrain is not None:
+        origin = torch.as_tensor(
+            np.asarray(start_state["env_origin"], dtype=np.float32).reshape(1, 3),
+            device=terrain.env_origins.device,
+            dtype=terrain.env_origins.dtype,
+        )
+        terrain.env_origins[ids.to(terrain.env_origins.device)] = origin
+        level = torch.as_tensor(
+            np.asarray(start_state["terrain_level"], dtype=np.int64).reshape(1),
+            device=terrain.terrain_levels.device,
+            dtype=terrain.terrain_levels.dtype,
+        )
+        level_ids = ids.to(terrain.terrain_levels.device)
+        terrain.terrain_levels[level_ids] = level
+        cols = getattr(raw_env, "_env_terrain_cols", None)
+        if cols is not None:
+            col = torch.as_tensor(
+                np.asarray(start_state["terrain_col"], dtype=np.int64).reshape(1),
+                device=cols.device,
+                dtype=cols.dtype,
+            )
+            cols[ids.to(cols.device)] = col
+    scene = getattr(raw_env, "scene", None)
+    if scene is not None and hasattr(scene, "write_data_to_sim"):
+        scene.write_data_to_sim()
+
+    got = capture_start_state(raw_env, torch, [int(env_id)])
+    want = {name: np.asarray(start_state[name]) for name in STATE_FIELDS}
+    diffs: dict[str, float] = {}
+    mismatches: list[dict[str, Any]] = []
+    for name in STATE_FIELDS:
+        tol_key = STATE_TOLERANCE_KEYS[name]
+        if tol_key not in tolerance:
+            raise KeyError(f"restore tolerance missing {tol_key!r}")
+        diff = float(np.max(np.abs(got[name] - want[name])))
+        diffs[tol_key] = max(diffs.get(tol_key, 0.0), diff)
+        limit = float(tolerance[tol_key])
+        if not diff <= limit:
+            mismatches.append(
+                {
+                    "field": name,
+                    "tolerance_key": tol_key,
+                    "diff": diff,
+                    "tolerance": limit,
+                }
+            )
+    return {"diffs": diffs, "mismatches": mismatches, "ok": not mismatches}
+
+
 # ---- shared evaluation loop -------------------------------------------------------------------
 def _quat_slerp_path(torch, q0: Any, q1: Any, alpha: Any) -> Any:
     dot = (q0 * q1).sum(dim=-1, keepdim=True)
@@ -1067,10 +1433,15 @@ def run_eval_loop(
     on_step: Any = None,
     stop_step: int | None = None,
     on_started: Any = None,
+    restore: Mapping[str, Any] | None = None,
+    restore_env_id: int | None = None,
+    restore_tolerance: Mapping[str, float] | None = None,
+    capture_record: bool = False,
 ) -> dict[str, Any]:
     """One reset/step/fall/log loop shared by the fall test and body test (all env calls on ``raw_env``).
 
     ``drop_is_fall=False`` keeps the drop out of the score (a crouch is allowed) but still reports it in ``fell_old_all``.
+    ``restore`` replays a recorded episode start state into ``restore_env_id`` right after reset and asserts it.
     """
     import torch
 
@@ -1084,6 +1455,11 @@ def run_eval_loop(
     steps = int(steps)
     if not 1 <= n_score <= num_envs:
         raise ValueError(f"n_score {n_score} outside 1..{num_envs}")
+    if restore is not None:
+        if restore_env_id is None or not 0 <= int(restore_env_id) < num_envs:
+            raise ValueError(f"restore_env_id {restore_env_id!r} outside 0..{num_envs - 1}")
+        if restore_tolerance is None:
+            raise ValueError("restore_tolerance is required with restore")
     device = torch.device(env.device)
     mapping = action_mapping("joint_body_v1")
     joints = policy_joint_names()
@@ -1147,6 +1523,32 @@ def run_eval_loop(
     policy_obs = torch.as_tensor(policy_obs, dtype=torch.float32, device=device)
     if depth is not None:
         depth = torch.as_tensor(depth, dtype=torch.float32, device=device)
+    restore_report = None
+    if restore is not None:
+        restore_report = restore_start_state(
+            raw_env, torch, restore["start_state"], int(restore_env_id), restore_tolerance
+        )
+        # Re-apply the original pre-reset command so the refreshed observation sees the same target/command.
+        cmd_rec = restore.get("command") or {}
+        r_hp = cmd_rec.get("reset_hand_pos", hp0)
+        r_hq = cmd_rec.get("reset_hand_quat", hq0)
+        r_hp = torch.as_tensor(np.asarray(r_hp), dtype=torch.float32, device=device).reshape(1, 3)
+        r_hq = torch.as_tensor(np.asarray(r_hq), dtype=torch.float32, device=device).reshape(1, 4)
+        _require_method(raw_env, "set_command")(
+            r_hp.expand(num_envs, 3), r_hq.expand(num_envs, 4), base_lin, base_yaw, env_ids=None
+        )
+        if arm_targets is not None:
+            _require_method(raw_env, "set_arm_joint_targets")(arm_targets[0], env_ids=None)
+        elif bool(cmd_rec.get("initial_arm_stowed", initial_arm_stowed)):
+            _require_method(raw_env, "set_arm_joint_targets")(torch.zeros(num_envs, 6, device=device), env_ids=None)
+        if hasattr(env, "get_observations"):
+            refreshed = env.get_observations()
+            obs_container, extra = unpack_observations(refreshed)
+            policy_obs, depth = split_observation(obs_container, extra)
+            policy_obs = torch.as_tensor(policy_obs, dtype=torch.float32, device=device)
+            if depth is not None:
+                depth = torch.as_tensor(depth, dtype=torch.float32, device=device)
+    start_state_capture = capture_start_state(raw_env, torch) if capture_record else None
     if on_started is not None:
         on_started()
     body.reset(list(range(num_envs)))
@@ -1172,12 +1574,39 @@ def run_eval_loop(
         path_quat = _quat_slerp_path(torch, q0e, qte, alpha.view(steps, 1).expand(steps, num_envs))
 
     gains_seen = read_leg_gains(raw_env)
+    record_context = None
+    if capture_record:
+        record_context = {
+            "start_state": start_state_capture,
+            "path_pos": None if path_pos is None else path_pos.detach().cpu().numpy().astype(np.float64),
+            "path_quat": None if path_quat is None else path_quat.detach().cpu().numpy().astype(np.float64),
+            "target_pos_const": None
+            if target_pos_const is None
+            else target_pos_const.detach().cpu().numpy().astype(np.float64),
+            "target_quat_const": None
+            if target_quat_const is None
+            else target_quat_const.detach().cpu().numpy().astype(np.float64),
+            "reset_hand_pos": _np_value(hp0).astype(np.float64),
+            "reset_hand_quat": _np_value(hq0).astype(np.float64),
+            "base_lin_vel": base_lin.detach().cpu().numpy().astype(np.float64),
+            "base_yaw_rate": base_yaw.detach().cpu().numpy().astype(np.float64),
+            "arm_targets": None
+            if arm_targets is None
+            else arm_targets.detach().cpu().numpy().astype(np.float64),
+            "static_smooth": static_smooth,
+            "move_duration_s": move_duration,
+            "initial_arm_stowed": initial_arm_stowed,
+            "payload_kg": command.get("payload_kg"),
+            "steps": steps,
+            "dt": float(dt),
+        }
     ring = StepLogRing(steps, num_envs, device) if write_logs else None
     pos_err = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     ori_err = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     vel_err = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     heights = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     pitches = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
+    rolls = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
 
     fallen = torch.zeros(num_envs, dtype=torch.bool, device=device)
     fell_old = torch.zeros(num_envs, dtype=torch.bool, device=device)
@@ -1270,11 +1699,13 @@ def run_eval_loop(
                     vel_e = torch.linalg.norm(lin_vel_b[:, :2] - base_lin, dim=-1)
                     qx, qy, qz, qw = root_quat[:, 0], root_quat[:, 1], root_quat[:, 2], root_quat[:, 3]
                     pitch = torch.asin((2.0 * (qw * qy - qx * qz)).clamp(-1.0, 1.0))
+                    roll = torch.atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
                     pos_err[step] = pos_e[:n_score].detach().cpu().numpy()
                     ori_err[step] = ori_e[:n_score].detach().cpu().numpy()
                     vel_err[step] = vel_e[:n_score].detach().cpu().numpy()
                     heights[step] = root_z[:n_score].detach().cpu().numpy()
                     pitches[step] = pitch[:n_score].detach().cpu().numpy()
+                    rolls[step] = roll[:n_score].detach().cpu().numpy()
 
                 if ring is not None:
                     torques, contacts = read_robot_extras(raw_env, torch, device, num_envs)
@@ -1357,8 +1788,9 @@ def run_eval_loop(
             "vel_err": vel_err,
             "heights": heights,
             "pitches": pitches,
+            "rolls": rolls,
         }
-    return {
+    result = {
         "steps": steps,
         "n_envs": num_envs,
         "n_score": n_score,
@@ -1373,6 +1805,13 @@ def run_eval_loop(
         "log": log_info,
         "metrics": metrics,
     }
+    if restore_report is not None:
+        result["restore_diffs"] = restore_report["diffs"]
+        result["restore_mismatches"] = restore_report["mismatches"]
+        result["restore_ok"] = restore_report["ok"]
+    if record_context is not None:
+        result["record_context"] = record_context
+    return result
 
 
 def json_safe(value: Any) -> Any:
@@ -1469,4 +1908,11 @@ __all__ = [
     "wilson_interval_95",
     "wilson_report",
     "write_json",
+    "assert_targets_forward",
+    "capture_start_state",
+    "draw_training_hand_targets",
+    "reachable_pose_set_path",
+    "restore_start_state",
+    "task_config_path",
+    "whole_body_config_module",
 ]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import sys
 import types
@@ -82,13 +83,60 @@ def _write_replay_npz(path: Path, replay: dict) -> Path:
     return path
 
 
+def _minimal_record(eid: int, label: str, scenario: str, family: str = "reachable") -> dict:
+    return {
+        "episode_id": int(eid),
+        "scenario": scenario,
+        "family": family,
+        "label": label,
+        "no_fall": label != "fell",
+        "reached": label == "reached",
+        "reached_strict": label == "reached",
+        "seeds": {"scenario": 301, "env": 301, "target_sampler": 301},
+        "steps": 4,
+        "dt": 0.02,
+        "start_state": {},
+        "command": {},
+    }
+
+
+def _write_body_test_json(path: Path, body: str, scenarios: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"bodies": {body: {"scenarios": scenarios}}}))
+    return path
+
+
+def _video_body_rows() -> dict:
+    out = {}
+    for scenario, family in (
+        ("standing_normal", "reachable"),
+        ("standing_low", "low"),
+        ("walking_reach", "reachable"),
+        ("replay_path_true", "replay"),
+    ):
+        records = [
+            _minimal_record(0, "reached", scenario, family),
+            _minimal_record(1, "not_reached", scenario, family),
+            _minimal_record(2, "reached", scenario, family),
+            _minimal_record(3, "not_reached", scenario, family),
+        ]
+        out[scenario] = {
+            "name": scenario,
+            "n": 4,
+            "video_episode_ids": [0, 1, 2, 3],
+            "episode_records": records,
+            "log": None,
+        }
+    return out
+
+
 def test_wilson_intervals_match_known_values():
     lo, hi = common.wilson_interval_95(189, 256)
     assert round(lo, 3) == 0.681 and round(hi, 3) == 0.788
     lo, hi = common.wilson_interval_95(196, 256)
     assert round(lo, 3) == 0.710 and round(hi, 3) == 0.813
     report = common.wilson_report(189, 256)
-    assert report["successes"] == 189 and report["n"] == 256 and report["rate"] == pytest.approx(189 / 256)
+    assert report["count"] == 189 and report["n"] == 256 and report["rate"] == pytest.approx(189 / 256)
 
 
 def test_newcombe_matches_published_table_ii_examples():
@@ -145,9 +193,16 @@ def test_replay_resample_speed_and_static_poses(tmp_path):
 
 def test_cards_do_not_copy_joint_names_or_action_and_mapping_reads_sources():
     names = common.available_cards()
-    assert names == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
+    assert names == [
+        "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
+        "go2_arx5_locomotion_v2_1",
+    ]
     v1 = common.load_card("go2_arx5_joint_body_v1")
     v21 = common.load_card("go2_arx5_locomotion_v2_1")
+    v2 = common.load_card("go2_arx5_joint_body_v2")
+    assert v2["task_config"] == "joint_body_v2" and v2["backend"].endswith("joint_body:JointBodyV1")
+    assert v2["checkpoint_path"] and v2["trained_leg_gains"] == v1["trained_leg_gains"]
+    assert v2["native_task_id"] == v1["native_task_id"] and v2["reference_no_fall"] is None
     for card in (v1, v21):
         assert "joint_names" not in card and "action" not in card
         assert card["trained_leg_gains"] == {"stiffness": 25.0, "damping": 0.5, "relative_range": 0.1}
@@ -215,9 +270,13 @@ def test_register_bodies():
     registry._reset_for_tests()
     try:
         assert registry.available_backends("body") == []
-        assert bodies_pkg.register_bodies() == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
-        assert bodies_pkg.register_bodies() == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
-        assert registry.available_backends("body") == ["go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
+        expected = [
+            "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
+            "go2_arx5_locomotion_v2_1",
+        ]
+        assert bodies_pkg.register_bodies() == expected
+        assert bodies_pkg.register_bodies() == expected
+        assert registry.available_backends("body") == expected
     finally:
         registry._reset_for_tests()
 
@@ -276,7 +335,7 @@ def test_fall_test_harness_bool_and_newcombe_pairs():
     assert len(pairs) == 2 and pairs[1]["lo"] < 0.0
 
 
-def test_body_test_plan_scenarios_gates_and_checkpoint_override(tmp_path):
+def test_body_test_plan_scenarios_goals_and_checkpoint_override(tmp_path):
     args = SimpleNamespace(
         body=["go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"],
         replay_arm=str(tmp_path / "missing.npz"),
@@ -285,45 +344,100 @@ def test_body_test_plan_scenarios_gates_and_checkpoint_override(tmp_path):
     )
     plan = body_test.build_plan(args)
     by_name = {s["name"]: s for s in plan["scenarios"]}
-    assert list(by_name) == ["standing_reachable", "low", "high", "replay_path_old", "replay_path_true",
-                             "walking_stowed", "walking_stretched_0p3kg"]
-    assert by_name["standing_reachable"]["n"] == 1024 and by_name["low"]["n"] == 256
-    assert by_name["high"]["n"] == 256 and by_name["walking_stowed"]["n"] == 1024
+    assert list(by_name) == [
+        "standing_normal", "standing_low", "standing_high", "replay_path_old", "replay_path_true",
+        "walking_stowed", "walking_stretched_0p3kg", "walking_reach", "old_official",
+    ]
+    assert by_name["standing_normal"]["n"] == 1024 and by_name["standing_low"]["n"] == 256
+    assert by_name["standing_high"]["n"] == 256 and by_name["walking_stowed"]["n"] == 1024
+    assert by_name["walking_reach"]["n"] == 256 and by_name["walking_reach"]["command"] == "walking"
     assert by_name["replay_path_old"]["speed_vs_recorded"] == 2.5
     assert by_name["replay_path_true"]["speed_vs_recorded"] == 1.0
     assert by_name["walking_stretched_0p3kg"]["payload_kg"] == 0.3
-    assert by_name["standing_reachable"]["steps"] == 500
-    assert len({s["seed"] for s in plan["scenarios"]}) == 7
+    assert by_name["old_official"]["seed"] == 201 and by_name["old_official"]["target_sampler"] == "legacy"
+    assert by_name["standing_normal"]["seed"] == 301 and by_name["walking_reach"]["target_sampler"] == "training"
+    assert by_name["standing_normal"]["steps"] == 500
+    assert len({s["seed"] for s in plan["scenarios"]}) == 9
+    assert plan["target_task_config"] == "joint_body_v2"
+    assert plan["reached"]["position_m"] == 0.05 and plan["reached"]["hold_s"] == 1.0
+    assert plan["reached"]["strict_position_m"] == 0.03 and plan["reached"]["strict_orientation_deg"] == 10.0
+    assert plan["goals"]["no_fall_min"] == 0.95
+    assert plan["goals"]["no_fall_exclude"] == ["old_official"]
+    assert plan["video_scenarios"] == ["standing_normal", "standing_low", "walking_reach", "replay_path_true"]
     assert plan["bodies"]["go2_arx5_joint_body_v1"]["checkpoint"] == "/ckpt/j.pt"
     assert plan["bodies"]["go2_arx5_locomotion_v2_1"]["checkpoint"] == "default.pt"
     assert plan["bodies"]["go2_arx5_joint_body_v1"]["config_hash"] != plan["bodies"]["go2_arx5_locomotion_v2_1"]["config_hash"]
     assert "quick" not in plan and plan["status"] == "DRY_RUN" and plan["simulator_status"] == "UNTESTED IN SIMULATOR"
     assert plan["joint_names"] == common.policy_joint_names()
     assert plan["logs"]["under_2gb"] is True
+    assert plan["max_envs"] == 1024
+
+    subset = SimpleNamespace(
+        body=["go2_arx5_joint_body_v1"],
+        replay_arm=str(tmp_path / "missing.npz"),
+        checkpoint=None, random_init=False, seed=42, dry_run=True,
+        scenarios="standing_normal,standing_low,walking_reach", n_override=256,
+    )
+    sub_plan = body_test.build_plan(subset)
+    assert [s["name"] for s in sub_plan["scenarios"]] == ["standing_normal", "standing_low", "walking_reach"]
+    assert all(s["n"] == 256 for s in sub_plan["scenarios"])
+    assert sub_plan["max_envs"] == 256
+    with pytest.raises(ValueError):
+        body_test.resolve_scenarios(common.load_eval_config("body_test.yaml"), scenarios="not_a_scenario")
+    with pytest.raises(ValueError):
+        body_test.resolve_scenarios(common.load_eval_config("body_test.yaml"), n_override=4096)
 
 
-def test_body_test_gates_bool_and_table():
+def test_body_test_goals_pass_and_fail():
     cfg = common.load_eval_config("body_test.yaml")
+    names = [str(s["name"]) for s in cfg["scenarios"]]
 
-    def rows(no_fall: int, n: int = 256) -> dict:
-        base = {"no_fall": no_fall, "n": n, "no_fall_rate": no_fall / n, "no_fall_wilson": common.wilson_report(no_fall, n)}
-        return {name: dict(base) for name in ("standing_reachable", "low", "replay_path_old", "replay_path_true", "walking_stowed")}
+    def rows(no_fall_rate=0.99, reached_rate=0.9, pos=0.01, angle=5.0, roll=0.0):
+        out = {}
+        for name in names:
+            out[name] = {
+                "n": 256,
+                "no_fall_rate": no_fall_rate,
+                "reached_rate": reached_rate,
+                "hand_position_error_m": {"median": pos},
+                "hand_orientation_error_deg": {"median": angle},
+                "tilt_deg": {"mean_roll": {"mean": roll}},
+                "log": None,
+            }
+        return out
 
-    good = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": rows(250)},
-                                          "go2_arx5_locomotion_v2_1": {"scenarios": rows(196)}})
-    assert good["go2_arx5_joint_body_v1"]["gates_ok"] is True
-    assert good["go2_arx5_joint_body_v1"]["replay_comparison_ok"] is True
-    assert good["go2_arx5_locomotion_v2_1"]["gates_ok"] is False  # v2.1 below 0.95 no-fall gate
-    both_good = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": rows(250)},
-                                               "go2_arx5_locomotion_v2_1": {"scenarios": rows(250)}})
-    assert both_good["go2_arx5_locomotion_v2_1"]["gates_ok"] is True
-    assert both_good["go2_arx5_joint_body_v1"]["replay_comparison_ok"] is False
-    assert both_good["go2_arx5_joint_body_v1"]["gates_ok"] is False
-    alone = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": rows(250)}})
-    assert alone["go2_arx5_joint_body_v1"]["gates_ok"] is False
-    assert alone["go2_arx5_joint_body_v1"]["replay_comparison"]["status"].startswith("NOT RUN")
-    missing = body_test.evaluate_gates(cfg, {"go2_arx5_joint_body_v1": {"scenarios": {"low": rows(250)["low"]}}})
-    assert missing["go2_arx5_joint_body_v1"]["no_fall_ok"] is False
+    good = body_test.evaluate_goals(cfg, {"b": {"scenarios": rows(), "expected": names}})["b"]
+    assert good["goals_met"] is True and good["missed_goals"] == []
+    assert "no_fall:old_official" not in good["entries"]
+    assert "reached:walking_reach" not in good["entries"] and "no_fall:walking_reach" in good["entries"]
+    for entry in good["entries"].values():
+        assert {"value", "goal", "ok"} <= set(entry) and entry["ok"] is True
+
+    bad_rows = rows()
+    bad_rows["standing_normal"]["reached_rate"] = 0.79
+    bad_rows["standing_normal"]["hand_orientation_error_deg"]["median"] = 20.5
+    bad_rows["standing_low"]["hand_position_error_m"]["median"] = 0.061
+    bad_rows["standing_low"]["reached_rate"] = 0.59
+    bad_rows["replay_path_old"]["hand_position_error_m"]["median"] = 0.031
+    bad_rows["replay_path_true"]["hand_orientation_error_deg"]["median"] = 20.1
+    bad_rows["walking_stowed"]["tilt_deg"]["mean_roll"]["mean"] = -3.1
+    bad_rows["standing_high"]["no_fall_rate"] = 0.94
+    bad = body_test.evaluate_goals(cfg, {"b": {"scenarios": bad_rows, "expected": names}})["b"]
+    assert bad["goals_met"] is False
+    expected_missed = {
+        "no_fall:standing_high", "reached:standing_normal", "angle_median_deg:standing_normal",
+        "position_median_m:standing_low", "reached:standing_low", "position_median_m:replay_path_old",
+        "angle_median_deg:replay_path_true", "abs_mean_roll_deg:walking_stowed",
+    }
+    assert expected_missed <= set(bad["missed_goals"])
+    assert bad["entries"]["abs_mean_roll_deg:walking_stowed"]["value"] == pytest.approx(3.1)
+    assert bad["entries"]["abs_mean_roll_deg:walking_stowed"]["ok"] is False
+    assert bad["entries"]["no_fall:standing_high"]["value"] == pytest.approx(0.94)
+
+    partial = body_test.evaluate_goals(
+        cfg, {"b": {"scenarios": {"standing_normal": rows()["standing_normal"]}, "expected": ["standing_normal", "standing_low"]}}
+    )["b"]
+    assert partial["goals_met"] is False and "no_fall:standing_low" in partial["missed_goals"]
 
 
 def test_setup_check_plan_pure_measurements(tmp_path):
@@ -403,7 +517,8 @@ def test_result_schema_key_sets_and_video_plan(tmp_path):
     for key in ("schema", "script", "status", "label", "simulator_status", "config_hash"):
         assert key in fall_test.RESULT_KEYS and key in body_test.RESULT_KEYS and key in setup_check.RESULT_KEYS
     assert "harness_ok" in fall_test.RESULT_KEYS and "cells" in fall_test.RESULT_KEYS
-    assert "gates_ok" in body_test.RESULT_KEYS and "bodies" in body_test.RESULT_KEYS
+    assert "goals_met" in body_test.RESULT_KEYS and "missed_goals" in body_test.RESULT_KEYS
+    assert "gates_ok" not in body_test.RESULT_KEYS and "bodies" in body_test.RESULT_KEYS
     assert "setup_ok" in setup_check.RESULT_KEYS and "blocking" in setup_check.RESULT_KEYS
     assert "warnings" in setup_check.RESULT_KEYS and "reasons" not in setup_check.RESULT_KEYS
     plan = videos.plan_videos(["go2_arx5_joint_body_v1"], tmp_path / "a", tmp_path / "b", tmp_path / "c")
@@ -466,8 +581,14 @@ def test_resume_skips_finished_cells_without_launching_simulator(tmp_path, monke
     bargs = SimpleNamespace(body=[body], checkpoint=None, random_init=False, seed=42)
     h = body_test._body_identity(bargs, body, card, bcfg, replay, scenarios)
     b_rows = {
-        s["name"]: {"name": s["name"], "n": s["n"], "no_fall": s["n"], "no_fall_rate": 1.0,
-                    "no_fall_wilson": common.wilson_report(s["n"], s["n"]), "log": None}
+        s["name"]: {
+            "name": s["name"], "n": s["n"], "no_fall": s["n"], "no_fall_rate": 1.0,
+            "no_fall_wilson": common.wilson_report(s["n"], s["n"]),
+            "reached_rate": 1.0, "reached": s["n"], "reached_strict_rate": 1.0,
+            "reached_strict": s["n"], "hand_position_error_m": {"median": 0.0},
+            "hand_orientation_error_deg": {"median": 0.0},
+            "tilt_deg": {"mean_roll": {"mean": 0.0}}, "log": None,
+        }
         for s in scenarios
     }
     b_payload = body_test._compose_body_payload(
@@ -478,7 +599,8 @@ def test_resume_skips_finished_cells_without_launching_simulator(tmp_path, monke
                            "--resume", "--no-logs"]) == 0
     resumed_body = json.loads((tmp_path / f"body_test_{body}.json").read_text())
     assert len(resumed_body["bodies"][body]["scenarios"]) == len(scenarios)
-    assert isinstance(resumed_body["gates_ok"], bool)
+    assert isinstance(resumed_body["goals_met"], bool)
+    assert list(resumed_body["missed_goals"]) == []
 
     # setup check resume: a bool setup_ok with the same config hash skips the simulator.
     sargs = SimpleNamespace(
@@ -494,58 +616,132 @@ def test_resume_skips_finished_cells_without_launching_simulator(tmp_path, monke
                              "--out-dir", str(tmp_path), "--resume"]) == 0
 
 
-def test_videos_resume_skips_recorded_clips(tmp_path, monkeypatch):
+def test_videos_plan_replays_records_side_by_side_and_resume(tmp_path, monkeypatch):
     _stub_isaaclab_app(monkeypatch)
-    name = "go2_arx5_joint_body_v1"
+    bodies = ["go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1"]
     body_dir = tmp_path / "body_test"
     fall_dir = tmp_path / "body_fall"
     out_dir = tmp_path / "clips"
-    body_dir.mkdir()
-    fall_dir.mkdir()
-    out_dir.mkdir()
+    for body in bodies:
+        _write_body_test_json(body_dir / f"body_test_{body}.json", body, _video_body_rows())
+    plan = videos.plan_videos(bodies, body_dir, fall_dir, out_dir, stride=2, fps=25)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    assert len(plan["clips"]) == 16
+    assert all(len(c["bodies"]) == 2 for c in plan["clips"])
+    assert {c["scenario"] for c in plan["clips"]} == {
+        "standing_normal", "standing_low", "walking_reach", "replay_path_true"
+    }
+    assert all({"episode_id", "label", "scenario"} <= set(c) for c in plan["clips"])
+    assert "success" not in json.dumps(plan).lower()
+    assert "success" not in " ".join(c["name"] for c in plan["clips"]).lower()
+    assert all(Path(c["out"]).suffix == ".mp4" for c in plan["clips"])
+    names = [c["name"] for c in plan["clips"]]
+    scenario_order = ["standing_normal", "standing_low", "walking_reach", "replay_path_true"]
+    assert names[:8] == [
+        name
+        for scenario in scenario_order
+        for name in (f"{scenario}__ep0000__reached", f"{scenario}__ep0001__not_reached")
+    ]
+    assert names[8:] == [
+        name
+        for scenario in scenario_order
+        for name in (f"{scenario}__ep0002__reached", f"{scenario}__ep0003__not_reached")
+    ]
+    limited = videos.plan_videos(
+        bodies, body_dir, fall_dir, out_dir, scenarios="standing_normal,walking_reach", max_clips=1
+    )
+    assert len(limited["clips"]) == 1 and limited["clips"][0]["scenario"] == "standing_normal"
+    assert limited["max_clips"] == 1
 
-    def make_log(path: Path, fell_ids: list[int]) -> str:
-        ids = np.arange(4, dtype=np.int64)
-        fell = np.array([1 if i in fell_ids else 0 for i in ids], dtype=np.int8)
-        fall_step = np.array([1 if i in fell_ids else -1 for i in ids], dtype=np.int64)
-        np.savez(path, episode_ids=ids, fell=fell, fall_step_index=fall_step,
-                 fall_reason_code=np.where(fell > 0, 3, 0).astype(np.int64))
-        return str(path)
-
-    scenarios = {s: {"no_fall_rate": 0.75, "n": 4, "log": {"path": make_log(tmp_path / f"b_{s}.npz", [3, 2])}}
-                 for s in ("low", "replay_path_old", "walking_stowed")}
-    (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scenarios}}}))
-    cells = {cid: {"no_fall_rate": rate, "n": 4, "log": {"path": make_log(tmp_path / f"c_{cid}.npz", [2, 3])}}
-             for cid, rate in (("7", 0.75), ("9", 0.50))}
-    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
-    replay = _synthetic_replay()
-    replay_path = _write_replay_npz(tmp_path / "replay_arm.npz", replay)
-    plan = videos.plan_videos([name], body_dir, fall_dir, out_dir, stride=2, fps=25)
-    assert len(plan["clips"]) >= 8
+    replay = _write_replay_npz(tmp_path / "replay_arm.npz", _synthetic_replay())
+    cfg = common.load_eval_config("body_test.yaml")
+    args_ns = SimpleNamespace(body=bodies, checkpoint=None, random_init=False, standing_only=False)
+    identity = videos.video_identity(args_ns, plan, cfg, 2, 25)
     for clip in plan["clips"]:
         Path(clip["out"]).write_bytes(b"x")
         clip["status"] = "RECORDED (UNTESTED IN SIMULATOR)"
-    card = common.load_card(name)
-    identity = {
-        "script": "body_videos",
-        "bodies": [name],
-        "clips": [{k: c[k] for k in ("name", "body", "source", "scenario", "kind", "episode_id", "fall_step", "log")} for c in plan["clips"]],
-        "replay_sha": common.file_sha256(replay_path),
-        "checkpoints": {name: card["checkpoint_path"]},
-        "random_init": False,
-        "stride": 2,
-        "fps": 25,
-        "standing_only": False,
-    }
-    cfg_hash = common.config_hash(identity)
-    common.write_json(out_dir / "body_videos.json", {**plan, "config_hash": cfg_hash, "status": "MEASURED"})
+    common.write_json(
+        out_dir / "body_videos.json",
+        {**plan, "config_hash": common.config_hash(identity), "status": "MEASURED", "videos_ok": True},
+    )
     assert videos.main([
-        "--body", name, "--body-json", str(body_dir), "--fall-json", str(fall_dir),
-        "--replay-arm", str(replay_path), "--out-dir", str(out_dir), "--resume",
+        "--body", *bodies, "--body-json", str(body_dir), "--fall-json", str(fall_dir),
+        "--replay-arm", str(replay), "--out-dir", str(out_dir), "--resume",
     ]) == 0
     resumed = json.loads((out_dir / "body_videos.json").read_text())
     assert resumed["videos_ok"] is True and resumed["status"] == "MEASURED"
     assert resumed["simulator_status"] == "RAN IN SIMULATOR"
+    assert resumed["replay_differs"] == []
+
+
+def test_videos_reuses_one_env_and_writes_json_after_each_clip(tmp_path, monkeypatch):
+    _stub_isaaclab_app(monkeypatch)
+    notifier = []
+
+    class _App:
+        def __init__(self):
+            notifier.append(("app",))
+
+        def close(self):
+            notifier.append(("closed",))
+
+    class _Env:
+        num_envs = 4
+        device = "cpu"
+
+        def __init__(self):
+            self.seed_calls = []
+
+        def close(self):
+            notifier.append(("env_closed",))
+
+    env = _Env()
+    name = "go2_arx5_joint_body_v1"
+    body_dir = tmp_path / "body_test"
+    _write_body_test_json(body_dir / f"body_test_{name}.json", name, _video_body_rows())
+    out_dir = tmp_path / "videos"
+    snapshots = []
+    monkeypatch.setattr(videos.common, "launch_app", lambda args, enable_cameras=True: _App())
+    monkeypatch.setattr(
+        videos.common,
+        "setup_whole_body_play",
+        lambda args, num_envs, capture=False: (notifier.append(("setup",)) or env, object()),
+    )
+    monkeypatch.setattr(videos.common, "load_card", lambda body_name: {"_path": str(tmp_path / "card.yaml"), "checkpoint_path": "mock.pt"})
+    monkeypatch.setattr(
+        videos.common, "load_body_backend",
+        lambda *args, **kwargs: notifier.append(("body",)) or SimpleNamespace(),
+    )
+    monkeypatch.setattr(videos, "_make_markers", lambda cfg: {})
+    json_path = out_dir / "body_videos.json"
+
+    def fake_record_clip(env_arg, bodies_loaded, clip, cfg, markers, *, stride, fps, on_started=None):
+        before = json.loads(json_path.read_text()) if json_path.is_file() else None
+        recorded_before = 0 if before is None else sum(
+            str(c.get("status", "")).startswith("RECORDED") for c in before.get("clips", [])
+        )
+        snapshots.append((clip["name"], recorded_before))
+        Path(clip["out"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(clip["out"]).write_bytes(b"fake-mp4")
+        clip["status"] = "RECORDED (UNTESTED IN SIMULATOR)"
+        clip["frames"] = 1
+
+    monkeypatch.setattr(videos, "_record_clip", fake_record_clip)
+    rc = videos.main([
+        "--body", name, "--body-json", str(body_dir), "--fall-json", str(tmp_path / "fall"),
+        "--out-dir", str(out_dir), "--max-clips", "2",
+    ])
+    assert rc == 0
+    assert snapshots == [
+        ("standing_normal__ep0000__reached", 0),
+        ("standing_normal__ep0001__not_reached", 1),
+    ]
+    assert notifier.count(("setup",)) == 1 and notifier.count(("body",)) == 1 and notifier.count(("app",)) == 1
+    assert notifier.count(("env_closed",)) == 1 and notifier.count(("closed",)) == 1
+    payload = json.loads(json_path.read_text())
+    assert payload["status"] == "MEASURED" and payload["videos_ok"] is True
+    assert [c["status"] for c in payload["clips"]] == ["RECORDED (UNTESTED IN SIMULATOR)"] * 2
+    assert all(Path(c["out"]).is_file() for c in payload["clips"])
 
 
 def test_main_creates_launcher_before_setup_and_no_marker_on_setup_failure(tmp_path, monkeypatch, capsys):
@@ -582,16 +778,7 @@ def test_main_creates_launcher_before_setup_and_no_marker_on_setup_failure(tmp_p
     name = "go2_arx5_joint_body_v1"
     body_dir = tmp_path / "body_test"
     fall_dir = tmp_path / "body_fall"
-    body_dir.mkdir()
-    fall_dir.mkdir()
-    log = tmp_path / "log.npz"
-    np.savez(log, episode_ids=np.arange(4), fell=np.array([0, 0, 1, 1]), fall_step_index=np.array([-1, -1, 2, 3]),
-             fall_reason_code=np.array([0, 0, 3, 3]))
-    scen = {s: {"no_fall_rate": 0.5, "n": 4, "log": {"path": str(log)}} for s in ("low", "replay_path_old", "walking_stowed")}
-    (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scen}}}))
-    cells = {"7": {"no_fall_rate": 0.5, "n": 4, "column": "standing", "log": {"path": str(log)}},
-             "9": {"no_fall_rate": 0.4, "n": 4, "column": "standing", "log": {"path": str(log)}}}
-    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
+    _write_body_test_json(body_dir / f"body_test_{name}.json", name, _video_body_rows())
     monkeypatch.setattr(videos.common, "setup_whole_body_play", _setup_fails)
     with pytest.raises(_Stop):
         videos.main(["--body", name, "--body-json", str(body_dir), "--fall-json", str(fall_dir),
@@ -604,51 +791,164 @@ def test_videos_standing_only_selection(tmp_path):
     name = "go2_arx5_joint_body_v1"
     body_dir = tmp_path / "body_test"
     fall_dir = tmp_path / "body_fall"
-    body_dir.mkdir()
-    fall_dir.mkdir()
-    log = tmp_path / "log.npz"
-    np.savez(log, episode_ids=np.arange(4), fell=np.array([0, 1, 0, 1]),
-             fall_step_index=np.array([-1, 2, -1, 3]), fall_reason_code=np.array([0, 3, 0, 3]))
-    names = ("standing_reachable", "low", "replay_path_old", "replay_path_true", "walking_stowed")
-    scen = {s: {"no_fall_rate": 0.5, "n": 4, "log": {"path": str(log)}} for s in names}
-    (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scen}}}))
-    cells = {"1": {"no_fall_rate": 0.9, "n": 4, "column": "standing", "log": {"path": str(log)}},
-             "2": {"no_fall_rate": 0.1, "n": 4, "column": "walking", "log": {"path": str(log)}}}
-    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
+    _write_body_test_json(body_dir / f"body_test_{name}.json", name, _video_body_rows())
     plan = videos.plan_videos([name], body_dir, fall_dir, tmp_path / "clips", standing_only=True)
-    labels = {c["label"] for c in plan["clips"]}
-    assert "standing_reachable" in labels and "replay_path_true" in labels and "walking" not in labels
-    assert {c["scenario"] for c in plan["clips"] if c["source"] == "body_fall"} == {"1"}
-    assert plan["standing_only"] is True
+    scenario_names = {c["scenario"] for c in plan["clips"]}
+    assert scenario_names == {"standing_normal", "standing_low", "replay_path_true"}
+    assert "walking_reach" not in scenario_names and plan["standing_only"] is True
 
 
-def test_effort_limit_reads_explicit_torque_speed_model_and_skips_none():
-    from types import SimpleNamespace
-
-    legs = SimpleNamespace(effort_limit_sim=None, joint_effort_limit=None, effort_limit=None, Y1=20.2, Y2=23.4)
-    assert setup_check._effort_limit_nm("base_legs", legs) == 23.4
-    # Within the 2% check of the 23.5 Nm stock limit.
-    assert abs(23.4 - setup_check.LEG_EFFORT_LIMIT_NM) <= 0.02 * setup_check.LEG_EFFORT_LIMIT_NM
-    assert setup_check._effort_limit_nm("arm", SimpleNamespace(effort_limit_sim=None, joint_effort_limit=9.0)) == 9.0
-    with pytest.raises(AttributeError):
-        setup_check._effort_limit_nm("none", SimpleNamespace())
-
-
-def test_actuator_table_matches_lab_regular_expressions():
-    from types import SimpleNamespace
-
-    legs = SimpleNamespace(joint_names_expr=[".*_hip_joint", ".*_thigh_joint", ".*_calf_joint"], stiffness=25.0,
-                           damping=0.5, Y1=20.2, Y2=23.4)
-    arm = SimpleNamespace(joint_names_expr=["joint[1-6]"], stiffness=1.0, damping=0.1, effort_limit_sim=9.0)
-    env = SimpleNamespace(_robot=SimpleNamespace(cfg=SimpleNamespace(actuators={"base_legs": legs, "arm": arm})))
-    table = setup_check._actuator_table(env)
-    assert len(table) == 18 and table["FL_hip_joint"]["effort_limit_nm"] == 23.4
-
-
-def test_debug_body_without_test_json_still_gets_standing_clips(tmp_path):
+def test_videos_missing_body_json_reports_no_clips(tmp_path):
     plan = videos.plan_videos(["go2_arx5_joint_body_debug"], tmp_path / "a", tmp_path / "b", tmp_path / "v",
                               standing_only=True)
-    assert len(plan["clips"]) == 4 and all(c["fall_step"] == -1 for c in plan["clips"])
+    assert plan["clips"] == [] and plan["notes"]
+    assert "success" not in json.dumps(plan).lower()
+
+
+def test_reached_logic_on_hand_made_error_traces():
+    dt = 0.02
+    steps = 160
+
+    def trace(pos_value=1.0, ori_value=1.0, count=0, start=0):
+        pos = np.full((steps, 1), float(pos_value))
+        ori = np.full((steps, 1), float(ori_value))
+        if count:
+            pos[start : start + count, 0] = 0.01
+            ori[start : start + count, 0] = math.radians(5.0)
+        return pos, ori
+
+    kwargs = dict(position_m=0.05, orientation_rad=math.radians(20.0), hold_s=1.0, dt=dt, start_step=0)
+    assert body_test._reached_mask(*trace(count=49), np.array([-1]), **kwargs)[0].item() is False
+    assert body_test._reached_mask(*trace(count=50), np.array([-1]), **kwargs)[0].item() is True
+    pos = np.full((steps, 1), 1.0)
+    ori = np.full((steps, 1), 1.0)
+    pos[0:30, 0] = 0.01
+    ori[0:30, 0] = 0.0
+    pos[31:61, 0] = 0.01
+    ori[31:61, 0] = 0.0
+    assert body_test._reached_mask(pos, ori, np.array([-1]), **kwargs)[0].item() is False
+    assert body_test._reached_mask(*trace(count=50), np.array([80]), **kwargs)[0].item() is False
+    pos, ori = trace(count=50)
+    ori[10, 0] = math.radians(21.0)
+    assert body_test._reached_mask(pos, ori, np.array([-1]), **kwargs)[0].item() is False
+    pos, ori = trace(count=50)
+    assert body_test._reached_mask(pos, ori, np.array([-1]), **{**kwargs, "start_step": 10})[0].item() is False
+
+
+def test_training_targets_equal_the_training_sampler(tmp_path):
+    torch = pytest.importorskip("torch")
+    poses = np.array(
+        [
+            [0.0, 0.5, 0.5, 0.0, 0.0, 0.0],
+            [0.2, 0.8, 0.7, 0.1, -0.1, 0.2],
+            [-0.1, 1.0, 0.9, -0.2, 0.15, -0.1],
+            [0.1, 0.3, 0.4, 0.05, 0.05, 0.05],
+        ],
+        dtype=np.float32,
+    )
+    path = tmp_path / "poses.npz"
+    np.savez(path, poses=poses)
+    ht = common._load_path(
+        "_body_eval_hand_targets_test", common.REPO_ROOT / "policy/locomotion/tasks/whole_body_v1/hand_targets.py"
+    )
+    ops = common.torch_ops_module()
+    cfg = common.task_config("joint_body_v1")
+
+    def fk(q):
+        pos, rot = ops.forward_kinematics(q)
+        return pos, common._torch_quat_xyzw_from_matrix(rot)
+
+    for family in ("reachable", "low", "high", "stowed"):
+        gen = torch.Generator(device="cpu").manual_seed(77)
+        sampler = ht.HandTargetSampler(
+            cfg,
+            torch.as_tensor(poses.copy()),
+            fk,
+            64,
+            "cpu",
+            generator=gen,
+            default_arm_q=torch.zeros(6),
+        )
+        sampler.sample(None, family)
+        pos, quat = sampler.current()
+        ours = common.draw_training_hand_targets(
+            family, 64, 77, "joint_body_v1", reachable_poses_path=path
+        )
+        np.testing.assert_allclose(ours["hand_pos"], pos.numpy(), atol=1e-6)
+        np.testing.assert_allclose(ours["hand_quat"], quat.numpy(), atol=1e-6)
+        again = common.draw_training_hand_targets(
+            family, 64, 77, "joint_body_v1", reachable_poses_path=path
+        )
+        np.testing.assert_array_equal(ours["hand_pos"], again["hand_pos"])
+
+
+def test_no_target_behind_robot_assertion(tmp_path, monkeypatch):
+    cfg = common.load_eval_config("body_test.yaml")
+    scenarios = {s["name"]: s for s in body_test.resolve_scenarios(cfg)}
+    card = common.load_card("go2_arx5_joint_body_v1")
+    replay = _synthetic_replay()
+    assert common.assert_targets_forward(np.array([[0.2, 0.0, 0.0]]), 0.12, "x") == pytest.approx(0.2)
+    with pytest.raises(ValueError):
+        common.assert_targets_forward(np.array([[0.11, 0.0, 0.0]]), 0.12, "x")
+
+    behind = np.array([[0.05, 0.0, 0.0]] * 4, dtype=np.float32)
+    quat = np.tile(np.array([[0.0, 0.0, 0.0, 1.0]], dtype=np.float32), (4, 1))
+    monkeypatch.setattr(
+        body_test.common,
+        "draw_training_hand_targets",
+        lambda *a, **k: {"hand_pos": behind, "hand_quat": quat},
+    )
+    with pytest.raises(ValueError, match="not behind|not >"):
+        body_test._scenario_command(scenarios["standing_low"], 4, cfg, card, replay)
+    monkeypatch.setattr(
+        body_test.common,
+        "sample_hand_targets",
+        lambda *a, **k: {"hand_pos": behind, "hand_quat": quat},
+    )
+    assert body_test._scenario_command(scenarios["old_official"], 4, cfg, card, replay)["hand_pos"].shape == (4, 3)
+
+
+def test_word_success_is_gone_from_json_keys_and_file_names(tmp_path):
+    cfg = common.load_eval_config("body_test.yaml")
+    card = common.load_card("go2_arx5_joint_body_v1")
+    scenario_names = [s["name"] for s in cfg["scenarios"]]
+    rows = {
+        name: {
+            "name": name, "n": 4, "no_fall": 4, "no_fall_rate": 1.0,
+            "no_fall_wilson": common.wilson_report(4, 4), "reached": 4, "reached_rate": 1.0,
+            "reached_wilson": common.wilson_report(4, 4),
+            "hand_position_error_m": {"median": 0.0, "p90": 0.0},
+            "hand_orientation_error_deg": {"median": 0.0, "p90": 0.0},
+            "tilt_deg": {"mean_roll": {"mean": 0.0}}, "log": None,
+        }
+        for name in scenario_names
+    }
+    args = SimpleNamespace(checkpoint=None, random_init=False)
+    payload = body_test._compose_body_payload(
+        args, "go2_arx5_joint_body_v1", card, cfg, rows, scenario_names,
+        config_hash="abc123abc123", wall_clock_s=0.0,
+    )
+    assert "success" not in json.dumps(common.json_safe(payload)).lower()
+    body_dir = tmp_path / "body_test"
+    out_dir = tmp_path / "videos"
+    name = "go2_arx5_joint_body_v1"
+    _write_body_test_json(body_dir / f"body_test_{name}.json", name, _video_body_rows())
+    plan = videos.plan_videos([name], body_dir, tmp_path / "fall", out_dir)
+
+    def _keys(obj):
+        if isinstance(obj, dict):
+            for key, value in obj.items():
+                yield str(key)
+                yield from _keys(value)
+        elif isinstance(obj, (list, tuple)):
+            for item in obj:
+                yield from _keys(item)
+
+    assert all("success" not in key.lower() for key in _keys(plan))
+    assert all(
+        "success" not in c["name"].lower() and "success" not in Path(c["out"]).name.lower()
+        for c in plan["clips"]
+    )
 
 
 def test_setup_check_writes_its_result_before_the_app_closes(tmp_path, monkeypatch):
@@ -670,3 +970,28 @@ def test_setup_check_writes_its_result_before_the_app_closes(tmp_path, monkeypat
         setup_check.main(["--body", body, "--out-dir", str(tmp_path)])
     payload = json.loads((tmp_path / f"body_setup_check_{body}.json").read_text(encoding="utf-8"))
     assert payload["setup_ok"] is True
+
+
+def test_video_episode_ids_are_seed_ordered_and_reused_across_bodies(tmp_path):
+    cfg = common.load_eval_config("body_test.yaml")
+    reached = np.array([False, True, False, True, True, False, True, False])
+    ids = body_test.select_video_episode_ids(reached, cfg)
+    assert ids == [0, 1, 2, 3]
+    other = tmp_path / "body_test_other_body.json"
+    other.write_text(json.dumps({"bodies": {"other_body": {"scenarios": {
+        "standing_normal": {"n": 8, "video_episode_ids": ids, "episode_records": []}
+    }}}}))
+    assert body_test.existing_video_episode_ids(tmp_path, "standing_normal", 8) == ids
+    assert body_test.existing_video_episode_ids(tmp_path, "standing_normal", 256) is None
+    assert body_test.existing_video_episode_ids(tmp_path, "standing_normal", 8, exclude_path=other) is None
+
+
+def test_body_identity_tolerates_missing_target_task_config():
+    cfg = dict(common.load_eval_config("body_test.yaml"))
+    cfg["target_task_config"] = "joint_body_v2"
+    args = SimpleNamespace(checkpoint=None, random_init=False, seed=42)
+    card = common.load_card("go2_arx5_joint_body_v2")
+    replay = _synthetic_replay()
+    scenarios = body_test.resolve_scenarios(cfg)
+    identity = body_test._body_identity(args, "go2_arx5_joint_body_v2", card, cfg, replay, scenarios)
+    assert len(identity) == 12

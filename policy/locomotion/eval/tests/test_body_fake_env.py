@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 import sys
 import types
@@ -80,6 +81,16 @@ videos = _load("_body_fake_videos", _EVAL / "body_videos.py")
 BODIES = ("go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1")
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_reachable_pose_set(tmp_path, monkeypatch):
+    """A synthetic reachable-pose npz for CPU target sampling (the real file lives on the box)."""
+    poses = np.zeros((8, 6), dtype=np.float32)
+    path = tmp_path / "reachable_pose_set.npz"
+    np.savez(path, poses=poses)
+    monkeypatch.setattr(body_test.common, "reachable_pose_set_path", lambda: path)
+    return path
+
+
 def _synthetic_replay(delta: float = 0.15, frames: int = 60) -> dict:
     t = np.arange(frames, dtype=np.float64)[:, None]
     q = (t * delta) * np.ones((1, 6))
@@ -122,7 +133,11 @@ class FakeEnv:
         self.drop_from_tick = drop_from_tick
         n = self.num_envs
         self._robot = SimpleNamespace(
-            data=SimpleNamespace(applied_torque=torch.zeros(n, 20), joint_pos=torch.zeros(n, 20))
+            data=SimpleNamespace(
+                applied_torque=torch.zeros(n, 20),
+                joint_pos=torch.zeros(n, 20),
+                joint_vel=torch.zeros(n, 20),
+            )
         )
         self._leg_joint_ids = list(range(12))
         self._arm_joint_ids = list(range(12, 18))
@@ -132,6 +147,24 @@ class FakeEnv:
         self._stiff_centre, self._damp_centre, self._gain_range = 25.0, 0.5, 0.1
         self._stiffness = torch.zeros(n, 12)
         self._damping = torch.zeros(n, 12)
+        self._robot.actuators = {"legs": SimpleNamespace(stiffness=self._stiffness, damping=self._damping)}
+        self._terrain = SimpleNamespace(
+            env_origins=torch.zeros(n, 3), terrain_levels=torch.zeros(n, dtype=torch.long)
+        )
+        self._env_terrain_cols = torch.zeros(n, dtype=torch.long)
+        self._root_pos_w = torch.zeros(n, 3)
+        self._root_pos_w[:, 2] = 0.38
+        self._root_quat_w = torch.tensor([0.0, 0.0, 0.0, 1.0]).reshape(1, 4).expand(n, 4).clone()
+        self._root_lin_vel_b = None
+        self._root_ang_vel_b = None
+        self._robot.write_root_pose_to_sim_index = self.write_root_pose_to_sim_index
+        self._robot.write_root_velocity_to_sim_index = self.write_root_velocity_to_sim_index
+        self._robot.write_joint_position_to_sim_index = self.write_joint_position_to_sim_index
+        self._robot.write_joint_velocity_to_sim_index = self.write_joint_velocity_to_sim_index
+        self._robot.write_joint_state_to_sim_index = self.write_joint_state_to_sim_index
+        self._robot.write_root_pose_to_sim = self.write_root_pose_to_sim
+        self._robot.write_root_velocity_to_sim = self.write_root_velocity_to_sim
+        self._robot.write_joint_state_to_sim = self.write_joint_state_to_sim
         self._write_gains()
         self.ticks = 0
         self.seed_value = None
@@ -158,8 +191,8 @@ class FakeEnv:
         stiff = self._stiff_centre * k.unsqueeze(-1).expand(n, 12)
         damp = self._damp_centre * k.unsqueeze(-1).expand(n, 12)
         if env_ids is None:
-            self._stiffness = stiff.clone()
-            self._damping = damp.clone()
+            self._stiffness.copy_(stiff)
+            self._damping.copy_(damp)
         else:
             ids = torch.as_tensor(list(env_ids), dtype=torch.long)
             self._stiffness[ids] = stiff[ids]
@@ -178,7 +211,11 @@ class FakeEnv:
         return self._stiffness.clone(), self._damping.clone()
 
     def set_payload_mass(self, mass_kg, env_ids=None):
-        self.payload[:] = float(mass_kg)
+        if env_ids is None:
+            self.payload[:] = float(mass_kg)
+        else:
+            ids = torch.as_tensor(list(env_ids), dtype=torch.long)
+            self.payload[ids] = float(mass_kg)
 
     def seed(self, seed: int):
         self.seed_value = int(seed)
@@ -281,7 +318,12 @@ class FakeEnv:
         self._write_gains()
         self.reset_arm_q_history.append(self.arm_q.clone())
         self.reset_command_history.append(self.command_tensor().clone())
+        self._sync_joint_data()
         return self.get_observations()
+
+    def _sync_joint_data(self):
+        n = self.num_envs
+        self._robot.data.joint_pos = torch.cat([self.leg_q, self.arm_q, torch.zeros(n, 2)], dim=-1)
 
     def step(self, actions):
         self.command_at_step.append(self.command_tensor().clone())
@@ -296,6 +338,7 @@ class FakeEnv:
         self.leg_q = self.leg_q + 0.5 * (self.leg_target - self.leg_q)
         self.arm_q = self.arm_q + 0.25 * (self.arm_target - self.arm_q)
         self.ticks += 1
+        self._sync_joint_data()
         return self.get_observations(), torch.zeros(n), torch.zeros(n, dtype=torch.bool), {"reward_heads": torch.zeros(n, 2)}
 
     def fall_mask(self):
@@ -305,28 +348,92 @@ class FakeEnv:
                 out[i] = True
         return out
 
+    def write_root_pose_to_sim_index(self, *, root_pose, env_ids=None, skip_forward=False):
+        del skip_forward
+        ids = torch.arange(self.num_envs) if env_ids is None else torch.as_tensor(env_ids, dtype=torch.long)
+        self._root_pos_w[ids] = root_pose[:, :3]
+        self._root_quat_w[ids] = root_pose[:, 3:7]
+
+    def write_root_pose_to_sim(self, pose, env_ids=None):
+        self.write_root_pose_to_sim_index(root_pose=pose, env_ids=env_ids)
+
+    def write_root_velocity_to_sim_index(self, *, root_velocity, env_ids=None, skip_forward=False):
+        del skip_forward
+        ids = torch.arange(self.num_envs) if env_ids is None else torch.as_tensor(env_ids, dtype=torch.long)
+        quat = self._root_quat_w[ids]
+        x, y, z, w = quat[:, 0], quat[:, 1], quat[:, 2], quat[:, 3]
+        rot = torch.stack(
+            [
+                torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)], dim=-1),
+                torch.stack([2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)], dim=-1),
+                torch.stack([2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)], dim=-1),
+            ],
+            dim=-2,
+        )
+        lin_b = (rot.transpose(-1, -2) @ root_velocity[:, :3].unsqueeze(-1)).squeeze(-1)
+        ang_b = (rot.transpose(-1, -2) @ root_velocity[:, 3:6].unsqueeze(-1)).squeeze(-1)
+        if self._root_lin_vel_b is None:
+            self._root_lin_vel_b = torch.zeros(self.num_envs, 3)
+            self._root_ang_vel_b = torch.zeros(self.num_envs, 3)
+        self._root_lin_vel_b[ids] = lin_b
+        self._root_ang_vel_b[ids] = ang_b
+
+    def write_root_velocity_to_sim(self, velocity, env_ids=None):
+        self.write_root_velocity_to_sim_index(root_velocity=velocity, env_ids=env_ids)
+
+    def write_joint_position_to_sim_index(
+        self, *, position, joint_ids=None, env_ids=None, skip_forward=False
+    ):
+        del joint_ids, skip_forward
+        ids = torch.arange(self.num_envs) if env_ids is None else torch.as_tensor(env_ids, dtype=torch.long)
+        self._robot.data.joint_pos[ids] = position
+        self.leg_q[ids] = position[:, :12]
+        self.arm_q[ids] = position[:, 12:18]
+
+    def write_joint_velocity_to_sim_index(
+        self, *, velocity, joint_ids=None, env_ids=None, skip_forward=False
+    ):
+        del joint_ids, skip_forward
+        ids = torch.arange(self.num_envs) if env_ids is None else torch.as_tensor(env_ids, dtype=torch.long)
+        self._robot.data.joint_vel[ids] = velocity
+
+    def write_joint_state_to_sim_index(
+        self, *, position, velocity, joint_ids=None, env_ids=None, full_data=False, skip_forward=False
+    ):
+        del joint_ids, full_data, skip_forward
+        self.write_joint_position_to_sim_index(position=position, env_ids=env_ids)
+        self.write_joint_velocity_to_sim_index(velocity=velocity, env_ids=env_ids)
+
+    def write_joint_state_to_sim(self, joint_pos, joint_vel, joint_ids=None, env_ids=None):
+        self.write_joint_state_to_sim_index(
+            position=joint_pos, velocity=joint_vel, joint_ids=joint_ids, env_ids=env_ids
+        )
+
     def body_state(self):
         n = self.num_envs
         pos, quat, _rot = self._fk()
-        root_z = torch.full((n,), 0.38)
+        root_pos = self._root_pos_w.clone()
         if self.drop_from_tick is not None and self.ticks >= int(self.drop_from_tick):
-            root_z = root_z - 0.30
-        root_pos = torch.zeros(n, 3)
-        root_pos[:, 2] = root_z
-        root_quat = torch.tensor([0.0, 0.0, 0.0, 1.0]).reshape(1, 4).expand(n, 4).clone()
-        lin_b = torch.cat([self.base_lin_vel * 0.9, torch.zeros(n, 1)], dim=-1)
+            root_pos[:, 2] = root_pos[:, 2] - 0.30
+        root_quat = self._root_quat_w.clone()
+        lin_b = (
+            torch.cat([self.base_lin_vel * 0.9, torch.zeros(n, 1)], dim=-1)
+            if self._root_lin_vel_b is None
+            else self._root_lin_vel_b.clone()
+        )
+        ang_b = torch.zeros(n, 3) if self._root_ang_vel_b is None else self._root_ang_vel_b.clone()
+        joint_vel = self._robot.data.joint_vel.clone()
         zeros3 = torch.zeros(n, 3)
-        zeros4 = torch.zeros(n, 4)
         return {
             "root_pos_w": root_pos,
             "root_quat_w": root_quat,
             "root_lin_vel_b": lin_b,
-            "root_ang_vel_b": zeros3,
+            "root_ang_vel_b": ang_b,
             "joint_pos": torch.cat([self.leg_q, self.arm_q, torch.zeros(n, 2)], dim=-1),
             "leg_joint_pos": self.leg_q,
             "arm_joint_pos": self.arm_q,
-            "leg_joint_vel": torch.zeros(n, 12),
-            "arm_joint_vel": torch.zeros(n, 6),
+            "leg_joint_vel": joint_vel[:, :12],
+            "arm_joint_vel": joint_vel[:, 12:18],
             "hand_pos_heading": pos,
             "hand_quat_heading": quat,
             "target_pos_heading": self.hand_target_pos,
@@ -431,7 +538,15 @@ def test_same_body_test_code_both_bodies_through_wrapper(tmp_path):
         assert row["metrics_window"]["n_samples"] == 80
         assert row["hand_position_error_m"]["median"] is not None
         assert row["hand_position_error_m"]["p90"] >= row["hand_position_error_m"]["median"]
-        assert 0.0 <= row["hand_within_3cm_share"] <= row["hand_within_5cm_share"] + 1e-9 <= 1.0
+        assert row["hand_orientation_error_deg"]["median"] is not None
+        assert row["hand_orientation_error_deg"]["p90"] >= row["hand_orientation_error_deg"]["median"]
+        assert 0.0 <= row["reached_rate"] <= 1.0 and row["no_fall_rate"] == 1.0
+        assert row["reached_strict_rate"] <= row["reached_rate"] + 1e-12
+        assert row["reached_wilson"]["n"] == 4 and row["reached_strict_wilson"]["n"] == 4
+        assert row["reached_rule"]["position_m"] == 0.05 and row["reached_rule"]["hold_s"] == 1.0
+        assert row["reached_rule"]["orientation_deg"] == 20.0
+        assert row["tilt_deg"]["mean_roll"]["mean"] is not None
+        assert row["tilt_deg"]["mean_abs_roll_deg"] is not None
         assert row["velocity_error_mps"]["median"] == pytest.approx(0.0, abs=1e-4)
         assert row["body_height_m"]["median"] == pytest.approx(0.38)
         assert log_path.is_file()
@@ -455,8 +570,10 @@ def test_static_targets_smooth_from_reset_pose_over_one_second(tmp_path):
         "duration_s": 2.4, "seed": 202, "payload_kg": 0.0, "replay_speed": None,
         "speed_vs_recorded": None, "walking_speed_mps": 0.5,
     }
-    body_test.run_scenario(env, body, card, scenario, cfg, _synthetic_replay(), body_name="go2_arx5_joint_body_v1", write_logs=False)
-    final = common.sample_hand_targets("low", 4, 202)["hand_pos"]
+    replay = _synthetic_replay()
+    command = body_test._scenario_command(scenario, 4, cfg, card, replay)
+    body_test.run_scenario(env, body, card, scenario, cfg, replay, body_name="go2_arx5_joint_body_v1", write_logs=False)
+    final = command["hand_pos"].astype(np.float64)
     reset_q = raw.reset_arm_q_history[0].numpy().astype(np.float64)
     p0, _rot0 = common.arm_kinematics().forward_kinematics(reset_q)
     cmd = raw.command_at_step
@@ -587,7 +704,7 @@ def test_fall_old_gains_env_fall_and_drop_latch(tmp_path):
     assert row3["no_fall"] == 0 and row3["fall_reasons"]["drop"] == 2
 
 
-def test_incremental_resume_and_top_level_gate_booleans(tmp_path):
+def test_incremental_resume_and_goal_booleans(tmp_path):
     cfg = common.load_eval_config("body_test.yaml")
     card = _card("go2_arx5_joint_body_v1")
     card_v21 = _card("go2_arx5_locomotion_v2_1")
@@ -595,60 +712,65 @@ def test_incremental_resume_and_top_level_gate_booleans(tmp_path):
     args = SimpleNamespace(body=["go2_arx5_joint_body_v1"], checkpoint=None, random_init=False, seed=42)
     partial = body_test._compose_body_payload(
         args, "go2_arx5_joint_body_v1", card, cfg,
-        {names[0]: {"no_fall_rate": 1.0, "n": 1024, "no_fall": 1024, "no_fall_wilson": common.wilson_report(1024, 1024), "log": None}},
+        {names[0]: {"name": names[0], "no_fall_rate": 1.0, "n": 1024, "no_fall": 1024,
+                    "no_fall_wilson": common.wilson_report(1024, 1024), "log": None}},
         names, config_hash="abc123abc123", wall_clock_s=2.0,
     )
-    assert partial["status"] == "PARTIAL" and partial["gates_ok"] is False
-    assert partial["simulator_status"] == "RAN IN SIMULATOR" and isinstance(partial["gates"], dict)
+    assert partial["status"] == "PARTIAL" and partial["goals_met"] is False
+    assert partial["simulator_status"] == "RAN IN SIMULATOR" and isinstance(partial["goals"], dict)
+    assert isinstance(partial["missed_goals"], list) and "no_fall:standing_low" in partial["missed_goals"]
     out = common.write_json(tmp_path / "body_test_go2_arx5_joint_body_v1.json", partial)
     assert common.load_resume(out, "abc123abc123")["status"] == "PARTIAL"
     assert common.load_resume(out, "different123") is None
-    gate_cfg = cfg["gates"]
-    min_rate = gate_cfg["min_no_fall"]
-
-    def rows(no_fall, n=256):
-        base = {"no_fall": no_fall, "n": n, "no_fall_rate": no_fall / n, "no_fall_wilson": common.wilson_report(no_fall, n), "log": None}
-        return {name: dict(base) for name in gate_cfg["no_fall_scenarios"]}
-
-    gates = body_test.evaluate_gates(cfg, {
-        "go2_arx5_joint_body_v1": {"scenarios": rows(250)},
-        "go2_arx5_locomotion_v2_1": {"scenarios": rows(196)},
-    })
-    assert gates["go2_arx5_joint_body_v1"]["gates_ok"] is True
-    assert gates["go2_arx5_locomotion_v2_1"]["gates_ok"] is False
-    assert min_rate == 0.95
     assert card_v21["reference_no_fall"] == 0.766
 
+    def rows(no_fall=250, n=256, reached=0.9, pos=0.01, angle=5.0, roll=0.0):
+        base = {
+            "no_fall": no_fall, "n": n, "no_fall_rate": no_fall / n,
+            "no_fall_wilson": common.wilson_report(no_fall, n), "reached_rate": reached,
+            "hand_position_error_m": {"median": pos}, "hand_orientation_error_deg": {"median": angle},
+            "tilt_deg": {"mean_roll": {"mean": roll}}, "log": None,
+        }
+        return {name: dict(base) for name in names}
 
-def test_videos_plan_picks_from_json_and_logs(tmp_path):
+    good = body_test.evaluate_goals(cfg, {"b": {"scenarios": rows(), "expected": names}})["b"]
+    assert good["goals_met"] is True
+    bad = body_test.evaluate_goals(cfg, {"b": {"scenarios": rows(no_fall=230), "expected": names}})["b"]
+    assert bad["goals_met"] is False and "no_fall:standing_normal" in bad["missed_goals"]
+
+
+def test_videos_plan_reads_episode_records(tmp_path):
     body_dir = tmp_path / "body_test"
     fall_dir = tmp_path / "body_fall"
     body_dir.mkdir()
     fall_dir.mkdir()
     name = "go2_arx5_joint_body_v1"
-
-    def make_log(path: Path, fell_ids: list[int]) -> str:
-        ids = np.arange(4, dtype=np.int64)
-        fell = np.array([1 if i in fell_ids else 0 for i in ids], dtype=np.int8)
-        fall_step = np.array([1 if i in fell_ids else -1 for i in ids], dtype=np.int64)
-        np.savez(path, episode_ids=ids, fell=fell, fall_step_index=fall_step,
-                 fall_reason_code=np.where(fell > 0, 3, 0).astype(np.int64))
-        return str(path)
-
-    scenarios = {s: {"no_fall_rate": 0.75, "n": 4, "log": {"path": make_log(tmp_path / f"body_{s}.npz", [3])}}
-                 for s in ("low", "replay_path_old", "walking_stowed")}
+    records = [
+        {"episode_id": 0, "scenario": "standing_normal", "family": "reachable", "label": "reached",
+         "no_fall": True, "reached": True, "reached_strict": True},
+        {"episode_id": 1, "scenario": "standing_normal", "family": "reachable", "label": "not_reached",
+         "no_fall": True, "reached": False, "reached_strict": False},
+        {"episode_id": 2, "scenario": "standing_normal", "family": "reachable", "label": "fell",
+         "no_fall": False, "reached": False, "reached_strict": False},
+    ]
+    scenarios = {
+        "standing_normal": {
+            "name": "standing_normal", "n": 4, "video_episode_ids": [0, 1, 2],
+            "episode_records": records, "log": None,
+        }
+    }
     (body_dir / f"body_test_{name}.json").write_text(json.dumps({"bodies": {name: {"scenarios": scenarios}}}))
-    cells = {cid: {"no_fall_rate": rate, "n": 4, "log": {"path": make_log(tmp_path / f"cell_{cid}.npz", falls)}}
-             for cid, rate, falls in (("7", 0.75, [2]), ("9", 0.50, [1, 2]))}
-    (fall_dir / f"body_fall_test_{name}.json").write_text(json.dumps({"cells": cells}))
     plan = videos.plan_videos([name], body_dir, fall_dir, tmp_path / "clips", stride=2, fps=25)
     names = [c["name"] for c in plan["clips"]]
-    assert f"{name}__low_reach__success_0" in names and f"{name}__low_reach__failure_0" in names
-    assert f"{name}__replay_path__success_1" in names and f"{name}__walking__failure_0" in names
-    assert f"{name}__best_fall_cell_7__success_0" in names and f"{name}__worst_fall_cell_9__failure_1" in names
-    assert any("only 1 failure" in note for note in plan["notes"])
-    low_fail = next(c for c in plan["clips"] if c["name"] == f"{name}__low_reach__failure_0")
-    assert low_fail["episode_id"] == 3 and low_fail["fall_step"] == 1 and low_fail["status"] == "NOT RUN"
+    assert names == [
+        "standing_normal__ep0000__reached",
+        "standing_normal__ep0001__not_reached",
+        "standing_normal__ep0002__fell",
+    ]
+    assert all(c["status"] == "NOT RUN" and len(c["bodies"]) == 1 for c in plan["clips"])
+    assert all(c["bodies"][0]["expected_label"] in ("reached", "not_reached", "fell") for c in plan["clips"])
+    assert any("standing_low" in note or "no recorded episodes" in note for note in plan["notes"])
+    assert "success" not in " ".join(names).lower()
 
 
 def test_v21_real_checkpoint_loads_if_present():
@@ -773,3 +895,198 @@ def test_body_test_does_not_score_a_crouch_as_a_fall():
     assert row["fall_reasons"]["drop"] == 0
     # The old rule, still used by the fall test, would have failed the lowered robots.
     assert row["no_fall_old_rule_rate"] < 1.0
+
+
+def test_roll_sign_on_known_quaternion():
+    cfg = common.load_eval_config("body_test.yaml")
+    card = _card("go2_arx5_joint_body_v1")
+    body = _body("go2_arx5_joint_body_v1")
+    p, q = common.stowed_hand_pose(np.zeros(6))
+    command = {
+        "hand_pos": np.tile(p.astype(np.float32)[None], (1, 1)),
+        "hand_quat": np.tile(q.astype(np.float32)[None], (1, 1)),
+        "base_lin_vel": np.zeros((1, 2), dtype=np.float32),
+        "base_yaw_rate": np.zeros((1, 1), dtype=np.float32),
+        "static_smooth": False,
+        "payload_kg": 0.0,
+    }
+    for roll_deg in (30.0, -30.0):
+        raw = FakeEnv(1, card)
+        half = math.radians(roll_deg) * 0.5
+        raw._root_quat_w = torch.tensor([[math.sin(half), 0.0, 0.0, math.cos(half)]], dtype=torch.float32)
+        run = common.run_eval_loop(
+            Wrapper(raw), body, body_name="go2_arx5_joint_body_v1", node_kind="probe", node_id="roll",
+            steps=2, n_score=1, dt=0.02, gains_spec=card["trained_leg_gains"], command=command,
+            write_logs=False, capture_metrics=True,
+        )
+        assert float(np.degrees(run["metrics"]["rolls"][0, 0])) == pytest.approx(roll_deg, abs=1e-4)
+        assert float(np.degrees(run["metrics"]["pitches"][0, 0])) == pytest.approx(0.0, abs=1e-4)
+
+
+def test_record_then_restore_on_fake_env_gives_same_state():
+    cfg = common.load_eval_config("body_test.yaml")
+    card = _card("go2_arx5_joint_body_v1")
+    body = _body("go2_arx5_joint_body_v1")
+    scenario = {
+        "name": "standing_normal", "family": "reachable", "command": "standing", "n": 4, "steps": 20,
+        "duration_s": 0.4, "seed": 301, "payload_kg": 0.3, "replay_speed": None,
+        "speed_vs_recorded": None, "walking_speed_mps": 0.5, "target_sampler": "training",
+    }
+    raw = FakeEnv(4, card)
+    half = math.radians(12.0) * 0.5
+    raw._root_quat_w = torch.tensor([[math.sin(half), 0.0, 0.0, math.cos(half)]]).expand(4, 4).clone()
+    raw._root_pos_w = torch.tensor([[1.0, 2.0, 0.42], [1.5, 2.0, 0.40], [2.0, 2.0, 0.38], [2.5, 2.0, 0.41]])
+    raw._root_lin_vel_b = torch.tensor([[0.1, 0.2, 0.0]]).expand(4, 3).clone()
+    raw._root_ang_vel_b = torch.tensor([[0.0, 0.0, 0.05]]).expand(4, 3).clone()
+    raw.payload = torch.tensor([0.1, 0.2, 0.3, 0.4])
+    raw._terrain.env_origins = torch.tensor([[1.0, 2.0, 0.0], [2.0, 2.0, 0.0], [3.0, 2.0, 0.0], [4.0, 2.0, 0.0]])
+    raw._terrain.terrain_levels = torch.tensor([0, 1, 2, 3])
+    raw._env_terrain_cols = torch.tensor([4, 5, 6, 7])
+
+    row = body_test.run_scenario(
+        Wrapper(raw), body, card, scenario, cfg, _synthetic_replay(),
+        body_name="go2_arx5_joint_body_v1", write_logs=False,
+        record_video=True, prechosen_episode_ids=[1, 2],
+    )
+    assert row["video_episode_ids"] == [1, 2]
+    records = {int(r["episode_id"]): r for r in row["episode_records"]}
+    assert set(records) == {1, 2}
+    assert all(r["label"] in ("reached", "not_reached", "fell") for r in records.values())
+    record = records[1]
+    assert record["seeds"] == {"scenario": 301, "env": 301, "target_sampler": 301}
+    assert len(record["command"]["hand_pos"]) == 20 and len(record["command"]["hand_quat"]) == 20
+    assert record["start_state"]["terrain_level"] == 1 and record["start_state"]["terrain_col"] == 5
+
+    raw2 = FakeEnv(4, card)
+    raw2._root_pos_w = torch.zeros(4, 3)
+    raw2._root_pos_w[:, 2] = 0.38
+    raw2.payload = torch.zeros(4)
+    restore_report = common.restore_start_state(
+        raw2, torch, record["start_state"], 1, cfg["restore_tolerance"]
+    )
+    assert restore_report["ok"] is True and restore_report["mismatches"] == []
+    diffs = restore_report["diffs"]
+    assert set(diffs) == set(cfg["restore_tolerance"])
+    got = common.capture_start_state(raw2, torch, [1])
+    for name in common.STATE_FIELDS:
+        tol_key = common.STATE_TOLERANCE_KEYS[name]
+        np.testing.assert_allclose(
+            got[name][0], np.asarray(record["start_state"][name], dtype=np.float64),
+            atol=max(float(cfg["restore_tolerance"][tol_key]), 1e-9),
+        )
+
+    # run_eval_loop restores in its start path and reports the read-back diffs.
+    eid = 1
+    steps = int(record["steps"])
+    cmd = record["command"]
+
+    def path(values):
+        return np.tile(np.asarray(values, dtype=np.float32)[:, None, :], (1, 4, 1))
+
+    command = {
+        "hand_pos": path(cmd["hand_pos"]),
+        "hand_quat": path(cmd["hand_quat"]),
+        "base_lin_vel": np.tile(np.asarray(cmd["base_lin_vel"], dtype=np.float32)[0:1], (4, 1)),
+        "base_yaw_rate": np.tile(np.asarray(cmd["base_yaw_rate"], dtype=np.float32)[0:1], (4, 1)),
+        "arm_targets": None if cmd.get("arm_targets") is None else path(cmd["arm_targets"]),
+        "static_smooth": False,
+        "move_duration_s": float(cmd["move_duration_s"]),
+        "initial_arm_stowed": bool(cmd.get("initial_arm_stowed", False)),
+        "payload_kg": float(record["start_state"]["payload_kg"]),
+    }
+    raw3 = FakeEnv(4, card)
+    run = common.run_eval_loop(
+        Wrapper(raw3), body, body_name="go2_arx5_joint_body_v1", node_kind="video", node_id="restore",
+        steps=steps, n_score=4, dt=float(record["dt"]), gains_spec=card["trained_leg_gains"],
+        command=command, write_logs=False, capture_metrics=True,
+        tilt_deg=float(cfg["fall_thresholds"]["tilt_deg"]),
+        drop_m=float(cfg["fall_thresholds"]["drop_m"]), drop_is_fall=False,
+        restore=record, restore_env_id=eid, restore_tolerance=cfg["restore_tolerance"],
+    )
+    assert run["restore_ok"] is True and run["restore_mismatches"] == []
+    assert set(run["restore_diffs"]) == set(cfg["restore_tolerance"])
+    assert all(v <= float(cfg["restore_tolerance"][k]) for k, v in run["restore_diffs"].items())
+
+    # A tolerance mismatch is reported, not raised: filming continues with the mismatch in the result.
+    bad_tol = dict(cfg["restore_tolerance"])
+    bad_tol["root_pos_m"] = -1.0
+    bad_report = common.restore_start_state(FakeEnv(4, card), torch, record["start_state"], 1, bad_tol)
+    assert bad_report["ok"] is False
+    assert {m["field"] for m in bad_report["mismatches"]} == {"root_pos_w"}
+    raw4 = FakeEnv(4, card)
+    bad_run = common.run_eval_loop(
+        Wrapper(raw4), body, body_name="go2_arx5_joint_body_v1", node_kind="video", node_id="restore-bad",
+        steps=steps, n_score=4, dt=float(record["dt"]), gains_spec=card["trained_leg_gains"],
+        command=command, write_logs=False, capture_metrics=True,
+        tilt_deg=float(cfg["fall_thresholds"]["tilt_deg"]),
+        drop_m=float(cfg["fall_thresholds"]["drop_m"]), drop_is_fall=False,
+        restore=record, restore_env_id=eid, restore_tolerance=bad_tol,
+    )
+    assert bad_run["steps"] == steps and bad_run["restore_ok"] is False
+    assert bad_run["restore_mismatches"][0]["field"] == "root_pos_w"
+
+    # Only a write error aborts restore (errors from the writers propagate).
+    raw5 = FakeEnv(4, card)
+
+    def _broken_joint_writer(**kwargs):
+        raise RuntimeError("write failed")
+
+    raw5._robot.write_joint_position_to_sim_index = _broken_joint_writer
+    with pytest.raises(RuntimeError, match="write failed"):
+        common.restore_start_state(raw5, torch, record["start_state"], 1, cfg["restore_tolerance"])
+
+
+def test_videos_replay_restore_mismatch_marks_picture_and_keeps_filming(monkeypatch):
+    cfg = common.load_eval_config("body_test.yaml")
+    cfg = dict(cfg)
+    cfg["restore_tolerance"] = {**cfg["restore_tolerance"], "root_pos_m": -1.0}
+    card = _card("go2_arx5_joint_body_v1")
+    raw = FakeEnv(1, card)
+    start = common.capture_start_state(raw, torch, [0])
+    start_state = {key: value[0] for key, value in start.items()}
+    p, q = common.stowed_hand_pose(np.zeros(6))
+    steps = 2
+    record = {
+        "episode_id": 0,
+        "scenario": "standing_normal",
+        "family": "static",
+        "seeds": {"env": 301},
+        "steps": steps,
+        "dt": 0.02,
+        "start_state": start_state,
+        "command": {
+            "hand_pos": np.tile(np.asarray(p, dtype=np.float64)[None], (steps, 1)).tolist(),
+            "hand_quat": np.tile(np.asarray(q, dtype=np.float64)[None], (steps, 1)).tolist(),
+            "base_lin_vel": np.zeros((steps, 2), dtype=np.float64).tolist(),
+            "base_yaw_rate": np.zeros((steps, 1), dtype=np.float64).tolist(),
+            "arm_targets": None,
+            "reset_hand_pos": np.asarray(p, dtype=np.float64).tolist(),
+            "reset_hand_quat": np.asarray(q, dtype=np.float64).tolist(),
+            "static_smooth": False,
+            "move_duration_s": 0.02,
+            "initial_arm_stowed": False,
+            "payload_kg": 0.0,
+        },
+    }
+    seen_lines = []
+    monkeypatch.setattr(videos, "_show_only", lambda raw_env, env_index: None)
+    monkeypatch.setattr(videos, "_update_scene", lambda raw_env, env_index, markers, video_cfg: None)
+    monkeypatch.setattr(videos, "_annotate", lambda frame, lines: (seen_lines.append(list(lines)), frame)[1])
+    import policy.locomotion.core.script_utils as script_utils
+
+    monkeypatch.setattr(script_utils, "point_viewport_at_env", lambda raw_env, env_index: None)
+    monkeypatch.setattr(
+        script_utils, "capture_viewport_frame", lambda raw_env: np.zeros((4, 4, 3), dtype=np.uint8)
+    )
+    clip = {"name": "standing_normal__ep0000__not_reached", "scenario": "standing_normal", "episode_id": 0}
+    entry = {"body": "go2_arx5_joint_body_v1", "expected_label": "not_reached"}
+    result = videos._replay_body(
+        Wrapper(raw), _body("go2_arx5_joint_body_v1"), card, clip, entry, record, cfg, {}, stride=1
+    )
+    assert result["restore_differs"] is True
+    assert any(m["field"] == "root_pos_w" for m in result["restore_mismatches"])
+    assert result["replay_label_differs"] is False
+    assert result["replay_differs"] is True
+    assert result["replay_label"] == "not_reached"
+    assert seen_lines and all(any("REPLAY DIFFERS" in line for line in lines) for lines in seen_lines)
+    assert seen_lines[0][-1].startswith("restore root_pos_w:")

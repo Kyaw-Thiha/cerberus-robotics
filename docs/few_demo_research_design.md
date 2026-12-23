@@ -1,11 +1,11 @@
 # Few demo skills: detailed research design (for agents)
 
-Version 2, 2026-12-23 (body repeats changed to 3 per condition). Owner: Kevin. Written by the planner.
+Version 3, 2026-12-23 (S22 results added; reasons for expecting a gain revised; level body and hand angle added to the recipe). Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
 Human summary: `claude/few_demo_research_plan.html`. If the two disagree, stop and ask the planner.
 
-**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session22_handoff.md`: experiment 1 and the first joint body training (part of 2).
+**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session23_handoff.md`: recipe fixes for the joint body (part of 2).
 
-**What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session22_handoff.md`.
+**What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session23_handoff.md`.
 
 **Labels.** MEASURED (we ran it), PAPER (reported by a cited paper), INFERRED (our estimate), NOT RUN. Design choices are DECIDED (Kevin agreed in discussion), PROPOSED (planner's choice, open to change) or OPEN.
 
@@ -31,7 +31,7 @@ Terms: **body controller** = low level policy, robot state and LiDAR in, motor t
 
 - The practical problem is the cost of new skills. Our recipe is aimed at someone who has a pretrained body and a midtrained skill policy and wants one more skill from few demos.
 - The usual way to save demos is to improve the skill policy (larger pretrained models, more data sources). We change the body underneath it.
-- Mechanism we propose (INFERRED): if the body already coordinates, the demos and the commands the skill policy must predict are simpler and more consistent, and small prediction errors do not become falls or missed reaches.
+- Mechanism we propose (INFERRED): if the body already coordinates, the demos and the commands the skill policy must predict are simpler and more consistent, and small prediction errors do not become missed reaches or, on harder ground, falls.
 - Pretraining helps midtraining **through the command interface**, not through shared weights. Midtraining helps the new skill **through shared weights**. Do not describe the first as weight transfer.
 
 ## 3. Prior work and what it lets us claim
@@ -64,24 +64,28 @@ Read level: F = we read methods and results, P = partly read (extracts of the re
 
 ## 4. Current state of Cerberus
 
-MEASURED, single training seed unless noted, Wilson 95% intervals. Source: `claude/session21_handoff.md` section 3.
+MEASURED, single training seed unless noted, 95% intervals. Source: S22 final report, 2026-12-23. Nearly flat ground.
 
-| Item | Result | Note |
-|---|---|---|
-| v2 legs, replay of scripted arm motion, no fall | 189/256 = 0.738 (0.681 to 0.788) | |
-| v2.1 legs, same | 196/256 = 0.766 (0.710 to 0.813) | difference to v2 not clear |
-| v2 legs carrying an attached cube, no fall | 0.81 / 0.17 / 0.09 at 0.5 / 0.75 / 1.0 m/s, n = 64 each | walking with the arm out is the worst case |
-| Drawer RL teacher, base pinned | 256/256 | on selection seeds, needs fresh seeds |
-| Drawer student (ACT), base free | 42/50 = 0.84 (0.715 to 0.917) | same student pinned: 25/50, unexplained |
-| Pick and place, privileged poses / cameras (ACT) | 22/50 / 13/50 | nearly one layout in the data |
+| Test | n | Joint body v1: no fall | v2.1: no fall | Joint: hand error | v2.1: hand error |
+|---|---|---|---|---|---|
+| Standing, targets as in training | 1,024 | 100% (99.6 to 100) | 98.5% (97.6 to 99.1) | 1.3 cm | 5.7 cm |
+| Standing, old official test (487 of 1,024 targets outside the training range) | 1,024 | 95.8% (94.4 to 96.9) | 82.6% (80.2 to 84.8) | 3.7 cm | 7.6 cm |
+| Low targets | 256 | 100% (98.5 to 100) | 99.6% (97.8 to 99.9) | 13.1 cm | 38.7 cm |
+| Replayed demo path | 256 | 100% (98.5 to 100) | 100% (98.5 to 100) | 1.1 cm | 5.8 cm |
+| Walking 0.5 m/s, arm stowed | 1,024 | 99.7% (99.1 to 99.9) | 100% (99.6 to 100) | 1.2 cm | 4.3 cm |
 
-Known doubts, resolve before building on them:
+The first row was added after the run. Joint body: `go2_arx5_joint_body_v1_undertrained`, 3,494 updates, about 625 updates per hour on one L40S.
 
-1. **Cause of the falls is unknown.** An earlier planner hypothesis (arm moves too fast) is weakened: the S21 fall analysis found the replayed motion slower and smaller than what v2.1 trained on. Do not assume it.
-2. **Conflicting numbers.** The S21 status reports 0/128 no fall with a random arm and 128/128 with a fixed arm; S20 had 149/256 and 190/256 with random commands. The setups probably differ. Explain it first.
-3. **Cameras.** Kevin's rule: no room-fixed camera as a policy input. Reports say the drawer student and J1 used "wrist + global RGB". Check what "global" is. If it is fixed in the room, the 42/50 result does not count for gate 4 and the student is retrained with wrist + robot-mounted front camera.
-4. **ACT may execute whole chunks.** LeRobot's ACT default chunk is 100 steps. Check how many we execute. A free test on existing models: re-plan about every 10 steps.
-5. Branch `s21/phase-a` is uncommitted, the queue runner is UNTESTED IN SIMULATOR, 7 HDF5 tests were skipped (h5py missing), and v2, v2.1 and teacher checkpoints were not located by an unreliable search. Do a full recursive R2 listing.
+**Known weaknesses of joint body v1:** hand angle 35 to 70 degrees off when reaching (v2.1: 10 to 30); low targets 13.1 cm off; leans while walking (seen in video, size not measured; no reward asked for a level body); can tip backwards on targets behind the robot (now out of scope); rough ground not trained or tested. Being fixed in S23.
+
+**What changed in our reasoning:**
+
+1. **The old falls came mostly from the ground.** v2.1 replay: 76.6% on parkour ground, 99.2% on flat ground, same script. On flat floors falling is not the main difference between bodies. Expect any demo saving to come from **reach, accuracy and coordination**. Falls may matter again on rough ground or when carrying while walking (v2 earlier: 0.81 / 0.17 / 0.09 no fall at 0.5 / 0.75 / 1.0 m/s, n = 64 each; ground type to be checked).
+2. **v2.1 is not the separate body.** It has another arm controller, so part of the accuracy gap may have nothing to do with joint training. Use v2.1 only as a progress check.
+3. **Counter pick may show no gap at all** once both bodies use the same precise arm controller. That supports H2 and makes the floor pick the key test.
+4. **"Success" in S22 test and video names meant "did not fall".** From S23: `no_fall` and `reached` are separate. `reached` = within 5 cm and 20 degrees for 1 s.
+
+**Skills:** the drawer student (42/50) and pick and place (13/50) used a camera fixed in the room. They do not count for gate 4 and must be retrained with wrist + robot-mounted front camera. Also open: the drawer student scored 25/50 with the base pinned, unexplained; the drawer teacher's 256/256 is on selection seeds; how many steps ACT executes before predicting again.
 
 ## 5. System layers and interface
 
@@ -109,7 +113,9 @@ Start from the JEPLO training code. Change:
 | Critic | one | two value heads, one for locomotion and one for manipulation, as in [1] | PROPOSED |
 | Velocity command | \|v\| in 0.5 to 1.0 m/s when nonzero, true standing is rare | standing in a large share of episodes (start at 40%), slow walking 0 to 0.5 m/s, then up to 1.0 | PROPOSED |
 | Body height | penalty towards 0.38 m, growing to weight 10 | loosen or make it depend on the height command, otherwise the robot is punished for crouching | DECIDED in principle, weight PROPOSED |
-| Rewards | velocity tracking, regularisation | add hand position and orientation tracking, planted feet when the velocity command is zero, no self collision, torque penalty | PROPOSED |
+| Rewards | velocity tracking, regularisation | add hand position and hand angle tracking as separate terms, planted feet when the velocity command is zero, no self collision, torque penalty | PROPOSED |
+| Level body | nothing asks for it | flat body penalty from [1], off when standing with low or high targets (the switch is ours) | DECIDED, Kevin 2026-12-23 |
+| Target area | none | in front of the robot only; it can turn around | DECIDED, Kevin 2026-12-23 |
 | Hand targets | none | reachable poses from floor to high shelf, sampled together with velocity commands | DECIDED |
 | Disturbance | pushes, base mass | plus payload 0 to 0.6 kg and force pulses up to 30 N at the hand | PROPOSED, from S21 |
 | Terrain | full curriculum | flat first, then JEPLO's terrain. Skills are tested on flat floors | PROPOSED |
@@ -178,8 +184,8 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
-| 1 | Find the cause of the falls. Logged replays, per step: arm still or moving, standing or walking, slow or fast | A cause backed by logs, and doubts 1 and 2 of section 4 closed | NOT RUN |
-| 2 | Joint body: train, convert, test alone | Section 6.4. **Decision point:** if it does not beat v2.1, fix it before anything else | NOT RUN |
+| 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
+| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 trained (S22), recipe fixes in S23, conversion NOT RUN |
 | 3 | Separate body: train, test alone | Section 6.4 no fall gates | NOT RUN |
 | 4 | Drawer skill, base free, robot-mounted cameras | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
 | 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |
@@ -246,7 +252,7 @@ At 1.087 USD per hour for one L40S (`n3-L40x1-bigroot`).
 |---|---|---|
 | 6a, 24 ACT runs | about 17 to 58 | about 20 to 65 |
 | 6 in full, 96 ACT runs | about 70 to 230 | about 75 to 250 |
-| Body training, one run | JEPLO reports 12 h on a faster card, our v2.1 took 6.4 h | about 7 to 20 |
+| Body training, one run | S22: about 3,500 updates at 625 per hour, so 5.6 h. JEPLO reports 12 h on a faster card | about 7 to 20 |
 | 4 extra bodies for the 3 repeats | | about 28 to 80 |
 | Evaluation, demo recording, midtraining, VLA | not estimated | not estimated |
 
@@ -273,7 +279,8 @@ Kevin approved the first step (6a) in outline on 2026-12-23. The account balance
 
 ## 16. Rules for agents using this doc
 
-- Follow section 9 of `claude/session22_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
+- Follow section 8 of `claude/session23_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
+- Bodies trained while the recipe is still changing (v1, v2) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
 - Do not start an experiment before its gate is passed, and do not add experiments.
 - Reuse published code and recipes first; record each in `docs/techniques.md` with its licence.
 - Report every number with n, seeds, interval and label. Report negative results.

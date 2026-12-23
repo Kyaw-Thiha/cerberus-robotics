@@ -836,6 +836,38 @@ def main(argv: list[str] | None = None) -> int:
     app = common.launch_app(args, enable_cameras=False)
     try:
         result = run_simulator_checks(args, card)
+        # app.close() ends the process, so the result must be on disk before it.
+        checks = result["checks"]
+        blocking = sorted(set(result["blocking"]))
+        warnings = sorted(set(result["warnings"]))
+        payload = {
+            "schema": 1,
+            "script": SENSOR_SCRIPT,
+            "status": "MEASURED",
+            "label": "MEASURED",
+            "simulator_status": "RAN IN SIMULATOR",
+            "config_hash": plan["config_hash"],
+            "body": args.body,
+            "card": {
+                "path": card.get("_path"),
+                "checkpoint_path": args.checkpoint or card["checkpoint_path"],
+                "native_task_id": card["native_task_id"],
+                "trained_leg_gains": card["trained_leg_gains"],
+            },
+            "joint_names": common.policy_joint_names(),
+            "robot_file": str(URDF_PATH),
+            "checks": checks,
+            "setup_ok": bool(not blocking),
+            "blocking": blocking,
+            "warnings": warnings,
+            "wall_clock_s": time.monotonic() - started,
+        }
+        common.write_json(out_path, payload)
+        print(
+            f"[setup] wrote {out_path} setup_ok={payload['setup_ok']} "
+            f"blocking={payload['blocking']} warnings={len(payload['warnings'])}",
+            flush=True,
+        )
     except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
         import traceback
 
@@ -845,37 +877,6 @@ def main(argv: list[str] | None = None) -> int:
         os._exit(3)
     finally:
         app.close()
-    checks = result["checks"]
-    blocking = sorted(set(result["blocking"]))
-    warnings = sorted(set(result["warnings"]))
-    payload = {
-        "schema": 1,
-        "script": SENSOR_SCRIPT,
-        "status": "MEASURED",
-        "label": "MEASURED",
-        "simulator_status": "RAN IN SIMULATOR",
-        "config_hash": plan["config_hash"],
-        "body": args.body,
-        "card": {
-            "path": card.get("_path"),
-            "checkpoint_path": args.checkpoint or card["checkpoint_path"],
-            "native_task_id": card["native_task_id"],
-            "trained_leg_gains": card["trained_leg_gains"],
-        },
-        "joint_names": common.policy_joint_names(),
-        "robot_file": str(URDF_PATH),
-        "checks": checks,
-        "setup_ok": bool(not blocking),
-        "blocking": blocking,
-        "warnings": warnings,
-        "wall_clock_s": time.monotonic() - started,
-    }
-    common.write_json(out_path, payload)
-    print(
-        f"[setup] wrote {out_path} setup_ok={payload['setup_ok']} "
-        f"blocking={payload['blocking']} warnings={len(payload['warnings'])}",
-        flush=True,
-    )
     return 0
 
 

@@ -649,3 +649,24 @@ def test_debug_body_without_test_json_still_gets_standing_clips(tmp_path):
     plan = videos.plan_videos(["go2_arx5_joint_body_debug"], tmp_path / "a", tmp_path / "b", tmp_path / "v",
                               standing_only=True)
     assert len(plan["clips"]) == 4 and all(c["fall_step"] == -1 for c in plan["clips"])
+
+
+def test_setup_check_writes_its_result_before_the_app_closes(tmp_path, monkeypatch):
+    """The real app.close() ends the process; anything written after it is lost."""
+
+    class _App:
+        def close(self):
+            raise SystemExit(0)
+
+    real_parser = setup_check.build_parser
+    monkeypatch.setattr(setup_check, "build_parser", lambda add_launcher=False: real_parser())
+    monkeypatch.setattr(setup_check, "build_plan", lambda args: {"config_hash": "x"})
+    monkeypatch.setattr(setup_check.common, "launch_app", lambda args, enable_cameras=None: _App())
+    monkeypatch.setattr(
+        setup_check, "run_simulator_checks", lambda args, card: {"checks": {}, "blocking": [], "warnings": []}
+    )
+    body = "go2_arx5_locomotion_v2_1"
+    with pytest.raises(SystemExit):
+        setup_check.main(["--body", body, "--out-dir", str(tmp_path)])
+    payload = json.loads((tmp_path / f"body_setup_check_{body}.json").read_text(encoding="utf-8"))
+    assert payload["setup_ok"] is True

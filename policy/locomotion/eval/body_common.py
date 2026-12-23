@@ -1173,7 +1173,6 @@ def run_eval_loop(
 
     gains_seen = read_leg_gains(raw_env)
     ring = StepLogRing(steps, num_envs, device) if write_logs else None
-    boxg = boxg_common()
     pos_err = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     ori_err = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     vel_err = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
@@ -1200,9 +1199,9 @@ def run_eval_loop(
                 root_z = root_pos[:, 2]
                 if initial_z is None:
                     initial_z = root_z.clone()
-                tilt = torch.as_tensor(
-                    boxg.tilt_deg_from_quat_xyzw(root_quat), dtype=torch.float32, device=device
-                )
+                # Angle between body z and world z, from an xyzw quaternion (same rule as boxg_common, on the GPU).
+                xy2 = root_quat[:, :2].square().sum(-1) / root_quat.square().sum(-1).clamp_min(1e-12)
+                tilt = torch.rad2deg(torch.acos((1.0 - 2.0 * xy2).clamp(-1.0, 1.0)))
                 drop = root_z < (initial_z - float(drop_m))
                 tilt_fall = tilt > float(tilt_deg)
                 old_now = tilt_fall | drop

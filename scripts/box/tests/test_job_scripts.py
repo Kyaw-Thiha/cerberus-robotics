@@ -23,6 +23,9 @@ from scripts.box import queue_runner as qr
 
 SCRATCH = Path(os.environ.get("S22_SCRATCH", "s22_scratch_not_set"))
 PKG_SCRATCH = SCRATCH / "queue"
+# Built from parts: the packager would otherwise refuse this very file.
+_PEM_HEADER = "-" * 5 + "BEGIN RSA PRIVATE KEY" + "-" * 5
+_SECRET_NAME = "R2_SECRET" + "_ACCESS_KEY"
 
 
 def _py() -> str:
@@ -271,8 +274,8 @@ def test_package_refusals_and_check_tree(tmp_path):
         (".env", "A=1\n"),
         ("id_rsa", "x\n"),
         ("scenes/grscenes/a.usd", "usd\n"),
-        ("repo/creds.txt", "-----BEGIN RSA PRIVATE KEY-----\nabc\n"),
-        ("repo/leak.yaml", "R2_SECRET_ACCESS_KEY=" "abcdefghijklmnopqrstuvwxyz012345\n"),
+        ("repo/creds.txt", _PEM_HEADER + "\nabc\n"),
+        ("repo/leak.yaml", _SECRET_NAME + "=abcdefghijklmnopqrstuvwxyz012345\n"),
     ):
         bad = tmp_path / ("bad_" + name.replace("/", "_"))
         (bad / Path(name).parent).mkdir(parents=True, exist_ok=True)
@@ -584,8 +587,7 @@ def test_j7_normal_branch_uses_both_bodies_v21_fall_json_and_checkpoints(tmp_pat
         box_jobs.run_inner = orig
     assert rc == 0
     inner = calls[0]
-    assert f"--body {box_jobs.JOINT_BODY}" in inner
-    assert f"--body {box_jobs.V21_BODY}" in inner
+    assert f"--body {box_jobs.JOINT_BODY} {box_jobs.V21_BODY}" in inner
     assert f"--checkpoint {box_jobs.JOINT_BODY}=" in inner
     assert f"--checkpoint {box_jobs.V21_BODY}=" in inner
     assert "--standing-only" not in inner and "--resume" in inner

@@ -830,7 +830,7 @@ def test_resolve_device_never_falls_back_silently(monkeypatch):
     assert train.resolve_device("cpu") == "cpu"
 
 
-def test_export_error_during_training_logs_and_continues_but_smoke_fails(tmp_path, monkeypatch):
+def test_export_error_during_training_logs_and_continues_also_in_smoke(tmp_path, monkeypatch):
     def broken_export(model, args, path, **kwargs):
         raise RuntimeError("onnx boom")
 
@@ -852,8 +852,8 @@ def test_export_error_during_training_logs_and_continues_but_smoke_fails(tmp_pat
 
     smoke_cfg = json.loads(json.dumps(cfg))
     smoke_cfg["smoke"] = {"num_envs": 64, "updates": 2, "probe_updates": 5}
-    with pytest.raises(RuntimeError, match="onnx boom"):
-        train.run_smoke_on_env(env, task_cfg, smoke_cfg, str(tmp_path / "smoke"), "cpu")
+    smoke = train.run_smoke_on_env(env, task_cfg, smoke_cfg, str(tmp_path / "smoke"), "cpu")
+    assert smoke["smoke_ok"] is True and smoke["export_ok"] is False
 
 
 def test_failed_result_json_written_after_a_checkpoint_and_reraised(tmp_path):

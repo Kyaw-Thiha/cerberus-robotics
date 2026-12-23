@@ -201,6 +201,46 @@ def plan_videos(
     }
 
 
+def _show_only(raw_env: Any, env_index: int) -> None:
+    """Hide every other robot: many envs share one terrain tile, so their robots overlap on screen."""
+    import isaaclab.sim as sim_utils
+
+    for i in range(int(raw_env.num_envs)):
+        prim = sim_utils.get_prim_at_path(f"/World/envs/env_{i}/Robot")
+        sim_utils.set_prim_visibility(prim, i == int(env_index))
+
+
+def _target_marker():
+    """Red ball at the hand target."""
+    import isaaclab.sim as sim_utils
+    from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
+
+    ball = sim_utils.SphereCfg(
+        radius=0.03, visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=(1.0, 0.0, 0.0))
+    )
+    return VisualizationMarkers(VisualizationMarkersCfg(prim_path="/Visuals/hand_target", markers={"ball": ball}))
+
+
+def _follow(raw_env: Any, env_index: int, marker: Any) -> None:
+    """Put the marker on the target and the camera close to the filmed robot."""
+    import torch
+    from isaaclab.utils.math import quat_apply
+
+    state = raw_env.body_state()
+    i = slice(int(env_index), int(env_index) + 1)
+    root = state["root_pos_w"][i]
+    marker.visualize(translations=root + quat_apply(state["root_quat_w"][i], state["target_pos_base"][i].to(root.dtype)))
+    centre = root[0] + torch.tensor([0.0, 0.0, 0.10], device=root.device)
+    eye = centre + torch.tensor([1.3, -1.5, 0.7], device=root.device)
+    for viz in raw_env.sim.visualizers:
+        if hasattr(viz, "reapply_origin"):
+            # reapply_origin also moves the renderer camera, which set_camera_view alone does not.
+            origin = viz.viewer_origin.to(root.device)
+            viz.cfg.eye = tuple((eye - origin).tolist())
+            viz.cfg.lookat = tuple((centre - origin).tolist())
+            viz.reapply_origin()
+
+
 def _record(
     env: Any,
     raw_env: Any,
@@ -215,6 +255,7 @@ def _record(
     stride: int,
     fps: int,
     on_started: Any = None,
+    marker: Any = None,
 ) -> None:
     import imageio
 
@@ -227,11 +268,13 @@ def _record(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     episode_index = int(clip["episode_id"])
     point_viewport_at_env(raw_env, episode_index)
+    _show_only(raw_env, episode_index)
     writer = imageio.get_writer(str(out_path), fps=fps)
     frame_state = {"frames": 0}
 
     def on_step(step: int, raw: Any) -> None:
         if step % int(stride) == 0:
+            _follow(raw, episode_index, marker)
             writer.append_data(capture_viewport_frame(raw))
             frame_state["frames"] += 1
 
@@ -280,7 +323,7 @@ def _record(
             )
     finally:
         writer.close()
-    clip["status"] = "RECORDED (UNTESTED IN SIMULATOR)"
+    clip["status"] = "RECORDED"
     clip["frames"] = int(frame_state["frames"])
     clip["stopped_at_step"] = None if stop_step is None else int(stop_step)
 
@@ -390,6 +433,7 @@ def main(argv: list[str] | None = None) -> int:
                     random_init=args.random_init,
                 )
                 bodies_loaded[body_name] = (body, card)
+            marker_ball = _target_marker()
             for clip in pending:
                 body, card = bodies_loaded[clip["body"]]
                 t0 = time.monotonic()
@@ -406,6 +450,7 @@ def main(argv: list[str] | None = None) -> int:
                     stride=args.stride,
                     fps=args.fps,
                     on_started=_on_started,
+                    marker=marker_ball,
                 )
                 clip["wall_clock_s"] = time.monotonic() - t0
                 remaining = [c for c in plan["clips"] if not str(c.get("status", "")).startswith("RECORDED")]

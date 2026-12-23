@@ -148,6 +148,18 @@ def plan_videos(
                     notes.append(f"{body} {label}: scenario {scenario_name!r} missing from {body_json_path}")
                     continue
                 clips += _pick_group(body, "body_test", scenario_name, label, row, out, notes)
+        elif standing_only:
+            # No test ran for this body (debug run): record the first episode of each standing scenario.
+            notes.append(f"{body}: no body_test JSON, recording episode 0 of each standing scenario")
+            for scenario_name, label in STANDING_BODY_TEST_GROUPS:
+                name = f"{body}__{label}__sample_0"
+                clips.append(
+                    {
+                        "name": name, "body": body, "source": "body_test", "scenario": scenario_name,
+                        "label": label, "kind": "sample", "episode_id": 0, "fall_step": -1, "fall_reason": 0,
+                        "log": None, "out": str(out / f"{name}.mp4"), "status": "NOT RUN",
+                    }
+                )
         else:
             notes.append(f"{body}: body_test JSON missing ({body_json_path})")
         fall_json_path = fall_dir / f"body_fall_test_{body}.json"
@@ -320,11 +332,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         print(json.dumps(common.json_safe(plan), indent=2, sort_keys=True))
         return 0
+    out_path = Path(args.out_dir) / "body_videos.json"
     if not plan["clips"]:
+        common.write_json(out_path, {**plan, "status": "NO_CLIPS"})
         print(json.dumps(common.json_safe(plan), indent=2, sort_keys=True))
         return 0
 
-    out_path = Path(args.out_dir) / "body_videos.json"
     identity = {
         "script": SENSOR_SCRIPT,
         "bodies": list(args.body),

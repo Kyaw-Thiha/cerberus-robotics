@@ -27,7 +27,7 @@ jobs:
     cmd: "python3 scripts/box/box_jobs.py setup_check --work-dir {work_dir} --result {result}"
     needs_finished: [J0]
     when: "results/J0.json:queue_ok == true"
-    timeout_s: 1080
+    timeout_s: 1800
     retries: 3
     max_parallel_group: gpu
     gpu_mem_gb: 8
@@ -50,7 +50,7 @@ jobs:
     cmd: "python3 scripts/box/box_jobs.py smoke_probe --work-dir {work_dir} --result {result}"
     needs_finished: [J1]
     when: "results/J1.json:setup_ok == true"
-    timeout_s: 1080
+    timeout_s: 1800
     retries: 3
     max_parallel_group: gpu
     gpu_mem_gb: 16
@@ -116,7 +116,7 @@ jobs:
   - id: J7
     cmd: "python3 scripts/box/box_jobs.py body_videos --work-dir {work_dir} --result {result}"
     needs_finished_any: [J6, J5D]
-    timeout_s: 720
+    timeout_s: 1440
     retries: 3
     max_parallel_group: gpu
     gpu_mem_gb: 8

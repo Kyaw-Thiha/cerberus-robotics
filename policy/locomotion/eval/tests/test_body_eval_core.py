@@ -620,3 +620,32 @@ def test_videos_standing_only_selection(tmp_path):
     assert "standing_reachable" in labels and "replay_path_true" in labels and "walking" not in labels
     assert {c["scenario"] for c in plan["clips"] if c["source"] == "body_fall"} == {"1"}
     assert plan["standing_only"] is True
+
+
+def test_effort_limit_reads_explicit_torque_speed_model_and_skips_none():
+    from types import SimpleNamespace
+
+    legs = SimpleNamespace(effort_limit_sim=None, joint_effort_limit=None, effort_limit=None, Y1=20.2, Y2=23.4)
+    assert setup_check._effort_limit_nm("base_legs", legs) == 23.4
+    # Within the 2% check of the 23.5 Nm stock limit.
+    assert abs(23.4 - setup_check.LEG_EFFORT_LIMIT_NM) <= 0.02 * setup_check.LEG_EFFORT_LIMIT_NM
+    assert setup_check._effort_limit_nm("arm", SimpleNamespace(effort_limit_sim=None, joint_effort_limit=9.0)) == 9.0
+    with pytest.raises(AttributeError):
+        setup_check._effort_limit_nm("none", SimpleNamespace())
+
+
+def test_actuator_table_matches_lab_regular_expressions():
+    from types import SimpleNamespace
+
+    legs = SimpleNamespace(joint_names_expr=[".*_hip_joint", ".*_thigh_joint", ".*_calf_joint"], stiffness=25.0,
+                           damping=0.5, Y1=20.2, Y2=23.4)
+    arm = SimpleNamespace(joint_names_expr=["joint[1-6]"], stiffness=1.0, damping=0.1, effort_limit_sim=9.0)
+    env = SimpleNamespace(_robot=SimpleNamespace(cfg=SimpleNamespace(actuators={"base_legs": legs, "arm": arm})))
+    table = setup_check._actuator_table(env)
+    assert len(table) == 18 and table["FL_hip_joint"]["effort_limit_nm"] == 23.4
+
+
+def test_debug_body_without_test_json_still_gets_standing_clips(tmp_path):
+    plan = videos.plan_videos(["go2_arx5_joint_body_debug"], tmp_path / "a", tmp_path / "b", tmp_path / "v",
+                              standing_only=True)
+    assert len(plan["clips"]) == 4 and all(c["fall_step"] == -1 for c in plan["clips"])

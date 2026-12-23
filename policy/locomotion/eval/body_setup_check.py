@@ -12,6 +12,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import sys
 import time
 import xml.etree.ElementTree as ET
@@ -441,10 +442,20 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
 
 
 # ---- simulator checks --------------------------------------------------------------------------
+def _effort_limit_nm(group_name: str, group: Any) -> float:
+    """Configured torque limit; explicit torque-speed models (Y1/Y2) use their peak torque."""
+    for attr in ("effort_limit_sim", "joint_effort_limit", "effort_limit"):
+        value = getattr(group, attr, None)
+        if value is not None:
+            return float(value)
+    peaks = [float(v) for v in (getattr(group, "Y1", None), getattr(group, "Y2", None)) if v is not None]
+    if not peaks:
+        raise AttributeError(f"actuator group {group_name!r} has no effort limit field")
+    return max(peaks)
+
+
 def _actuator_table(raw_env: Any) -> dict[str, dict[str, float]]:
     """Per-joint actuator cfg table from the robot cfg actuators (required, strict)."""
-    import fnmatch
-
     robot = raw_env._robot
     actuators = robot.cfg.actuators
     if not isinstance(actuators, dict) or not actuators:
@@ -457,15 +468,9 @@ def _actuator_table(raw_env: Any) -> dict[str, dict[str, float]]:
             raise AttributeError(f"actuator group {group_name!r} has no joint_names_expr")
         stiffness = float(group.stiffness)
         damping = float(group.damping)
-        effort = None
-        for attr in ("effort_limit_sim", "joint_effort_limit", "effort_limit"):
-            if hasattr(group, attr):
-                effort = getattr(group, attr)
-                break
-        if effort is None:
-            raise AttributeError(f"actuator group {group_name!r} has no effort limit field")
+        effort = _effort_limit_nm(group_name, group)
         for joint in joints:
-            if any(fnmatch.fnmatch(joint, expr) for expr in exprs):
+            if any(re.fullmatch(expr, joint) for expr in exprs):  # Lab matches full regular expressions
                 table[joint] = {
                     "group": group_name,
                     "stiffness": float(stiffness),

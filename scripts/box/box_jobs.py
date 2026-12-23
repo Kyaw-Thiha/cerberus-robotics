@@ -667,7 +667,7 @@ def cmd_body_test(args: argparse.Namespace) -> int:
     out_dir = work / "runs" / job_id
     v21 = data_rel(V21_CKPT_REL, data)
     replay = data_rel(REPLAY_ARM_REL, data)
-    argv = ["--body", JOINT_BODY, "--body", V21_BODY,
+    argv = ["--body", JOINT_BODY, V21_BODY,
             "--replay-arm", to_container(replay, data),
             "--out-dir", to_container(out_dir, data)]
     if ckpt is not None:
@@ -731,7 +731,7 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
         if joint_ckpt is None or not joint_ckpt.is_file():
             joint_ckpt = _latest_checkpoint(work / "runs" / "J5" / "train")
         # The fall test JSON is v2.1's: pass both bodies so v2.1 gets its fall cells too.
-        argv = ["--body", JOINT_BODY, "--body", V21_BODY,
+        argv = ["--body", JOINT_BODY, V21_BODY,
                 "--body-json", to_container(j6_dir, data),
                 "--fall-json", to_container(j2_dir, data),
                 "--replay-arm", to_container(replay, data),
@@ -760,21 +760,13 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
             argv += ["--checkpoint", f"{JOINT_BODY_DEBUG}={to_container(debug_ckpt, data)}"]
     inner = container_inner("policy/locomotion/eval/body_videos.py", argv, data_dir=data,
                             marker="[body_videos] STARTED")
-    rc, out = run_inner(job_id, inner, logs / f"{job_id}.log",
-                        container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
-                        dry_run=args.dry_run)
+    rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
     if args.dry_run:
         write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, videos_ok=None)
         return 0
     doc = read_json(out_dir / "body_videos.json")
-    if doc is None and rc == 0:
-        # body_videos prints the plan and exits 0 without writing a JSON when no clips are picked.
-        braced = out.find("{")
-        if braced >= 0:
-            try:
-                doc = json.loads(out[braced:])
-            except ValueError:
-                doc = None
     clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
 
     def _clip_ok(clip: dict[str, Any]) -> bool:

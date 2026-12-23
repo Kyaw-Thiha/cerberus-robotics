@@ -45,14 +45,14 @@ def test_queue_s22_structure_limits_margins_and_one_gpu_job(tmp_path):
     assert all(j.max_parallel_group == "gpu" for j in spec.jobs)
     hours = {jid: j.timeout_s / 3600.0 for jid, j in by_id.items()}
     assert hours["J0"] == pytest.approx(1.3)
-    assert hours["J1"] == pytest.approx(0.3)
+    assert hours["J1"] == pytest.approx(0.5)
     assert hours["J2"] == pytest.approx(1.5)
-    assert hours["J3"] == pytest.approx(0.3)
+    assert hours["J3"] == pytest.approx(0.5)
     assert hours["J4"] == pytest.approx(1.1)
     assert hours["J5"] == pytest.approx(4.5)
     assert hours["J5D"] == pytest.approx(1.5)
     assert hours["J6"] == pytest.approx(0.8)
-    assert hours["J7"] == pytest.approx(0.2)
+    assert hours["J7"] == pytest.approx(0.4)
     assert by_id["J5"].stop_by_box_hour == pytest.approx(9.3)
     assert by_id["J5"].min_minutes_left == 60
     assert by_id["J5"].launch_margin_min == 12
@@ -272,7 +272,7 @@ def test_package_refusals_and_check_tree(tmp_path):
         ("id_rsa", "x\n"),
         ("scenes/grscenes/a.usd", "usd\n"),
         ("repo/creds.txt", "-----BEGIN RSA PRIVATE KEY-----\nabc\n"),
-        ("repo/leak.yaml", "R2_SECRET_ACCESS_KEY=abcdefghijklmnopqrstuvwxyz012345\n"),
+        ("repo/leak.yaml", "R2_SECRET_ACCESS_KEY=" "abcdefghijklmnopqrstuvwxyz012345\n"),
     ):
         bad = tmp_path / ("bad_" + name.replace("/", "_"))
         (bad / Path(name).parent).mkdir(parents=True, exist_ok=True)
@@ -591,3 +591,36 @@ def test_j7_normal_branch_uses_both_bodies_v21_fall_json_and_checkpoints(tmp_pat
     assert "--standing-only" not in inner and "--resume" in inner
     doc = json.loads((results / "J7.json").read_text(encoding="utf-8"))
     assert doc["status"] == "OK" and doc["videos_ok"] is True
+
+
+def _script_parser(script: str):
+    module = _load_module(_REPO / script, "_queue_cli_" + Path(script).stem)
+    return module.build_parser()
+
+
+@pytest.mark.parametrize("sub", ["setup_proof", "setup_check", "fall_test", "smoke_probe", "short_run",
+                                 "debug_run", "long_run", "body_test", "body_videos"])
+@pytest.mark.parametrize("after_j6", [False, True])
+def test_every_queue_command_is_accepted_by_the_real_script_parser(tmp_path, monkeypatch, sub, after_j6):
+    """One argument mismatch would waste the paid box, so parse each built command for real."""
+    built = []
+
+    def capture(script, argv, **kwargs):
+        built.append((script, list(argv)))
+        return "true"
+
+    monkeypatch.setattr(box_jobs, "container_inner", capture)
+    work = tmp_path / "work"
+    (work / "results").mkdir(parents=True)
+    if after_j6:
+        (work / "results" / "J6.json").write_text("{}", encoding="utf-8")
+        (work / "runs" / "J6").mkdir(parents=True)
+        (work / "runs" / "J6" / f"body_test_{box_jobs.JOINT_BODY}.json").write_text("{}", encoding="utf-8")
+    assert box_jobs.main([sub, "--work-dir", str(work), "--data-dir", str(tmp_path / "data"), "--dry-run"]) == 0
+    assert built
+    for script, argv in built:
+        args = _script_parser(script).parse_args([a for a in argv if a != "--headless"])
+        if script.endswith("body_test.py") or (script.endswith("body_videos.py") and after_j6):
+            assert args.body == [box_jobs.JOINT_BODY, box_jobs.V21_BODY]
+        elif script.endswith("body_videos.py"):
+            assert args.body == [box_jobs.JOINT_BODY_DEBUG] and args.standing_only

@@ -34,7 +34,14 @@ _SWITCH_KEYS = {
     "reward_table",
 }
 _OBS_KEYS = {"nominal_base_height_m", "history_length"}
-_ROBOT_KEYS = {"leg_action_scale", "arm_action_scale", "arm_joint_names", "arm_offset", "arm_soft_limits"}
+_ROBOT_KEYS = {
+    "leg_action_scale",
+    "arm_action_scale",
+    "arm_joint_names",
+    "arm_offset",
+    "arm_soft_limits",
+    "leg_gains",
+}
 _TARGET_KEYS = {
     "resample_interval_s",
     "move_duration_s",
@@ -236,6 +243,13 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _require(isinstance(robot["arm_soft_limits"], Mapping), "robot.arm_soft_limits must be a mapping")
     for name, limits in robot["arm_soft_limits"].items():
         _pair(limits, f"robot.arm_soft_limits.{name}")
+    gains = robot["leg_gains"]
+    _check_keys(gains, {"stiffness", "damping", "relative_range"}, "robot.leg_gains")
+    _require(float(gains["stiffness"]) > 0.0, "robot.leg_gains.stiffness must be positive")
+    _require(float(gains["damping"]) > 0.0, "robot.leg_gains.damping must be positive")
+    _require(
+        0.0 <= float(gains["relative_range"]) < 1.0, "robot.leg_gains.relative_range must be in [0, 1)"
+    )
 
     targets = config["targets"]
     _check_keys(targets, _TARGET_KEYS, "targets")

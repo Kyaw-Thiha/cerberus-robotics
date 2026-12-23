@@ -37,6 +37,10 @@ robot:
     joint4: [-1.5, 1.5]
     joint5: [-1.6, 1.6]
     joint6: [-1.5, 1.5]
+  leg_gains:
+    stiffness: 25.0
+    damping: 0.5
+    relative_range: 0.1
 
 targets:
   resample_interval_s: [3.0, 6.0]

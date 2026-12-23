@@ -116,7 +116,6 @@ class BaseCommandSampler:
         dt_f = float(dt)
         moving = ~self._standing
 
-        # Resample moving commands every fixed interval.
         self._resample_timer[moving] += dt_f
         due = moving & (self._resample_timer >= self._resample_interval)
         if bool(due.any()):
@@ -126,7 +125,6 @@ class BaseCommandSampler:
             self._moving_yaw_rate[due] = yaw
             self._resample_timer[due] = self._resample_timer[due] % self._resample_interval
 
-        # Short stops: decrement active stops, then start new ones for moving envs not stopping.
         stopping = self._stop_remaining > 0.0
         ended = stopping & (self._stop_remaining <= dt_f)
         if bool(stopping.any()):

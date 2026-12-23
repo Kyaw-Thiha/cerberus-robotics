@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 """Unattended box queue runner (pure Python; CPU-testable with fake jobs, nvidia-smi, ps and docker).
 
-Runs one queue from scripts/box/queue_s22.yaml on a rented box: one GPU job at a time (lane/group),
-launch checks (driver, leftovers, disk, shader cache) then an asynchronous smoke launch, timeouts and
-kills stop the named docker container too, resume never reruns a job whose valid result is newer than
-its start, checkpoints sync every 15 min and everything else every 30 min plus at every job end, and
-QUEUE_DONE is uploaded last (the box is never powered off and holds no provider key).
+One GPU job at a time; resume skips valid results; QUEUE_DONE is uploaded last (no provider key on the box).
 """
 
 from __future__ import annotations
@@ -135,13 +131,6 @@ def _parse_utc(text: str) -> float:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=UTC)
     return dt.timestamp()
-
-
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def _secret_values() -> list[str]:
@@ -1126,7 +1115,10 @@ class QueueRunner:
         except Exception as exc:  # noqa: BLE001 - a failed upload check sets queue_ok false
             self._log(f"upload_check failed job={job.id}: {redact(str(exc))[:200]}")
         doc["queue_ok"] = ok
-        _atomic_write_json(path, doc)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
         self._log(f"upload_check job={job.id} path={probe.name} ok={ok}")
 
     def _finish_running(self, running: RunningJob) -> None:

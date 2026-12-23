@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Fall-test cells for one body card: no-fall rates, rate-limiter clipping, Newcombe pairs, logs.
 
-One simulator launch runs cells sequentially on 256 envs; results are written atomically
-after every cell and ``--resume`` skips cells already done with the same config hash.
-The simulator path is UNTESTED IN SIMULATOR; ``--dry-run`` is pure CPU.
+One launch runs cells sequentially on 256 envs (UNTESTED IN SIMULATOR); ``--dry-run`` is pure CPU.
 """
 
 from __future__ import annotations
@@ -504,7 +502,7 @@ def main(argv: list[str] | None = None) -> int:
 
         try:
             app = common.launch_app(args, enable_cameras=False)
-            env, _raw_env = _setup_env(args)
+            env, _raw_env = common.setup_whole_body_play(args, int(args.num_envs))
             device = str(env.device)
             body = common.load_body_backend(
                 args.body, checkpoint=args.checkpoint, device=device, random_init=args.random_init
@@ -578,10 +576,6 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
     return 0
-
-
-def _setup_env(args: argparse.Namespace):
-    return common.setup_whole_body_play(args, int(args.num_envs))
 
 
 if __name__ == "__main__":

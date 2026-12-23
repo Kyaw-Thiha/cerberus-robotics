@@ -1,21 +1,9 @@
 # Copyright (c) 2026 Cerberus (glue; plugin GPL-3.0, see README.md).
 """Gym registration for the JEPLO Lab 3.0 env tasks (CPU-import-safe; no gymnasium/isaaclab imports).
 
-Registration is CPU-tested with a fake gym; simulator launch is UNTESTED IN SIMULATOR.
-
-Task ids align with ``policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml`` (rl track):
-- flat arm-stowed reproduction: ``Isaac-Go2-Arx5-JeploLab3-v1`` (+ ``...-Play-v1``);
-- arm-aware extension: ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2`` (+ ``...-ArmAware-Play-v2``);
-- arm-aware joint-target interface variant:
-  ``Isaac-Go2-Arx5-JeploLab3-ArmAware-v2-JointTargets`` (+ ``...-ArmAware-Play-v2-JointTargets``).
-
-Play configs follow the repo convention used by ``arm_aware_v2/register.py``: ``play=True`` appends
-``_PLAY`` to the env-cfg entry point string (``Go2LocoEnvCfg_PLAY`` / ``ArmAwareEnvCfg_PLAY``).
-Registration goes through ``policy.locomotion.core.platforms.registry.register_task`` so task ids are
-checked for uniqueness and gym kwargs use ``env_cfg_entry_point`` / ``rsl_rl_cfg_entry_point``.
-
-``agent_cfg`` is optional (the rl track builds its own runner config from YAML); when supplied it is
-stored as the task's ``rsl_rl_cfg_entry_point``.
+Task ids align with ``policy/locomotion/plugins/jeplo_lab3/configs/jeplo_lab3_cts.yaml``; registration
+goes through ``register_task`` (unique ids, ``env_cfg_entry_point`` kwargs). CPU-tested with a fake gym;
+simulator launch is UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations

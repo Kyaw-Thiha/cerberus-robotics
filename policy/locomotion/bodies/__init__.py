@@ -1,8 +1,6 @@
-"""Body backends and their cards.
+"""Body backends and their cards: ``register_bodies()`` fills the ``body`` registry slot, idempotently.
 
-``register_bodies()`` registers every card's ``backend`` (lazy ``module:Class``) in the
-``common.cerberus_policies.registry`` ``body`` slot; it is idempotent. The registry stays
-untouched, so policy -> common is the only dependency direction.
+The registry stays untouched, so policy -> common is the only dependency direction.
 """
 
 from __future__ import annotations

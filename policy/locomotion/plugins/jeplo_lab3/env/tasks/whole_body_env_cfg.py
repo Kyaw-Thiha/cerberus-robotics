@@ -4,12 +4,9 @@
 # Copyright (c) 2026 Qihao Yuan (JEPLO); port glue (c) 2026 Cerberus.
 """Whole-body (legs + arm) joint controller env config on the JEPLO Lab 3.0 port.
 
+Derives from ``Go2LocoEnvCfg``: flat terrain, 18-D joint-offset actions and the 77-D frame of
+``joint_body_layout``; ``terrain_sensor: none`` leaves the Mid360 unread (zero depth).
 UNTESTED IN SIMULATOR (CPU-only session; pure helper parts tested on CPU).
-
-Derives from ``Go2LocoEnvCfg``: flat parkour terrain, 18-D joint-offset actions (12 legs +
-6 arm) and the 77-D observation frame of ``joint_body_layout``. With ``terrain_sensor:
-none`` the Mid360 sensor stays in the scene but the env never reads it and feeds zero
-depth of the same shape.
 """
 
 from __future__ import annotations

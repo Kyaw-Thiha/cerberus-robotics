@@ -4,9 +4,8 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """JEPLO v2.1 leg policy + arm IK behind the whole-body body protocol (18 joint targets).
 
-Legs: v2.1 policy + frozen JEPA estimator, reading the first 62 columns of each 77-column history
-frame of the whole-body observation. Arm: one Lab-DLS IK step toward the hand target recovered
-from the current frame's hand block (target = FK(q_arm) + hand_pos_err, rotation = FK @ R_rel).
+Legs: v2.1 policy + frozen JEPA estimator reading the first 62 columns of each 77-column frame.
+Arm: one Lab-DLS IK step toward the hand target recovered from the current frame's hand block.
 """
 
 from __future__ import annotations

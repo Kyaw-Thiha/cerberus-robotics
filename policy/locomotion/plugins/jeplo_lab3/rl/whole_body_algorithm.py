@@ -5,14 +5,10 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Whole-body rollout storage and PPO algorithm: two value heads, one policy.
 
-The storage keeps rewards, values and returns of shape (T, N, 2) for the (loco, hand) heads.
-GAE runs per head with the same gamma/lambda; the two head advantages are summed and then
-normalised over the whole batch; timeout bootstrap is per head. The value loss is the mean
-over both heads. The first ``critic_only_updates`` (10) updates freeze the actor, encoders and
-std (critic only). The frozen JEPA estimator is not part of this algorithm (no storage, no
-optimizer step here). Teacher/student env split and student encoder training follow TeacherCTS.
-
-UNTESTED IN SIMULATOR.
+Storage rewards/values/returns are (T, N, 2) in (loco, hand) order; GAE runs per head, head
+advantages are summed and normalised, and the value loss is the mean over both heads. The first
+``critic_only_updates`` (10) updates freeze actor, encoders and std; the frozen JEPA estimator is
+not part of this algorithm. Teacher/student env split follows TeacherCTS. UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations

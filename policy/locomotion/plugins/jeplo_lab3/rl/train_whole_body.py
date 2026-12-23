@@ -5,18 +5,10 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Training entry for the whole-body joint-body policy (legs + arm, two value heads).
 
-Top-level imports are stdlib + PyYAML only; torch/gymnasium/isaaclab are imported lazily so the
-CPU laptop can test the parser and config helpers without a simulator.
-
-Usage:
-    python policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py --config joint_body_v1 \\
-        --stage short|long --num-envs N --iterations I --max-minutes M \\
-        --resume CKPT | --init CKPT --out DIR --seed 42 --save-interval 250 \\
-        --quick-test-minutes 60 --result FILE [--smoke | --probe] [--headless]
-
---smoke runs 64 envs x 20 updates in ONE env, saves, builds a new runner on the same env,
-reloads, runs 1 update and exports. --probe is a separate launch at --num-envs that runs 5
-updates and writes updates_per_hour, num_envs and peak GPU memory.
+Top-level imports are stdlib + PyYAML only; torch/gymnasium/isaaclab are imported lazily so the CPU
+laptop can test the parser and config helpers without a simulator. ``--smoke`` runs 64 envs x 20
+updates in one env, saves, reloads in a new runner, runs 1 update and exports; ``--probe`` runs 5
+updates at ``--num-envs`` and reports updates_per_hour, num_envs and peak GPU memory.
 """
 
 from __future__ import annotations

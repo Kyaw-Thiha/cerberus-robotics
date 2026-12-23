@@ -1,7 +1,4 @@
-"""Fast dry runs of the whole S22 queue with fake jobs: normal path, J4 short_ok false,
-a hanging launch killed/retried/given up, runner killed in J5 and resumed, and J5 cut at box
-hour 9.3 with J6 still running. Each test prints the job table.
-"""
+"""Fast dry runs of the whole S22 queue with fake jobs: normal path, J4 short_ok false, killed/retried launches and resume."""
 
 from __future__ import annotations
 
@@ -209,7 +206,6 @@ def test_dryrun_d_runner_killed_in_j5_and_resumed(tmp_path):
     q = _fake_queue(tmp_path)
     work = tmp_path / "work"
     runner = _runner(tmp_path, q, work_dir=work)
-    # First runner with fast J3/J4: make J5 slow only after earlier jobs complete by pre-seeding?
     # Run in a subprocess so SIGKILL kills the runner while J5 is running.
     fakes = _fakes(tmp_path)
     cmd = [sys.executable, str(_BOX / "queue_runner.py"), "--queue", str(q),

@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
 """Short viewport clips picked from the body_test/body_fall JSON + logs (follows video_capture.py).
 
-For each body: 2 successes and 2 failures for low reach, replay path (old playback) and walking,
-plus the best and worst fall-test cell. Recording is UNTESTED IN SIMULATOR; ``--dry-run`` picks
-the episodes from the JSON + logs on CPU. Results are written atomically after every clip;
-``--resume`` skips clips already recorded with the same config hash.
+Picks 2 successes and 2 failures per body plus the best/worst fall cell; recording is UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations

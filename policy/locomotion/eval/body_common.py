@@ -1,8 +1,6 @@
 """Shared CPU helpers for the joint-body evaluation scripts (no simulator or torch imports).
 
-Loads sibling modules by file path so the scripts run without importing ``policy.locomotion``
-(whose ``__init__`` needs Isaac Lab). Reuses the existing Wilson/fall helpers in
-``scripts/box_g/boxg_common.py`` and the rate limiter / replay tiling in ``replay_eval_core.py``.
+Sibling modules load by file path so scripts skip ``policy.locomotion.__init__`` (needs Isaac Lab).
 """
 
 from __future__ import annotations
@@ -246,10 +244,9 @@ def replay_episodes(replay: Mapping[str, Any]) -> list[np.ndarray]:
 
 
 def resample_joint_trajectory(traj: Any, steps: int, speed: float) -> np.ndarray:
-    """(steps, 6) targets from a 20 Hz demo at ``speed`` x the OLD 1-frame-per-50-Hz-step playback.
+    """(steps, 6) targets from a 20 Hz demo: ``speed`` frames per control step (linear interp, last held).
 
-    Frame coordinate advances ``speed`` frames per control step (linear interpolation, last held).
-    ``speed=0.4`` is the true recorded speed (1.0x recorded), ``1.0`` is the old 2.5x playback.
+    ``speed=0.4`` is the true recorded speed (1.0x), ``1.0`` is the old 2.5x one-frame-per-step playback.
     """
     arr = np.asarray(traj, dtype=np.float64)
     if arr.ndim != 2 or arr.shape[1] != 6 or arr.shape[0] == 0:
@@ -345,8 +342,7 @@ def quat_angle_error(q_a: Any, q_b: Any) -> np.ndarray:
 def hand_path_from_replay(replay: Mapping[str, Any], num_envs: int, steps: int, speed: float) -> dict[str, np.ndarray]:
     """(steps, envs, 3/4) hand target path in the heading frame from FK of the replay joint stream.
 
-    The heading frame equals the base frame when the base is upright at nominal height, so FK
-    positions/quaternions are used directly (documented approximation for these command targets).
+    Heading equals base frame when upright at nominal height, so FK poses are used directly (documented approximation).
     """
     kin = arm_kinematics()
     q = replay_stream(replay, num_envs, steps, speed)
@@ -382,10 +378,7 @@ def rate_limit_targets(
     initial_q: Any = None,
     step_limits_rad: Sequence[float] | None = None,
 ) -> dict[str, Any]:
-    """50 Hz per-joint target limiter plus the share of samples the limiter clipped.
-
-    Matches ``leg_bridge.ArmTargetRateLimiter`` (same delta clip from the previous limited value).
-    """
+    """50 Hz per-joint target limiter plus clipped-sample share (same delta clip as ``leg_bridge.ArmTargetRateLimiter``)."""
     raw = np.asarray(raw_targets, dtype=np.float64)
     if raw.ndim != 3 or raw.shape[2] != 6:
         raise ValueError(f"raw_targets must be (steps, envs, 6), got {raw.shape}")
@@ -1053,11 +1046,6 @@ def _quat_slerp_path(torch, q0: Any, q1: Any, alpha: Any) -> Any:
     return out / torch.linalg.norm(out, dim=-1, keepdim=True).clamp_min(1e-12)
 
 
-def _split_obs(out: Any) -> tuple[Any, Any]:
-    obs_container, extra = unpack_observations(out)
-    return split_observation(obs_container, extra)
-
-
 def run_eval_loop(
     env: Any,
     body: Any,
@@ -1082,8 +1070,7 @@ def run_eval_loop(
 ) -> dict[str, Any]:
     """One reset/step/fall/log loop shared by the fall test and body test (all env calls on ``raw_env``).
 
-    ``drop_is_fall=False`` keeps the drop rule out of the score (a crouch is allowed) but still
-    reports it in ``fell_old_all``.
+    ``drop_is_fall=False`` keeps the drop out of the score (a crouch is allowed) but still reports it in ``fell_old_all``.
     """
     import torch
 
@@ -1155,7 +1142,8 @@ def run_eval_loop(
         _require_method(raw_env, "set_arm_joint_targets")(torch.zeros(num_envs, 6, device=device), env_ids=None)
 
     out = env.reset()
-    policy_obs, depth = _split_obs(out)
+    obs_container, extra = unpack_observations(out)
+    policy_obs, depth = split_observation(obs_container, extra)
     policy_obs = torch.as_tensor(policy_obs, dtype=torch.float32, device=device)
     if depth is not None:
         depth = torch.as_tensor(depth, dtype=torch.float32, device=device)

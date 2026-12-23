@@ -1,10 +1,7 @@
 #!/usr/bin/env python3
-"""Thin job commands for scripts/box/queue_s22.yaml.
+"""Thin job commands for scripts/box/queue_s22.yaml; each writes the queue result JSON.
 
-Every simulator launch runs the real script inside the box container through vm_container.sh and
-kit_retry.sh (exact train_v21.sh pattern, 1500 s startup window, 4 launch attempts). Each job writes
-the queue result JSON with job, run_id, status and its result fields. Simulator paths are UNTESTED
-IN SIMULATOR; argument building, result merging and dry-run are CPU-tested with fake commands.
+Simulator launches run through vm_container.sh + kit_retry.sh and are UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations
@@ -94,10 +91,6 @@ def data_rel(rel: str, data_dir: Path) -> Path:
     return data_dir / rel
 
 
-def _quote_env(env: dict[str, str]) -> str:
-    return " ".join(f"{key}={shlex.quote(str(value))}" for key, value in env.items())
-
-
 def container_inner(
     script: str,
     argv: list[str],
@@ -120,7 +113,7 @@ def container_inner(
     }
     if extra_env:
         env.update(extra_env)
-    export = _quote_env(env)
+    export = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in env.items())
     if python_exe.endswith("isaaclab.sh"):
         launch = shlex.join([python_exe, "-p", script, *argv])
     else:
@@ -132,13 +125,9 @@ def host_command(inner: str) -> list[str]:
     return ["bash", str(_REPO_ROOT / "scripts" / "host" / "vm_container.sh"), inner]
 
 
-def _docker_bin() -> str:
-    return os.environ.get("DOCKER_BIN", "docker")
-
-
 def cleanup_containers(prefix: str) -> None:
     """Kill leftover queue containers (and the named one) between launch tries."""
-    docker = _docker_bin()
+    docker = os.environ.get("DOCKER_BIN", "docker")
     names: set[str] = set()
     if prefix:
         names.add(prefix)
@@ -263,10 +252,6 @@ def _paths(args: argparse.Namespace) -> tuple[Path, Path, Path]:
     work = work_dir_of(args)
     work.mkdir(parents=True, exist_ok=True)
     return work, data, work / "logs"
-
-
-def _container_ckpt(host_ckpt: Path, data: Path) -> str:
-    return to_container(host_ckpt, data)
 
 
 # ---- J0 setup proof ------------------------------------------------------------------------------

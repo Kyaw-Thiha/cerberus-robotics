@@ -149,11 +149,8 @@ class HandTargetSampler:
     def _rand(self, shape: tuple[int, ...]) -> torch.Tensor:
         return torch.rand(shape, device=self._device, generator=self._generator, dtype=self._dtype)
 
-    def _randn(self, shape: tuple[int, ...]) -> torch.Tensor:
-        return torch.randn(shape, device=self._device, generator=self._generator, dtype=self._dtype)
-
     def _unit_sphere(self, count: int) -> torch.Tensor:
-        vec = self._randn((count, 3))
+        vec = torch.randn((count, 3), device=self._device, generator=self._generator, dtype=self._dtype)
         norm = torch.linalg.norm(vec, dim=-1, keepdim=True)
         fallback = torch.zeros_like(vec)
         fallback[:, 0] = 1.0

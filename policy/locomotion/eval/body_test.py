@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Whole-body Play test: no-fall rates, hand/velocity errors, gates, atomic per-scenario writes.
 
-Every body runs the same scenario seeds and loop; one simulator launch runs all bodies and
-scenarios sequentially. ``--resume`` skips finished scenarios with the same config hash.
-Simulator path is UNTESTED IN SIMULATOR; ``--dry-run`` is pure CPU.
+All bodies and scenarios run in one sequential launch (UNTESTED IN SIMULATOR); ``--dry-run`` is pure CPU.
 """
 
 from __future__ import annotations

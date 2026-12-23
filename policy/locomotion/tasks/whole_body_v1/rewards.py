@@ -1,20 +1,7 @@
 """Reward rates, term-to-head map and combination for the whole-body task.
 
-Inputs mapping keys (all tensors carry the env batch dimension N first):
-  standing (N,) bool; base_height (N,) m; base_tilt_rad (N,);
-  hand_pos_err (N,) m, hand_rot_err (N,) rad;
-  feet_contact (N,4) bool; foot_xy_speed (N,4) m/s;
-  arm_actions, arm_prev_actions (N,n_arm); arm_torque, arm_acc (N,n_arm);
-  arm_joint_pos (N,n_arm), arm_soft_lower, arm_soft_upper (N,n_arm);
-  arm_contact_forces (N,L) or (N,L,3) N; optional arm_in_trunk (N,) bool;
-  arm_joint_pos is passed to trunk_overlap_fn when arm_in_trunk is absent.
-Paper table additionally uses: command_xy, base_lin_vel_xy (N,2); command_yaw_rate,
-  base_yaw_rate (N,); last_air_time (N,4) s; first_contact (N,4) bool; gait_phase (N,) in [0,1);
-  foot_contact_force (N,4) N; foot_height (N,4) m; base_roll, base_pitch (N,) rad;
-  base_roll_rate, base_pitch_rate (N,) rad/s; base_lin_vel_z (N,);
-  leg_joint_pos, leg_default_pos, leg_soft_lower, leg_soft_upper (N,12);
-  leg_actions, leg_prev_actions (N,12); leg_torque, leg_acc (N,12); rear_hip_torque (N,2);
-  undesired_contact_forces (N,B) or (N,B,3) N.
+Inputs map keys to per-env tensors with leading batch dimension N: heights in m, angles in rad,
+speeds in m/s, forces in N. Contact arrays are (N,4) for feet, (N,L) or (N,L,3) for arm contacts.
 """
 
 from __future__ import annotations

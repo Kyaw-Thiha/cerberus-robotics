@@ -1,8 +1,6 @@
 """Joint-body v1 backbone: whole-body policy (18 actions) mapped to 18 joint position targets.
 
-Loads the whole-body checkpoint (policy + frozen JEPA estimator) lazily on first use; action
-targets use the card action mapping (leg default pose + 0.25, arm nominal + 0.20, arm clipped
-to the soft limits). No torch import at module level.
+Loads the checkpoint (policy + frozen JEPA estimator) lazily; targets use the card action mapping, arm clipped to soft limits.
 """
 
 from __future__ import annotations

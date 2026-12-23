@@ -1,11 +1,7 @@
 #!/usr/bin/env python3
 """Launch one J0 task in the simulator for 20 steps and check the env contract (UNTESTED IN SIMULATOR).
 
-Starts Isaac Sim with AppLauncher (p3b pattern), builds the registered task with load_env_cfg for
-ArmAware Play-v2 (gym.make without cfg fails in Isaac Lab) or WholeBodyEnvCfg by config name,
-wraps it in RslRlVecEnvWrapper, runs 16 envs through one reset and 20 small random actions, and
-checks observations/depth/reward heads/joint names/quick test. Masses and gains are checked by
-body_setup_check.py (J1). Prints the STARTED marker only after the env exists.
+Builds the task cfg with load_env_cfg (gym.make without cfg fails in Isaac Lab); prints STARTED once the env exists.
 """
 
 from __future__ import annotations

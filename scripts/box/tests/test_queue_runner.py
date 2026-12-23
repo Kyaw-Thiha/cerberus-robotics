@@ -130,7 +130,7 @@ def _runner(tmp_path: Path, queue_path: Path, **kwargs) -> qr.QueueRunner:
     return runner
 
 
-# ---- item 1: quoted strings in when, missing results logged ------------------------------------
+# ---- quoted strings in when, missing results logged ------------------------------------
 def test_when_quoted_strings_and_missing_result_is_false_logged(tmp_path):
     result = tmp_path / "T0.json"
     result.write_text(json.dumps({"status": "MEASURED", "ok": True, "n": 10}), encoding="utf-8")
@@ -160,7 +160,7 @@ def test_when_list_all_must_hold(tmp_path):
     assert qr.evaluate_when([], tmp_path) is True
 
 
-# ---- item 1: timeout/kill stops the named docker container -------------------------------------
+# ---- timeout/kill stops the named docker container -------------------------------------
 def test_timeout_kills_named_docker_container(tmp_path):
     slow = _script(tmp_path / "slow.py", "import time; time.sleep(30)\n")
     q = _queue(tmp_path, [_job("J", slow, timeout_s=0.3, retries=0)])
@@ -194,7 +194,7 @@ def test_cleanup_between_crash_retries_kills_leftovers(tmp_path):
     assert log.count("rm -f cerberus_q_crash_leftover") == 3
 
 
-# ---- item 1: own containers are not stale; launch checks ---------------------------------------
+# ---- own containers are not stale; launch checks ---------------------------------------
 def test_active_container_processes_not_stale_and_leftovers_block(tmp_path):
     fakes = _fakes(tmp_path)
     tmp_path.joinpath("containers.txt").write_text("cerberus_q_run_J_1\n", encoding="utf-8")
@@ -266,7 +266,7 @@ def test_preflight_driver_disk_and_cold_shader_cache(tmp_path):
     assert pf["checks"]["driver"]["ok"] is False
 
 
-# ---- item 1: resume only keeps a job when its result is newer and valid ------------------------
+# ---- resume only keeps a job when its result is newer and valid ------------------------
 def test_resume_skips_job_whose_valid_result_is_newer_than_start(tmp_path):
     counter = tmp_path / "count.txt"
     cmd = _ok_job_cmd(tmp_path, "job", counter=counter)
@@ -333,7 +333,7 @@ def test_done_requires_job_id_run_id_and_status_not_failed(tmp_path):
     assert runner.state["J"]["reason"] == "result_status_failed"
 
 
-# ---- item 1: clear QUEUE_DONE and take a lock file ---------------------------------------------
+# ---- clear QUEUE_DONE and take a lock file ---------------------------------------------
 def test_clears_stale_queue_done_and_takes_lock_file(tmp_path):
     cmd = _ok_job_cmd(tmp_path, "job")
     q = _queue(tmp_path, [_job("J", cmd)])
@@ -353,7 +353,7 @@ def test_clears_stale_queue_done_and_takes_lock_file(tmp_path):
     runner.lock_path.unlink()
 
 
-# ---- item 1: async smoke does not block the monitor --------------------------------------------
+# ---- async smoke does not block the monitor --------------------------------------------
 def test_smoke_runs_async_and_does_not_block_monitor(tmp_path):
     smoke_sleep = _fake_bin(tmp_path / "smoke.py", "import time; time.sleep(1.0)\n")
     heavy_cmd = _ok_job_cmd(tmp_path, "heavy")
@@ -387,7 +387,7 @@ def test_smoke_timeout_kills_container_and_fails_job(tmp_path):
     assert "kill cerberus_q_" in runner._test_fakes["docker_log"].read_text(encoding="utf-8")
 
 
-# ---- item 1: job env only what it needs --------------------------------------------------------
+# ---- job env only what it needs --------------------------------------------------------
 def test_job_env_excludes_r2_and_other_secrets(tmp_path, monkeypatch):
     monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "r2-secret-value")
     monkeypatch.setenv("R2_ACCOUNT_ID", "acct-1234")
@@ -419,7 +419,7 @@ def test_job_env_excludes_r2_and_other_secrets(tmp_path, monkeypatch):
     assert "r2-secret-value" not in text and "api-secret" not in text
 
 
-# ---- item 1: result matches run id; sync intervals and QUEUE_DONE upload last ------------------
+# ---- result matches run id; sync intervals and QUEUE_DONE upload last ------------------
 def test_sync_checkpoints_15min_rest_30min_and_job_end(tmp_path):
     ckpt = tmp_path / "checkpoints" / "run"
     ckpt.mkdir(parents=True)
@@ -469,7 +469,7 @@ def test_queue_done_uploaded_last_with_every_job_result(tmp_path):
     assert any(name == "results" for name, _, _ in uploads)
 
 
-# ---- item 2: finished semantics, when list, box clock hard limits ------------------------------
+# ---- finished semantics, when list, box clock hard limits ------------------------------
 def test_needs_finished_any_and_finished_means_any_outcome(tmp_path):
     ok = _ok_job_cmd(tmp_path, "ok")
     fail = _script(tmp_path / "fail.py", "import sys; sys.exit(1)\n")

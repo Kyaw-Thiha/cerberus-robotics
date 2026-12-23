@@ -1,7 +1,6 @@
 """Whole-body command specification shared by the policy, simulator env and learner.
 
-The command is defined once here and imported everywhere. All frames are right-handed
-with x forward and y left; quaternions are xyzw.
+All frames are right-handed with x forward and y left; quaternions are xyzw.
 """
 
 from __future__ import annotations

@@ -5,16 +5,11 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Whole-body actor-critic: 18 actions, shared critic trunk with two value branches.
 
-Two networks behind the same method names so the algorithm code is identical:
-``WholeBodyActorCritic`` (JEPLO CTS network: current frame + 3 teacher encoders / student
-encoder, shared critic trunk [512, 256] -> two [128] branches) and ``WholeBodySharedMLP``
-(paper D.4 debug network: 5-frame history, shared trunk 512-256, actor 128, two critic 128
-branches, no LiDAR, no privileged input). Both return values of shape (..., 2): (loco, hand).
-
-UNTESTED IN SIMULATOR. State-dict keys for the CTS network follow the v2.1 JEPLO keys
-(``actor.*``, ``proprio_hist_encoder.*``, ``height_map_encoder.*``, ``priv_encoder.*``,
-``student_encoder.*``, ``std``); the critic is fresh: ``critic.*`` shared trunk and
-``critic_loco.*`` / ``critic_hand.*`` branches.
+``WholeBodyActorCritic`` is the JEPLO CTS network (current frame + 3 teacher/student encoders,
+shared critic trunk -> two branches); ``WholeBodySharedMLP`` is the paper D.4 debug network. Both
+return (..., 2) values (loco, hand). CTS state-dict keys follow v2.1 (``actor.*``, encoders,
+``student_encoder.*``, ``std``); the critic is fresh (``critic.*``, ``critic_loco.*``, ``critic_hand.*``).
+UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations
@@ -37,16 +32,12 @@ CRITIC_HEADS = 2
 TEACHER_LATENT_DIMS = (64, 64, 64)
 
 
-def _elu():
-    return nn.ELU()
-
-
 def _mlp(input_dim: int, hidden_dims, output_dim: int | None = None) -> nn.Sequential:
     layers: list[nn.Module] = []
     prev = int(input_dim)
     for hidden in hidden_dims:
         layers.append(nn.Linear(prev, int(hidden)))
-        layers.append(_elu())
+        layers.append(nn.ELU())
         prev = int(hidden)
     if output_dim is not None:
         layers.append(nn.Linear(prev, int(output_dim)))

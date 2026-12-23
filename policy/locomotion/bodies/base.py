@@ -1,7 +1,6 @@
 """Base protocol for batched torch body backends (load by card, reset, act -> 18 joint targets).
 
-No torch import at module level, so the file loads on CPU without torch. Action order is
-``POLICY_JOINT_NAMES`` (12 leg joints) then the 6 arm joints.
+No torch import at module level; action order is ``POLICY_JOINT_NAMES`` (12 leg) then the 6 arm joints.
 """
 
 from __future__ import annotations

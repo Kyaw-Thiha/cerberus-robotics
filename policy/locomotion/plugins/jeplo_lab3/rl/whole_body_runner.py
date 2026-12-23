@@ -4,13 +4,10 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Runner for the whole-body joint policy: stages, quick test, restarts, checkpoints, curves.
 
-The frozen JEPA estimator runs in eval mode every estimator interval and never receives an
-optimizer step or storage. Rewards/values/returns are (T, N, 2) in (loco, hand) order. Stage
-timing is wall clock (one clock step per update). A NaN loss or episode-length collapse triggers
-at most one restart: reload the last good checkpoint and divide the learning rates by 3.
-
-Env methods (set_stage, quick test, fall_mask, hand_error, hand_state) live on env.unwrapped and
-are resolved once in __init__; a missing one raises. UNTESTED IN SIMULATOR.
+Frozen JEPA estimator runs in eval mode with no optimizer step or storage; rewards/values/returns
+are (T, N, 2) in (loco, hand) order; stage timing is wall clock per update. A NaN loss or
+episode-length collapse triggers at most one restart (reload last good checkpoint, divide learning
+rates by 3). Env hooks live on env.unwrapped and are resolved once in __init__. UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations

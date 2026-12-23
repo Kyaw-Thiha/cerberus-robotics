@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
-"""Setup check for one joint-body card: masses, COM, limits/gains, order, quaternion, rates,
-arm-body clearance and standing torque saturation (10 s, arm stretched).
+"""Setup check for one joint-body card: masses, COM, limits/gains, order, quaternion, rates, clearance, torque saturation.
 
-Pure URDF geometry is computed on CPU; simulator checks are UNTESTED IN SIMULATOR and
-``--dry-run`` reports them as NOT RUN.
+URDF geometry is checked on CPU; simulator checks are UNTESTED IN SIMULATOR (``--dry-run`` skips them).
 """
 
 from __future__ import annotations

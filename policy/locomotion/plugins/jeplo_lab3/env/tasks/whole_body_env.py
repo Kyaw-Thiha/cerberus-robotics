@@ -4,16 +4,9 @@
 # Copyright (c) 2026 Qihao Yuan (JEPLO); port glue (c) 2026 Cerberus.
 """Whole-body (legs + arm) joint controller env on the JEPLO Lab 3.0 port.
 
+Extends ``Go2LocoArmAwareEnv`` by hooks: 18-D joint-offset actions (12 legs + 6 arm), the 77-D
+``joint_body_layout`` frame with a 15-D hand block, and ``whole_body_v1.rewards`` per-term logging.
 UNTESTED IN SIMULATOR (CPU-only tests run the real methods on a faked simulator).
-
-Extends ``Go2LocoArmAwareEnv`` by overriding hooks only:
-- 18-D joint-offset actions: legs 0..11 (default pose, scale 0.25) and arm 12..17
-  (config nominal offset, scale 0.20, soft-limit clipped);
-- 77-D observation frame from ``whole_body_layout.joint_body_layout`` (62 v2.1 columns
-  + 15-D hand block from ``whole_body_v1.observation``), 89-D privileged, 1236 total;
-- rewards through ``whole_body_v1.rewards`` (per-term episode sums in ``extras["log"]``,
-  (N,2) heads in ``extras["reward_heads"]``);
-- core base-command/target/disturbance samplers, quick-test groups, external commands.
 """
 
 from __future__ import annotations

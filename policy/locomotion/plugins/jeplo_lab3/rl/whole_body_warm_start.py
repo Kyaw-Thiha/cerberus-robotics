@@ -4,14 +4,10 @@
 # GPL-3.0 derived, optional plugin; core never imports it.
 """Warm start of the whole-body policy from an existing JEPLO leg checkpoint (v1/v2/v2.1).
 
-First-layer weight columns are placed by semantic column tags (``weight_expansion``); the new
-hand input columns are exactly zero. The actor output rows for the 12 legs are copied, the 6
-arm rows keep their fresh init times 0.01, arm bias rows are zero; std legs are copied, arm
-std is 0.5. The critic starts fresh (shared trunk + two branches). The frozen JEPA estimator
-is copied unchanged (v1 estimator input expanded to the 62-column v2.1 input). Every tensor is
-listed in the report as copied, expanded or fresh. Runs without a simulator.
-
-UNTESTED IN SIMULATOR.
+First-layer columns are placed by semantic tags (``weight_expansion``) with new hand columns zero;
+leg action/std rows are copied, the 6 arm rows keep their fresh init (0.01) and arm std is 0.5, and
+the critic starts fresh. The frozen JEPA estimator is copied unchanged (v1 input expanded to 62
+columns) and the report lists each tensor as copied, expanded or fresh. UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations

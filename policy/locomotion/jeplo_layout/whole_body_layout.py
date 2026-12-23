@@ -1,12 +1,7 @@
 """Observation layout for the whole-body (legs + arm) joint controller (pure Python).
 
-NOT derived from JEPLO (GPL-3.0). Extends ``layout_spec.arm_aware_layout`` (the v2.1 layout) with
-the 15-D hand block appended to every history frame, the privileged block and the critic proprio
-block. The first 62 columns of each frame keep the v2.1 column tags; the privileged block keeps
-the v2.1 69 tags first, then the hand block, then payload mass, hand force and mode.
-
-The frozen JEPA LiDAR estimator keeps the v2.1 input: only the first 62 columns of each frame
-and the 12 leg actions.
+NOT derived from JEPLO (GPL-3.0). Extends ``layout_spec.arm_aware_layout`` with a 15-D hand
+block per frame; the first 62 columns of each frame keep the v2.1 tags and the frozen JEPA input.
 """
 
 from __future__ import annotations

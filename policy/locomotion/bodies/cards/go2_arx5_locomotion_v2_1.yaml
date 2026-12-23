@@ -39,6 +39,7 @@ checkpoint_available: false
 licence: GPL-3.0
 native_task_id: Isaac-Go2-Arx5-JeploLab3-ArmAware-Play-v2-JointTargets
 task_config: arm_aware_v2
+# On parkour terrain. The same test on flat ground gives 0.992 (S22), so do not compare it with whole-body tests.
 reference_no_fall: 0.766
 reference_no_fall_n: 256
 historical_reference_no_fall:

@@ -34,7 +34,8 @@ command:
 rate_hz: 50
 name: go2_arx5_joint_body_v1
 backend: policy.locomotion.bodies.joint_body:JointBodyV1
-checkpoint_path: policy/locomotion/checkpoints/whole_body/go2_arx5_joint_body_v1.pt
+# R2 path (undertrained: low targets and hand angle not learned; trained on nearly flat ground only).
+checkpoint_path: s22/checkpoints/go2_arx5_joint_body_v1_undertrained/checkpoint/model_3494.pt
 checkpoint_available: false
 licence: GPL-3.0
 native_task_id: Isaac-WholeBody-JeploLab3-Play-v1

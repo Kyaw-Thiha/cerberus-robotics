@@ -324,8 +324,6 @@ def _common_fields() -> dict:
         "slope_threshold": SLOPE_THRESHOLD,
         "platform_len": PLATFORM_LEN_M,
         "platform_height": 0.0,
-        "pad_width": 0.1,
-        "pad_height": 0.0,
     }
 
 
@@ -334,6 +332,8 @@ def _sub_cfg(spec: dict, jep):
     if spec["kind"] == "rough":
         cfg = jep.ExtremeParkourDiscreteGridTerrainCfg(
             **common,
+            pad_width=0.1,
+            pad_height=0.0,
             apply_roughness=False,
             noise_range=(0.01, 0.03),
             grid_cell_size=(0.5, 0.5),

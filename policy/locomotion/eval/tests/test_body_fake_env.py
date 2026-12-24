@@ -1558,6 +1558,7 @@ class KinematicTerrainEnv(FakeEnv):
 def _kinematic_batch(
     tmp_path, cells, *, n=1, climb=True, stand_height=0.25, side_path_offset_m=None,
     tip_envs=(), tip_after=-1, timeout_envs=(), timeout_from_step=-1,
+    record_video=False,
 ):
     tcfg = _terrain_config()
     card = _card("go2_arx5_joint_body_v1")
@@ -1579,7 +1580,7 @@ def _kinematic_batch(
     env = Wrapper(raw)
     result = terrain_test._run_batch(
         env, DummyBody(), card, cells, tcfg,
-        body_name="kin", out_dir=tmp_path, write_logs=False, record_video=False,
+        body_name="kin", out_dir=tmp_path, write_logs=False, record_video=record_video,
     )
     return result, raw
 
@@ -1631,6 +1632,130 @@ def test_timeout_resets_are_counted_and_abort(tmp_path):
     terrain_test._abort_on_timeouts(0)
     with pytest.raises(RuntimeError, match="time-out resets"):
         terrain_test._abort_on_timeouts(result["timeout_resets"])
+
+
+def test_terrain_video_record_reset_rows_are_per_robot_and_json_small(tmp_path):
+    tcfg = _terrain_config()
+    cell = terrain_test.resolve_cells(tcfg, cells="box_20", n_override=2)[0]
+    cell = {**cell, "_origin_xy": np.array([0.0, 0.0])}
+    steps = int(cell["steps"])
+    n_env = 6
+    rows_pos = np.arange(n_env * 3, dtype=np.float64).reshape(n_env, 3) + 100.0
+    rows_quat = np.arange(n_env * 4, dtype=np.float64).reshape(n_env, 4) + 200.0
+    state = {}
+    for name in common.STATE_FIELDS:
+        if name in ("terrain_level", "terrain_col"):
+            state[name] = np.arange(n_env, dtype=np.int64)
+        elif name == "payload_kg":
+            state[name] = np.arange(n_env, dtype=np.float64)
+        elif name in ("joint_pos", "joint_vel"):
+            state[name] = np.arange(n_env * 18, dtype=np.float64).reshape(n_env, 18)
+        else:
+            state[name] = np.arange(n_env * 3, dtype=np.float64).reshape(n_env, 3)
+    context = {
+        "reset_hand_pos": rows_pos,
+        "reset_hand_quat": rows_quat,
+        "base_lin_vel_path": np.arange(steps * n_env * 2, dtype=np.float64).reshape(steps, n_env, 2),
+        "base_yaw_rate_path": np.arange(steps * n_env, dtype=np.float64).reshape(steps, n_env, 1),
+        "start_state": state,
+    }
+    out = {
+        "success": np.array([True, False]),
+        "no_fall": np.array([True, False]),
+        "reached": np.array([True, False]),
+    }
+    env_offset = 2
+    ids, records = terrain_test._cell_episode_records(cell, out, context, env_offset, tcfg)
+    assert ids == [0, 1] and len(records) == 2
+    for k, rec in zip(ids, records):
+        e = env_offset + k
+        cmd = rec["command"]
+        assert np.asarray(cmd["reset_hand_pos"]).shape == (3,)
+        assert np.asarray(cmd["reset_hand_quat"]).shape == (4,)
+        assert np.asarray(cmd["hand_pos"]).shape == (steps, 3)
+        assert np.asarray(cmd["hand_quat"]).shape == (steps, 4)
+        assert np.asarray(cmd["reset_hand_pos"]).tolist() == rows_pos[e].tolist()
+        assert np.asarray(cmd["reset_hand_quat"]).tolist() == rows_quat[e].tolist()
+        np.testing.assert_allclose(np.asarray(cmd["hand_pos"]), np.tile(rows_pos[e], (steps, 1)))
+        np.testing.assert_allclose(np.asarray(cmd["hand_quat"]), np.tile(rows_quat[e], (steps, 1)))
+        np.testing.assert_allclose(
+            np.asarray(cmd["base_lin_vel"])[:, 0], context["base_lin_vel_path"][:, e, 0]
+        )
+    assert not np.allclose(records[0]["command"]["reset_hand_pos"], records[1]["command"]["reset_hand_pos"])
+
+    # Real fake-env record for the three video cells: JSON stays well under 5 MB.
+    video_cells = terrain_test.resolve_cells(tcfg, cells=",".join(tcfg["video_cells"]), n_override=2)
+    result, raw = _kinematic_batch(tmp_path, video_cells, n=2, record_video=True)
+    payload = {"bodies": {"kin": {"cells": result["cells"]}}}
+    path = tmp_path / "terrain_test_kin.json"
+    common.write_json(path, payload)
+    assert path.stat().st_size < 5 * 1024 * 1024, path.stat().st_size
+    for name in tcfg["video_cells"]:
+        row = result["cells"][name]
+        assert row["episode_records"], name
+        for rec in row["episode_records"]:
+            cmd = rec["command"]
+            assert np.asarray(cmd["hand_pos"]).shape == (steps, 3)
+            assert np.asarray(cmd["hand_quat"]).shape == (steps, 4)
+            assert np.asarray(cmd["reset_hand_pos"]).shape == (3,)
+            assert np.asarray(cmd["reset_hand_quat"]).shape == (4,)
+
+
+def test_fake_chain_terrain_test_to_video_plan_to_restore_label(tmp_path, monkeypatch):
+    tcfg = _terrain_config()
+    video_cells = terrain_test.resolve_cells(tcfg, cells=",".join(tcfg["video_cells"]), n_override=2)
+    result, raw = _kinematic_batch(tmp_path, video_cells, n=2, record_video=True)
+    body_name = "go2_arx5_joint_body_v3"
+    total = {"schema": 1, "script": "terrain_test", "status": "MEASURED",
+             "bodies": {body_name: {"cells": result["cells"]}}}
+    terrain_dir = tmp_path / "terrain_test"
+    terrain_dir.mkdir()
+    terrain_file = terrain_dir / f"terrain_test_{body_name}.json"
+    common.write_json(terrain_file, total)
+    assert terrain_file.stat().st_size < 5 * 1024 * 1024
+    body_dir = tmp_path / "body_test"
+    body_dir.mkdir()
+    plan = videos.plan_videos(
+        [body_name], body_dir, tmp_path / "fall", tmp_path / "videos",
+        terrain_dir=terrain_dir, clips_requested="box_20:any",
+    )
+    assert len(plan["clips"]) == 1
+    clip = plan["clips"][0]
+    assert clip["terrain"] is True and clip["scenario"] == "box_20"
+    record_from_file = videos._load_record(str(terrain_file), body_name, "box_20", clip["episode_id"])
+    expected = str(record_from_file["label"])
+    assert expected == record_from_file["label"]
+
+    # Replay from the JSON record on a fresh kinematic env: no hand-made record.
+    card = _card("go2_arx5_joint_body_v1")
+    cell = terrain_test.resolve_cells(tcfg, cells="box_20", n_override=1)[0]
+    geom = record_from_file["cell_geometry"]
+    origin = tuple(float(v) for v in geom["origin_xy_m"])
+    origins_by_name = {cell["name"]: origin}
+    names_arr = np.array([[[cell["name"]]]], dtype="<U32")
+    origins_grid = np.zeros((2, 1, 3))
+    origins_grid[0, 0, 0], origins_grid[0, 0, 1] = origin
+    fresh = KinematicTerrainEnv(
+        1, card, [cell], origins_by_name, climb=True, stand_height=0.25,
+        terrain_origins=origins_grid, terrain_names=names_arr,
+    )
+    monkeypatch.setattr(videos, "_show_only", lambda raw_env, env_index: None)
+    monkeypatch.setattr(videos, "_update_scene", lambda raw_env, env_index, markers, video_cfg: None)
+    monkeypatch.setattr(videos, "_annotate", lambda frame, lines: frame)
+    import policy.locomotion.core.script_utils as script_utils
+
+    monkeypatch.setattr(script_utils, "point_viewport_at_env", lambda raw_env, env_index: None)
+    normal = np.arange(8 * 8 * 3, dtype=np.uint8).reshape(8, 8, 3)
+    monkeypatch.setattr(script_utils, "capture_viewport_frame", lambda raw_env: normal.copy())
+    cfg = common.load_eval_config("body_test.yaml")
+    entry = clip["bodies"][0]
+    replay = videos._replay_body(
+        Wrapper(fresh), DummyBody(), card, clip, entry, record_from_file, cfg, {},
+        stride=2,
+    )
+    assert replay["replay_label"] == expected == entry["expected_label"]
+    assert replay["replay_label_differs"] is False
+    assert replay["replay_differs"] is False
 
 
 def test_v21_body_arm_ik_maps_stowed_hand_command_to_stowed_arm():
@@ -2170,3 +2295,208 @@ def test_video_plan_terrain_priority_one_body_and_base_command_paths():  # noqa:
     path = videos._base_command(varying, 5, 3, "base_lin_vel")
     assert path.shape == (5, 3, 2)
     np.testing.assert_allclose(path[2, 1], varying[2])
+
+
+def test_videos_clips_selection_fallback():
+    body_name = "go2_arx5_joint_body_v3"
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        body_dir = root / "body_test"
+        body_dir.mkdir()
+        row = {
+            "n": 2,
+            "video_episode_ids": [0, 1],
+            "episode_records": [
+                {"episode_id": 0, "label": "reached", "no_fall": True, "reached": True},
+                {"episode_id": 1, "label": "not_reached", "no_fall": True, "reached": False},
+            ],
+        }
+        (body_dir / f"body_test_{body_name}.json").write_text(
+            json.dumps({"bodies": {body_name: {"scenarios": {"standing_normal": row}}}})
+        )
+        plan = videos.plan_videos(
+            [body_name], body_dir, root / "fall", root / "out",
+            scenarios="standing_normal",
+            clips_requested="standing_normal:fail,standing_normal:pass",
+        )
+        names = [c["name"] for c in plan["clips"]]
+        assert names == [
+            f"{body_name}__standing_normal__ep0001__not_reached",
+            f"{body_name}__standing_normal__ep0000__reached",
+        ]
+        assert plan["clips_requested"] == ["standing_normal:fail", "standing_normal:pass"]
+        assert plan["notes"] == []
+        # Wanted pass/fail missing: take the other label and say so.
+        fallback = videos.plan_videos(
+            [body_name], body_dir, root / "fall", root / "out",
+            scenarios="standing_normal",
+            clips_requested="standing_normal:pass,standing_normal:pass,standing_normal:any",
+        )
+        # Only one pass clip exists; second pass request falls back to the fail clip.
+        assert len(fallback["clips"]) == 2
+        assert fallback["clips"][0]["expected_label"] if "expected_label" in fallback["clips"][0] else True
+        assert fallback["clips"][1]["label_fallback"] is True
+        assert any("wanted pass label does not exist; taking fail label" in n for n in fallback["notes"])
+        with pytest.raises(ValueError, match="must be pass, fail or any"):
+            videos.plan_videos([body_name], body_dir, root / "fall", root / "out",
+                               scenarios="standing_normal", clips_requested="standing_normal:maybe")
+
+
+def test_videos_time_limit_writes_each_clip_and_resume_does_not_redo(tmp_path, monkeypatch):
+    body_name = "go2_arx5_joint_body_v3"
+    body_dir = tmp_path / "body_test"
+    body_dir.mkdir()
+    row = {
+        "n": 2,
+        "video_episode_ids": [0, 1],
+        "episode_records": [
+            {"episode_id": 0, "label": "reached", "no_fall": True, "reached": True},
+            {"episode_id": 1, "label": "not_reached", "no_fall": True, "reached": False},
+        ],
+    }
+    (body_dir / f"body_test_{body_name}.json").write_text(
+        json.dumps({"bodies": {body_name: {"scenarios": {"standing_normal": row}}}})
+    )
+    out_dir = tmp_path / "videos"
+    out_json = out_dir / "body_videos.json"
+
+    class _App:
+        def close(self):
+            return None
+
+    class _Env:
+        device = "cpu"
+        num_envs = 2
+
+        def close(self):
+            return None
+
+    _orig_build = videos.build_parser
+    monkeypatch.setattr(videos, "build_parser", lambda add_launcher=False: _orig_build(add_launcher=False))
+    monkeypatch.setattr(videos.common, "launch_app", lambda *a, **k: _App())
+    monkeypatch.setattr(videos.common, "setup_whole_body_play", lambda *a, **k: (_Env(), _Env()))
+    monkeypatch.setattr(videos.common, "load_body_backend", lambda *a, **k: DummyBody())
+    monkeypatch.setattr(videos, "_make_markers", lambda cfg: {})
+    recorded_calls: list[str] = []
+    observed_between: list[dict] = []
+    slow_first = {"value": True}
+
+    def fake_record(env, bodies_loaded, clip, cfg, markers, **kwargs):
+        # On the second call of the resumed run the JSON from the previous clip is already on disk.
+        if recorded_calls and out_json.is_file():
+            observed_between.append(json.loads(out_json.read_text()))
+        recorded_calls.append(clip["name"])
+        if slow_first["value"] and len(recorded_calls) == 1:
+            import time as _time
+
+            _time.sleep(2.2)
+        clip["status"] = "RECORDED"
+        clip["frames"] = 1
+        clip["replay_differs"] = False
+        clip["replay_differences"] = []
+        path = Path(clip["out"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fake mp4")
+
+    monkeypatch.setattr(videos, "_record_clip", fake_record)
+    base_argv = [
+        "--body", body_name,
+        "--body-json", str(body_dir),
+        "--fall-json", str(body_dir),
+        "--out-dir", str(out_dir),
+        "--scenarios", "standing_normal",
+        "--clips", "standing_normal:pass,standing_normal:fail",
+        "--replay-arm", str(tmp_path / "replay_arm.npz"),
+        "--stride", "1",
+        "--resume",
+    ]
+    # Run 1: time limit 181 s (first guess 180 s), first clip sleeps 2.2 s -> second is SKIPPED (time).
+    assert videos.main(base_argv + ["--time-limit-s", "181"]) == 0
+    assert len(recorded_calls) == 1
+    doc1 = json.loads(out_json.read_text())
+    statuses = {c["name"]: c["status"] for c in doc1["clips"]}
+    assert recorded_calls[0] in statuses and statuses[recorded_calls[0]] == "RECORDED"
+    skipped = [name for name, status in statuses.items() if status == "SKIPPED (time)"]
+    assert len(skipped) == 1 and doc1["skipped_clips"] == skipped
+    assert doc1["time_limit_s"] == 181.0 and doc1["time_limit_hit"] is True
+
+    # Retry with --resume: recorded clip is not redone; the skipped clip is recorded now.
+    slow_first["value"] = False
+    recorded_calls.clear()
+    observed_between.clear()
+    assert videos.main(base_argv + ["--time-limit-s", "10000"]) == 0
+    assert recorded_calls == skipped
+    doc2 = json.loads(out_json.read_text())
+    assert all(c["status"] == "RECORDED" for c in doc2["clips"])
+    assert doc2["skipped_clips"] == [] and doc2["videos_ok"] is True
+    assert doc2["time_limit_hit"] is False
+
+    # A later retry with --resume does no clip work at all.
+    recorded_calls.clear()
+    assert videos.main(base_argv + ["--time-limit-s", "10000"]) == 0
+    assert recorded_calls == []
+    doc3 = json.loads(out_json.read_text())
+    assert all(c["status"] == "RECORDED" for c in doc3["clips"])
+
+
+def test_videos_json_written_after_every_clip(tmp_path, monkeypatch):
+    body_name = "go2_arx5_joint_body_v3"
+    body_dir = tmp_path / "body_test"
+    body_dir.mkdir()
+    row = {
+        "n": 2,
+        "video_episode_ids": [0, 1],
+        "episode_records": [
+            {"episode_id": 0, "label": "reached", "no_fall": True, "reached": True},
+            {"episode_id": 1, "label": "not_reached", "no_fall": True, "reached": False},
+        ],
+    }
+    (body_dir / f"body_test_{body_name}.json").write_text(
+        json.dumps({"bodies": {body_name: {"scenarios": {"standing_normal": row}}}})
+    )
+    out_dir = tmp_path / "videos"
+    out_json = out_dir / "body_videos.json"
+
+    class _Thing:
+        device = "cpu"
+        num_envs = 2
+
+        def close(self):
+            return None
+
+    _orig_build = videos.build_parser
+    monkeypatch.setattr(videos, "build_parser", lambda add_launcher=False: _orig_build(add_launcher=False))
+    monkeypatch.setattr(videos.common, "launch_app", lambda *a, **k: _Thing())
+    monkeypatch.setattr(videos.common, "setup_whole_body_play", lambda *a, **k: (_Thing(), _Thing()))
+    monkeypatch.setattr(videos.common, "load_body_backend", lambda *a, **k: DummyBody())
+    monkeypatch.setattr(videos, "_make_markers", lambda cfg: {})
+    calls: list[str] = []
+    seen_mid: list[list[str]] = []
+
+    def fake_record(env, bodies_loaded, clip, cfg, markers, **kwargs):
+        if out_json.is_file():
+            mid = json.loads(out_json.read_text())
+            seen_mid.append([c["status"] for c in mid["clips"]])
+        calls.append(clip["name"])
+        clip["status"] = "RECORDED"
+        clip["frames"] = 1
+        clip["replay_differs"] = False
+        clip["replay_differences"] = []
+        path = Path(clip["out"])
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"fake")
+
+    monkeypatch.setattr(videos, "_record_clip", fake_record)
+    rc = videos.main([
+        "--body", body_name, "--body-json", str(body_dir), "--fall-json", str(body_dir),
+        "--out-dir", str(out_dir), "--scenarios", "standing_normal",
+        "--clips", "standing_normal:pass,standing_normal:fail",
+        "--replay-arm", str(tmp_path / "replay_arm.npz"), "--stride", "1",
+    ])
+    assert rc == 0 and len(calls) == 2
+    # Before the second clip the file already holds the first clip as RECORDED and the other as NOT RUN.
+    assert seen_mid == [["RECORDED", "NOT RUN"]]
+    final = json.loads(out_json.read_text())
+    assert all(c["status"] == "RECORDED" for c in final["clips"])

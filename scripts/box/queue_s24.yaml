@@ -129,6 +129,8 @@ jobs:
       python3 scripts/box/box_jobs.py body_videos --work-dir {work_dir} --result {result}
       --job-id J7 --out-subdir J7 --body-json-subdir J6
       --terrain-json-dir J6/terrain_test --both-passes
+      --clips stairs_15_up:pass,stairs_15_up:fail,box_20:any,standing_low_holdable:pass,standing_floor:pass,standing_low_holdable:fail,walking_look:any,walking_reach:pass
+      --terrain-time-limit-s 540 --flat-time-limit-s 780
       --body go2_arx5_joint_body_v3
       --checkpoint go2_arx5_joint_body_v3=from_jobs:J5,J3
       --replay-arm data:s24/body/replay_arm.npz

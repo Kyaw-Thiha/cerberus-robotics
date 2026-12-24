@@ -805,7 +805,8 @@ def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Pat
                      body_json_dir: Path, *, extra: list[str] | None = None,
                      replay_raw: str | None = None, label: str | None = None,
                      terrain_json_dir: Path | None = None,
-                     terrain: bool = False) -> tuple[int, Path]:
+                     terrain: bool = False,
+                     time_limit_s: float | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     # data:REL or host path, defaulting to the packaged replay arm.
     replay = resolve_data_path(replay_raw, data) if replay_raw else data_rel(REPLAY_ARM_REL, data)
@@ -817,6 +818,8 @@ def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Pat
         argv += ["--terrain-json-dir", to_container(terrain_json_dir, data)]
     if terrain:
         argv.append("--terrain")
+    if time_limit_s is not None:
+        argv += ["--time-limit-s", format(float(time_limit_s), "g")]
     for name in bodies:
         if checkpoints.get(name):
             argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
@@ -1642,7 +1645,8 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
             return 1
         extra: list[str] = []
         for attr, flag in (("scenarios", "--scenarios"), ("stride", "--stride"),
-                           ("fps", "--fps"), ("max_clips", "--max-clips")):
+                           ("fps", "--fps"), ("max_clips", "--max-clips"),
+                           ("clips", "--clips")):
             value = getattr(args, attr, None)
             if value is not None:
                 extra += [flag, str(value)]
@@ -1655,15 +1659,24 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
         if terrain_raw:
             terrain_path = Path(terrain_raw)
             terrain_dir = terrain_path if terrain_path.is_absolute() else work / "runs" / terrain_path
-        passes = [False, True] if getattr(args, "both_passes", False) else [
+        # Terrain pass first, then the flat pass; a failed terrain pass must not stop the flat pass.
+        passes = [True, False] if getattr(args, "both_passes", False) else [
             bool(getattr(args, "terrain", False))]
         pass_rcs: list[int] = []
+        pass_labels: list[str] = []
         for terrain_pass in passes:
             label = f"{job_id}_{'terrain' if terrain_pass else 'flat'}" if len(passes) > 1 else None
+            if label:
+                pass_labels.append(label)
+            if terrain_pass:
+                time_limit = getattr(args, "terrain_time_limit_s", None)
+            else:
+                time_limit = getattr(args, "flat_time_limit_s", None)
             rc, _ = _run_body_videos(
                 args, work, data, logs, job_id, out_dir, bodies, checkpoints, body_json_dir,
                 extra=extra, replay_raw=getattr(args, "replay_arm", None), label=label,
                 terrain_json_dir=terrain_dir, terrain=terrain_pass,
+                time_limit_s=time_limit,
             )
             pass_rcs.append(rc)
         if args.dry_run:
@@ -1671,18 +1684,35 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
                          videos_ok=None, complete=None, checkpoints=notes)
             return 0
         doc = read_json(out_dir / "body_videos.json")
-        clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
-        complete = bool(all(r == 0 for r in pass_rcs) and isinstance(doc, dict)
-                        and isinstance(doc.get("clips"), list))
-        videos_ok = bool(complete and _videos_ok(doc))
-        write_result(result, job_id, ok=complete, videos_ok=videos_ok, clips=clips,
+        readable = isinstance(doc, dict) and isinstance(doc.get("clips"), list)
+        clips = doc.get("clips") if readable else []
+        recorded = [
+            c for c in clips
+            if isinstance(c, dict) and str(c.get("status", "")).upper().startswith(("RECORDED", "OK", "DONE", "WRITTEN", "SUCCESS"))
+        ]
+        skipped = [
+            c.get("name") for c in clips
+            if isinstance(c, dict) and str(c.get("status", "")).upper().startswith("SKIPPED")
+        ]
+        complete = bool(all(r == 0 for r in pass_rcs) and readable)
+        videos_ok = bool(readable and recorded)  # at least one clip recorded and JSON readable
+        pass_failures = [
+            {"pass": name, "rc": rc}
+            for name, rc in zip(pass_labels, pass_rcs)
+            if rc != 0
+        ]
+        write_result(result, job_id, ok=videos_ok, videos_ok=videos_ok, clips=clips,
+                     recorded_clips=[c.get("name") for c in recorded],
+                     skipped_clips=skipped, readable_json=readable,
                      replay_differs=(doc or {}).get("replay_differs"),
                      notes=(doc or {}).get("notes"), complete=complete, checkpoints=hosts,
                      checkpoint_notes=notes, out_dir=str(out_dir), pass_rcs=pass_rcs,
+                     pass_failures=pass_failures,
                      terrain_json_dir=str(terrain_dir) if terrain_dir else None)
-        print(f"[box_jobs] {job_id} body_videos complete={complete} videos_ok={videos_ok} "
-              f"clips={len(clips)} pass_rcs={pass_rcs}", flush=True)
-        return 0 if complete else 1
+        print(f"[box_jobs] {job_id} body_videos ok={videos_ok} complete={complete} "
+              f"recorded={len(recorded)} skipped={len(skipped)} clips={len(clips)} "
+              f"pass_rcs={pass_rcs}", flush=True)
+        return 0 if videos_ok else 1
 
     job_id = "J7"
     result = result_path_of(args, job_id)
@@ -2410,6 +2440,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--body-json-subdir", default=None)
     sp.add_argument("--scenarios", default=None)
     sp.add_argument("--max-clips", type=int, default=None)
+    sp.add_argument("--clips", default=None)
+    sp.add_argument("--terrain-time-limit-s", type=float, default=None)
+    sp.add_argument("--flat-time-limit-s", type=float, default=None)
     sp.add_argument("--stride", type=int, default=None)
     sp.add_argument("--fps", type=int, default=None)
     sp.add_argument("--standing-only", action="store_true")

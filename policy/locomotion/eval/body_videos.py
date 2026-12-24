@@ -149,6 +149,78 @@ def _order_video_clips(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return ordered
 
 
+CLIP_PASS_LABELS = frozenset({"success", "reached"})
+CLIP_FAIL_LABELS = frozenset({"fall", "timeout", "not_reached"})
+CLIP_LABELS = ("pass", "fail", "any")
+
+
+def _clip_filter(raw: Any) -> list[tuple[str, str]] | None:
+    """Parse --clips "scenario:label,..." (ordered list; label is pass, fail or any)."""
+    if raw is None:
+        return None
+    items = [raw] if isinstance(raw, str) else list(raw)
+    out: list[tuple[str, str]] = []
+    for item in items:
+        for part in str(item).split(","):
+            part = part.strip()
+            if not part:
+                continue
+            if ":" not in part:
+                raise ValueError(f"--clips item {part!r} must be scenario:label")
+            scenario, label = (piece.strip() for piece in part.rsplit(":", 1))
+            if not scenario:
+                raise ValueError(f"--clips item {part!r} needs a scenario")
+            if label not in CLIP_LABELS:
+                raise ValueError(f"--clips label {label!r} for {scenario!r} must be pass, fail or any")
+            out.append((scenario, label))
+    if not out:
+        raise ValueError("--clips needs at least one scenario:label")
+    return out
+
+
+def _select_clips(
+    clips: list[dict[str, Any]],
+    wanted: list[tuple[str, str]] | None,
+    notes: list[str],
+) -> list[dict[str, Any]]:
+    """Ordered selection for --clips; a missing wanted label falls back to the other label and says so."""
+    if not wanted:
+        return clips
+    by_scenario: dict[str, list[dict[str, Any]]] = {}
+    for clip in clips:
+        by_scenario.setdefault(str(clip["scenario"]), []).append(clip)
+    used: set[str] = set()
+    selected: list[dict[str, Any]] = []
+
+    def _label(clip: dict[str, Any]) -> str:
+        return str(clip["bodies"][0]["expected_label"]) if clip.get("bodies") else ""
+
+    for scenario, label in wanted:
+        pool = [c for c in by_scenario.get(scenario, []) if c["name"] not in used]
+        if not pool:
+            notes.append(f"clips {scenario}:{label}: no clip available")
+            continue
+        if label == "any":
+            choice = pool[0]
+        else:
+            group = CLIP_PASS_LABELS if label == "pass" else CLIP_FAIL_LABELS
+            matching = [c for c in pool if _label(c) in group]
+            if matching:
+                choice = matching[0]
+            else:
+                choice = pool[0]
+                other = "fail" if label == "pass" else "pass"
+                choice["wanted_label"] = label
+                choice["label_fallback"] = True
+                notes.append(
+                    f"clips {scenario}:{label}: wanted {label} label does not exist; "
+                    f"taking {other} label {_label(choice)!r} instead ({choice['name']})"
+                )
+        used.add(choice["name"])
+        selected.append(choice)
+    return selected
+
+
 def plan_videos(
     bodies: list[str],
     body_json_dir: str | Path,
@@ -162,6 +234,7 @@ def plan_videos(
     max_clips: int | None = None,
     terrain_dir: str | Path | None = None,
     side_by_side: bool = False,
+    clips_requested: Any = None,
 ) -> dict[str, Any]:
     """Plan one clip per recorded episode (one body per clip unless side_by_side)."""
     del fall_json_dir  # fall-test clips are not replayed here
@@ -329,6 +402,8 @@ def plan_videos(
                             }
                         )
     clips = _order_video_clips(clips)
+    wanted_clips = _clip_filter(clips_requested)
+    clips = _select_clips(clips, wanted_clips, notes)
     if max_clips is not None:
         clips = clips[: int(max_clips)]
     return {
@@ -345,6 +420,7 @@ def plan_videos(
         "terrain_dir": None if terrain_dir is None else str(terrain_dir),
         "scenarios": _scenario_filter(scenarios),
         "max_clips": None if max_clips is None else int(max_clips),
+        "clips_requested": None if wanted_clips is None else [f"{a}:{b}" for a, b in wanted_clips],
         "bodies": list(bodies),
         "sources": sources,
         "clips": clips,
@@ -931,6 +1007,17 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     )
     ap.add_argument("--scenarios", default=None, help="comma-separated subset of video scenario names")
     ap.add_argument("--max-clips", type=int, default=None, help="record at most this many planned clips")
+    ap.add_argument(
+        "--clips",
+        default=None,
+        help="ordered scenario:label list (label pass, fail or any), e.g. box_20:any,stairs_15_up:pass",
+    )
+    ap.add_argument(
+        "--time-limit-s",
+        type=float,
+        default=None,
+        help="stop before a clip when time left is below the longest clip so far (first guess 180 s)",
+    )
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--device", default=None)
     ap.add_argument("--resume", action="store_true", help="skip clips already recorded (same config hash)")
@@ -967,6 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
         max_clips=args.max_clips,
         terrain_dir=args.terrain_json_dir,
         side_by_side=bool(args.side_by_side),
+        clips_requested=args.clips,
     )
     if args.dry_run:
         print(json.dumps(common.json_safe(plan), indent=2, sort_keys=True))
@@ -981,10 +1069,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.resume:
         existing = common.load_resume(out_path, cfg_hash)
         if existing is not None:
-            done = {c["name"]: c for c in existing.get("clips", []) if c.get("status", "").startswith("RECORDED")}
+            done = {
+                c["name"]: c
+                for c in existing.get("clips", [])
+                if str(c.get("status", "")).startswith(("RECORDED", "SKIPPED"))
+            }
             for clip in plan["clips"]:
                 prev = done.get(clip["name"])
-                if prev is not None and Path(prev["out"]).is_file():
+                if prev is None:
+                    continue
+                if str(prev.get("status", "")).startswith("SKIPPED"):
+                    # Keep the skipped mark (and list it) if this pass does not own that clip again.
+                    clip.update(prev)
+                elif str(prev.get("status", "")).startswith("RECORDED") and Path(prev["out"]).is_file():
                     clip.update(prev)
     mode = bool(args.terrain)
     pending = [
@@ -992,8 +1089,52 @@ def main(argv: list[str] | None = None) -> int:
         for c in plan["clips"]
         if bool(c.get("terrain", False)) == mode and not str(c.get("status", "")).startswith("RECORDED")
     ]
+    for note in plan.get("notes", []):
+        if "taking " in str(note):
+            print(f"[video] {note}", flush=True)
 
     started = time.monotonic()
+    time_limit = None if args.time_limit_s is None else float(args.time_limit_s)
+    longest_clip_s = 180.0  # first guess before any clip this run
+
+    def _skipped_remaining(rest: list[dict[str, Any]]) -> None:
+        for item in rest:
+            if not str(item.get("status", "")).startswith("RECORDED"):
+                item["status"] = "SKIPPED (time)"
+
+    def _payload(now: float | None = None) -> dict[str, Any]:
+        remaining = [c for c in plan["clips"] if not str(c.get("status", "")).startswith("RECORDED")]
+        differences = [d for c in plan["clips"] for d in c.get("replay_differences", [])]
+        restore_differences = [d for d in differences if d.get("kind") == "restore"]
+        skipped = [
+            c["name"]
+            for c in plan["clips"]
+            if str(c.get("status", "")).startswith("SKIPPED")
+        ]
+        return {
+            **plan,
+            "status": "MEASURED" if not remaining else "PARTIAL",
+            "label": "MEASURED",
+            "simulator_status": "RAN IN SIMULATOR",
+            "config_hash": cfg_hash,
+            "replay_differs": differences,
+            "restore_differs": restore_differences,
+            "videos_ok": bool(not remaining),
+            "skipped_clips": skipped,
+            "time_limit_s": time_limit,
+            "time_limit_hit": bool(skipped),
+            "wall_clock_s": time.monotonic() - started if now is None else now - started,
+        }
+
+    if pending and time_limit is not None and (time_limit - (time.monotonic() - started)) < longest_clip_s:
+        _skipped_remaining(pending)
+        payload = _payload()
+        common.write_json(out_path, payload)
+        print(
+            f"[video] time limit {time_limit:.0f}s reached before launch; skipped={len(payload['skipped_clips'])}",
+            flush=True,
+        )
+        return 0
     env = None
     app = None
     marker = {"printed": False}
@@ -1053,7 +1194,17 @@ def main(argv: list[str] | None = None) -> int:
                     flush=True,
                 )
                 return 0
-            for clip in pending:
+            for index, clip in enumerate(pending):
+                if time_limit is not None and (time_limit - (time.monotonic() - started)) < longest_clip_s:
+                    _skipped_remaining(pending[index:])
+                    payload = _payload()
+                    common.write_json(out_path, payload)
+                    print(
+                        f"[video] time limit {time_limit:.0f}s reached; "
+                        f"skipped={len(payload['skipped_clips'])}",
+                        flush=True,
+                    )
+                    break
                 t0 = time.monotonic()
                 _record_clip(
                     env,
@@ -1066,21 +1217,8 @@ def main(argv: list[str] | None = None) -> int:
                     on_started=_on_started,
                 )
                 clip["wall_clock_s"] = time.monotonic() - t0
-                remaining = [c for c in plan["clips"] if not str(c.get("status", "")).startswith("RECORDED")]
-                differences = [d for c in plan["clips"] for d in c.get("replay_differences", [])]
-                restore_differences = [d for d in differences if d.get("kind") == "restore"]
-                payload = {
-                    **plan,
-                    "status": "PARTIAL" if remaining else "MEASURED",
-                    "label": "MEASURED",
-                    "simulator_status": "RAN IN SIMULATOR",
-                    "config_hash": cfg_hash,
-                    "replay_differs": differences,
-                    "restore_differs": restore_differences,
-                    "videos_ok": bool(not remaining),
-                    "wall_clock_s": time.monotonic() - started,
-                }
-                common.write_json(out_path, payload)
+                longest_clip_s = max(longest_clip_s, float(clip["wall_clock_s"]))
+                common.write_json(out_path, _payload())
                 print(
                     f"[video] {clip['name']}: {clip['status']} frames={clip.get('frames')} "
                     f"replay_differs={clip.get('replay_differs')} wall={clip['wall_clock_s']:.2f}s",
@@ -1098,20 +1236,7 @@ def main(argv: list[str] | None = None) -> int:
             env.close()
         if app is not None:
             app.close()
-    remaining = [c for c in plan["clips"] if not str(c.get("status", "")).startswith("RECORDED")]
-    differences = [d for c in plan["clips"] for d in c.get("replay_differences", [])]
-    restore_differences = [d for d in differences if d.get("kind") == "restore"]
-    payload = {
-        **plan,
-        "status": "MEASURED" if not remaining else "PARTIAL",
-        "label": "MEASURED",
-        "simulator_status": "RAN IN SIMULATOR",
-        "config_hash": cfg_hash,
-        "replay_differs": differences,
-        "restore_differs": restore_differences,
-        "videos_ok": bool(not remaining),
-        "wall_clock_s": time.monotonic() - started,
-    }
+    payload = _payload()
     common.write_json(out_path, payload)
     print(f"[video] wrote {out_path} videos_ok={payload['videos_ok']} wall={payload['wall_clock_s']:.2f}s", flush=True)
     return 0

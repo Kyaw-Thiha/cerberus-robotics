@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib
 import sys
@@ -22,17 +23,50 @@ class _StubBase:
         return None
 
 
+_REPO = Path(__file__).resolve().parents[6]
+_REF = _REPO / "data/ref/IsaacLab-v3.0.0/source/isaaclab/isaaclab/terrains"
+if not _REF.is_dir():
+    pytest.skip("needs the Isaac Lab 3.0.0 source in data/ref", allow_module_level=True)
+
+
+def _class_annotations(path: Path, class_name: str) -> dict[str, str]:
+    """Annotated field names of one class body, read with ast from the real source."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == class_name:
+            fields = {}
+            for stmt in node.body:
+                if isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+                    fields[stmt.target.id] = ast.unparse(stmt.annotation)
+            return fields
+    raise AssertionError(f"class {class_name} not found in {path}")
+
+
+_SUB_FIELDS = _class_annotations(_REF / "sub_terrain_cfg.py", "SubTerrainBaseCfg")
+_HF_FIELDS = _class_annotations(_REF / "height_field/hf_terrains_cfg.py", "HfTerrainBaseCfg")
+_GEN_FIELDS = _class_annotations(_REF / "terrain_generator_cfg.py", "TerrainGeneratorCfg")
+
+
+def _config_init(self, **values):
+    allowed: set[str] = set()
+    for klass in type(self).__mro__:
+        allowed.update(getattr(klass, "__annotations__", {}).keys())
+    unknown = sorted(set(values) - allowed)
+    if unknown:
+        raise TypeError(
+            f"{type(self).__name__} got unknown config field(s) {unknown}; allowed: {sorted(allowed)}"
+        )
+    for klass in reversed(type(self).__mro__):
+        for key, value in klass.__dict__.items():
+            if key.startswith("__") or key in ("copy", "validate"):
+                continue
+            self.__dict__[key] = copy.deepcopy(value)
+    self.__dict__.update(values)
+
+
 def _configclass(cls=None, **kwargs):
     def wrap(c):
-        def __init__(self, **values):
-            for klass in reversed(type(self).__mro__):
-                for key, value in klass.__dict__.items():
-                    if key.startswith("__") or key in ("copy", "validate"):
-                        continue
-                    self.__dict__[key] = copy.deepcopy(value)
-            self.__dict__.update(values)
-
-        c.__init__ = __init__
+        c.__init__ = _config_init
         return c
 
     return wrap(cls) if cls is not None else wrap
@@ -57,10 +91,19 @@ def _install_stubs():
     isaaclab = sys.modules["isaaclab"]
     util = sys.modules["isaaclab.utils"]
     util.configclass = _configclass
+    base = type("SubTerrainBaseCfg", (_StubBase,), {"__annotations__": dict(_SUB_FIELDS)})
+    base.__init__ = _config_init
+    sys.modules["isaaclab.terrains.sub_terrain_cfg"] = types.ModuleType("isaaclab.terrains.sub_terrain_cfg")
+    sys.modules["isaaclab.terrains.sub_terrain_cfg"].SubTerrainBaseCfg = base
     hf = sys.modules["isaaclab.terrains.height_field"]
-    hf.HfTerrainBaseCfg = type("HfTerrainBaseCfg", (_StubBase,), {})
+    hf.SUB_BASE = base
+    hf_cfg = type("HfTerrainBaseCfg", (base,), {"__annotations__": dict(_HF_FIELDS)})
+    hf_cfg.__init__ = _config_init
+    hf.HfTerrainBaseCfg = hf_cfg
     tgc = sys.modules["isaaclab.terrains.terrain_generator_cfg"]
-    tgc.TerrainGeneratorCfg = type("TerrainGeneratorCfg", (_StubBase,), {})
+    tgc_cfg = type("TerrainGeneratorCfg", (_StubBase,), {"__annotations__": dict(_GEN_FIELDS)})
+    tgc_cfg.__init__ = _config_init
+    tgc.TerrainGeneratorCfg = tgc_cfg
     tg = sys.modules["isaaclab.terrains.terrain_generator"]
     tg.TerrainGenerator = type("TerrainGenerator", (_StubBase,), {})
     isaaclab.terrains = sys.modules["isaaclab.terrains"]
@@ -123,6 +166,25 @@ def _ray_down(vertices: np.ndarray, triangles: np.ndarray, x: float, y: float) -
         raise AssertionError(f"ray at ({x}, {y}) missed the mesh")
     z = tri[hit, 0, 2] + u[hit] * (tri[hit, 1, 2] - tri[hit, 0, 2]) + v[hit] * (tri[hit, 2, 2] - tri[hit, 0, 2])
     return float(np.max(z))
+
+
+def test_config_stubs_take_exactly_the_real_fields(tc):
+    e = tc._sub_cfg(tc.tile_spec("stairs_10"), tc._jep())
+    assert e.horizontal_scale == tc.GRID_SCALE and e.platform_len == tc.PLATFORM_LEN_M
+    assert "pad_width" not in e.__annotations__
+    jep = tc._jep()
+    with pytest.raises(TypeError, match="unknown config field"):
+        jep.ParkourSubTerrainBaseCfg(pad_width=0.1)
+    with pytest.raises(TypeError, match="unknown config field"):
+        jep.ExtremeParkourDiscreteGridTerrainCfg(pad_width=0.1, not_a_field=1)
+    rough = tc._sub_cfg(tc.tile_spec("rough_easy"), jep)
+    assert rough.pad_width == 0.1 and rough.pad_height == 0.0
+    with pytest.raises(TypeError, match="unknown config field"):
+        jep.ParkourTerrainGeneratorCfg(size=tc.TILE_SIZE, bogus=1)
+    # The real field lists were read from the reference sources.
+    assert {"proportion", "size", "function"} <= set(_SUB_FIELDS)
+    assert {"border_width", "horizontal_scale", "vertical_scale"} <= set(_HF_FIELDS)
+    assert {"num_rows", "num_cols", "sub_terrains"} <= set(_GEN_FIELDS)
 
 
 def test_scene_holds_all_tile_types_on_one_shared_grid(tc):

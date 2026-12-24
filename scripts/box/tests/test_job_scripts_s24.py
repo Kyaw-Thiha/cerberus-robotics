@@ -197,6 +197,11 @@ def test_queue_s24_structure_limits_conditions_margins_and_sum():
     assert "--setups drawer,pick_place,floor_pick" in cmd("J1")
     assert "--scenarios standing_low_holdable,standing_floor,walking_look" in cmd("J2")
     assert "--both-passes" in cmd("J7") and "--terrain-json-dir J6/terrain_test" in cmd("J7")
+    assert ("--clips stairs_15_up:pass,stairs_15_up:fail,box_20:any,"
+            "standing_low_holdable:pass,standing_floor:pass,standing_low_holdable:fail,"
+            "walking_look:any,walking_reach:pass") in cmd("J7")
+    assert "--terrain-time-limit-s 540" in cmd("J7")
+    assert "--flat-time-limit-s 780" in cmd("J7")
     assert "--separate-config separate_body_v1" in cmd("J8")
     assert "--precise-config precise_controller_v1" in cmd("J8")
 
@@ -958,6 +963,8 @@ def test_every_s24_job_dry_run_uses_real_script_parser(tmp_path):
         ("body_videos", [
             "--job-id", "J7", "--out-subdir", "J7", "--body-json-subdir", "J6",
             "--terrain-json-dir", "J6/terrain_test", "--both-passes",
+            "--clips", "stairs_15_up:pass,box_20:any,standing_low_holdable:pass",
+            "--terrain-time-limit-s", "540", "--flat-time-limit-s", "780",
             "--body", box_jobs.JOINT_BODY_V3,
             "--checkpoint", f"{box_jobs.JOINT_BODY_V3}=from_jobs:J5,J3",
             "--replay-arm", "data:s24/body/replay_arm.npz",
@@ -996,10 +1003,14 @@ def test_every_s24_job_dry_run_uses_real_script_parser(tmp_path):
             assert cmds[1][0].endswith("terrain_test.py")
         elif sub == "body_videos":
             assert len(cmds) == 2
-            assert "--terrain" not in cmds[0][1] and "--terrain" in cmds[1][1]
+            # Terrain pass first, then the flat pass.
+            assert "--terrain" in cmds[0][1] and "--terrain" not in cmds[1][1]
+            assert cmds[0][1][cmds[0][1].index("--time-limit-s") + 1] == "540"
+            assert cmds[1][1][cmds[1][1].index("--time-limit-s") + 1] == "780"
             for _, argv in cmds:
                 assert "--terrain-json-dir" in argv
                 assert argv[argv.index("--terrain-json-dir") + 1].endswith("runs/J6/terrain_test")
+                assert argv[argv.index("--clips") + 1] == "stairs_15_up:pass,box_20:any,standing_low_holdable:pass"
         elif sub == "next_smoke":
             assert len(cmds) == 2
             for _, argv in cmds:
@@ -1227,3 +1238,84 @@ def test_s24_provision_defaults_auto_update_order_and_package_manifest(tmp_path)
     ):
         assert path in listed, path
     assert all(entry["size"] <= 200 * 1024 * 1024 for entry in manifest["files"])
+
+
+def test_j7_terrain_failure_does_not_stop_flat_and_skipped_is_not_failure(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    data = tmp_path / "data"
+    res = work / "results"
+    res.mkdir(parents=True, exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
+    ckpt = tmp_path / "ckpt.pt"
+    ckpt.write_bytes(b"ckpt")
+    calls: list[dict] = []
+    out_dir = work / "runs" / "J7"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    def fake_run_inner(label, inner, log_path, **kwargs):
+        argv = shlex.split(inner)
+        terrain = "--terrain" in argv
+        calls.append({"label": label, "terrain": terrain, "argv": argv})
+        doc = {
+            "schema": 1,
+            "clips": [
+                {"name": "go2_arx5_joint_body_v3__stairs_15_up__ep00__success",
+                 "status": "RECORDED" if terrain else "RECORDED"},
+                {"name": "go2_arx5_joint_body_v3__standing_low_holdable__ep00__reached",
+                 "status": "SKIPPED (time)"},
+            ],
+            "notes": [],
+        }
+        (out_dir / "body_videos.json").write_text(json.dumps(doc), encoding="utf-8")
+        return (1 if terrain else 0), "terrain failed" if terrain else ""
+
+    monkeypatch.setattr(box_jobs, "run_inner", fake_run_inner)
+    argv = [
+        "body_videos", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J7.json"), "--job-id", "J7",
+        "--out-subdir", "J7", "--body-json-subdir", "J6",
+        "--terrain-json-dir", "J6/terrain_test", "--both-passes",
+        "--clips", "stairs_15_up:pass,standing_low_holdable:pass",
+        "--terrain-time-limit-s", "540", "--flat-time-limit-s", "780",
+        "--body", box_jobs.JOINT_BODY_V3,
+        "--checkpoint", f"{box_jobs.JOINT_BODY_V3}={ckpt}",
+        "--replay-arm", "data:s24/body/replay_arm.npz",
+    ]
+    rc = box_jobs.main(argv)
+    assert rc == 0  # recorded clips + readable JSON; skipped and failed terrain pass are not fatal
+    assert [c["terrain"] for c in calls] == [True, False]  # flat still ran after terrain failure
+    assert calls[0]["argv"][calls[0]["argv"].index("--time-limit-s") + 1] == "540"
+    assert calls[1]["argv"][calls[1]["argv"].index("--time-limit-s") + 1] == "780"
+    doc = json.loads((res / "J7.json").read_text(encoding="utf-8"))
+    assert doc["status"] == "OK" and doc["videos_ok"] is True
+    assert doc["pass_rcs"] == [1, 0]
+    assert doc["pass_failures"] == [{"pass": "J7_terrain", "rc": 1}]
+    assert doc["recorded_clips"]
+    assert doc["skipped_clips"] == ["go2_arx5_joint_body_v3__standing_low_holdable__ep00__reached"]
+    assert doc["readable_json"] is True
+
+
+def test_j7_unreadable_json_is_failure(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    data = tmp_path / "data"
+    res = work / "results"
+    res.mkdir(parents=True, exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
+    ckpt = tmp_path / "ckpt.pt"
+    ckpt.write_bytes(b"ckpt")
+
+    def fake_run_inner(label, inner, log_path, **kwargs):
+        return 0, ""
+
+    monkeypatch.setattr(box_jobs, "run_inner", fake_run_inner)
+    rc = box_jobs.main([
+        "body_videos", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J7.json"), "--job-id", "J7",
+        "--out-subdir", "J7", "--body-json-subdir", "J6", "--both-passes",
+        "--terrain-json-dir", "J6/terrain_test",
+        "--body", box_jobs.JOINT_BODY_V3,
+        "--checkpoint", f"{box_jobs.JOINT_BODY_V3}={ckpt}",
+    ])
+    assert rc == 1
+    doc = json.loads((res / "J7.json").read_text(encoding="utf-8"))
+    assert doc["status"] == "FAILED" and doc["readable_json"] is False

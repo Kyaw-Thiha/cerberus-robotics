@@ -463,8 +463,8 @@ def _cell_episode_records(
     fail_ids = [i for i in range(n) if not bool(out["success"][i])]
     chosen = sorted(success_ids[:k_success] + fail_ids[:k_fail])
     steps = int(cell["steps"])
-    hp = np.tile(np.asarray(context["reset_hand_pos"], dtype=np.float64), (steps, 1))
-    hq = np.tile(np.asarray(context["reset_hand_quat"], dtype=np.float64), (steps, 1))
+    reset_pos = np.asarray(context["reset_hand_pos"], dtype=np.float64)
+    reset_quat = np.asarray(context["reset_hand_quat"], dtype=np.float64)
     lin_path = context.get("base_lin_vel_path")
     yaw_path = context.get("base_yaw_rate_path")
     if lin_path is None or yaw_path is None:
@@ -472,6 +472,11 @@ def _cell_episode_records(
     records = []
     for k in chosen:
         e = int(env_offset) + int(k)
+        # reset_hand_* is per robot (N, 3/4): take this robot's row, not the whole array.
+        row_pos = reset_pos[e]
+        row_quat = reset_quat[e]
+        hp = np.tile(row_pos, (steps, 1))
+        hq = np.tile(row_quat, (steps, 1))
         label = "success" if bool(out["success"][k]) else ("fall" if bool(~out["no_fall"][k]) else "timeout")
         records.append(
             {
@@ -509,8 +514,8 @@ def _cell_episode_records(
                     "base_lin_vel": np.asarray(lin_path[:steps, e, :], dtype=np.float64).tolist(),
                     "base_yaw_rate": np.asarray(yaw_path[:steps, e, :], dtype=np.float64).tolist(),
                     "arm_targets": None,
-                    "reset_hand_pos": list(context["reset_hand_pos"]),
-                    "reset_hand_quat": list(context["reset_hand_quat"]),
+                    "reset_hand_pos": row_pos.tolist(),
+                    "reset_hand_quat": row_quat.tolist(),
                     "static_smooth": False,
                     "move_duration_s": 1.0,
                     "initial_arm_stowed": False,

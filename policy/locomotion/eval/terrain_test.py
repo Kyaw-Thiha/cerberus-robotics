@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Terrain test: 18 cells of stairs, single boxes and rough ground on the deterministic test scene.
+"""Terrain test: 18 cells of stairs, boxes and rough ground on the deterministic test scene.
 
 One simulator launch runs batches of cells; ``--dry-run`` is pure CPU.
 """
@@ -163,7 +163,9 @@ def batch_cells_for(cfg: dict[str, Any], cells: list[dict[str, Any]]) -> list[li
 
 def _load_scene_module(env_cfg: Any) -> None:
     """Replace the flat play terrain generator with the deterministic 18-cell scene."""
-    env_cfg.scene.terrain.terrain_generator = _terrain_cfg.make_generator_cfg()
+    # The generator needs the module inside its package (relative imports), not the by-path copy.
+    scene = importlib.import_module("policy.locomotion.plugins.jeplo_lab3.env.terrain.eval_terrains_cfg")
+    env_cfg.scene.terrain.terrain_generator = scene.make_generator_cfg()
     cfg = load_config()
     env_cfg.episode_length_s = float(cfg["episode_length_s"])
     if hasattr(env_cfg, "max_episode_length"):

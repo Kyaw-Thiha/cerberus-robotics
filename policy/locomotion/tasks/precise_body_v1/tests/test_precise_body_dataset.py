@@ -8,6 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytest.importorskip("torch")
+
 from policy.locomotion.tasks.precise_body_v1 import dataset, recorder
 
 RATE = 50.0

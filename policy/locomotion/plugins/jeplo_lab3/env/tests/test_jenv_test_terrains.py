@@ -87,7 +87,7 @@ def _install_stubs():
         "scipy.interpolate",
         "scipy.ndimage",
     ):
-        sys.modules.setdefault(name, types.ModuleType(name))
+        sys.modules[name] = types.ModuleType(name)
     isaaclab = sys.modules["isaaclab"]
     util = sys.modules["isaaclab.utils"]
     util.configclass = _configclass
@@ -132,7 +132,13 @@ def _load_module():
 
 @pytest.fixture(scope="module")
 def tc():
-    return _load_module()
+    """The module under fake packages; the real ones come back afterwards for other test files."""
+    before = dict(sys.modules)
+    yield _load_module()
+    fake = ("isaaclab", "trimesh", "scipy", "jenv_terrain_test_pkg")
+    for name in [n for n in sys.modules if n.split(".")[0] in fake]:
+        del sys.modules[name]
+    sys.modules.update({n: m for n, m in before.items() if n.split(".")[0] in fake})
 
 
 def _runs_pixels(profile: np.ndarray, vertical_scale: float) -> list[tuple[int, int]]:

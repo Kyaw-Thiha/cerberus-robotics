@@ -15,7 +15,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
+
+torch = pytest.importorskip("torch")
 
 _REPO = Path(__file__).resolve().parents[3]
 _SCRIPT = Path(__file__).resolve().parents[1] / "camera_stills.py"
@@ -192,7 +193,7 @@ def test_build_pick_place_env_goes_through_real_compose_env_with_candidate_names
     class FakeGymEnv:
         unwrapped = fake_env
 
-    monkeypatch.setattr(gym, "make", lambda name, cfg: seen.setdefault("gym_make", (name, cfg)) and FakeGymEnv())
+    monkeypatch.setattr(gym, "make", lambda name, cfg: seen.setdefault("gym_make", (name, cfg)) and FakeGymEnv(), raising=False)
     with mod._candidate_rig_patch("pick_place", specs):
         env, app, pick_name, plate_name = mod._build_pick_place_env(
             tmp_path, 224, 1, "cpu", floor=False, app=None

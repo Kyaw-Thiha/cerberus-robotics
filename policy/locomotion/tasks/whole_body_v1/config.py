@@ -25,8 +25,15 @@ _TOP = {
     "disturbances",
     "rewards",
 }
-_TOP_OPTIONAL_KEYS = {"ground"}
+_TOP_OPTIONAL_KEYS = {"ground", "body_commands"}
 _GROUND_KEYS = {"hard_share", "hard_terrains", "flat_terrain", "stowed_jitter_rad"}
+_BODY_COMMAND_KEYS = {
+    "roll_rad",
+    "pitch_rad",
+    "height_m",
+    "resample_interval_s",
+    "move_duration_s",
+}
 _SWITCH_KEYS = {
     "hand_goal_seen",
     "hand_rewards",
@@ -115,10 +122,12 @@ _REWARD_OPTIONAL_KEYS = {
     "hand_position_tracking",
     "hand_angle_tracking",
     "level_body",
+    "body_commands",
 }
 _HAND_POSITION_KEYS = {"wide_amplitude", "wide_scale_m", "narrow_amplitude", "narrow_scale_m"}
 _HAND_ANGLE_KEYS = {"wide_amplitude", "wide_scale_rad", "narrow_amplitude", "narrow_scale_rad"}
 _LEVEL_BODY_KEYS = {"off_when_standing_families"}
+_REWARD_BODY_COMMAND_KEYS = {"roll_pitch_std_rad"}
 _PAPER_PARAM_KEYS = {
     "planar_vel_std",
     "yaw_rate_std",
@@ -152,6 +161,8 @@ _JEPLO_TABLE_TERMS = {
     "hand_angle_tracking",
     "level_body",
     "level_roll_hard",
+    "body_roll_pitch_tracking",
+    "body_height_tracking",
     "feet_on_ground",
     "base_tilt_tolerance",
     "arm_action_rate",
@@ -250,18 +261,16 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _check_keys(switches, _SWITCH_KEYS, "switches")
     for key in ("hand_goal_seen", "hand_rewards", "warm_start"):
         _require(isinstance(switches[key], bool), f"switches.{key} must be a boolean")
-    _require(switches["arm_driver"] in ("policy", "replay"), "switches.arm_driver must be policy or replay")
+    _require(
+        switches["arm_driver"] in ("policy", "random", "replay"),
+        "switches.arm_driver must be policy, random or replay",
+    )
     _require(switches["terrain_sensor"] in ("lidar", "none"), "switches.terrain_sensor must be lidar or none")
     _require(switches["network"] in ("jeplo_cts", "shared_mlp"), "switches.network must be jeplo_cts or shared_mlp")
     _require(
         switches["reward_table"] in ("jeplo_plus_hand", "paper"),
         "switches.reward_table must be jeplo_plus_hand or paper",
     )
-    if switches["arm_driver"] == "replay":
-        raise NotImplementedError(
-            "arm_driver=replay is not implemented in this session: demo replay for the joint body "
-            "is out of scope; set arm_driver=policy"
-        )
 
     obs = config["observation"]
     _check_keys(obs, _OBS_KEYS, "observation")
@@ -407,6 +416,13 @@ def validate_config(config: Mapping[str, Any]) -> None:
         )
         unknown = sorted(set(families) - _FAMILIES)
         _require(not unknown, f"rewards.level_body has unknown families: {unknown}")
+    if "body_commands" in rewards:
+        rbc = rewards["body_commands"]
+        _check_keys(rbc, _REWARD_BODY_COMMAND_KEYS, "rewards.body_commands")
+        _require(
+            float(rbc["roll_pitch_std_rad"]) > 0.0,
+            "rewards.body_commands.roll_pitch_std_rad must be positive",
+        )
     if "ground" in config:
         ground = config["ground"]
         _check_keys(ground, _GROUND_KEYS, "ground")
@@ -432,6 +448,37 @@ def validate_config(config: Mapping[str, Any]) -> None:
         _require(
             float(ground["stowed_jitter_rad"]) >= 0.0,
             "ground.stowed_jitter_rad must be >= 0",
+        )
+    if "body_commands" in config:
+        _require(
+            not bool(switches["hand_goal_seen"]),
+            "body_commands requires switches.hand_goal_seen false",
+        )
+        bc = config["body_commands"]
+        _check_keys(bc, _BODY_COMMAND_KEYS, "body_commands")
+        for key in ("roll_rad", "pitch_rad", "height_m", "resample_interval_s"):
+            _pair(bc[key], f"body_commands.{key}")
+        _require(
+            float(bc["resample_interval_s"][0]) > 0.0,
+            "body_commands.resample_interval_s must be positive",
+        )
+        _require(
+            float(bc["move_duration_s"]) > 0.0,
+            "body_commands.move_duration_s must be positive",
+        )
+    else:
+        uses_body_commands = any(
+            "body_roll_pitch_tracking" in table or "body_height_tracking" in table
+            for table in rewards["tables"].values()
+        )
+        _require(
+            not uses_body_commands,
+            "rewards.tables body_roll_pitch_tracking/body_height_tracking need config.body_commands",
+        )
+    if any("body_roll_pitch_tracking" in table for table in rewards["tables"].values()):
+        _require(
+            "body_commands" in rewards,
+            "rewards.body_commands.roll_pitch_std_rad is required for body_roll_pitch_tracking",
         )
     _check_keys(rewards["paper_params"], _PAPER_PARAM_KEYS, "rewards.paper_params")
     _require(float(rewards["paper_params"]["gait_force_sigma_n"]) > 0.0, "gait_force_sigma_n must be positive")

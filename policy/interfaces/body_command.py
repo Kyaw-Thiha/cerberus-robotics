@@ -98,4 +98,19 @@ HAND_POSE_BASE_VEL = CommandSpec(
     ),
 )
 
-__all__ = ["HAND_POSE_BASE_VEL", "CommandField", "CommandSpec"]
+# Ranges are PROPOSED from the joint body's real use: arm targets cover the soft-limit envelope
+# [-1.6, 3.0] rad, body height the v1 standing band [0.20, 0.42] m, tilt up to 25 deg.
+PRECISE_BODY_COMMAND = CommandSpec(
+    name="precise_body_command",
+    fields=(
+        CommandField("arm_joint_pos", 6, "rad", "joint", -1.6, 3.0),
+        CommandField("gripper", 1, "-", "hand", -1.0, 1.0),
+        CommandField("base_lin_vel", 2, "m/s", "base", -1.5, 1.5),
+        CommandField("base_yaw_rate", 1, "rad/s", "base", -3.0, 3.0),
+        CommandField("body_roll", 1, "rad", "world", -0.436332, 0.436332),
+        CommandField("body_pitch", 1, "rad", "world", -0.436332, 0.436332),
+        CommandField("body_height", 1, "m", "world", 0.20, 0.42),
+    ),
+)
+
+__all__ = ["HAND_POSE_BASE_VEL", "PRECISE_BODY_COMMAND", "CommandField", "CommandSpec"]

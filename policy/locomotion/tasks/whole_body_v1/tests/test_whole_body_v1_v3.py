@@ -176,6 +176,22 @@ def test_floor_comes_from_pool_and_look_from_file(tmp_path):
     assert float(pos_look[:, 0].min()) > 0.0
 
 
+def test_missing_look_pose_file_is_lazy_until_a_look_target_is_drawn(tmp_path):
+    cfg = _v3_cfg(tmp_path)
+    missing = tmp_path / "missing_look_poses.yaml"
+    cfg["targets"]["look_pose_file"] = str(missing)
+    sampler = ht.HandTargetSampler(
+        cfg, 0.3 * torch.randn((16, 6)), _make_fk(), 64, "cpu", torch.Generator().manual_seed(5),
+        default_arm_q=torch.zeros(6),
+    )
+    # Construction and non-look families (including low and floor) do not need the file.
+    sampler.sample(None, "low")
+    sampler.sample(None, "floor")
+    sampler.sample(None, "reachable")
+    with pytest.raises(FileNotFoundError, match="look pose file not found"):
+        sampler.sample(None, "look")
+
+
 def _reward_inputs(n: int = 8) -> dict[str, torch.Tensor]:
     return {
         "standing": torch.tensor([i % 2 == 0 for i in range(n)]),

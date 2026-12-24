@@ -226,7 +226,8 @@ def test_change_rule_thresholds_from_yaml_and_all_outcomes():
     assert rule["rules"]["level3"]["baseline_roll_deg"] * (
         1.0 - rule["rules"]["level3"]["min_roll_reduction"]) == pytest.approx(5.74)
     assert rule["rules"]["level3"]["config"] == "joint_body_v3_level3"
-    assert rule["rules"]["pos15"]["fallback_position_m"] == pytest.approx(0.062)
+    assert rule["rules"]["pos15"]["position_m"] == pytest.approx(0.062)
+    assert "fallback_position_m" not in rule["rules"]["pos15"]
     assert rule["rules"]["pos15"]["config"] == "joint_body_v3_pos15"
     assert rule["rules"]["hard70"]["metrics_key"] == "terrain_level_mean_hard"
     assert rule["rules"]["hard70"]["window_updates"] == 50
@@ -275,26 +276,24 @@ def test_change_rule_thresholds_from_yaml_and_all_outcomes():
             terrain_start_mean=1.0, terrain_end_mean=1.3)
         assert res["rule_applied"] is None, roll
 
-    # Position weight x1.5: candidate not lower than J2 v2 value; fallback 6.2 cm when absent.
+    # Position: fixed card threshold 6.2 cm; J2's v2 median is information only.
     res = box_jobs.evaluate_change_rule(
-        rule, _values(pos=0.05), baseline_low_position_m=0.05,
+        rule, _values(pos=0.062), baseline_low_position_m=0.08,
         terrain_start_mean=1.0, terrain_end_mean=1.3)
     assert res["rule_applied"] == "pos15" and res["config"] == "joint_body_v3_pos15"
-    assert res["verdicts"]["pos15"]["threshold_source"] == "J2"
+    assert res["verdicts"]["pos15"]["threshold_source"] == "fixed"
+    assert res["verdicts"]["pos15"]["threshold_m"] == pytest.approx(0.062)
+    assert res["verdicts"]["pos15"]["j2_v2_position_median_m"] == pytest.approx(0.08)
     res = box_jobs.evaluate_change_rule(
-        rule, _values(pos=0.049), baseline_low_position_m=0.05,
+        rule, _values(pos=0.0619), baseline_low_position_m=0.03,
         terrain_start_mean=1.0, terrain_end_mean=1.3)
     assert res["rule_applied"] is None
     res = box_jobs.evaluate_change_rule(
-        rule, _values(pos=0.062), baseline_low_position_m=None,
+        rule, _values(pos=0.07), baseline_low_position_m=None,
         terrain_start_mean=1.0, terrain_end_mean=1.3)
     assert res["rule_applied"] == "pos15"
-    assert res["verdicts"]["pos15"]["threshold_source"] == "fallback"
-    assert res["verdicts"]["pos15"]["threshold_m"] == pytest.approx(0.062)
-    res = box_jobs.evaluate_change_rule(
-        rule, _values(pos=0.0619), baseline_low_position_m=None,
-        terrain_start_mean=1.0, terrain_end_mean=1.3)
-    assert res["rule_applied"] is None
+    assert res["verdicts"]["pos15"]["threshold_source"] == "fixed"
+    assert res["verdicts"]["pos15"]["j2_v2_position_median_m"] is None
 
     # Terrain share up: end mean not above start mean + 0.2.
     for end in (1.0, 1.1, 1.2):
@@ -492,21 +491,37 @@ def test_j4_result_json_holds_values_verdicts_and_choice(tmp_path, monkeypatch):
     assert doc["checkpoint"] == str(work / "runs" / "J3" / "train" / "model_100.pt")
 
 
-def test_j4_uses_j2_baseline_and_fallback_when_j2_missing(tmp_path, monkeypatch):
-    work, data = _j4_fixture(tmp_path, j2_baseline=0.04)
-    rc = _run_j4_with_fake(work, data, monkeypatch, pos=0.045)
+def test_j4_pos15_uses_fixed_card_threshold_and_j2_is_information(tmp_path, monkeypatch):
+    work, data = _j4_fixture(tmp_path, j2_baseline=0.08)
+    rc = _run_j4_with_fake(work, data, monkeypatch, pos=0.062)
     assert rc == 0
     doc = json.loads((work / "results" / "J4.json").read_text(encoding="utf-8"))
     assert doc["config"] == "joint_body_v3_pos15"
-    assert doc["verdicts"]["pos15"]["threshold_source"] == "J2"
-    assert doc["verdicts"]["pos15"]["threshold_m"] == pytest.approx(0.04)
+    assert doc["verdicts"]["pos15"]["threshold_source"] == "fixed"
+    assert doc["verdicts"]["pos15"]["threshold_m"] == pytest.approx(0.062)
+    assert doc["verdicts"]["pos15"]["j2_v2_position_median_m"] == pytest.approx(0.08)
+    assert doc["inputs"]["j2_v2_low_position_m"] == pytest.approx(0.08)
 
-    work2, data2 = _j4_fixture(tmp_path / "fallback", j2_baseline=None)
+    # Candidate above the fixed card threshold applies even below J2's median; below 6.2 cm does not.
+    work_new, data_new = _j4_fixture(tmp_path / "below_j2_but_ok", j2_baseline=0.08)
+    rc = _run_j4_with_fake(work_new, data_new, monkeypatch, pos=0.07)
+    assert rc == 0
+    doc_new = json.loads((work_new / "results" / "J4.json").read_text(encoding="utf-8"))
+    assert doc_new["verdicts"]["pos15"]["applies"] is True and doc_new["config"] == "joint_body_v3_pos15"
+    work_low, data_low = _j4_fixture(tmp_path / "low", j2_baseline=0.03)
+    rc = _run_j4_with_fake(work_low, data_low, monkeypatch, pos=0.0619)
+    assert rc == 0
+    doc_low = json.loads((work_low / "results" / "J4.json").read_text(encoding="utf-8"))
+    assert doc_low["verdicts"]["pos15"]["applies"] is False
+    assert doc_low["config"] == "joint_body_v3"
+
+    work2, data2 = _j4_fixture(tmp_path / "no_j2", j2_baseline=None)
     rc = _run_j4_with_fake(work2, data2, monkeypatch, pos=0.062)
     assert rc == 0
     doc2 = json.loads((work2 / "results" / "J4.json").read_text(encoding="utf-8"))
     assert doc2["config"] == "joint_body_v3_pos15"
-    assert doc2["verdicts"]["pos15"]["threshold_source"] == "fallback"
+    assert doc2["verdicts"]["pos15"]["threshold_source"] == "fixed"
+    assert doc2["verdicts"]["pos15"]["j2_v2_position_median_m"] is None
     assert doc2["verdicts"]["pos15"]["threshold_m"] == pytest.approx(0.062)
 
 
@@ -986,13 +1001,16 @@ def test_every_s24_job_dry_run_uses_real_script_parser(tmp_path):
             assert all("--candidates" in argv and argv[argv.index("--candidates") + 1] == "all"
                        for _, argv in cmds)
         elif sub == "baseline_tests":
-            assert len(cmds) == 2
+            assert len(cmds) == 3
             scripts = [script for script, _ in cmds]
-            assert scripts[0].endswith("terrain_test.py")
-            assert scripts[1].endswith("body_test.py")
-            terrain_argv = cmds[0][1]
-            assert terrain_argv[terrain_argv.index("--body") + 1:terrain_argv.index("--body") + 3] == [
+            assert scripts[0].endswith("body_test.py")
+            assert scripts[1].endswith("terrain_test.py")
+            assert scripts[2].endswith("terrain_test.py")
+            body_argv = cmds[0][1]
+            assert body_argv[body_argv.index("--body") + 1:body_argv.index("--body") + 3] == [
                 box_jobs.V21_BODY, box_jobs.JOINT_BODY_V2]
+            assert cmds[1][1][cmds[1][1].index("--body") + 1] == box_jobs.V21_BODY
+            assert cmds[2][1][cmds[2][1].index("--body") + 1] == box_jobs.JOINT_BODY_V2
         elif sub == "halfway_change":
             assert len(cmds) == 2
             assert cmds[0][0].endswith("body_test.py")
@@ -1319,3 +1337,209 @@ def test_j7_unreadable_json_is_failure(tmp_path, monkeypatch):
     assert rc == 1
     doc = json.loads((res / "J7.json").read_text(encoding="utf-8"))
     assert doc["status"] == "FAILED" and doc["readable_json"] is False
+
+
+# ---- J2 staged baseline tests and partial J2 readers --------------------------------------------
+def _j2_fake_inner(work: Path, calls: list[dict], *, fail_v2: dict[str, bool]):
+    def fake(label, inner, log_path, **kwargs):
+        argv = shlex.split(inner)
+        body_idx = argv.index("--body")
+        bodies = []
+        for tok in argv[body_idx + 1:]:
+            if tok.startswith("--"):
+                break
+            bodies.append(tok)
+        if "eval/body_test.py" in inner:
+            calls.append({"script": "body", "bodies": bodies})
+            out = work / "runs" / "J2" / "body_test"
+            out.mkdir(parents=True, exist_ok=True)
+            for body in bodies:
+                scenarios = {
+                    name: _scenario_row(pos=0.05 if body == box_jobs.JOINT_BODY_V2 else 0.04)
+                    for name in ("standing_low_holdable", "standing_floor", "walking_look")
+                }
+                (out / f"body_test_{body}.json").write_text(
+                    json.dumps(_body_doc(body, scenarios)), encoding="utf-8")
+            return 0, ""
+        if "eval/terrain_test.py" in inner:
+            body = bodies[0]
+            calls.append({"script": "terrain", "bodies": bodies})
+            out = work / "runs" / "J2" / "terrain_test"
+            out.mkdir(parents=True, exist_ok=True)
+            if body == box_jobs.JOINT_BODY_V2 and fail_v2["value"]:
+                raise RuntimeError("v2 terrain killed")
+            cells = {"stairs_05_up": _cell(), "box_10": _cell()}
+            (out / f"terrain_test_{body}.json").write_text(
+                json.dumps(_terrain_doc(body, cells)), encoding="utf-8")
+            return 0, ""
+        return 0, ""
+
+    return fake
+
+
+def test_j2_order_partial_json_and_retry_skips_finished_parts(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    data = tmp_path / "data"
+    res = work / "results"
+    res.mkdir(parents=True, exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
+    calls: list[dict] = []
+    fail_v2 = {"value": True}
+    monkeypatch.setattr(box_jobs, "run_inner", _j2_fake_inner(work, calls, fail_v2=fail_v2))
+    argv = [
+        "baseline_tests", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J2.json"), "--job-id", "J2",
+        "--scenarios", "standing_low_holdable,standing_floor,walking_look",
+    ]
+    with pytest.raises(RuntimeError, match="v2 terrain killed"):
+        box_jobs.main(argv)
+    # Flat both bodies -> v2.1 terrain -> v2 terrain (killed).
+    assert calls == [
+        {"script": "body", "bodies": [box_jobs.V21_BODY, box_jobs.JOINT_BODY_V2]},
+        {"script": "terrain", "bodies": [box_jobs.V21_BODY]},
+        {"script": "terrain", "bodies": [box_jobs.JOINT_BODY_V2]},
+    ]
+    partial = json.loads((res / "J2.json").read_text(encoding="utf-8"))
+    assert partial["complete"] is False and partial["status"] == "FAILED"
+    assert partial["parts"]["body_test"]["ok"] is True
+    assert partial["parts"]["terrain_v2_1"]["ok"] is True
+    assert "terrain_v2" not in partial["parts"]
+    assert set(partial["bodies"]) == {box_jobs.V21_BODY, box_jobs.JOINT_BODY_V2}
+    assert partial["terrain_v2_1_ok"] is True and partial["terrain_v2_ok"] is False
+    parts_disk = json.loads((work / "runs" / "J2" / "parts.json").read_text(encoding="utf-8"))
+    assert set(parts_disk["parts"]) >= {"body_test", "terrain_v2_1"}
+    assert (work / "runs" / "J2" / "terrain_test" / f"terrain_test_{box_jobs.V21_BODY}.json").is_file()
+
+    # Retry: both finished parts are skipped; only the v2 terrain runs.
+    calls.clear()
+    fail_v2["value"] = False
+    assert box_jobs.main(argv) == 0
+    assert calls == [{"script": "terrain", "bodies": [box_jobs.JOINT_BODY_V2]}]
+    final = json.loads((res / "J2.json").read_text(encoding="utf-8"))
+    assert final["status"] == "OK" and final["complete"] is True and final["test_ok"] is True
+    assert final["flat_ok"] and final["terrain_v2_1_ok"] and final["terrain_v2_ok"]
+    assert set(final["parts"]) == {"body_test", "terrain_v2_1", "terrain_v2"}
+
+
+def test_j3_j4_j6_work_with_partial_j2_json(tmp_path, monkeypatch):
+    work = tmp_path / "work"
+    data = tmp_path / "data"
+    res = work / "results"
+    res.mkdir(parents=True, exist_ok=True)
+    data.mkdir(parents=True, exist_ok=True)
+    # A partial J2: body part done, v2.1 terrain done, v2 terrain missing/timed out.
+    (res / "J2.json").write_text(json.dumps({
+        "job": "J2", "status": "FAILED", "complete": False,
+        "parts": {"body_test": {"ok": True}, "terrain_v2_1": {"ok": True}},
+        "bodies": {},
+    }), encoding="utf-8")
+    j2_body = work / "runs" / "J2" / "body_test"
+    j2_body.mkdir(parents=True, exist_ok=True)
+    (j2_body / f"body_test_{box_jobs.JOINT_BODY_V2}.json").write_text(
+        json.dumps(_body_doc(box_jobs.JOINT_BODY_V2, {
+            "standing_low_holdable": _scenario_row(pos=0.05)})), encoding="utf-8")
+    j2_terrain = work / "runs" / "J2" / "terrain_test"
+    j2_terrain.mkdir(parents=True, exist_ok=True)
+    (j2_terrain / f"terrain_test_{box_jobs.V21_BODY}.json").write_text(
+        json.dumps(_terrain_doc(box_jobs.V21_BODY, {"stairs_05_up": _cell()})), encoding="utf-8")
+
+    # J4 baseline reader uses the raw body JSON when partial J2.json has no bodies; J4 decides
+    # with the fixed 0.062 threshold.
+    assert box_jobs._j2_low_baseline(work, "standing_low_holdable") == pytest.approx(0.05)
+    calls: list[str] = []
+
+    def fake_j4(label, inner, log_path, **kwargs):
+        calls.append(inner)
+        if "eval/body_test.py" in inner:
+            out = work / "runs" / "J4" / "body_test"
+            out.mkdir(parents=True, exist_ok=True)
+            scenarios = {name: _scenario_row(pos=0.062)
+                         for name in ("standing_normal", "standing_low_holdable",
+                                      "walking_stowed", "walking_reach")}
+            (out / f"body_test_{box_jobs.JOINT_BODY_V3}.json").write_text(
+                json.dumps(_body_doc(box_jobs.JOINT_BODY_V3, scenarios)), encoding="utf-8")
+        elif "eval/terrain_test.py" in inner:
+            out = work / "runs" / "J4" / "terrain_test"
+            out.mkdir(parents=True, exist_ok=True)
+            (out / f"terrain_test_{box_jobs.JOINT_BODY_V3}.json").write_text(
+                json.dumps(_terrain_doc(box_jobs.JOINT_BODY_V3,
+                                        {"stairs_10_up": _cell()})), encoding="utf-8")
+        return 0, ""
+
+    monkeypatch.setattr(box_jobs, "run_inner", fake_j4)
+    j3_ckpt = work / "runs" / "J3" / "train" / "model_100.pt"
+    j3_ckpt.parent.mkdir(parents=True, exist_ok=True)
+    j3_ckpt.write_text("ckpt", encoding="utf-8")
+    (res / "J3.json").write_text(json.dumps({
+        "job": "J3", "status": "OK", "has_checkpoint": True,
+        "last_checkpoint": str(j3_ckpt)}), encoding="utf-8")
+    metrics = j3_ckpt.parent / "metrics.jsonl"
+    metrics.write_text("\n".join(json.dumps({
+        "update": i, "terrain_level_mean_hard": 1.0 if i <= 50 else 1.1}) for i in range(1, 101)) + "\n",
+        encoding="utf-8")
+    rc = box_jobs.main([
+        "halfway_change", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J4.json"), "--from-job", "J3",
+        "--rule", str(_BOX / "change_rule_s24.yaml"),
+    ])
+    assert rc == 0
+    doc4 = json.loads((res / "J4.json").read_text(encoding="utf-8"))
+    assert doc4["status"] == "OK" and doc4["measured"] is True
+    assert doc4["verdicts"]["pos15"]["applies"] is True
+    assert doc4["verdicts"]["pos15"]["threshold_source"] == "fixed"
+    assert doc4["inputs"]["j2_v2_low_position_m"] == pytest.approx(0.05)
+
+    # J3 train only reads J0/J3; partial J2.json does not disturb it.
+    (res / "J0.json").write_text(json.dumps({"num_envs": 3072}), encoding="utf-8")
+    v2 = _write(data / box_jobs.S24_V2_CKPT_REL, "v2")
+
+    def fake_train(label, inner, log_path, **kwargs):
+        calls.append(inner)
+        _train_writer(work, "J3")(inner)
+        return 0, ""
+
+    monkeypatch.setattr(box_jobs, "run_inner", fake_train)
+    rc = box_jobs.main([
+        "train", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J3.json"), "--job-id", "J3",
+        "--config", "joint_body_v3", "--stage", "long",
+        "--num-envs-from", "results/J0.json:num_envs",
+        "--quick-test-minutes", "60", "--save-interval", "250", "--max-minutes", "63",
+    ])
+    assert rc == 0
+    doc3 = json.loads((res / "J3.json").read_text(encoding="utf-8"))
+    assert doc3["status"] == "OK" and doc3["has_checkpoint"] is True
+
+    # J6 final tests copies the v2.1 terrain JSON that J2 did finish and completes for v3.
+    v3_ckpt = work / "runs" / "J5" / "train" / "model_200.pt"
+    v3_ckpt.parent.mkdir(parents=True, exist_ok=True)
+    v3_ckpt.write_text("ckpt", encoding="utf-8")
+
+    def fake_j6(label, inner, log_path, **kwargs):
+        calls.append(inner)
+        if "eval/body_test.py" in inner:
+            out = work / "runs" / "J6"
+            out.mkdir(parents=True, exist_ok=True)
+            (out / f"body_test_{box_jobs.JOINT_BODY_V3}.json").write_text(
+                json.dumps(_body_doc(box_jobs.JOINT_BODY_V3, {
+                    "standing_normal": _scenario_row()})), encoding="utf-8")
+        elif "eval/terrain_test.py" in inner:
+            out = work / "runs" / "J6" / "terrain_test"
+            out.mkdir(parents=True, exist_ok=True)
+            (out / f"terrain_test_{box_jobs.JOINT_BODY_V3}.json").write_text(
+                json.dumps(_terrain_doc(box_jobs.JOINT_BODY_V3,
+                                        {"stairs_05_up": _cell()})), encoding="utf-8")
+        return 0, ""
+
+    monkeypatch.setattr(box_jobs, "run_inner", fake_j6)
+    rc = box_jobs.main([
+        "final_tests", "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(res / "J6.json"), "--job-id", "J6",
+        "--body", box_jobs.JOINT_BODY_V3,
+        "--checkpoint", f"{box_jobs.JOINT_BODY_V3}={v3_ckpt}",
+    ])
+    assert rc == 0
+    doc6 = json.loads((res / "J6.json").read_text(encoding="utf-8"))
+    assert doc6["status"] == "OK" and doc6["complete"] is True
+    copied = work / "runs" / "J6" / "terrain_test" / f"terrain_test_{box_jobs.V21_BODY}.json"
+    assert copied.is_file()

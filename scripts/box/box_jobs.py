@@ -724,17 +724,17 @@ def evaluate_change_rule(rule: dict[str, Any], values: dict[str, dict[str, Any]]
     pos_scenario = str(check["low_position_scenario"])
     pos_value = _maybe_float((values.get(pos_scenario) or {}).get("position_median_m"))
     pos_measured = pos_value is not None
-    pos_threshold = (float(baseline_low_position_m) if baseline_low_position_m is not None
-                     else float(pos_rule["fallback_position_m"]))
+    # Fixed card threshold (6.2 cm); J2's v2 median is information only.
+    pos_threshold = float(pos_rule["position_m"])
     pos_verdict = {
         "config": pos_rule["config"],
         "measured": pos_measured,
         "scenario": pos_scenario,
         "candidate_position_median_m": pos_value,
+        "j2_v2_position_median_m": _maybe_float(baseline_low_position_m),
         "v2_position_median_m": _maybe_float(baseline_low_position_m),
-        "fallback_position_m": float(pos_rule["fallback_position_m"]),
         "threshold_m": pos_threshold,
-        "threshold_source": "J2" if baseline_low_position_m is not None else "fallback",
+        "threshold_source": "fixed",
         "applies": bool(pos_measured and pos_value >= pos_threshold - 1e-9),
     }
     if not pos_measured:
@@ -2083,51 +2083,126 @@ def cmd_baseline_tests_s24(args: argparse.Namespace) -> int:
     job_id = getattr(args, "job_id", None) or "J2"
     work, data, logs = _paths(args)
     result = result_path_of(args, job_id)
-    # v2.1 first so the v2 terrain JSON is compared against it in the same out dir.
+    # Flat tests of both bodies first, then v2.1 terrain (J6 needs it as the relative
+    # reference), then v2 terrain. Each finished part is cached in runs/J2/parts.json
+    # and J2.json is rewritten atomically after every step, so a retry or a timeout
+    # keeps the parts that already finished.
+    runs = work / "runs" / job_id
+    runs.mkdir(parents=True, exist_ok=True)
+    parts_path = runs / "parts.json"
+    parts: dict[str, Any] = {}
+    if not args.dry_run:
+        loaded = read_json(parts_path) or {}
+        if isinstance(loaded.get("parts"), dict):
+            parts = dict(loaded["parts"])
+
+    def part_passed(name: str) -> bool:
+        entry = parts.get(name)
+        return bool(isinstance(entry, dict) and entry.get("ok") is True)
+
+    def store_part(name: str, entry: dict[str, Any]) -> None:
+        parts[name] = entry
+        if not args.dry_run:
+            tmp = parts_path.with_name(parts_path.name + ".tmp")
+            tmp.write_text(json.dumps({"schema": 1, "parts": parts}, indent=2,
+                                      sort_keys=True, default=str) + "\n", encoding="utf-8")
+            os.replace(tmp, parts_path)
+
     bodies = [V21_BODY, JOINT_BODY_V2]
     checkpoints = _s24_checkpoints(data, bodies)
     scenarios = [s.strip() for s in str(args.scenarios).split(",") if s.strip()]
+    terrain_dir = runs / "terrain_test"
+    body_dir = runs / "body_test"
+    host_checkpoints = {name: str(data_rel(S24_V2_CKPT_REL if name == JOINT_BODY_V2
+                                           else S24_V21_CKPT_REL, data))
+                        for name in bodies}
 
-    terrain_dir = work / "runs" / job_id / "terrain_test"
-    rc_terrain, _ = _run_terrain_test(
-        args, work, data, logs, job_id, terrain_dir, bodies, checkpoints,
-        label=f"{job_id}_terrain",
-    )
-    body_dir = work / "runs" / job_id / "body_test"
-    body_extra = ["--scenarios", ",".join(scenarios)]
-    rc_body, _ = _run_body_test(
-        args, work, data, logs, job_id, body_dir, bodies, checkpoints,
-        extra=body_extra, replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
-    )
+    flat: dict[str, Any] = {}
+    flat_ok = False
+    terrain: dict[str, Any] = {}
+    terrain_v21_ok = False
+    terrain_v2_ok = False
+
+    def _write_partial(final: bool = False) -> None:
+        complete = bool(flat_ok and terrain_v21_ok and terrain_v2_ok)
+        write_result(
+            result, job_id,
+            ok=bool(final and complete),
+            complete=bool(final and complete),
+            test_ok=bool(final and complete),
+            flat_ok=flat_ok,
+            terrain_ok=bool(terrain_v21_ok and terrain_v2_ok),
+            terrain_v2_1_ok=terrain_v21_ok,
+            terrain_v2_ok=terrain_v2_ok,
+            parts=parts,
+            terrain=terrain,
+            bodies=flat,
+            out_dir=str(body_dir),
+            terrain_out_dir=str(terrain_dir),
+            scenarios=scenarios,
+            checkpoints=host_checkpoints,
+        )
+
+    # Step 1: flat tests of both bodies.
+    if part_passed("body_test"):
+        flat = dict(parts["body_test"].get("bodies") or {})
+        flat_ok = True
+    else:
+        body_extra = ["--scenarios", ",".join(scenarios)]
+        rc_body, _ = _run_body_test(
+            args, work, data, logs, job_id, body_dir, bodies, checkpoints,
+            extra=body_extra, replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+        )
+        if args.dry_run:
+            flat_ok = False
+        else:
+            flat = {}
+            ok = rc_body == 0
+            for name in bodies:
+                doc = read_json(body_dir / f"body_test_{name}.json")
+                complete = _body_complete(doc, name, scenarios)
+                ok = ok and complete
+                flat[name] = _summarize_body_doc(doc, name)
+            flat_ok = bool(ok)
+            store_part("body_test", {"ok": flat_ok, "rc": rc_body, "bodies": flat})
+            _write_partial()
+
+    def _terrain_step(key: str, body: str, label: str) -> tuple[bool, dict[str, Any]]:
+        if part_passed(key):
+            row = dict(parts[key].get("row") or {})
+            return True, row
+        rc, _ = _run_terrain_test(
+            args, work, data, logs, job_id, terrain_dir, [body],
+            {body: checkpoints[body]}, label=f"{job_id}_{label}",
+        )
+        if args.dry_run:
+            return False, {}
+        doc = read_json(terrain_dir / f"terrain_test_{body}.json")
+        complete = bool(rc == 0 and _terrain_complete(doc, body))
+        row = {body: {"complete": complete, "cells": _terrain_cells(doc, body)}}
+        store_part(key, {"ok": complete, "rc": rc, "row": row})
+        return complete, row
+
+    # Step 2: terrain of v2.1 (the reference J6 needs even if v2 terrain times out).
+    terrain_v21_ok, row21 = _terrain_step("terrain_v2_1", V21_BODY, "terrain_v2_1")
+    terrain.update(row21)
+    if not args.dry_run:
+        _write_partial()
+    # Step 3: terrain of v2.
+    terrain_v2_ok, row2 = _terrain_step("terrain_v2", JOINT_BODY_V2, "terrain_v2")
+    terrain.update(row2)
+    if not args.dry_run:
+        _write_partial()
+
     if args.dry_run:
         write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
                      test_ok=None, terrain_ok=None, flat_ok=None)
         return 0
 
-    terrain: dict[str, Any] = {}
-    terrain_ok = rc_terrain == 0
-    for name in bodies:
-        doc = read_json(terrain_dir / f"terrain_test_{name}.json")
-        complete = _terrain_complete(doc, name)
-        terrain_ok = terrain_ok and complete
-        terrain[name] = {"complete": complete, "cells": _terrain_cells(doc, name)}
-    flat: dict[str, Any] = {}
-    flat_ok = rc_body == 0
-    for name in bodies:
-        doc = read_json(body_dir / f"body_test_{name}.json")
-        complete = _body_complete(doc, name, scenarios)
-        flat_ok = flat_ok and complete
-        flat[name] = _summarize_body_doc(doc, name)
-    ok = bool(terrain_ok and flat_ok)
-    host_checkpoints = {name: str(data_rel(S24_V2_CKPT_REL if name == JOINT_BODY_V2
-                                           else S24_V21_CKPT_REL, data))
-                        for name in bodies}
-    write_result(result, job_id, ok=ok, test_ok=ok, terrain_ok=terrain_ok, flat_ok=flat_ok,
-                 terrain=terrain, bodies=flat, out_dir=str(body_dir),
-                 terrain_out_dir=str(terrain_dir), scenarios=scenarios,
-                 checkpoints=host_checkpoints)
-    print(f"[box_jobs] {job_id} baseline_tests terrain_ok={terrain_ok} flat_ok={flat_ok} "
-          f"rc_terrain={rc_terrain} rc_body={rc_body}", flush=True)
+    ok = bool(flat_ok and terrain_v21_ok and terrain_v2_ok)
+    _write_partial(final=True)
+    print(f"[box_jobs] {job_id} baseline_tests flat_ok={flat_ok} "
+          f"terrain_v2_1_ok={terrain_v21_ok} terrain_v2_ok={terrain_v2_ok} complete={ok}", flush=True)
     return 0 if ok else 1
 
 

@@ -19,10 +19,13 @@ rules:
     min_roll_reduction: 0.30
   pos15:
     config: joint_body_v3_pos15
-    fallback_position_m: 0.062
+    # Card threshold: low target hand-position error must not be lower than 6.2 cm.
+    # J2's v2 median is information only, never the threshold.
+    position_m: 0.062
   hard70:
     config: joint_body_v3_hard70
     metrics_key: terrain_level_mean_hard
     window_updates: 50
+    # 0.2 levels is the noise band (coordinator decision); a rise within it is noise.
     max_rise: 0.2
 default_config: joint_body_v3

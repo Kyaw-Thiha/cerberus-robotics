@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import math
 import os
 import subprocess
 import sys
@@ -1151,3 +1152,244 @@ def test_loading_v2_configs_imports_no_policy_package_before_the_simulator_app()
     )
     result = subprocess.run([sys.executable, "-c", code], cwd=repo, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
+
+
+def test_per_group_advantage_normalisation_gives_both_groups_mean_zero_std_one():
+    storage = WholeBodyRolloutStorage(
+        num_envs=4,
+        teacher_num_envs=2,
+        num_transitions_per_env=4,
+        obs_shape=[1],
+        high_feature_shape=[1],
+        actions_shape=[1],
+        num_heads=2,
+        device="cpu",
+    )
+    gen = torch.Generator().manual_seed(9)
+    storage.rewards = torch.randn(4, 4, 2, generator=gen) * torch.tensor([1.0, 2.0])
+    storage.values = torch.randn(4, 4, 2, generator=gen) * 0.5
+    storage.dones.zero_()
+    group_mask = torch.tensor([False, False, True, True])
+    storage.compute_returns(
+        torch.zeros(4, 2), 0.99, 0.95, normalize_advantage=True,
+        normalize_per_group=True, group_mask=group_mask,
+    )
+    for group_value in (False, True):
+        sel = group_mask == group_value
+        values = storage.advantages[:, sel, :]
+        assert float(values.mean().abs()) < 1e-5
+        assert float(values.std()) == pytest.approx(1.0, abs=1e-3)
+    for key in ("mean_reward_flat_loco", "mean_reward_hard_hand", "mean_abs_advantage_flat_loco"):
+        assert key in storage.group_metrics and key == key
+
+
+class _GroupedFakeEnv(FakeWholeBodyEnv):
+    def __init__(self, num_envs, layout, seed=0):
+        super().__init__(num_envs, layout, seed=seed)
+        self.hard_ground_mask = torch.tensor([True] * (num_envs // 2) + [False] * (num_envs - num_envs // 2))
+
+    def step(self, actions):
+        out = list(super().step(actions))
+        extras = out[3]
+        extras["group_reward_log"] = {
+            "reward_term/flat/track_lin_vel_xy_exp": torch.tensor(0.4),
+            "reward_term/hard/level_roll_hard": torch.tensor(-0.2),
+            "roll_flat_moving/signed_mean": torch.tensor(0.1),
+            "roll_flat_moving/abs_mean": torch.tensor(0.15),
+        }
+        return tuple(out)
+
+    def terrain_level_summary(self):
+        return {
+            "mean": 2.0,
+            "by_type": {"parkour_flat": 1.0, "parkour_box": 3.0},
+            "mean_hard": 3.0,
+            "mean_flat": 1.0,
+        }
+
+
+def test_runner_logs_group_reward_terms_value_loss_and_terrain_levels(tmp_path):
+    task_cfg = _task_cfg("shared_mlp")
+    train_cfg = _train_cfg("shared_mlp")
+    train_cfg["algorithm"]["normalize_advantage_per_group"] = True
+    layout = joint_body_layout(history_length=task_cfg["observation"]["history_length"])
+    raw = _GroupedFakeEnv(8, layout)
+    raw.done_every = 4
+    runner = WholeBodyRunner(
+        EnvWrapper(raw), train_cfg, task_cfg, log_dir=str(tmp_path / "log"), device="cpu", stage="short"
+    )
+    assert runner.alg.normalize_advantage_per_group is True
+    assert runner.alg.env_hard_mask is not None
+    runner.learn(1)
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "log" / "metrics.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    record = records[-1]
+    for key in (
+        "value_loss_flat_loco",
+        "value_loss_flat_hand",
+        "value_loss_hard_loco",
+        "value_loss_hard_hand",
+    ):
+        assert key in record["losses"]
+    assert record["group_reward_log"]["reward_term/flat/track_lin_vel_xy_exp"] == pytest.approx(0.4)
+    assert record["group_reward_log"]["reward_term/hard/level_roll_hard"] == pytest.approx(-0.2)
+    assert record["group_reward_log"]["roll_flat_moving/abs_mean"] == pytest.approx(0.15)
+    assert record["terrain_level_mean_overall"] == pytest.approx(2.0)
+    assert record["terrain_level_mean_by_type"] == {"parkour_flat": 1.0, "parkour_box": 3.0}
+    assert record["terrain_level_mean_hard"] == pytest.approx(3.0)
+    for key in (
+        "mean_reward_hard_loco",
+        "mean_reward_flat_hand",
+        "mean_abs_advantage_hard_loco",
+        "mean_abs_advantage_flat_hand",
+    ):
+        assert math.isfinite(record["storage_group_metrics"][key])
+
+
+@pytest.mark.skipif(not os.environ.get("CERBERUS_V21_CKPT"), reason="CERBERUS_V21_CKPT unset")
+def test_v21_checkpoint_loads_into_v3_runner_with_same_actions(tmp_path):
+    ckpt = Path(os.environ["CERBERUS_V21_CKPT"])
+    assert ckpt.is_file(), ckpt
+    task_v2 = train.load_task_config("joint_body_v2")
+    task_v3 = train.load_task_config("joint_body_v3")
+    train_v2 = copy.deepcopy(train.load_training_config("joint_body_v2"))
+    train_v3 = copy.deepcopy(train.load_training_config("joint_body_v3"))
+    for cfg in (train_v2, train_v3):
+        cfg["training"].update(
+            {"num_envs": 8, "num_steps_per_env": 4, "iterations": 3, "save_interval": 100, "export_onnx_on_save": False}
+        )
+        cfg["algorithm"].update({"num_learning_epochs": 1, "num_mini_batches": 1})
+        cfg["estimator"].update({"sigreg_num_slices": 32})
+        cfg["run"]["quick_test_minutes"] = 1e9
+        cfg["_smoke"] = True
+    layout = joint_body_layout(history_length=10)
+    env2 = EnvWrapper(FakeWholeBodyEnv(8, layout, seed=4))
+    env3 = EnvWrapper(FakeWholeBodyEnv(8, layout, seed=4))
+    r2 = WholeBodyRunner(env2, train_v2, task_v2, log_dir=str(tmp_path / "v2"), device="cpu", stage="short")
+    r3 = WholeBodyRunner(env3, train_v3, task_v3, log_dir=str(tmp_path / "v3"), device="cpu", stage="short")
+    assert r3.alg.normalize_advantage_per_group is True
+    torch.manual_seed(123)
+    r2.load(str(ckpt), load_optimizer=True)
+    torch.manual_seed(123)
+    r3.load(str(ckpt), load_optimizer=True)
+    gen = torch.Generator().manual_seed(11)
+    obs = torch.randn(5, r2.num_obs, generator=gen)
+    high_feat = torch.randn(5, r2.high_feature_dim, generator=gen)
+    with torch.no_grad():
+        a2 = r2.policy.act_inference(obs)
+        a3 = r3.policy.act_inference(obs)
+        s2 = r2.policy.act_inference_student(obs, high_feat)
+        s3 = r3.policy.act_inference_student(obs, high_feat)
+    assert torch.allclose(a2, a3, atol=1e-6, rtol=0.0)
+    assert torch.allclose(s2, s3, atol=1e-6, rtol=0.0)
+
+
+def test_v3_training_configs_and_j4_variants():
+    v1 = train.load_training_config("joint_body_v1")
+    assert "normalize_advantage_per_group" not in v1["algorithm"]
+    v3 = train.load_training_config("joint_body_v3")
+    assert v3["task_config"] == "joint_body_v3"
+    assert v3["meta"]["name"] == "whole_body_joint_body_v3"
+    assert v3["algorithm"]["normalize_advantage_per_group"] is True
+    assert v3["training"] == v1["training"] and v3["policy"] == v1["policy"]
+    for variant in ("flat70", "level3", "pos15", "hard70"):
+        cfg = train.load_training_config(f"joint_body_v3_{variant}")
+        assert cfg["task_config"] == f"joint_body_v3_{variant}"
+        assert cfg["meta"]["name"] == f"whole_body_joint_body_v3_{variant}"
+        assert cfg["algorithm"]["normalize_advantage_per_group"] is True
+        task = train.load_task_config(f"joint_body_v3_{variant}")
+        if variant == "flat70":
+            assert task["ground"]["hard_share"] == 0.30
+        elif variant == "hard70":
+            assert task["ground"]["hard_share"] == 0.70
+        elif variant == "level3":
+            assert task["rewards"]["tables"]["jeplo_plus_hand"]["level_body"] == -75.0
+        elif variant == "pos15":
+            hp = task["rewards"]["hand_position_tracking"]
+            assert (hp["wide_amplitude"], hp["narrow_amplitude"]) == (3.15, 0.45)
+
+
+class _CollapseFakeEnv(FakeWholeBodyEnv):
+    """7 hard robots finish early in update 2; the one flat robot keeps length 10."""
+
+    def __init__(self, num_envs, layout):
+        super().__init__(num_envs, layout, seed=3)
+        self.hard_ground_mask = torch.tensor([True] * 7 + [False], dtype=torch.bool)
+        self._local_len = torch.zeros(num_envs, dtype=torch.long)
+        self._collapse_step = 0
+
+    def step(self, actions):
+        out = list(super().step(actions))
+        self._collapse_step += 1
+        self._local_len += 1
+        dones = torch.zeros(self.num_envs)
+        fast_hard = self._collapse_step > 10
+        for env_id in range(self.num_envs):
+            limit = 1 if (fast_hard and bool(self.hard_ground_mask[env_id])) else 10
+            if int(self._local_len[env_id]) >= limit:
+                dones[env_id] = 1.0
+                self._local_len[env_id] = 0
+        out[2] = dones
+        extras = out[3]
+        extras["time_outs"] = torch.zeros(self.num_envs)
+        return tuple(out)
+
+
+def test_collapse_uses_flat_robots_only_and_logs_group_lengths_and_no_fall(tmp_path, monkeypatch):
+    monkeypatch.setattr(wb_runner, "COLLAPSE_PATIENCE", 1)
+    task_cfg = _task_cfg("shared_mlp")
+    train_cfg = _train_cfg("shared_mlp")
+    train_cfg["training"]["num_steps_per_env"] = 10
+    train_cfg["training"]["iterations"] = 2
+    train_cfg["algorithm"]["critic_only_updates"] = 0
+    layout = joint_body_layout(history_length=task_cfg["observation"]["history_length"])
+    raw = _CollapseFakeEnv(8, layout)
+    runner = WholeBodyRunner(
+        EnvWrapper(raw), train_cfg, task_cfg, log_dir=str(tmp_path / "log"), device="cpu", stage="short"
+    )
+    result = runner.learn(2)
+    assert result["updates_run"] == 2
+    assert runner.restart_count == 0 and runner.restart_events == []
+    records = [
+        json.loads(line)
+        for line in (tmp_path / "log" / "metrics.jsonl").read_text().splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 2
+    first, second = records[0], records[1]
+    assert first["mean_episode_length"] == pytest.approx(10.0)
+    assert first["mean_episode_length_flat"] == pytest.approx(10.0)
+    assert first["mean_episode_length_hard"] == pytest.approx(10.0)
+    assert first["no_fall_share_flat"] == pytest.approx(1.0)
+    assert first["no_fall_share_hard"] == pytest.approx(1.0)
+    # Mixed mean drops below 0.25 x best; flat mean stays at 10 so collapse must not fire.
+    assert second["mean_episode_length"] < 2.5
+    assert second["mean_episode_length_flat"] == pytest.approx(10.0)
+    assert second["mean_episode_length_hard"] < 2.0
+    assert second["no_fall_share_flat"] == pytest.approx(1.0)
+    assert second["no_fall_share_hard"] == pytest.approx(1.0)
+    assert second["episode_count_flat"] == 2
+    assert second["episode_count_hard"] > 50
+
+    # A config without hard robots keeps the old record keys only.
+    no_hard = EnvWrapper(FakeWholeBodyEnv(8, layout, seed=1))
+    plain_train = _train_cfg("shared_mlp")
+    plain_train["training"]["num_steps_per_env"] = 4
+    plain = WholeBodyRunner(
+        no_hard, plain_train, _task_cfg("shared_mlp"),
+        log_dir=str(tmp_path / "plain"), device="cpu", stage="short",
+    )
+    plain.learn(1)
+    plain_record = json.loads((tmp_path / "plain" / "metrics.jsonl").read_text().splitlines()[-1])
+    for key in (
+        "mean_episode_length_flat",
+        "mean_episode_length_hard",
+        "no_fall_share_flat",
+        "no_fall_share_hard",
+        "episode_count_flat",
+        "episode_count_hard",
+    ):
+        assert key not in plain_record

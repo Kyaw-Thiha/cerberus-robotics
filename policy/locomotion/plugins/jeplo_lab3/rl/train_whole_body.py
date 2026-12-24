@@ -89,6 +89,10 @@ def _validate_training_config(cfg: dict, path: Path) -> None:
     for section in _TRAINING_SECTIONS:
         if section not in cfg or not isinstance(cfg[section], dict):
             raise ValueError(f"training config missing section {section!r}")
+    if "normalize_advantage_per_group" in cfg["algorithm"] and not isinstance(
+        cfg["algorithm"]["normalize_advantage_per_group"], bool
+    ):
+        raise ValueError("algorithm.normalize_advantage_per_group must be a bool")
     reset = cfg["algorithm"].get("action_noise_reset")
     if reset is not None:
         if not isinstance(reset, dict) or not reset:

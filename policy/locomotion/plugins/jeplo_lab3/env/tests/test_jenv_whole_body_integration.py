@@ -446,17 +446,25 @@ class FakeScene:
 
 class FakeTerrain:
     def __init__(self, terrain_cfg, num_envs: int):
+        import numpy as np
+
         class _Gen:
             pass
 
+        generator_cfg = terrain_cfg.terrain_generator
+        sub_terrains = getattr(generator_cfg, "sub_terrains", None) or {
+            "parkour_flat": SimpleNamespace(proportion=1.0)
+        }
+        column_names = list(sub_terrains)
+        num_cols = len(column_names)
         gen = _Gen()
         gen.num_goals = 1
-        gen.terrain_names = __import__("numpy").full((1, 1, 1), "parkour_flat", dtype="<U32")
-        gen.goals = __import__("numpy").zeros((1, 1, 1, 3))
-        gen.goal_heights = __import__("numpy").zeros((1, 1, 1), dtype="int16")
-        gen.goal_y_shift_ranges = __import__("numpy").zeros((1, 1, 1))
+        gen.terrain_names = np.array(column_names, dtype="<U32")[None, :, None]
+        gen.goals = np.zeros((1, num_cols, 1, 3))
+        gen.goal_heights = np.zeros((1, num_cols, 1), dtype="int16")
+        gen.goal_y_shift_ranges = np.zeros((1, num_cols, 1))
         self.terrain_generator_class = gen
-        self.terrain_origins = torch.zeros(1, 1, 3)
+        self.terrain_origins = torch.zeros(1, num_cols, 3)
         self.env_origins = torch.zeros(num_envs, 3)
         self.terrain_levels = torch.zeros(num_envs, dtype=torch.long)
 
@@ -911,14 +919,40 @@ def _make_cfg(config_name: str = "joint_body_v1", num_envs: int = 24, arm_occlus
         pattern_cfg=SimpleNamespace(size=(2.0 - 2e-9, 1.5 - 2e-9), resolution=0.1)
     )
     height_small = SimpleNamespace(pattern_cfg=SimpleNamespace(size=(0.4, 0.3), resolution=0.1))
+    sub_terrains = {"parkour_flat": SimpleNamespace(proportion=1.0)}
+    if config_name.startswith("joint_body_v3"):
+        import numpy as np
+
+        pool_path = _SCRATCH / "v3_target_pool_placeholder.npz"
+        if not pool_path.is_file():
+            rng = np.random.default_rng(11)
+            pool_arrays = {}
+            for family in ("low", "high", "floor"):
+                pos = rng.uniform([0.3, -0.3, -0.2], [0.7, 0.3, 0.2], size=(32, 3)).astype(np.float32)
+                quat = np.zeros((32, 4), dtype=np.float32)
+                quat[:, 3] = 1.0
+                pool_arrays[f"{family}_pos"] = pos
+                pool_arrays[f"{family}_quat"] = quat
+            np.savez(pool_path, **pool_arrays)
+        body_cfg["targets"]["pool_npz"] = str(pool_path)
+        body_cfg["targets"]["look_pose_file"] = str(
+            _REPO / "policy/locomotion/tasks/whole_body_v1/tests/data/look_poses_placeholder.yaml"
+        )
+        ground = body_cfg["ground"]
+        hard_share = float(ground["hard_share"])
+        flat_name = str(ground["flat_terrain"])
+        hard_names = list(ground["hard_terrains"])
+        sub_terrains = {flat_name: SimpleNamespace(proportion=1.0 - hard_share)}
+        for name in hard_names:
+            sub_terrains[name] = SimpleNamespace(proportion=hard_share / len(hard_names))
     terrain = SimpleNamespace(
         terrain_generator=SimpleNamespace(
             num_rows=1,
-            num_cols=1,
+            num_cols=len(sub_terrains),
             vertical_scale=0.005,
             sub_terrain_border_width=0.5,
             size=(9.0, 9.0),
-            sub_terrains={"parkour_flat": SimpleNamespace(proportion=1.0)},
+            sub_terrains=sub_terrains,
         )
     )
     rewards = SimpleNamespace(
@@ -1632,3 +1666,72 @@ def test_warm_start_first_leg_targets_match_v21_on_zero_hand_block(sim_ctx, tmp_
     err = (actual_leg - expected_old_leg).abs().max()
     assert float(err) <= 1e-5, f"leg targets differ from v2.1 by {float(err)}"
     assert float((new_actions[:, :12] - old_actions).abs().max()) <= 1e-5
+
+
+@pytest.mark.skipif(not os.environ.get("CERBERUS_V2_BODY_CKPT"), reason="CERBERUS_V2_BODY_CKPT unset")
+def test_v2_body_checkpoint_loads_into_v3_runner_fresh_clock(sim_ctx, tmp_path):
+    import copy as _copy
+
+    from policy.locomotion.plugins.jeplo_lab3.rl.train_whole_body import load_training_config
+    from policy.locomotion.plugins.jeplo_lab3.rl.whole_body_runner import WholeBodyRunner
+    from policy.locomotion.tasks.whole_body_v1.config import load_config
+
+    ckpt = Path(os.environ["CERBERUS_V2_BODY_CKPT"])
+    assert ckpt.is_file(), ckpt
+    task_v2 = load_config("joint_body_v2")
+    task_v3 = load_config("joint_body_v3")
+    env_v2, wrapper_v2, _ = _make_real_env(sim_ctx, config_name="joint_body_v2", num_envs=24)
+    env_v3, wrapper_v3, _ = _make_real_env(sim_ctx, config_name="joint_body_v3", num_envs=24)
+    assert bool(env_v3.hard_ground_mask.any()) and not bool(env_v3.hard_ground_mask.all())
+
+    def _train_cfg(config_name: str):
+        cfg = _copy.deepcopy(load_training_config(config_name))
+        cfg["training"].update(
+            {
+                "num_envs": 24,
+                "num_steps_per_env": 4,
+                "iterations": 1,
+                "save_interval": 100,
+                "export_onnx_on_save": False,
+            }
+        )
+        cfg["algorithm"].update({"num_learning_epochs": 1, "num_mini_batches": 1})
+        cfg["run"]["quick_test_minutes"] = 1e9
+        cfg["_smoke"] = True
+        return cfg
+
+    train_v2 = _train_cfg("joint_body_v2")
+    train_v3 = _train_cfg("joint_body_v3")
+    r2 = WholeBodyRunner(
+        wrapper_v2, train_v2, task_v2, log_dir=str(tmp_path / "v2"), device="cpu",
+        stage="long", time_budget_s=7200.0,
+    )
+    r3 = WholeBodyRunner(
+        wrapper_v3, train_v3, task_v3, log_dir=str(tmp_path / "v3"), device="cpu",
+        stage="long", time_budget_s=7200.0,
+    )
+    r2.load(str(ckpt), load_optimizer=True)
+    r3.load(str(ckpt), load_optimizer=True, fresh_clock=True)
+
+    assert r3.stage_clock.stage == "full"
+    assert r3.stage_clock.elapsed_total_s == 0.0
+    assert r3.alg.updates_done == int(torch.load(ckpt, map_location="cpu", weights_only=False)["updates_done"])
+    assert r3.alg.updates_done < r3.alg.critic_only_until
+    assert env_v3._terrain.terrain_levels[env_v3.hard_ground_mask].tolist() == [0] * int(
+        env_v3.hard_ground_mask.sum()
+    )
+    assert env_v3.common_step_counter == 0
+
+    gen = torch.Generator().manual_seed(13)
+    obs = torch.randn(6, r2.num_obs, generator=gen)
+    high_feat = torch.randn(6, r2.high_feature_dim, generator=gen)
+    with torch.no_grad():
+        teacher_v2 = r2.policy.act_inference(obs)
+        teacher_v3 = r3.policy.act_inference(obs)
+        student_v2 = r2.policy.act_inference_student(obs, high_feat)
+        student_v3 = r3.policy.act_inference_student(obs, high_feat)
+    assert torch.allclose(teacher_v2, teacher_v3, atol=1e-6, rtol=0.0)
+    assert torch.allclose(student_v2, student_v3, atol=1e-6, rtol=0.0)
+    learn_result = r3.learn(1)
+    assert learn_result["updates_run"] == 1
+    assert r3.last_loss_dict["critic_only"] == pytest.approx(1.0)

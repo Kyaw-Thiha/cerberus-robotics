@@ -1,0 +1,9 @@
+extends: joint_body_v1
+
+meta:
+  schema: 1
+  name: whole_body_joint_body_v3
+task_config: joint_body_v3
+
+algorithm:
+  normalize_advantage_per_group: true

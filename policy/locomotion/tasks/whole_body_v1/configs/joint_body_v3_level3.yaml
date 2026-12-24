@@ -1,0 +1,8 @@
+extends: joint_body_v3
+
+name: joint_body_v3_level3
+
+rewards:
+  tables:
+    jeplo_plus_hand:
+      level_body: -75.0

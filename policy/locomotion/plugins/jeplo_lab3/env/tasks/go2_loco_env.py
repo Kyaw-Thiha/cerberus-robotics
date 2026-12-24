@@ -432,30 +432,38 @@ class Go2LocoEnv(DirectRLEnv):
         )
         print("Height scan shape:", self._height_scan_shape)
 
+    def _command_curriculum_mask(self) -> torch.Tensor:
+        """Envs whose commands and terrain curriculum follow the JEPLO schedule (all by default)."""
+        return torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
+
     def _pre_physics_step(self, actions: torch.Tensor):
         self._previous_previous_actions.copy_(self._previous_actions)
         self._previous_actions.copy_(self._actions)
         self._actions = actions.clone()
+        active = self._command_curriculum_mask()
+        if not bool(active.any()):
+            self._arm_pre_physics_step()
+            return
 
-        self._cmd_resample_accums += self.step_dt
-        self._reset_speed(self._cmd_resample_accums >= self._cmd_resample_intervals)
-        if self.cfg.is_play_env and torch.any(self._ui_in_place_rotation):
-            self._cmd_in_place_rotation[self._ui_in_place_rotation] = True
-            self._cmd_in_place_ang_vel[self._ui_in_place_rotation] = self._ui_in_place_ang_vel[
-                self._ui_in_place_rotation
-            ]
+        self._cmd_resample_accums[active] += self.step_dt
+        self._reset_speed((self._cmd_resample_accums >= self._cmd_resample_intervals) & active)
+        in_place = self._ui_in_place_rotation & active
+        if self.cfg.is_play_env and torch.any(in_place):
+            self._cmd_in_place_rotation[in_place] = True
+            self._cmd_in_place_ang_vel[in_place] = self._ui_in_place_ang_vel[in_place]
 
         update_direct_command_max_distance(
             self._max_move_distance,
             _to_torch(self._robot.data.root_pos_w)[:, :2],
             self._terrain.env_origins[:, :2],
-            self._direct_command_terrain_mask,
+            self._direct_command_terrain_mask & active,
         )
 
         root_pos_w = _to_torch(self._robot.data.root_pos_w)
         root_quat_w = _to_torch(self._robot.data.root_quat_w)
+        waypoint_mask = self._waypoint_command_terrain_mask & active
         dist_to_goals = torch.norm(self._cmd_goal_w[:, :2] - root_pos_w[:, :2], dim=1)
-        goal_reached = (dist_to_goals < 0.5) & self._waypoint_command_terrain_mask
+        goal_reached = (dist_to_goals < 0.5) & waypoint_mask
         self._env_next_goals_idx[goal_reached] += 1
         clipped_next_goals_idx = self._env_next_goals_idx.clip(min=0, max=self._terrain_goals.shape[2] - 1)
         self._cmd_goal_w[goal_reached] = self._env_goals[torch.arange(self.num_envs), clipped_next_goals_idx, :][
@@ -470,20 +478,17 @@ class Go2LocoEnv(DirectRLEnv):
         desired_yaw_error = math_utils.wrap_to_pi(goal_angle_b + self._cmd_heading_offset)
         desired_yaw_rate = desired_yaw_error.clip(min=-1.0, max=1.0)
 
-        self._cmd_lin_vel[self._waypoint_command_terrain_mask, :] = (
-            goal_dir[self._waypoint_command_terrain_mask] * self._cmd_speed[self._waypoint_command_terrain_mask]
-        )
-        self._cmd_ang_vel[self._waypoint_command_terrain_mask, 0] = desired_yaw_rate[
-            self._waypoint_command_terrain_mask
-        ]
+        self._cmd_lin_vel[waypoint_mask, :] = goal_dir[waypoint_mask] * self._cmd_speed[waypoint_mask]
+        self._cmd_ang_vel[waypoint_mask, 0] = desired_yaw_rate[waypoint_mask]
 
         dist_to_goal = torch.norm(self._cmd_goal_b[:, :2], dim=1)
-        stopped_at_goal = (dist_to_goal < 0.5) & self._waypoint_command_terrain_mask
+        stopped_at_goal = (dist_to_goal < 0.5) & waypoint_mask
         self._cmd_lin_vel[stopped_at_goal, :] = 0.0
         self._cmd_ang_vel[stopped_at_goal, :] = 0.0
 
-        self._cmd_lin_vel[self._cmd_in_place_rotation, :] = 0.0
-        self._cmd_ang_vel[self._cmd_in_place_rotation, 0] = self._cmd_in_place_ang_vel[self._cmd_in_place_rotation]
+        in_place_cmd = self._cmd_in_place_rotation & active
+        self._cmd_lin_vel[in_place_cmd, :] = 0.0
+        self._cmd_ang_vel[in_place_cmd, 0] = self._cmd_in_place_ang_vel[in_place_cmd]
 
         self._arm_pre_physics_step()
 
@@ -820,38 +825,42 @@ class Go2LocoEnv(DirectRLEnv):
         self._obs_buffer[env_ids, ...] = 0.0
 
         if not self._first_reset:
-            num_goals = self._terrain.terrain_generator_class.num_goals
-            goals_covered = self._env_next_goals_idx[env_mask]
-            move_up = goals_covered >= num_goals
-            move_down = goals_covered * 2 < num_goals
-            direct_resets = self._direct_command_terrain_mask[env_ids]
-            if torch.any(direct_resets):
-                direct_env_ids = env_ids[direct_resets]
-                terrain_cfg = self.cfg.scene.terrain.terrain_generator
-                sub_terrain_border_width = terrain_cfg.sub_terrain_border_width or 0.0
-                terrain_length = max(0.0, terrain_cfg.size[0] - 2.0 * sub_terrain_border_width)
-                direct_move_up, direct_move_down = direct_command_curriculum_moves(
-                    self._max_move_distance[direct_env_ids],
-                    self._commands_xy_accumulation[direct_env_ids],
-                    terrain_length,
-                    self.cfg.cmd_resample_interval[0],
-                    self._cmd_not_zero_out_prob[0],
+            curriculum_ids = env_ids[self._command_curriculum_mask()[env_ids]]
+            if curriculum_ids.numel() > 0:
+                num_goals = self._terrain.terrain_generator_class.num_goals
+                goals_covered = self._env_next_goals_idx[curriculum_ids]
+                move_up = goals_covered >= num_goals
+                move_down = goals_covered * 2 < num_goals
+                direct_resets = self._direct_command_terrain_mask[curriculum_ids]
+                if torch.any(direct_resets):
+                    direct_env_ids = curriculum_ids[direct_resets]
+                    terrain_cfg = self.cfg.scene.terrain.terrain_generator
+                    sub_terrain_border_width = terrain_cfg.sub_terrain_border_width or 0.0
+                    terrain_length = max(0.0, terrain_cfg.size[0] - 2.0 * sub_terrain_border_width)
+                    direct_move_up, direct_move_down = direct_command_curriculum_moves(
+                        self._max_move_distance[direct_env_ids],
+                        self._commands_xy_accumulation[direct_env_ids],
+                        terrain_length,
+                        self.cfg.cmd_resample_interval[0],
+                        self._cmd_not_zero_out_prob[0],
+                    )
+                    move_up[direct_resets] = direct_move_up
+                    move_down[direct_resets] = direct_move_down
+                self._terrain.terrain_levels[curriculum_ids] += 1 * move_up - 1 * move_down
+                self._terrain.terrain_levels[curriculum_ids] = torch.where(
+                    self._terrain.terrain_levels[curriculum_ids] >= self.num_terrain_rows,
+                    torch.randint_like(self._terrain.terrain_levels[curriculum_ids], self.num_terrain_rows),
+                    torch.clip(self._terrain.terrain_levels[curriculum_ids], 0),
                 )
-                move_up[direct_resets] = direct_move_up
-                move_down[direct_resets] = direct_move_down
-            self._terrain.terrain_levels[env_ids] += 1 * move_up - 1 * move_down
-            self._terrain.terrain_levels[env_ids] = torch.where(
-                self._terrain.terrain_levels[env_ids] >= self.num_terrain_rows,
-                torch.randint_like(self._terrain.terrain_levels[env_ids], self.num_terrain_rows),
-                torch.clip(self._terrain.terrain_levels[env_ids], 0),
-            )
-            self._terrain.env_origins[env_ids, :] = self._terrain.terrain_origins[
-                self._terrain.terrain_levels[env_ids], self._env_terrain_cols[env_ids], :
-            ]
-            self._env_goals[env_ids, :, :] = self._terrain_goals[
-                self._terrain.terrain_levels[env_ids], self._env_terrain_cols[env_ids], :, :
-            ]
-            self._apply_goal_y_shifts(env_mask)
+                self._terrain.env_origins[curriculum_ids, :] = self._terrain.terrain_origins[
+                    self._terrain.terrain_levels[curriculum_ids], self._env_terrain_cols[curriculum_ids], :
+                ]
+                self._env_goals[curriculum_ids, :, :] = self._terrain_goals[
+                    self._terrain.terrain_levels[curriculum_ids], self._env_terrain_cols[curriculum_ids], :, :
+                ]
+                shift_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+                shift_mask[curriculum_ids] = True
+                self._apply_goal_y_shifts(shift_mask)
         else:
             self._first_reset = False
 

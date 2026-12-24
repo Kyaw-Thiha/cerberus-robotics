@@ -35,6 +35,7 @@ TERM_HEAD: dict[str, str] = {
     "hand_position_tracking": "hand",
     "hand_angle_tracking": "hand",
     "level_body": "loco",
+    "level_roll_hard": "loco",
     "feet_on_ground": "loco",
     "base_tilt_tolerance": "loco",
     "arm_action_rate": "hand",
@@ -141,6 +142,12 @@ def _hand_pose_tracking(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, An
     ) * torch.exp(-rot_err / float(hp["rotation_scale_rad"]))
 
 
+def _hard_ground(inputs: Mapping[str, torch.Tensor], like: torch.Tensor) -> torch.Tensor:
+    if "hard_ground" not in inputs:
+        return torch.zeros_like(like, dtype=torch.bool)
+    return inputs["hard_ground"].bool()
+
+
 def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], standing: torch.Tensor) -> torch.Tensor:
     if "target_family" not in inputs:
         raise KeyError("reward inputs missing 'target_family' (N,) while rewards.level_body is configured")
@@ -149,9 +156,20 @@ def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], stan
     off_family = torch.zeros_like(standing)
     for name in off_names:
         off_family |= family == FAMILIES.index(name)
-    # Standing poses in exempt families skip the flat-body penalty.
+    # Standing poses in exempt families skip the flat-body penalty; hard robots never see it.
     rate = torch.square(inputs["base_roll"]) + torch.square(inputs["base_pitch"])
-    return torch.where(standing & off_family, torch.zeros_like(rate), rate)
+    rate = torch.where(standing & off_family, torch.zeros_like(rate), rate)
+    return torch.where(_hard_ground(inputs, standing), torch.zeros_like(rate), rate)
+
+
+def _level_roll_hard(inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
+    hard = _hard_ground(inputs, inputs["base_roll"])
+    ground_roll = inputs.get("ground_roll")
+    if ground_roll is None:
+        ground_roll = torch.zeros_like(inputs["base_roll"])
+    # Roll relative to the local ground's left-right slope; pitch is free on hard ground.
+    rate = torch.square(inputs["base_roll"] - ground_roll)
+    return torch.where(hard, rate, torch.zeros_like(rate))
 
 
 def _tilt_tolerance(
@@ -225,6 +243,8 @@ def added_reward_rates(
         rates["hand_pose_tracking"] = _hand_pose_tracking(inputs, cfg)
     if "level_body" in rewards_cfg:
         rates["level_body"] = _level_body(inputs, cfg, standing)
+    if any("level_roll_hard" in table for table in rewards_cfg["tables"].values()):
+        rates["level_roll_hard"] = _level_roll_hard(inputs)
     rates.update(
         {
             "feet_on_ground": (all_contact & standing).to(dtype),

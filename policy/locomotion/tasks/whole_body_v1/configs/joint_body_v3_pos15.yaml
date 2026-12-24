@@ -1,0 +1,8 @@
+extends: joint_body_v3
+
+name: joint_body_v3_pos15
+
+rewards:
+  hand_position_tracking:
+    wide_amplitude: 3.15
+    narrow_amplitude: 0.45

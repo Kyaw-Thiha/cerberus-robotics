@@ -64,6 +64,7 @@ class WholeBodyRolloutStorage:
         self.returns = torch.zeros(num_transitions_per_env, num_envs, self.num_heads, device=device)
         self.head_advantages = torch.zeros(num_transitions_per_env, num_envs, self.num_heads, device=device)
         self.advantages = torch.zeros(num_transitions_per_env, num_envs, 1, device=device)
+        self.group_metrics = {}
 
         self.step = 0
 
@@ -86,7 +87,15 @@ class WholeBodyRolloutStorage:
     def clear(self):
         self.step = 0
 
-    def compute_returns(self, last_values, gamma, lam, normalize_advantage=True):
+    def compute_returns(
+        self,
+        last_values,
+        gamma,
+        lam,
+        normalize_advantage=True,
+        normalize_per_group=False,
+        group_mask=None,
+    ):
         advantage = torch.zeros_like(self.values[0])
         last_values = last_values.reshape(self.num_envs, self.num_heads)
         for step in reversed(range(self.num_transitions_per_env)):
@@ -99,10 +108,43 @@ class WholeBodyRolloutStorage:
         self.head_advantages = self.returns - self.values
         advantages = self.head_advantages.sum(dim=-1, keepdim=True)
         if normalize_advantage:
-            advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+            if normalize_per_group and group_mask is not None:
+                normalized = advantages.clone()
+                for group in torch.unique(group_mask):
+                    sel = group_mask == group
+                    values = advantages[:, sel, :]
+                    normalized[:, sel, :] = (values - values.mean()) / (values.std() + 1e-8)
+                advantages = normalized
+            else:
+                advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
         self.advantages = advantages
+        self.group_metrics = {}
+        if group_mask is not None:
+            rows = torch.stack([(~group_mask).to(torch.float32), group_mask.to(torch.float32)], dim=0)
+            counts = rows.sum(dim=1).clamp_min(1.0)
+            steps = self.num_transitions_per_env
+            rewards = self.rewards.permute(1, 0, 2).reshape(self.num_envs, steps * self.num_heads)
+            sizes = self.head_advantages.abs().permute(1, 0, 2).reshape(self.num_envs, steps * self.num_heads)
+            reward_means = (rows @ rewards).reshape(2, steps, self.num_heads).sum(dim=1)
+            size_means = (rows @ sizes).reshape(2, steps, self.num_heads).sum(dim=1)
+            divisor = counts.unsqueeze(-1) * float(steps)
+            reward_means = reward_means / divisor
+            size_means = size_means / divisor
+            raw = torch.cat(
+                [reward_means.reshape(-1), size_means.reshape(-1), counts], dim=0
+            ).detach().cpu().tolist()
+            rewards_out = raw[:4]
+            sizes_out = raw[4:8]
+            counts_out = raw[8:10]
+            for group_index, label in ((0, "flat"), (1, "hard")):
+                if counts_out[group_index] <= 0.0:
+                    continue
+                for head_index, head_name in enumerate(("loco", "hand")):
+                    index = group_index * 2 + head_index
+                    self.group_metrics[f"mean_reward_{label}_{head_name}"] = float(rewards_out[index])
+                    self.group_metrics[f"mean_abs_advantage_{label}_{head_name}"] = float(sizes_out[index])
 
-    def mini_batch_generator(self, num_mini_batches, num_epochs=8):
+    def mini_batch_generator(self, num_mini_batches, num_epochs=8, group_per_env=None):
         teacher_samples_num = self.teacher_num_envs * self.num_transitions_per_env
         student_samples_num = self.student_num_envs * self.num_transitions_per_env
         teacher_mini_batch_size = teacher_samples_num // num_mini_batches
@@ -128,6 +170,16 @@ class WholeBodyRolloutStorage:
         advantages = flat(self.advantages)
         old_mu = flat(self.mu)
         old_sigma = flat(self.sigma)
+        if group_per_env is None:
+            group_flat = torch.zeros(
+                self.num_envs * self.num_transitions_per_env,
+                dtype=torch.bool,
+                device=self.device,
+            )
+        else:
+            group_flat = group_per_env.to(device=self.device, dtype=torch.bool).repeat_interleave(
+                self.num_transitions_per_env
+            )
 
         def samples(data, i1, i2, j1, j2):
             chunks = [data[teacher_indices[i1:i2]]]
@@ -153,6 +205,7 @@ class WholeBodyRolloutStorage:
                         old_actions_log_prob,
                         old_mu,
                         old_sigma,
+                        group_flat,
                     )
                 )
 
@@ -182,6 +235,7 @@ class WholeBodyPPO:
         student_env_ratio=0.25,
         warmup_iters=(0, 0),
         normalize_advantage_per_mini_batch=False,
+        normalize_advantage_per_group=False,
         critic_only_updates=10,
         device="cpu",
         **kwargs,
@@ -215,6 +269,8 @@ class WholeBodyPPO:
         self.schedule = schedule
         self.learning_rate = learning_rate
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
+        self.normalize_advantage_per_group = bool(normalize_advantage_per_group)
+        self.env_hard_mask = None
         self.critic_only_updates = int(critic_only_updates)
         self.critic_only_until = self.critic_only_updates
         self.updates_done = 0
@@ -244,6 +300,19 @@ class WholeBodyPPO:
         self.teacher_env_idxs = self._all_env_ids[self.student_num_envs :]
         self.storage.teacher_num_envs = self.teacher_num_envs
         self.storage.student_num_envs = self.student_num_envs
+
+    def set_env_groups(self, hard_ground_mask):
+        """Mark which envs sit on hard terrain for per-group advantage normalisation."""
+        self.env_hard_mask = hard_ground_mask.to(device=self.device, dtype=torch.bool).reshape(-1)
+
+    def _storage_group_mask(self):
+        if self.env_hard_mask is None:
+            return None
+        ti, si = self.teacher_env_idxs, self.student_env_idxs
+        parts = [self.env_hard_mask[ti]]
+        if self.student_num_envs > 0:
+            parts.append(self.env_hard_mask[si])
+        return torch.cat(parts, dim=0)
 
     def act(self, obs, high_features):
         ti, si = self.teacher_env_idxs, self.student_env_idxs
@@ -305,7 +374,12 @@ class WholeBodyPPO:
             values.append(self.policy.evaluate_student(obs[si], high_features[si]).detach())
         last_values = torch.cat(values, dim=0).reshape(-1, 2)
         self.storage.compute_returns(
-            last_values, self.gamma, self.lam, normalize_advantage=not self.normalize_advantage_per_mini_batch
+            last_values,
+            self.gamma,
+            self.lam,
+            normalize_advantage=not self.normalize_advantage_per_mini_batch,
+            normalize_per_group=self.normalize_advantage_per_group,
+            group_mask=self._storage_group_mask(),
         )
 
     def _freeze_for_critic_only(self, freeze: bool):
@@ -341,10 +415,16 @@ class WholeBodyPPO:
         mean_student_encoder_loss = 0.0
         mean_student_encoder_head_losses = [0.0] * 3
         num_student_encoder_updates = 0
+        grouped_value_totals = torch.zeros(2, 2, device=self.device)
+        grouped_value_batches = torch.zeros(2, device=self.device)
 
         teacher_samples = self.teacher_num_envs * self.storage.num_transitions_per_env // self.num_mini_batches
         student_samples = self.student_num_envs * self.storage.num_transitions_per_env // self.num_mini_batches
-        data = list(self.storage.mini_batch_generator(self.num_mini_batches, self.num_learning_epochs))
+        data = list(
+            self.storage.mini_batch_generator(
+                self.num_mini_batches, self.num_learning_epochs, group_per_env=self._storage_group_mask()
+            )
+        )
         num_updates = 0
 
         for (
@@ -357,6 +437,7 @@ class WholeBodyPPO:
             old_actions_log_prob_batch,
             old_mu_batch,
             old_sigma_batch,
+            group_batch,
         ) in data:
             if self.normalize_advantage_per_mini_batch:
                 with torch.no_grad():
@@ -411,9 +492,18 @@ class WholeBodyPPO:
                 )
                 value_losses = (value_batch - returns_batch).pow(2)
                 value_losses_clipped = (value_clipped - returns_batch).pow(2)
-                value_loss = torch.max(value_losses, value_losses_clipped).mean()
+                value_losses = torch.max(value_losses, value_losses_clipped)
             else:
-                value_loss = (returns_batch - value_batch).pow(2).mean()
+                value_losses = (returns_batch - value_batch).pow(2)
+            value_loss = value_losses.mean()
+            group_rows = torch.stack(
+                [(~group_batch).to(torch.float32), group_batch.to(torch.float32)], dim=0
+            )
+            group_counts = group_rows.sum(dim=1)
+            group_means = (group_rows @ value_losses) / group_counts.clamp_min(1.0).unsqueeze(-1)
+            present = (group_counts > 0).to(torch.float32)
+            grouped_value_totals += group_means * present.unsqueeze(-1)
+            grouped_value_batches += present
 
             loss = surrogate_loss + self.value_loss_coef * value_loss - self.entropy_coef * entropy_batch.mean()
 
@@ -472,8 +562,21 @@ class WholeBodyPPO:
                 loss / num_student_encoder_updates for loss in mean_student_encoder_head_losses
             ]
 
+        raw = torch.cat(
+            [grouped_value_totals.reshape(-1), grouped_value_batches], dim=0
+        ).detach().cpu().tolist()
+        grouped_values = {}
+        for group_index, label in enumerate(("flat", "hard")):
+            count = raw[4 + group_index]
+            if count <= 0.0:
+                continue
+            for head_index, head_name in enumerate(("loco", "hand")):
+                grouped_values[f"value_loss_{label}_{head_name}"] = float(
+                    raw[group_index * 2 + head_index] / count
+                )
         self.storage.clear()
         return {
+            **grouped_values,
             "value": mean_value_loss,
             "surrogate": mean_surrogate_loss,
             "entropy": mean_entropy,

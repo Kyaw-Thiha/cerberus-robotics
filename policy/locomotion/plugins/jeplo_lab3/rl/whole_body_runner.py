@@ -265,6 +265,9 @@ class WholeBodyRunner:
             device=self.device,
             **self._algorithm_kwargs(),
         )
+        hard_ground_mask = getattr(self._unwrapped, "hard_ground_mask", None)
+        if hard_ground_mask is not None and hasattr(self.alg, "set_env_groups"):
+            self.alg.set_env_groups(hard_ground_mask)
         if stage_clock is None:
             initial = long_start(self.task_cfg) if self.run_stage == "long" else "short"
             stage_clock = StageClock(self.task_cfg, stage=initial, time_budget_s=time_budget_s)
@@ -294,6 +297,7 @@ class WholeBodyRunner:
             "student_env_ratio",
             "warmup_iters",
             "normalize_advantage_per_mini_batch",
+            "normalize_advantage_per_group",
             "critic_only_updates",
         )
         return {key: self.alg_cfg[key] for key in keys if key in self.alg_cfg}
@@ -390,17 +394,44 @@ class WholeBodyRunner:
         rot = rot_err.detach().cpu().float() if hasattr(rot_err, "detach") else torch.tensor(rot_err)
         return float(pos.median()), float(rot.median())
 
-    def _reset_episode_stats(self, dones, cur_len, cur_reward_heads, fell, stats):
+    def _reset_episode_stats(self, dones, cur_len, cur_reward_heads, fell, stats, hard_mask=None):
         done_ids = (dones > 0).nonzero(as_tuple=False).flatten()
         if done_ids.numel() > 0:
             for env_id in done_ids.tolist():
-                stats["lengths"].append(float(cur_len[env_id]))
+                length = float(cur_len[env_id])
+                no_fall = 0.0 if bool(fell[env_id]) else 1.0
+                stats["lengths"].append(length)
                 stats["rewards"][0].append(float(cur_reward_heads[env_id, 0]))
                 stats["rewards"][1].append(float(cur_reward_heads[env_id, 1]))
-                stats["no_fall"].append(0.0 if bool(fell[env_id]) else 1.0)
+                stats["no_fall"].append(no_fall)
+                if hard_mask is not None:
+                    group = "hard" if bool(hard_mask[env_id]) else "flat"
+                    stats[f"lengths_{group}"].append(length)
+                    stats[f"no_fall_{group}"].append(no_fall)
             cur_len[done_ids] = 0
             cur_reward_heads[done_ids] = 0
             fell[done_ids] = False
+
+    def _accumulate_tensor_log(self, target: dict, values) -> None:
+        if not isinstance(values, dict):
+            return
+        for key, value in values.items():
+            if torch.is_tensor(value):
+                tensor = value.detach().to(device=self.device, dtype=torch.float32).reshape(-1)[0]
+            elif isinstance(value, (int, float)) or hasattr(value, "item"):
+                tensor = torch.tensor(_as_float(value), device=self.device, dtype=torch.float32)
+            else:
+                continue
+            target[key] = target.get(key, 0.0) + tensor
+
+    def _finish_tensor_log(self, sums: dict, count: int, names: list | None = None) -> dict:
+        if names is None:
+            names = list(sums)
+        if not names:
+            return {}
+        values = torch.stack([sums[key] for key in names]).to(torch.float32).cpu().tolist()
+        divisor = max(int(count), 1)
+        return {key: float(value) / divisor for key, value in zip(names, values)}
 
     def _extract_reward_heads(self, rewards, extras):
         if isinstance(extras, dict) and extras.get("reward_heads") is not None:
@@ -419,6 +450,12 @@ class WholeBodyRunner:
         sensor_latent = torch.zeros(self.num_envs, self.high_feature_dim, device=self.device)
         return hidden, sensor_latent
 
+    def _terrain_level_record(self) -> dict:
+        getter = getattr(self._unwrapped, "terrain_level_summary", None)
+        if not callable(getter):
+            return {}
+        return dict(getter())
+
     # ------------------------------------------------------------------ learn loop
     def learn(self, num_updates: int):
         start_wall = time.monotonic()
@@ -430,8 +467,22 @@ class WholeBodyRunner:
         cur_len = torch.zeros(self.num_envs, device=self.device)
         cur_reward_heads = torch.zeros(self.num_envs, 2, device=self.device)
         fell = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
-        stats = {"lengths": deque(maxlen=100), "rewards": (deque(maxlen=100), deque(maxlen=100)),
-                 "no_fall": deque(maxlen=100)}
+        hard_mask_raw = getattr(self._unwrapped, "hard_ground_mask", None)
+        hard_mask = (
+            torch.as_tensor(hard_mask_raw, device=self.device, dtype=torch.bool).reshape(-1)
+            if hard_mask_raw is not None
+            else None
+        )
+        has_hard = bool(hard_mask is not None and hard_mask.any())
+        stats = {
+            "lengths": deque(maxlen=100),
+            "rewards": (deque(maxlen=100), deque(maxlen=100)),
+            "no_fall": deque(maxlen=100),
+            "lengths_flat": deque(maxlen=100),
+            "lengths_hard": deque(maxlen=100),
+            "no_fall_flat": deque(maxlen=100),
+            "no_fall_hard": deque(maxlen=100),
+        }
         updates_run = 0
         stopped_by_time = False
         quick_interval = float(self.cfg.get("run", {}).get("quick_test_minutes", 60)) * 60.0
@@ -481,6 +532,9 @@ class WholeBodyRunner:
             update_start = time.monotonic()
             log_sums = {}
             log_count = 0
+            group_log_sums = {}
+            group_log_count = 0
+            storage_group_metrics = {}
             with torch.no_grad():
                 for step in range(self.num_steps_per_env):
                     if self._estimator is not None and step % self._estimator_interval == 0:
@@ -493,19 +547,23 @@ class WholeBodyRunner:
                     cur_reward_heads += reward_heads
                     falls = torch.as_tensor(self._unwrapped.fall_mask(), dtype=torch.bool, device="cpu")
                     fell |= falls[: self.num_envs].to(self.device)
-                    self._reset_episode_stats(dones, cur_len, cur_reward_heads, fell, stats)
+                    self._reset_episode_stats(
+                dones, cur_len, cur_reward_heads, fell, stats, hard_mask if has_hard else None
+            )
                     done_mask = dones.bool()
                     self.alg.process_env_step(reward_heads, dones, extras)
                     if self._estimator is not None:
                         hidden[done_mask] = 0
                         sensor_latent[done_mask] = 0
                     if isinstance(extras, dict) and isinstance(extras.get("log"), dict):
-                        for key, value in extras["log"].items():
-                            if isinstance(value, (int, float)) or hasattr(value, "item"):
-                                log_sums[key] = log_sums.get(key, 0.0) + _as_float(value)
+                        self._accumulate_tensor_log(log_sums, extras["log"])
                         log_count += 1
+                    if isinstance(extras, dict) and isinstance(extras.get("group_reward_log"), dict):
+                        self._accumulate_tensor_log(group_log_sums, extras["group_reward_log"])
+                        group_log_count += 1
                     self.tot_timesteps += self.num_envs
                 self.alg.compute_returns(obs, sensor_latent)
+                storage_group_metrics = dict(getattr(self.alg.storage, "group_metrics", {}) or {})
 
             loss_dict = self.alg.update()
             self.current_learning_iteration += 1
@@ -522,7 +580,29 @@ class WholeBodyRunner:
                 float(sum(stats["rewards"][i]) / len(stats["rewards"][i])) if stats["rewards"][i] else 0.0
                 for i in range(2)
             ]
-            extras_log = {key: value / max(log_count, 1) for key, value in log_sums.items()}
+            extras_log = self._finish_tensor_log(log_sums, log_count)
+            group_reward_log = self._finish_tensor_log(group_log_sums, group_log_count)
+            mean_len_flat = (
+                float(sum(stats["lengths_flat"]) / len(stats["lengths_flat"]))
+                if stats["lengths_flat"]
+                else 0.0
+            )
+            mean_len_hard = (
+                float(sum(stats["lengths_hard"]) / len(stats["lengths_hard"]))
+                if stats["lengths_hard"]
+                else 0.0
+            )
+            no_fall_flat = (
+                float(sum(stats["no_fall_flat"]) / len(stats["no_fall_flat"]))
+                if stats["no_fall_flat"]
+                else 0.0
+            )
+            no_fall_hard = (
+                float(sum(stats["no_fall_hard"]) / len(stats["no_fall_hard"]))
+                if stats["no_fall_hard"]
+                else 0.0
+            )
+            terrain_levels = self._terrain_level_record()
             record = {
                 "time": datetime.now(UTC).isoformat(),
                 "wall_time_s": time.monotonic() - start_wall,
@@ -538,7 +618,20 @@ class WholeBodyRunner:
                 "median_hand_pos_error_m": pos_err,
                 "median_hand_rot_error_rad": rot_err,
                 "extras_log": extras_log,
+                "group_reward_log": group_reward_log,
+                "storage_group_metrics": storage_group_metrics,
             }
+            if has_hard:
+                record.update(
+                    {
+                        "mean_episode_length_flat": mean_len_flat,
+                        "mean_episode_length_hard": mean_len_hard,
+                        "no_fall_share_flat": no_fall_flat,
+                        "no_fall_share_hard": no_fall_hard,
+                        "episode_count_flat": len(stats["lengths_flat"]),
+                        "episode_count_hard": len(stats["lengths_hard"]),
+                    }
+                )
             scalars = {
                 "lr": record["learning_rate"],
                 "mean_episode_length": mean_len,
@@ -548,10 +641,32 @@ class WholeBodyRunner:
                 "hand_pos_error_m": pos_err,
                 "hand_rot_error_rad": rot_err,
             }
+            if has_hard:
+                for key in (
+                    "mean_episode_length_flat",
+                    "mean_episode_length_hard",
+                    "no_fall_share_flat",
+                    "no_fall_share_hard",
+                    "episode_count_flat",
+                    "episode_count_hard",
+                ):
+                    scalars[key] = record[key]
             for key, value in loss_dict.items():
                 scalars[f"loss/{key}"] = float(value)
             for key, value in extras_log.items():
                 scalars[f"extras_log/{key}"] = value
+            for key, value in group_reward_log.items():
+                scalars[f"group_reward_log/{key}"] = value
+            for key, value in storage_group_metrics.items():
+                scalars[f"group_metrics/{key}"] = value
+            if terrain_levels:
+                record["terrain_level_mean_overall"] = terrain_levels.get("mean", 0.0)
+                record["terrain_level_mean_by_type"] = terrain_levels.get("by_type", {})
+                record["terrain_level_mean_hard"] = terrain_levels.get("mean_hard", 0.0)
+                scalars["terrain_level_mean_overall"] = record["terrain_level_mean_overall"]
+                scalars["terrain_level_mean_hard"] = record["terrain_level_mean_hard"]
+                for name, value in record["terrain_level_mean_by_type"].items():
+                    scalars[f"terrain_level_mean/{name}"] = value
             self.metrics_writer.write(record, scalars)
             print(
                 f"[wb iter {self.current_learning_iteration}] stage={self.stage_clock.stage} "
@@ -562,10 +677,12 @@ class WholeBodyRunner:
 
             nan = any(not math.isfinite(float(v)) for v in loss_dict.values()) or self._params_have_nan()
             collapse = False
-            if stats["lengths"]:
-                if self._best_ep_len is None or mean_len > self._best_ep_len:
-                    self._best_ep_len = mean_len
-                if mean_len < COLLAPSE_FRACTION * self._best_ep_len:
+            collapse_len = mean_len_flat if has_hard else mean_len
+            collapse_lengths = stats["lengths_flat"] if has_hard else stats["lengths"]
+            if collapse_lengths:
+                if self._best_ep_len is None or collapse_len > self._best_ep_len:
+                    self._best_ep_len = collapse_len
+                if collapse_len < COLLAPSE_FRACTION * self._best_ep_len:
                     self._collapse_updates += 1
                 else:
                     self._collapse_updates = 0
@@ -834,6 +951,16 @@ class WholeBodyRunner:
         path = os.path.join(self.log_dir, filename)
         clock_state = self.stage_clock.to_dict()
         clock_state["stage_log"] = list(self.stage_log)
+        curriculum_state = {"stage_clock": clock_state}
+        env_state_getter = getattr(self._unwrapped, "get_curriculum_state", None)
+        if callable(env_state_getter):
+            try:
+                env_state = env_state_getter()
+            except Exception as exc:  # noqa: BLE001 - checkpoint must still save
+                env_state = None
+                print(f"[wb checkpoint] could not save env curriculum state: {exc}", flush=True)
+            if env_state:
+                curriculum_state["env"] = env_state
         saved = {
             "model_state_dict": self.policy.state_dict(),
             "optimizer_state_dict": self.alg.optimizer.state_dict(),
@@ -847,7 +974,7 @@ class WholeBodyRunner:
             "iter": self.current_learning_iteration - 1,
             "completed_iterations": self.current_learning_iteration,
             "updates_done": self.alg.updates_done,
-            "curriculum_state": {"stage_clock": clock_state},
+            "curriculum_state": curriculum_state,
             "tot_timesteps": self.tot_timesteps,
             "restart_count": self.restart_count,
             "network": self.network,
@@ -956,6 +1083,12 @@ class WholeBodyRunner:
             self._last_env_stage = None
             self.last_good_checkpoint = path
             return loaded.get("infos")
+
+        env_state = (loaded.get("curriculum_state") or {}).get("env")
+        if env_state is not None:
+            loader = getattr(self._unwrapped, "load_curriculum_state", None)
+            if callable(loader):
+                loader(env_state)
 
         ckpt_hash = loaded.get("config_hash")
         if load_optimizer and ckpt_hash is not None and ckpt_hash != self.config_hash:

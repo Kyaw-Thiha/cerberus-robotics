@@ -9,7 +9,7 @@ from typing import Any
 
 import torch
 
-_FAMILIES: tuple[str, ...] = ("reachable", "low", "high", "stowed")
+_FAMILIES: tuple[str, ...] = ("reachable", "low", "high", "stowed", "floor", "look")
 _FAMILY_INDEX = {name: i for i, name in enumerate(_FAMILIES)}
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -138,6 +138,7 @@ class HandTargetSampler:
         self._reachable_x_filter = "joint1_limit_deg" in self._targets["reachable"]
         self._filter_reachable_poses(cfg)
         self._pool = self._load_pool()
+        self._look_q = self._load_look_poses()
 
         self._initialized = torch.zeros(n, dtype=torch.bool, device=self._device)
         self._family_probs = torch.zeros((n, len(_FAMILIES)), dtype=self._dtype, device=self._device)
@@ -183,9 +184,11 @@ class HandTargetSampler:
 
         pool: dict[str, tuple[torch.Tensor, torch.Tensor]] = {}
         with np.load(path) as data:
-            for family in ("low", "high"):
+            for family in ("low", "high", "floor"):
                 pos_key, quat_key = f"{family}_pos", f"{family}_quat"
                 if pos_key not in data or quat_key not in data:
+                    if family == "floor":
+                        continue
                     raise ValueError(f"{path}: missing {pos_key!r} or {quat_key!r}")
                 pos = torch.as_tensor(data[pos_key], device=self._device, dtype=self._dtype)
                 quat = torch.as_tensor(data[quat_key], device=self._device, dtype=self._dtype)
@@ -197,6 +200,34 @@ class HandTargetSampler:
                     raise ValueError(f"{path}: {family} pool has non-finite values")
                 pool[family] = (pos, _normalize(quat))
         return pool
+
+    def _load_look_poses(self) -> torch.Tensor | None:
+        value = self._targets.get("look_pose_file")
+        if value is None:
+            return None
+        import yaml
+
+        path = Path(value)
+        if not path.is_absolute():
+            path = _REPO_ROOT / path
+        if not path.is_file():
+            raise FileNotFoundError(f"look pose file not found: {path}")
+        with open(path, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+        poses = data.get("look_poses") if isinstance(data, Mapping) else None
+        if not isinstance(poses, Mapping) or not poses:
+            raise ValueError(f"{path}: look_poses must be a non-empty mapping")
+        rows = []
+        for name, joint_values in poses.items():
+            values = torch.as_tensor(joint_values, device=self._device, dtype=self._dtype)
+            if values.shape != (self._n_arm,):
+                raise ValueError(
+                    f"{path}: look pose {name!r} must have {self._n_arm} joint values, got {tuple(values.shape)}"
+                )
+            if not bool(torch.isfinite(values).all()):
+                raise ValueError(f"{path}: look pose {name!r} has non-finite values")
+            rows.append(values)
+        return torch.stack(rows, dim=0)
 
     def _rand(self, shape: tuple[int, ...]) -> torch.Tensor:
         return torch.rand(shape, device=self._device, generator=self._generator, dtype=self._dtype)
@@ -289,7 +320,7 @@ class HandTargetSampler:
         name = _FAMILIES[family_index]
         if name == "reachable":
             return self._draw_reachable(count)
-        # An explicit npz pool replaces the synthetic low/high sampler.
+        # An explicit npz pool replaces the synthetic low/high sampler and supplies floor targets.
         if name in self._pool:
             pos, quat = self._pool[name]
             index = torch.randint(0, pos.shape[0], (count,), device=self._device, generator=self._generator)
@@ -298,6 +329,16 @@ class HandTargetSampler:
             return self._draw_bounded(count, self._low_h)
         if name == "high":
             return self._draw_bounded(count, self._high_h)
+        if name == "floor":
+            raise ValueError("floor target family needs floor_pos/floor_quat in targets.pool_npz")
+        if name == "look":
+            if self._look_q is None:
+                raise ValueError("look target family needs targets.look_pose_file")
+            index = torch.randint(
+                0, self._look_q.shape[0], (count,), device=self._device, generator=self._generator
+            )
+            pos, quat = self._fk(self._look_q[index])
+            return pos, _normalize(quat)
         return self._draw_stowed(count)
 
     def _draw_for_ids(self, ids: torch.Tensor, family_index: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
@@ -445,6 +486,12 @@ class HandTargetSampler:
             )
             due = active & (self._timer >= self._wait)
         return self._current_pos, self._current_quat
+
+    def freeze(self, env_ids: torch.Tensor | Sequence[int] | None) -> None:
+        """Keep the current target for ``env_ids``; later resamples are skipped."""
+        ids = _ids(env_ids, self._num_envs, self._device)
+        if ids.numel() > 0:
+            self._wait[ids] = float("inf")
 
     def current(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Current smoothed position (N,3) and quaternion xyzw (N,4) in the heading frame."""

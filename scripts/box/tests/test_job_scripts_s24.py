@@ -198,8 +198,8 @@ def test_queue_s24_structure_limits_conditions_margins_and_sum():
     assert "--scenarios standing_low_holdable,standing_floor,walking_look" in cmd("J2")
     assert "--both-passes" in cmd("J7") and "--terrain-json-dir J6/terrain_test" in cmd("J7")
     assert ("--clips stairs_15_up:pass,stairs_15_up:fail,box_20:any,"
-            "standing_low_holdable:pass,standing_floor:pass,standing_low_holdable:fail,"
-            "walking_look:any,walking_reach:pass") in cmd("J7")
+            "standing_low_holdable:pass,standing_floor:pass,walking_look:any,"
+            "standing_low_holdable:fail,walking_reach:pass") in cmd("J7")
     assert "--terrain-time-limit-s 540" in cmd("J7")
     assert "--flat-time-limit-s 780" in cmd("J7")
     assert "--separate-config separate_body_v1" in cmd("J8")

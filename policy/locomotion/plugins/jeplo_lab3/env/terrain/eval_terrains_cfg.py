@@ -1,10 +1,6 @@
-"""Deterministic terrain scene for the S24 terrain test: one tile per cell at once.
+"""Deterministic terrain scene for terrain_test.py: one tile per cell at once.
 
-All tiles use a 0.03 m horizontal grid (training itself uses 0.08 m) and the training
-slope threshold 0.5 (Isaac's TerrainGenerator copies both into every sub-terrain). Stairs
-(5 up, 2.4 m flat top, 5 down, 0.30 m deep, 6 m wide) and the single 6 m wide box are
-small height fields of our own; rough tiles are JEPLO's discrete grid at training
-difficulty 0.2 and 0.8. All tile goals are placed 1000 m away so no waypoint is reached.
+Tiles use a 0.03 m grid and slope threshold 0.5 (training: 0.08 m); stairs, boxes and two rough tiles, goals 1000 m away.
 """
 
 from __future__ import annotations
@@ -126,19 +122,6 @@ def cell_spec(name: str) -> dict:
         if spec["name"] == name:
             return spec
     raise KeyError(f"unknown test cell {name!r}")
-
-
-def stairs_geometry() -> dict[str, float]:
-    """Stairs geometry in tile-centre coordinates (x along travel, y sideways)."""
-    return {
-        "start": STAIRS_START_M,
-        "top_start": STAIRS_TOP_START_M,
-        "top_end": STAIRS_TOP_END_M,
-        "end": STAIRS_END_M,
-        "step_depth": STEP_DEPTH_M,
-        "top_len": TOP_LEN_M,
-        "width": STAIR_WIDTH_M,
-    }
 
 
 def box_geometry() -> dict[str, float]:

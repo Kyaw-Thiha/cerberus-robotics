@@ -1,10 +1,6 @@
-"""Pure-python policy camera configuration for the Go2 + ARX5 manipulation embodiment.
+"""Pure-python policy camera config for Go2 + ARX5 (Isaac Lab 3.0 only), read from ``policy_camera.yaml``.
 
-Isaac Lab 3.0 only. ``policy/manipulation/skills/policy_camera.yaml`` is the single source of
-the policy camera mount, optics, candidates and look poses; the loader below validates it and
-builds the camera-rig descriptors the embodiment, the skills and ``camera_stills.py`` consume.
-Policy cameras are arm-mounted only (ARX5 ``base_link``..``link6``); Go2-body/front and room
-cameras are rejected as policy inputs.
+Arm-mounted policy cameras only; the yaml is the single source of mount, optics, candidates and look poses.
 """
 
 from __future__ import annotations

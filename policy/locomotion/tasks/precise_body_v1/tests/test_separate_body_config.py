@@ -25,8 +25,7 @@ def _load():
 config = _load()
 
 # Every difference allowed between joint_body_v3 and separate_body_v1 (after extends):
-# the hand target is hidden, hand rewards are off, the arm moves on its own, and body
-# roll/pitch/height commands are sampled with tracking rewards (design doc 6.3).
+# hidden hand target, hand rewards off, random arm, sampled body commands with tracking rewards.
 ALLOWED_TASK_DIFFS: dict[str, object] = {
     "name": "separate_body_v1",
     "switches.hand_goal_seen": False,
@@ -43,9 +42,8 @@ ALLOWED_TASK_DIFFS: dict[str, object] = {
     "rewards.tables.jeplo_plus_hand.level_body": 0.0,
 }
 
-# Behavioural difference allowed along with the config diff: on flat robots, when hand_goal_seen is
-# false and body_commands is present, the env shows [roll, pitch, height - nominal] in the 3 hidden
-# hand_pos_err observation columns (same 77-D frame). Hard robots see neutral (0, 0, 0) columns.
+# On flat robots with hand_goal_seen false and body_commands present, the 3 hidden hand_pos_err
+# columns carry [roll, pitch, height - nominal]; hard robots see neutral (0, 0, 0).
 ALLOWED_BEHAVIOUR_DIFFS: tuple[str, ...] = (
     "flat-robot body roll/pitch/height commands visible in the 3 hidden hand_pos_err columns; "
     "hard robots neutral (0, 0, 0)",

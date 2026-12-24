@@ -1,10 +1,7 @@
 # This file is part of the JEPLO port glue (GPL-3.0 plugin; see plugin README.md).
 """Precise leg-policy env: arm joints and body commands replay a joint-body reference dataset.
 
-UNTESTED IN SIMULATOR (CPU-only session; the pure reference loader/sampler has CPU tests in
-``policy/locomotion/tasks/precise_body_v1/tests``). Each episode samples a window of full
-transitions from the fall-free references and follows it frame by frame: arm joint targets are
-applied through the PD override, body roll/pitch/height and base velocity through the env commands.
+UNTESTED IN SIMULATOR (the loader/sampler has CPU tests); episodes follow sampled fall-free transitions.
 """
 
 from __future__ import annotations

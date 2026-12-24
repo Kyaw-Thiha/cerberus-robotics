@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
-# Provision a fresh S24 GPU box and start the queue detached (idempotent; safe to re-run after reboot).
-# Does: switches off Ubuntu automatic updates first and waits for running ones, NVIDIA 580 driver + GL
-# (reboot marker on first install), rclone, ffmpeg, docker image pull, rclone config file mode 600
-# outside the repo (built from R2_* env, never printed), package download and sha256 check, asset
-# install, then starts scripts/box/queue_runner.py with nohup/setsid.
+# Provision a fresh GPU box and start the queue detached (idempotent; safe to re-run after reboot):
+# NVIDIA 580 driver, rclone, ffmpeg, docker image, rclone config and the checked package, then the queue.
 # Exit 0 = ready and queue started (or already running), 42 = reboot required, 1 = failed check.
 #
 # Usage: provision.sh --commit <full-sha> [--box-created ISO] [--work-dir DIR] [--data-dir DIR]

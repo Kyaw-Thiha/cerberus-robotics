@@ -42,7 +42,7 @@ JOINT_BODY_V2 = "go2_arx5_joint_body_v2"
 V21_BODY = "go2_arx5_locomotion_v2_1"
 GO_RULE_PATH = _REPO_ROOT / "scripts" / "box" / "go_rule_s23.yaml"
 CHANGE_RULE_PATH = _REPO_ROOT / "scripts" / "box" / "change_rule_s24.yaml"
-# S24 package layout unpacked by provision.sh under $HOME/cerberus-data/s24/.
+# Box package layout unpacked by provision.sh under $HOME/cerberus-data/s24/.
 S24_V2_CKPT_REL = "s24/checkpoints/model_5983.pt"
 S24_V21_CKPT_REL = "s24/checkpoints/v21_model_20513.pt"
 S24_REPLAY_ARM_REL = "s24/body/replay_arm.npz"
@@ -1828,7 +1828,7 @@ def cmd_camera_stills(args: argparse.Namespace) -> int:
     return 0
 
 
-# ---- S24 queue jobs ------------------------------------------------------------------------------
+# ---- queue jobs ----------------------------------------------------------------------------------
 def _s24_replay(args: argparse.Namespace) -> str:
     return getattr(args, "replay_arm", None) or f"data:{S24_REPLAY_ARM_REL}"
 
@@ -2083,10 +2083,8 @@ def cmd_baseline_tests_s24(args: argparse.Namespace) -> int:
     job_id = getattr(args, "job_id", None) or "J2"
     work, data, logs = _paths(args)
     result = result_path_of(args, job_id)
-    # Flat tests of both bodies first, then v2.1 terrain (J6 needs it as the relative
-    # reference), then v2 terrain. Each finished part is cached in runs/J2/parts.json
-    # and J2.json is rewritten atomically after every step, so a retry or a timeout
-    # keeps the parts that already finished.
+    # Flat tests first, then v2.1 terrain (J6 reference), then v2 terrain; each finished part
+    # is cached in runs/J2/parts.json so a retry or timeout keeps completed parts.
     runs = work / "runs" / job_id
     runs.mkdir(parents=True, exist_ok=True)
     parts_path = runs / "parts.json"

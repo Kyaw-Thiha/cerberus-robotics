@@ -1305,7 +1305,7 @@ def test_record_clip_marks_black_status_and_prints(monkeypatch, capsys):
     assert "BLACK" in capsys.readouterr().out
 
 
-# ---- S24: terrain test, new flat scenarios, roll report, goals, compare table, video plan -------------
+# ---- terrain test, new flat scenarios, roll report, goals, compare table, video plan ----------------
 def _terrain_config():
     return terrain_test.load_config()
 
@@ -1400,9 +1400,8 @@ def test_terrain_success_fall_finish_and_metrics_logic():
     base = np.zeros((steps, n, 2))
     base[..., 0] = origin[0] + cell["start_x_m"]
     base[..., 1] = origin[1] + cell["start_y_m"]
-    # ep0 crosses at step 10; ep1 never crosses; ep2 never crosses and falls at step 3;
-    # ep3 crosses at step 5 then falls at step 20; ep4 leaves the tile at step 2.
-    # ep0 and ep3 walk through the box x range [-0.75, 0.75] before the finish line.
+    # ep0 crosses at 10; ep1 never; ep2 falls at 3; ep3 crosses at 5 then falls at 20;
+    # ep4 leaves the tile at 2; ep0/ep3 cross the box x range [-0.75, 0.75] first.
     base[:11, 0, 0] = origin[0] + np.linspace(cell["start_x_m"], cell["finish_x_m"] + 0.5, 11)
     base[11:, 0, 0] = origin[0] + cell["finish_x_m"] + 0.5
     base[:6, 3, 0] = origin[0] + np.linspace(cell["start_x_m"], cell["finish_x_m"] + 0.5, 6)

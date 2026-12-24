@@ -1,5 +1,4 @@
-"""Fast dry runs of the whole S24 queue with fake jobs: rule outcomes, J1/J2/J4 failures,
-slow speed (fewer robots), box hour limits and runner kill/resume."""
+"""Fast dry runs of the whole queue with fake jobs: rules, failures, slow speed, hour limits and kill/resume."""
 
 from __future__ import annotations
 

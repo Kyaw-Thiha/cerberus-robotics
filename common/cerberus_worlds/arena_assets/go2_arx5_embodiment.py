@@ -649,8 +649,7 @@ def _build_arena_classes() -> dict[str, type]:
     class Go2Arx5CameraCfg(ArenaCameraCfg):
         """Arm-mounted policy camera rig (selected candidate; stills attach all candidates).
 
-        Tiled by Arena's ``ArenaCameraCfg.get_cfg()``. ``update_period = 0`` renders every env step.
-        ``camera_randomization`` is validated and stored on the embodiment but NOT applied.
+        Tiled by Arena's ``ArenaCameraCfg.get_cfg()``; ``camera_randomization`` is stored but NOT applied.
         """
 
         wrist_cam: CameraCfg | None = None

@@ -50,7 +50,7 @@ ALLOWED_ON_FAIL = ("continue", "abort_lane")
 TERMINAL_STATES = ("done", "failed", "skipped", "aborted")
 DEFAULT_ALLOWED_FIELDS = {
     "id", "cmd", "needs", "needs_finished", "needs_finished_any", "when", "timeout_s", "retries",
-    "max_parallel_group", "gpu_mem_gb",     "result", "on_fail", "optional", "smoke_cmd",
+    "max_parallel_group", "gpu_mem_gb", "result", "on_fail", "optional", "smoke_cmd",
     "smoke_timeout_s", "stop_by_box_hour", "start_by_box_hour", "min_minutes_left",
     "launch_margin_min",
 }

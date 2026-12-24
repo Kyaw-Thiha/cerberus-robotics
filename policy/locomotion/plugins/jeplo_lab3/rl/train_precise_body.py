@@ -2,9 +2,7 @@
 # This file is part of the JEPLO port glue (GPL-3.0 plugin; see plugin README.md).
 """Training entry for the precise leg policy (arm/body reference replay).
 
-Same CLI and flow as ``train_whole_body.py`` (``--smoke`` -> 64 envs x 20 updates, save, reload,
-1 update, quick test, export), but builds the precise env and reads the training config next to the
-precise task configs. Top-level imports are stdlib + yaml so the CPU laptop can test parsing.
+Same CLI and flow as ``train_whole_body.py`` but builds the precise env; top-level imports stay stdlib + yaml.
 """
 
 from __future__ import annotations

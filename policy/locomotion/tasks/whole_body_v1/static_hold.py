@@ -1,8 +1,6 @@
 """Batched static-hold check for a legged robot with an arm.
 
-Robot geometry, masses and torque limits come from the URDF and the robot-facts yaml; feet are planted at the
-yaml stance. Contact forces are vertical and statically indeterminate for four feet: the rule is the
-minimum-norm non-negative solution of the three equilibrium equations (active-set over foot subsets).
+Geometry, masses, torque limits and stance come from the URDF and robot-facts yaml; contact forces use the minimum-norm equilibrium solution.
 """
 
 from __future__ import annotations
@@ -55,14 +53,6 @@ def _axis_angle(axis: torch.Tensor, angle: torch.Tensor) -> torch.Tensor:
         ],
         -2,
     )
-
-
-def _compose(rot: torch.Tensor, pos: torch.Tensor) -> torch.Tensor:
-    t = torch.zeros(rot.shape[:-2] + (4, 4), dtype=rot.dtype, device=rot.device)
-    t[..., :3, :3] = rot
-    t[..., :3, 3] = pos
-    t[..., 3, 3] = 1.0
-    return t
 
 
 def _parse_urdf(path: Path):

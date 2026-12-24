@@ -1,4 +1,4 @@
-"""CPU tests for the S24 queue, change rule, job CLIs, package and provision paths."""
+"""CPU tests for the queue, change rule, job CLIs, package and provision paths."""
 
 from __future__ import annotations
 

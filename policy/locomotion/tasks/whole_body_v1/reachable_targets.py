@@ -410,19 +410,6 @@ def _arm_soft_limits(task_cfg):
     return low, high
 
 
-def _floor_target_rot(psi_deg, theta_deg):
-    """Gripper rotation with +x approach axis pointing down/outward at the given angle."""
-    psi = torch.deg2rad(torch.as_tensor(psi_deg, dtype=_DT))
-    theta = torch.deg2rad(torch.as_tensor(theta_deg, dtype=_DT))
-    c, s = torch.cos(psi), torch.sin(psi)
-    ct, st = torch.cos(theta), torch.sin(theta)
-    zero = torch.zeros_like(c)
-    x = torch.stack([ct * c, ct * s, -st], dim=-1)
-    y = torch.stack([-s, c, zero], dim=-1)
-    z = torch.linalg.cross(x, y, dim=-1)
-    return torch.stack([x, y, z], dim=-1)
-
-
 def _floor_arm_ik(torch_ops, target_pos, target_rot, body_h, body_roll, body_pitch, q_init, iters, base_xy=None):
     """Batched damped-least-squares arm IK in the ground frame."""
     n = target_pos.shape[0]
@@ -461,121 +448,10 @@ def _floor_arm_ik(torch_ops, target_pos, target_rot, body_h, body_roll, body_pit
     return q, pos_err, ang_err
 
 
-def _floor_body_grid(task_cfg, facts, hold_facts, torch_ops):
-    floor = hold_facts["floor"]
-    limits = facts["sampling"]
-    hs = torch.linspace(float(limits["height_m"][0]), float(limits["height_m"][1]), int(floor["body_grid"]["height"]), dtype=_DT)
-    tilt = math.radians(float(limits["max_tilt_deg"]))
-    rolls = torch.linspace(-tilt, tilt, int(floor["body_grid"]["tilt"]), dtype=_DT)
-    pitches = torch.linspace(-tilt, tilt, int(floor["body_grid"]["tilt"]), dtype=_DT)
-    grid = torch.cartesian_prod(hs, rolls, pitches)
-    legs = list(facts["legs"])
-    feet = torch.tensor([leg["planted_foot"] for leg in legs], dtype=_DT)
-    ok = legs_reachable(
-        grid[:, 0], grid[:, 1], grid[:, 2],
-        torch.zeros(grid.shape[0], dtype=_DT), torch.zeros(grid.shape[0], dtype=_DT), feet, legs,
-    )
-    return grid[ok]
-
-
 def _floor_path_offsets(hold_facts, key):
     floor = hold_facts["floor"]
     pts = int(floor[key])
     return torch.linspace(float(floor["approach_height_m"]), 0.0, pts, dtype=_DT)
-
-
-def _floor_solve_combo(
-    task_cfg, facts, hold_facts, hold_model, hold_cfg, torch_ops,
-    distance, psi_deg, theta_deg, object_height,
-    body_grid=None, seeds=None, offsets=None, max_paths=None, max_grasps=None,
-):
-    """Find valid constant-body paths for one floor object and gripper pitch."""
-    floor = hold_facts["floor"]
-    if body_grid is None:
-        body_grid = _floor_body_grid(task_cfg, facts, hold_facts, torch_ops)
-    if seeds is None:
-        seeds = torch.tensor(floor["ik_seeds"], dtype=_DT)
-    if offsets is None:
-        offsets = _floor_path_offsets(hold_facts, "path_points")
-    psi = math.radians(float(psi_deg))
-    theta = math.radians(float(theta_deg))
-    obj = torch.tensor(
-        [float(distance) * math.cos(psi), float(distance) * math.sin(psi), float(object_height) / 2.0], dtype=_DT
-    )
-    rot = _floor_target_rot(psi_deg, theta_deg)
-    c = body_grid.shape[0]
-    pos = obj.unsqueeze(0).expand(c, 3)
-    qs, pes, aes = [], [], []
-    for seed in seeds:
-        q, pe, ae = _floor_arm_ik(
-            torch_ops, pos, rot, body_grid[:, 0], body_grid[:, 1], body_grid[:, 2],
-            seed.unsqueeze(0).expand(c, 6), int(floor["ik_iterations"]),
-        )
-        qs.append(q)
-        pes.append(pe)
-        aes.append(ae)
-    q = torch.cat(qs, dim=0)
-    pe = torch.cat(pes, dim=0)
-    ae = torch.cat(aes, dim=0)
-    body = body_grid.repeat(len(seeds), 1)
-    body = torch.cat([body, torch.zeros((body.shape[0], 2), dtype=_DT)], dim=1)
-    low, high = _arm_soft_limits(task_cfg)
-    ok = (pe < 1e-3) & (ae < 1e-2) & (q >= low - 1e-6).all(-1) & (q <= high + 1e-6).all(-1)
-    if not bool(ok.any()):
-        return None
-    body = body[ok]
-    qg = q[ok]
-    if max_grasps is not None and body.shape[0] > max_grasps:
-        order = torch.randperm(body.shape[0], generator=torch.Generator().manual_seed(7))[:max_grasps]
-        body = body[order]
-        qg = qg[order]
-    k = body.shape[0]
-    t = offsets.shape[0]
-    targets = (obj.unsqueeze(0).unsqueeze(0) + offsets[None, :, None] * torch.tensor([0.0, 0.0, 1.0], dtype=_DT)[None, None, :])
-    targets = targets.expand(k, t, 3).reshape(-1, 3)
-    body_all = body.repeat_interleave(t, 0)
-    q_init = qg.repeat_interleave(t, 0)
-    rot_all = rot.unsqueeze(0).expand(k * t, 3, 3)
-    qp, pep, aep = _floor_arm_ik(
-        torch_ops, targets, rot_all, body_all[:, 0], body_all[:, 1], body_all[:, 2], q_init, 30,
-    )
-    okp = (pep < 1e-3) & (aep < 1e-2) & (qp >= low - 1e-6).all(-1) & (qp <= high + 1e-6).all(-1)
-    okp = okp.reshape(k, t).all(dim=1)
-    if not bool(okp.any()):
-        return None
-    body = body[okp]
-    qpath = qp.reshape(k, t, 6)[okp]
-    k = body.shape[0]
-    body_rep = body.repeat_interleave(t, 0)
-    arm_rep = qpath.reshape(-1, 6)
-    passed = _hold_mask(hold_model, hold_cfg, body_rep, arm_rep, base_xy=body_rep[:, 3:5]).reshape(k, t).all(dim=1)
-    if not bool(passed.any()):
-        return None
-    body = body[passed]
-    qpath = qpath[passed]
-    k = body.shape[0]
-    if max_paths is not None and k > max_paths:
-        order = torch.randperm(k)[:max_paths]
-        body = body[order]
-        qpath = qpath[order]
-    k = body.shape[0]
-    body_rep = body.repeat_interleave(t, 0)
-    arm_rep = qpath.reshape(-1, 6)
-    payload = float(hold_cfg["payload_masses_kg"][-1])
-    res = hold_model.evaluate(body_rep[:, 0], body_rep[:, 1], body_rep[:, 2], arm_rep, payload, base_xy=body_rep[:, 3:5])
-    margin = res["com_margin_m"].reshape(k, t).min(dim=1).values
-    quat = _quat_from_matrix(rot)
-    return {
-        "body": body,
-        "arm": qpath,
-        "margin": margin,
-        "pos_ground": obj.unsqueeze(0).unsqueeze(0) + offsets[None, :, None] * torch.tensor([0.0, 0.0, 1.0], dtype=_DT)[None, None, :],
-        "quat": quat,
-        "object_pos": obj,
-        "object_size": torch.tensor([float(floor["object_width_m"]), float(floor["object_depth_m"]), float(object_height)], dtype=_DT),
-        "gripper_pitch_deg": float(theta_deg),
-        "offsets": offsets,
-    }
 
 
 def _floor_paths_from_grasps(task_cfg, facts, hold_facts, hold_model, hold_cfg, torch_ops, grasps):

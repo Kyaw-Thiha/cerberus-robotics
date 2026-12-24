@@ -1,8 +1,6 @@
 """Roll out a body by name and write per-step reference shards for the precise controller.
 
-A shard stores every step of a rollout batch (T, N, ...): arm joints, body roll/pitch/height,
-base velocity, the joint-body command and the fall flag, with episode ids so the loader can
-split by episode and drop fallen ones.
+Each shard stores (T, N, ...) arm joints, body roll/pitch/height, base velocity, command and fall flag.
 """
 
 from __future__ import annotations
@@ -81,22 +79,6 @@ def _roll_pitch(quat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     roll = np.arctan2(2.0 * (w * x + y * z), 1.0 - 2.0 * (x * x + y * y))
     pitch = np.arcsin(np.clip(2.0 * (w * y - z * x), -1.0, 1.0))
     return roll, pitch
-
-
-def _load_body_by_name(name: str, *, checkpoint: Any = None, device: str | None = None, random_init: bool = False):
-    """Build the backend through the existing bodies registry loader (no Isaac import here)."""
-    import importlib.util
-    import sys
-
-    path = Path(__file__).resolve().parents[3] / "locomotion" / "eval" / "body_common.py"
-    module_name = "_precise_body_common"
-    module = sys.modules.get(module_name)
-    if module is None:
-        spec = importlib.util.spec_from_file_location(module_name, path)
-        module = importlib.util.module_from_spec(spec)
-        sys.modules[module_name] = module
-        spec.loader.exec_module(module)
-    return module.load_body_backend(name, checkpoint=checkpoint, device=device, random_init=random_init)
 
 
 def _capture(raw_env: Any, step: int, episode_ids: np.ndarray) -> dict[str, np.ndarray]:

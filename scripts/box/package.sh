@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
-# Build the S24 box package locally: committed code + runtime assets git does not hold
-# (v2 model_5983.pt, v2.1, replay_arm.npz, reachable_pose_set.npz, whole_body_v2 and
-# whole_body_v3 target pools, go2_arx5 USD/URDF, JEPLO lejepa, go2_parkour + mid360.npy,
-# rsl_rl and the JEPLO licence) with sizes and sha256 in a manifest. policy_camera.yaml is
-# committed in git. Refuses .env, keys, GRScenes asset files or any file over 200 MB.
-# Never uploads. Inputs come from arguments or environment variables; no machine-specific
-# default paths.
+# Build the box package locally: committed code plus runtime assets git does not hold,
+# with sizes and sha256 in a manifest. Refuses .env, keys, GRScenes files or files over 200 MB;
+# never uploads and takes all inputs from arguments or environment variables.
 #
 # Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL]
 #                   [--v2-ckpt PATH] [--v21-ckpt PATH] [--replay-arm PATH]

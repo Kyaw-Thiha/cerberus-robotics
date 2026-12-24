@@ -1,8 +1,6 @@
 """Loader, zero-phase smoothing, episode split and window sampler for precise-body references.
 
-Reference channels follow QuadArm-VLA Appendix D.2: arm joints, arm-mount roll and pitch, base
-velocity and commands; body height is our addition. Fallen episodes are dropped and every channel
-is low-pass filtered with a zero-phase Butterworth filter whose cutoffs live in the dataset config.
+Channels follow QuadArm-VLA Appendix D.2 plus body height; fallen episodes are dropped, cutoffs in config.
 """
 
 from __future__ import annotations

@@ -1,4 +1,4 @@
-"""CPU tests for the deterministic S24 terrain test scene (real mesh rays + height fields)."""
+"""CPU tests for the deterministic terrain test scene (real mesh rays + height fields)."""
 
 from __future__ import annotations
 

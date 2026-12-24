@@ -283,7 +283,7 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "control_rate_hz": control_rate_hz,
         "image_resolution": [resolution, resolution],
         "camera_mode": DEFAULT_CAMERA_MODE,
-        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "camera_sensors": {"wrist": "wrist_cam"},
         "env_id": name,
         "scene": plan["scene_id"],
         "device": env.device,
@@ -533,7 +533,7 @@ class IsaacPickPlaceEnvAdapter:
             cam = getattr(self.env, "obs_buf", {}).get("camera_obs") if hasattr(self.env, "obs_buf") else None
         if cam is not None:
             images: dict[str, np.ndarray] = {}
-            for key in ("wrist_cam_rgb", "global_cam_rgb"):
+            for key in ("wrist_cam_rgb",):
                 if key not in cam:
                     continue
                 arr = _to_numpy(cam[key])

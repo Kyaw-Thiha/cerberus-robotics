@@ -1,6 +1,6 @@
 """Success-path camera recorder spec (pure logic; h5py lazy/injectable).
 
-Records wrist + global RGB-D (224x224 default, configurable in ``camera_recorder.yaml``) and keeps
+Records the selected arm wrist RGB-D (224x224 default, configurable in ``camera_recorder.yaml``) and keeps
 frames only for SUCCESSFUL episodes (success gate: unsuccessful episodes are discarded on ``finalize``).
 Shape/dtype validation happens per frame; frames stack to ``(T, H, W, C)`` and are written under
 ``data/<episode_key>/camera_obs/<camera_key>``.

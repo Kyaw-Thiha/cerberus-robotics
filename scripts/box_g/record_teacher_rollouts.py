@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record deterministic drawer teacher rollouts with wrist/global cameras as ``rl_teacher`` demos.
+"""Record deterministic drawer teacher rollouts with the selected arm wrist camera as ``rl_teacher`` demos.
 
 The teacher is a trained ``articulated_open`` Lab-recipe checkpoint (closed drawer start, pinned
 Go2 base). The environment's optional camera rig (``recipe.cameras: true``) renders 224x224 RGB
@@ -8,7 +8,7 @@ TiledCamera frames; only episodes satisfying the pre-registered predicate (>=33%
 paths are **UNTESTED IN SIMULATOR**; CPU helpers/dry-run are tested.
 
 Per demo: data/demo_N/{actions (T,7), actions_full (T,10), obs/{joint_pos,joint_vel,eef_pos,
-eef_quat,gripper_pos}, camera_obs/{wrist_cam_rgb,global_cam_rgb} uint8 (T,224,224,3),
+eef_quat,gripper_pos}, camera_obs/wrist_cam_rgb uint8 (T,224,224,3),
 initial_state/articulation/{robot,cabinet}/..., states/articulation/{robot,cabinet}/...,
 states/drawer_joint_pos (T,1)}. attrs: data_source='rl_teacher', predicate_version, success,
 max_fraction, teacher_checkpoint, control_rate_hz, env_id.
@@ -49,8 +49,8 @@ CONTROL_RATE_HZ = 20.0
 CONTROL_DT_S = 0.05
 CAMERA_RESOLUTION = 224
 IMAGE_SHAPE = (224, 224, 3)
-CAMERA_KEYS: tuple[str, ...] = ("wrist_cam_rgb", "global_cam_rgb")
-CAMERA_SCENE = {"wrist_cam_rgb": "wrist_cam", "global_cam_rgb": "global_cam"}
+CAMERA_KEYS: tuple[str, ...] = ("wrist_cam_rgb",)
+CAMERA_SCENE = {"wrist_cam_rgb": "wrist_cam"}
 OBS_KEYS: tuple[str, ...] = ("joint_pos", "joint_vel", "eef_pos", "eef_quat", "gripper_pos")
 ACTION_DIM = 7
 ACTION_FULL_DIM = 10
@@ -600,6 +600,7 @@ def _create_env(
     num_envs: int,
     effective_cfg_path: Path,
     effective_cfg: Mapping[str, Any],
+    camera_names: Sequence[str] | None = None,
 ) -> tuple[Any, Any]:
     import policy.manipulation.skills.articulated_open.staged_reset_buffer as srb
 
@@ -632,15 +633,21 @@ def _create_env(
         staged_reset=False,
         experiment_tag="record_teacher_rollouts",
     )
-    for name in ("wrist_cam", "global_cam"):
+    if camera_names is None:
+        from policy.manipulation.skills.articulated_open.env_cfg import drawer_camera_specs
+
+        camera_names = tuple(drawer_camera_specs().keys())
+    for name in camera_names:
         try:
             env.scene[name]
-        except Exception as exc:
-            raise RuntimeError(f"camera sensor {name!r} missing from env scene: {exc}") from exc
+        except KeyError as exc:
+            raise RuntimeError(f"camera sensor {name!r} from the env camera specs is missing from env scene") from exc
     # Warm-up reset + first camera read so camera/RTX memory failures fall inside the 16/8/4
     # fallback loop instead of at the first rollout step. The Rsl wrapper resets again later.
     env.reset()
-    _grab_camera_frames(env, int(num_envs), CAMERA_KEYS)
+    warmup_keys = [key for key, sensor in CAMERA_SCENE.items() if sensor in camera_names]
+    if warmup_keys:
+        _grab_camera_frames(env, int(num_envs), warmup_keys)
     return env, env_cfg
 
 
@@ -972,7 +979,7 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     ap.add_argument("--headless", action="store_true", default=False,
                     help="Kit launcher compat flag (ignored harmlessly)")
     ap.add_argument("--enable_cameras", action="store_true", default=True,
-                    help="enable Kit cameras for wrist_cam/global_cam (required; default on)")
+                    help="enable Kit cameras for the selected arm wrist camera (required; default on)")
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
     if add_launcher:
         from common.cerberus_compat.launcher import add_launcher_args

@@ -1,4 +1,4 @@
-"""Side-by-side (global|wrist) mp4 capture for the first N eval successes and failures."""
+"""Wrist-camera mp4 capture for the first N eval successes and failures (policy input is wrist only)."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import numpy as np
 
 from policy.manipulation.datasets.vision_dataset import FfmpegVideoWriter
 
-CAMERA_KEYS = {"global": "global_cam_rgb", "wrist": "wrist_cam_rgb"}
+CAMERA_KEYS = {"wrist": "wrist_cam_rgb"}
 
 
 def select_video_episodes(
@@ -47,7 +47,7 @@ class VideoCollector:
         max_successes: int = 3,
         max_failures: int = 5,
         codec: str = "libx264",
-        order: Sequence[str] = ("global", "wrist"),
+        order: Sequence[str] = ("wrist",),
     ) -> None:
         self.out_dir = Path(out_dir) / "videos"
         self.cell_id = cell_id
@@ -55,8 +55,8 @@ class VideoCollector:
         self.max_successes = int(max_successes)
         self.max_failures = int(max_failures)
         self.codec = codec
-        if set(order) != {"global", "wrist"}:
-            raise ValueError(f"video order must contain global and wrist once, got {list(order)!r}")
+        if not order or set(order) - set(CAMERA_KEYS):
+            raise ValueError(f"video order must use wrist only, got {list(order)!r}")
         self.order = tuple(order)
         self.frames: dict[int, dict[str, list[np.ndarray]]] = {}
         self.successes_written = 0
@@ -72,7 +72,7 @@ class VideoCollector:
         images = raw_obs.get("images")
         if not isinstance(images, Mapping):
             return
-        buf = self.frames.setdefault(int(slot), {"global": [], "wrist": []})
+        buf = self.frames.setdefault(int(slot), {cam: [] for cam in self.order})
         for cam, key in CAMERA_KEYS.items():
             frame = images.get(key)
             if frame is None:
@@ -94,29 +94,28 @@ class VideoCollector:
             return
         if not success and self.failures_written >= self.max_failures:
             return
-        if not buf or not buf.get("global") or not buf.get("wrist"):
+        if not buf or any(not buf.get(cam) for cam in self.order):
             self.skipped.append({"seed": record.get("seed"), "reason": "no camera frames"})
             return
-        g_frames = buf["global"]
-        w_frames = buf["wrist"]
-        n = min(len(g_frames), len(w_frames))
+        n = min(len(buf[cam]) for cam in self.order)
         if n == 0:
             return
-        gh, gw = g_frames[0].shape[:2]
-        wh, ww = w_frames[0].shape[:2]
-        if (gh, gw) != (wh, ww):
+        gh, gw = buf["wrist"][0].shape[:2]
+        if any(buf[cam][0].shape[:2] != (gh, gw) for cam in self.order):
             self.skipped.append({"seed": record.get("seed"), "reason": "camera shapes differ"})
             return
+        ww = gw
         tag = "success" if success else str(record.get("failure_tag", "failure"))
         name = f"{self.cell_id}__{tag}__seed{record.get('seed')}.mp4"
         path = self.out_dir / name
         writer = FfmpegVideoWriter(
-            path, gw + ww, gh, self.fps, codec=self.codec, crf=23, gop=2
+            path, gw * len(self.order), gh, self.fps, codec=self.codec, crf=23, gop=2
         )
         try:
-            frames_by_cam = {"global": g_frames, "wrist": w_frames}
             for i in range(n):
-                side = np.concatenate([frames_by_cam[cam][i] for cam in self.order], axis=1)
+                side = buf[self.order[0]][i] if len(self.order) == 1 else np.concatenate(
+                    [buf[cam][i] for cam in self.order], axis=1
+                )
                 writer.write(side)
         finally:
             writer.close()

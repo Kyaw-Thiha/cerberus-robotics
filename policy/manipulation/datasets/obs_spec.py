@@ -23,8 +23,12 @@ SPEC_PATH = SPEC_PATHS[DEFAULT_SKILL]
 OBS_VARIANTS: tuple[str, ...] = ("vision", "privileged")
 IMAGE_KEYS: dict[str, str] = {
     "wrist": "observation.images.wrist",
-    "global": "observation.images.global",
 }
+FORBIDDEN_GLOBAL_IMAGE_FEATURE = "observation.images.global"
+GLOBAL_CAMERA_ERROR = (
+    "old dataset/checkpoint uses a global/front camera (observation.images.global or camera_sensors global); "
+    "policy cameras are ARM-mounted only now: re-record with the selected arm camera and observation.images.wrist"
+)
 ENV_STATE_KEY = "observation.environment_state"
 STATE_KEY = "observation.state"
 ACTION_KEY = "action"
@@ -65,6 +69,13 @@ def validate_observation_spec(spec: Mapping[str, Any]) -> None:
     for name, v in variants.items():
         if not isinstance(v, Mapping) or not isinstance(v.get("features"), Mapping):
             raise ObsSpecError(f"variant {name!r} must define features")
+        for feature_key in v["features"]:
+            if str(feature_key) == FORBIDDEN_GLOBAL_IMAGE_FEATURE or (
+                str(feature_key).startswith("observation.images.") and feature_key not in IMAGE_KEYS.values()
+            ):
+                raise ObsSpecError(
+                    f"variant {name!r} has forbidden camera feature {feature_key!r}: {GLOBAL_CAMERA_ERROR}"
+                )
         if STATE_KEY not in v["features"]:
             raise ObsSpecError(f"variant {name!r} lacks {STATE_KEY}")
         shape = v["features"][STATE_KEY].get("shape")
@@ -241,6 +252,11 @@ def validate_feature_compatibility(
     """Return a list of mismatches between a dataset's info.json features and the variant spec."""
     expected = all_dataset_features(spec, obs_variant)
     problems: list[str] = []
+    for key in info_features:
+        if str(key) == FORBIDDEN_GLOBAL_IMAGE_FEATURE or (
+            str(key).startswith("observation.images.") and key not in expected
+        ):
+            problems.append(f"{GLOBAL_CAMERA_ERROR}: unexpected feature {key!r}")
     for key, want in expected.items():
         got = info_features.get(key)
         if got is None:

@@ -94,7 +94,7 @@ def test_policy_config_kwargs_features_match_obs_spec():
         assert kwargs["output_features"] == expected_outputs
         if cfg["obs_variant"] == "vision":
             assert set(kwargs["input_features"]) == {
-                "observation.images.wrist", "observation.images.global", "observation.state"
+                "observation.images.wrist", "observation.state"
             }
             assert kwargs["input_features"]["observation.images.wrist"]["shape"] == [3, 224, 224]
         else:
@@ -125,8 +125,7 @@ def _raw_from_dataset_item(item: dict, obs_variant: str, spec: dict) -> dict:
     }
     if obs_variant == "vision":
         images = {}
-        for key, cam_key in (("observation.images.wrist", "wrist_cam_rgb"),
-                             ("observation.images.global", "global_cam_rgb")):
+        for key, cam_key in (("observation.images.wrist", "wrist_cam_rgb"),):
             chw = np.asarray(item[key])
             hwc = np.transpose(chw, (1, 2, 0))
             images[cam_key] = np.clip(np.rint(hwc * 255.0), 0, 255).astype(np.uint8)[None]
@@ -221,7 +220,7 @@ def test_train_2_steps_save_load_select_action_and_preprocessing_parity(tmp_path
     assert obs_builder.assert_eval_observation(eval_obs, spec=spec, obs_variant="vision") == []
     # train-side dataset item vs eval-side observation builder within 1e-6 (RGB order, dtype/range)
     assert np.max(np.abs(np.asarray(item["observation.images.wrist"])[None] - eval_obs["observation.images.wrist"])) <= 1e-6
-    assert np.max(np.abs(np.asarray(item["observation.images.global"])[None] - eval_obs["observation.images.global"])) <= 1e-6
+    assert "observation.images.global" not in eval_obs
     assert np.max(np.abs(np.asarray(item["observation.state"])[None] - eval_obs["observation.state"])) <= 1e-6
     assert eval_obs["observation.images.wrist"].dtype == np.float32
     assert 0.0 <= float(eval_obs["observation.images.wrist"].min()) <= float(eval_obs["observation.images.wrist"].max()) <= 1.0
@@ -291,7 +290,7 @@ def test_drawer_act_vision_config_uses_unchanged_allowlist_and_drawer_spec():
     assert cfg["policy"]["output_features"] == outputs
     assert inputs["observation.state"] == {"type": "STATE", "shape": [15]}
     assert set(inputs) == {
-        "observation.images.wrist", "observation.images.global", "observation.state"
+        "observation.images.wrist", "observation.state"
     }
     assert outputs == {"action": {"type": "ACTION", "shape": [7]}}
     resolved = tc.resolved_config(cfg, defaults)
@@ -345,7 +344,6 @@ def test_drawer_act_train_2_steps_load_and_select_action(tmp_path, _torch_home):
         "eef_quat": np.asarray([[0.0, 0.0, 0.0, 1.0]], dtype=np.float32),
         "images": {
             "wrist_cam_rgb": np.full((1, 224, 224, 3), 120, dtype=np.uint8),
-            "global_cam_rgb": np.full((1, 224, 224, 3), 80, dtype=np.uint8),
         },
     }
     eval_obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")

@@ -24,7 +24,7 @@ def valid_manifest(**overrides):
         "skill": "pick_place",
         "task": "go2_arx5_stack",
         "n_episodes": 10,
-        "camera_keys": ["wrist_rgb", "global_rgb"],
+        "camera_keys": ["wrist_cam_rgb"],
         "image_shape": [224, 224, 3],
         "fps": 20,
         "action_dim": 7,
@@ -64,7 +64,7 @@ def test_valid_manifest_roundtrips():
     validate_manifest(data)
     manifest = DatasetManifest.from_dict(data)
     assert manifest.to_dict() == data
-    assert manifest.camera_keys == ("wrist_rgb", "global_rgb")
+    assert manifest.camera_keys == ("wrist_cam_rgb",)
 
 
 @pytest.mark.parametrize("source", DATA_SOURCES)
@@ -112,6 +112,12 @@ def test_missing_any_required_field_is_rejected():
 def test_invalid_field_values_rejected(overrides):
     with pytest.raises(ManifestError):
         validate_manifest(valid_manifest(**overrides))
+
+
+@pytest.mark.parametrize("legacy_key", ["global_rgb", "global_cam_rgb", "global_cam_depth"])
+def test_legacy_global_camera_manifest_is_rejected_clearly(legacy_key):
+    with pytest.raises(ManifestError, match="ARM-mounted only"):
+        validate_manifest(valid_manifest(camera_keys=["wrist_cam_rgb", legacy_key]))
 
 
 def test_empty_cameras_allows_empty_image_shape():

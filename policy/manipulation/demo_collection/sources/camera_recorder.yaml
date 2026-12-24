@@ -1,8 +1,7 @@
-# Success-path camera recorder spec: wrist + global RGB-D on SUCCESSFUL episodes only.
+# Success-path camera recorder spec: selected arm wrist RGB-D on SUCCESSFUL episodes only.
 # LABEL: camera obs on SUCCESSFUL episodes is UNPROVEN until a GPU run. The q5 diagnostic measured
-# failed-episode camera_obs in an HDF5 (wrist rgb+depth, global rgb; docs/arena_spike/q5/REPORT.md);
-# the success path uses the same recorder (INFERRED, NOT RUN). Global depth is part of this spec's
-# wrist+global RGB-D requirement and has not been recorded yet.
+# failed-episode camera_obs in an HDF5 (wrist rgb+depth; docs/arena_spike/q5/REPORT.md);
+# the success path uses the same recorder (INFERRED, NOT RUN).
 resolution: 224
 max_buffer_frames: 2000
 success_only: true
@@ -11,11 +10,5 @@ cameras:
     channels: 3
     dtype: uint8
   wrist_cam_depth:
-    channels: 1
-    dtype: float32
-  global_cam_rgb:
-    channels: 3
-    dtype: uint8
-  global_cam_depth:
     channels: 1
     dtype: float32

@@ -84,9 +84,7 @@ from common.cerberus_description.sensors.arm_camera_config import (
     DEFAULT_CAMERA_MODE,
     DEFAULT_CAMERA_RANDOMIZATION,
     DEFAULT_CAMERA_RESOLUTION,
-    GLOBAL_CAMERA_OPTICS,
     RANDOMIZATION_PROFILES,
-    WRIST_CAMERA_OPTICS,
     CameraRigSpec,
     camera_rig_placeholders,
 )
@@ -649,27 +647,16 @@ def _build_arena_classes() -> dict[str, type]:
 
     @configclass
     class Go2Arx5CameraCfg(ArenaCameraCfg):
-        """Camera rig: wrist RGB-D plus an optional global camera selected by ``camera_mode``.
+        """Arm-mounted policy camera rig (selected candidate; stills attach all candidates).
 
-        Both are tiled by Arena's ``ArenaCameraCfg.get_cfg()`` (fine for one env, and what lets
-        ``ArenaEnvRecorderManagerCfg`` record them). ``update_period = 0`` renders every env step,
-        i.e. at the control rate. ``camera_randomization`` is validated and stored on the
-        embodiment but NOT applied: a later Replicator pass will consume it.
+        Tiled by Arena's ``ArenaCameraCfg.get_cfg()``. ``update_period = 0`` renders every env step.
+        ``camera_randomization`` is validated and stored on the embodiment but NOT applied.
         """
 
         wrist_cam: CameraCfg | None = None
-        global_cam: CameraCfg | None = None
-
-    # Short-range pinhole for the ~10.8 cm wrist mast: ~88 deg horizontal FoV on a square frame,
-    # close clipping so the jaws are never cut off. No vertical_aperture: Lab's Camera defaults it
-    # to h_aperture*height/width = 5.376 for a 224x224 frame, and Camera._update_intrinsics ignores
-    # vertical_aperture entirely (fy = fx), so a 3.024 (16:9) value would both crop the square view
-    # vertically and make data.intrinsic_matrices disagree with the render (rev2, MAJOR).
-    def _wrist_spawn() -> Any:
-        return sim_utils.PinholeCameraCfg(**WRIST_CAMERA_OPTICS)
-
-    def _global_spawn() -> Any:
-        return sim_utils.PinholeCameraCfg(**GLOBAL_CAMERA_OPTICS)
+        d435: CameraCfg | None = None
+        d405: CameraCfg | None = None
+        pi_wide: CameraCfg | None = None
 
     def _camera_cfg(
         prim_path: str,
@@ -694,11 +681,19 @@ def _build_arena_classes() -> dict[str, type]:
             ),
         )
 
+    def _spawn_for(camera: dict[str, Any]) -> Any:
+        return sim_utils.PinholeCameraCfg(
+            focal_length=float(camera["focal_length"]),
+            focus_distance=float(camera["focus_distance"]),
+            horizontal_aperture=float(camera["horizontal_aperture"]),
+            clipping_range=tuple(camera["clipping_range"]),
+        )
+
     def make_camera_rig(spec: CameraRigSpec, robot_xy: Sequence[float]) -> Any:
         """Build the rig from the tested pure descriptor. Caller gates it on ``enable_cameras``."""
         rig = Go2Arx5CameraCfg()
         for name, camera in camera_rig_placeholders(spec, robot_xy).items():
-            spawn = _wrist_spawn() if "depth" in camera["data_types"] else _global_spawn()
+            spawn = _spawn_for(camera)
             setattr(
                 rig,
                 name,

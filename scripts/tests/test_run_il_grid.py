@@ -29,7 +29,7 @@ def write_manifest(path: Path, n_episodes: int = 200) -> None:
             "skill": "pick_place",
             "task": "Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0",
             "n_episodes": n_episodes,
-            "camera_keys": ["wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"],
+            "camera_keys": ["wrist_cam_rgb", "wrist_cam_depth"],
             "image_shape": [224, 224, 3],
             "fps": 20,
             "action_dim": 7,

@@ -248,7 +248,7 @@ def test_smoke_dry_run_resolves_the_plan(capsys):
     assert len(e["joint_groups"]["legs"]) == 12
     assert plan["environment"]["name"] == emb.ENV_NAME and plan["environment"]["options"]["pick_object"] == "sweet_potato"
     assert plan["environment"]["geometry"]["robot_yaw_rad"] == 0.0
-    assert plan["cameras"]["enabled"] is False and plan["cameras"]["camera_mode"] == "body"
+    assert plan["cameras"]["enabled"] is False and plan["cameras"]["camera_mode"] == "arm"
     assert plan["cameras"]["camera_resolution"] == 224 and plan["cameras"]["camera_randomization"] == "off"
     assert plan["steps"] == 30 and plan["env_kind"] == "mimic" and plan["problems"] == []
 
@@ -259,7 +259,7 @@ def test_camera_flags_flow_into_the_plan_and_lab_command(capsys):
         "generate",
         "--enable_cameras",
         "--camera_mode",
-        "body",
+        "arm",
         "--camera_resolution",
         "96",
         "--camera_randomization",
@@ -272,15 +272,15 @@ def test_camera_flags_flow_into_the_plan_and_lab_command(capsys):
     )
     assert rc == 0, err
     assert plan["cameras"] == {
-        "camera_mode": "body",
+        "camera_mode": "arm",
         "camera_resolution": 96,
         "camera_randomization": "light",
         "update_period_s": 0.0,
-        "camera_names": ["wrist_cam", "global_cam"],
+        "camera_names": ["wrist_cam"],
         "enabled": True,
     }
     cmd = plan["lab_command"]
-    for expected in ("--enable_cameras", "--camera_mode", "body", "--camera_resolution", "96", "--camera_randomization", "light"):
+    for expected in ("--enable_cameras", "--camera_mode", "arm", "--camera_resolution", "96", "--camera_randomization", "light"):
         assert expected in cmd
     assert am.camera_sensors_enabled(parse("smoke")) is False
     assert am.camera_sensors_enabled(parse("smoke", "--enable_cameras")) is True
@@ -596,7 +596,7 @@ def test_record_uses_scene_keys_not_in_scene_membership():
     source = (ROOT / "scripts" / "arena_mimic_go2_arx5.py").read_text()
     assert 'in env.scene:' not in source  # no membership test (only the docstring mentions the trap)
     assert "set(env.scene.keys())" in source
-    assert "camera_names = [n for n in (\"wrist_cam\", \"global_cam\") if n in scene_keys]" in source
+    assert "camera_names = [n for n in (\"wrist_cam\",) if n in scene_keys]" in source
 
 
 def test_camera_recorder_import_is_a_single_pinned_path(monkeypatch):
@@ -635,7 +635,7 @@ class _FakeSensor:
 
 class _FakeProofEnv:
     def __init__(self):
-        self.scene = {"wrist_cam": _FakeSensor(), "global_cam": _FakeSensor()}
+        self.scene = {"wrist_cam": _FakeSensor()}
 
 
 def _fake_imageio(monkeypatch, writes):
@@ -716,7 +716,7 @@ def test_debug_closeup_plan_does_not_alter_target_cameras(capsys, tmp_path):
     assert rc == 0, err
     assert plan["debug_closeup_camera"]["enabled"] is True
     assert plan["debug_closeup_camera"]["resolution"] == 256
-    assert plan["cameras"]["camera_names"] == ["wrist_cam", "global_cam"]
+    assert plan["cameras"]["camera_names"] == ["wrist_cam"]
     assert plan["cameras"]["camera_resolution"] == 224 and plan["cameras"]["enabled"] is False
     spec = am.debug_closeup_camera_spec(512)
     assert spec["data_types"] == ["rgb"] and spec["height"] == 512 and spec["width"] == 512

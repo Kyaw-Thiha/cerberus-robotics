@@ -13,12 +13,6 @@ policy:
       - 3
       - 224
       - 224
-    observation.images.global:
-      type: VISUAL
-      shape:
-      - 3
-      - 224
-      - 224
     observation.state:
       type: STATE
       shape:

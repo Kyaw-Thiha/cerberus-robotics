@@ -515,7 +515,7 @@ def save_event_stills(
     no_stills: bool = False,
     timeline: ProofTimeline | None = None,
 ) -> dict:
-    """Write before/at/after event stills (wrist + global RGB) into ``out_dir``.
+    """Write before/at/after event stills (selected arm wrist RGB) into ``out_dir``.
 
     ``frames_by_step`` maps control step -> {name: uint8 RGB frame}. The nearest captured frame to
     ``event_step - before``, ``event_step`` and ``event_step + after`` is saved as

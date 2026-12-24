@@ -84,7 +84,5 @@ camera:
   spec_config: policy/manipulation/demo_collection/sources/camera_recorder.yaml
   resolution: 224
   success_only: true
-  # q5 MEASURED on the Arena rig: wrist rgb+depth and global rgb. Global depth is part of the desired
-  # RGB-D spec (camera_recorder.yaml) but is NOT provided by the current robot-mounted front camera.
-  recorder_keys: [wrist_cam_rgb, wrist_cam_depth, global_cam_rgb]
-  desired_keys_not_in_rig: [global_cam_depth]
+  # Arm-only selected policy camera: wrist rgb+depth on the selected arm link (no global/front camera).
+  recorder_keys: [wrist_cam_rgb, wrist_cam_depth]

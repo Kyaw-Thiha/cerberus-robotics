@@ -38,7 +38,7 @@ DEFAULT_CONFIG = CONFIG_PATH
 PREDICATE_VERSION = "articulated_open_strict_v1"
 CHECK_DIR_REL = "outputs/s19_status/drawer/check"
 RECORD_DIR_REL = "data/demos/drawer_scripted"
-CAMERA_SCENE = {"wrist_cam_rgb": "wrist_cam", "wrist_cam_depth": "wrist_cam", "global_cam_rgb": "global_cam"}
+CAMERA_SCENE = {"wrist_cam_rgb": "wrist_cam", "wrist_cam_depth": "wrist_cam"}
 
 
 def _load_yaml(path: str | Path) -> dict[str, Any]:
@@ -90,10 +90,12 @@ def _validate_recording(rec: Mapping[str, Any], cfg_path: str | Path) -> dict[st
     unknown = sorted(set(keys) - set(CAMERA_SCENE))
     if unknown:
         raise ValueError(f"recording.recorder_keys unknown keys {unknown}")
-    if rec["camera_mode"] not in ("fixed", "body", "none"):
-        raise ValueError(f"recording.camera_mode must be fixed/body/none, got {rec['camera_mode']!r}")
-    if rec["camera_mode"] == "none" and "global_cam_rgb" in keys:
-        raise ValueError("global_cam_rgb requested with camera_mode=none")
+    if rec["camera_mode"] != "arm":
+        raise ValueError(
+            f"recording.camera_mode must be 'arm' (selected ARM-mounted policy camera), got {rec['camera_mode']!r}"
+        )
+    if any("global" in str(k).lower() for k in keys):
+        raise ValueError("global/front camera keys are not allowed; policy cameras are ARM-mounted only (wrist_cam_rgb)")
     if isinstance(rec["seed"], bool) or not isinstance(rec["seed"], int) or rec["seed"] < 0:
         raise ValueError("recording.seed must be a non-negative int")
     return dict(rec)
@@ -396,20 +398,12 @@ def _attach_cameras(env_cfg: Any, resolution: int, camera_mode: str) -> dict[str
     robot_xy = (layout.ROBOT_BASE_POS[0], layout.ROBOT_BASE_POS[1])
     placeholders = camera_rig_placeholders(spec, robot_xy)
     for name, cam in placeholders.items():
-        if "depth" in cam["data_types"]:
-            spawn = sim_utils.PinholeCameraCfg(
-                focal_length=2.8,
-                focus_distance=28.0,
-                horizontal_aperture=5.376,
-                clipping_range=(0.02, 1.0e3),
-            )
-        else:
-            spawn = sim_utils.PinholeCameraCfg(
-                focal_length=24.0,
-                focus_distance=400.0,
-                horizontal_aperture=20.955,
-                clipping_range=(0.1, 1.0e5),
-            )
+        spawn = sim_utils.PinholeCameraCfg(
+            focal_length=float(cam["focal_length"]),
+            focus_distance=float(cam["focus_distance"]),
+            horizontal_aperture=float(cam["horizontal_aperture"]),
+            clipping_range=tuple(cam["clipping_range"]),
+        )
         mount = cam["mount"]
         cfg = CameraCfg(
             prim_path=str(cam["prim_path"]),

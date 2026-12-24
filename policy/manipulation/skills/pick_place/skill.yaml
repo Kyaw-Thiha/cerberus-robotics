@@ -41,5 +41,4 @@ env_task_id: pick_place
 observation_modes:
   - proprio
   - wrist_rgbd
-  - global_rgbd
 version: "0.1.0"

@@ -140,7 +140,7 @@ def _manifest_doc(n=2):
         "skill": "pick_place",
         "task": "Cerberus-Go2Arx5-Stack-Cube-IK-Rel-v0",
         "n_episodes": n,
-        "camera_keys": ["wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"],
+        "camera_keys": ["wrist_cam_rgb", "wrist_cam_depth"],
         "image_shape": [224, 224, 3],
         "fps": 20,
         "action_dim": 7,

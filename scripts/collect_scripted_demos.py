@@ -7,7 +7,7 @@ What it wraps (decision logged in outputs/s18_status/pipe2.md):
   applies the q4 accepted physics baseline (padboxes 5 mm, drive 1000/100/50, hold as_run) and accepts
   --grasp_yaw_deg 0.0 (docs/place_box_c_runbook.md section 3);
 - demo_collection/sources/scripted (source identity, HDF5 episode data_source stamping, manifest);
-- demo_collection/sources/camera_recorder (wrist+global RGB-D spec; success-path only);
+- demo_collection/sources/camera_recorder (selected arm wrist RGB-D spec; success-path only);
 - scripts/host/kit_retry.py (launch-retry pattern from docs/arena_spike/kit_launch.py) for the 20-60% Kit
   launch crashes.
 
@@ -15,7 +15,7 @@ Success is scored by the pre-registered strict pick_place predicate
 (policy/manipulation/skills/pick_place/success.py). An episode is merged only when:
 1. the recorder exported it as successful and the trace/report score it strict_success (contact required; an
    attempt without contact probe data is NOT SCORED, never fabricated);
-2. it carries the required camera_obs keys (wrist rgb+depth, global rgb; q5 MEASURED keys).
+2. it carries the required camera_obs keys (selected arm wrist rgb+depth; no global/front camera).
 Every merge stamps attrs["data_source"]="scripted" on the episode group; a manifest is written.
 Resumable: existing episodes + merged shard markers in collection_state.json are kept across invocations;
 each launch writes its own shard directory and only strict-accepted episodes are copied into the cumulative
@@ -114,6 +114,10 @@ def validate_demos_config(cfg: Mapping[str, Any]) -> None:
         raise ValueError("camera.resolution must be positive")
     if not cam.get("recorder_keys"):
         raise ValueError("camera.recorder_keys must be a non-empty list")
+    if any("global" in str(k).lower() for k in cam["recorder_keys"]):
+        raise ValueError(
+            "camera.recorder_keys names a global/front camera; policy cameras are ARM-mounted only (wrist_cam_rgb)"
+        )
     scoring = cfg.get("scoring")
     if not isinstance(scoring, Mapping):
         raise ValueError("config is missing the 'scoring' mapping")

@@ -258,6 +258,13 @@ def iter_hdf5_episodes(
             success = bool(_attr(episode, "success", True))
             if not include_failed and not success:
                 continue
+            if "camera_obs" in episode:
+                legacy_global = [str(k) for k in episode["camera_obs"].keys() if "global" in str(k).lower()]
+                if legacy_global:
+                    raise VisionDatasetError(
+                        f"{name}: legacy global/front camera keys {legacy_global} present; policy cameras are "
+                        "ARM-mounted only now (wrist_cam_rgb), re-record the dataset with the selected arm camera"
+                    )
             if "actions" not in episode:
                 raise VisionDatasetError(f"{name}: missing actions")
             actions = _dataset_array(episode["actions"]).astype(np.float32)

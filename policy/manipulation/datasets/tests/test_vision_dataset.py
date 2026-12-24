@@ -17,14 +17,13 @@ def test_obs_spec_variants_and_dims():
     spec = obs_spec.load_observation_spec()
     vision = obs_spec.resolve_variant(spec, "vision")
     assert "observation.images.wrist" in vision["features"]
-    assert "observation.images.global" in vision["features"]
+    assert "observation.images.global" not in vision["features"]
     assert "observation.environment_state" not in vision["features"]
     priv = obs_spec.resolve_variant(spec, "privileged")
     assert "observation.environment_state" in priv["features"]
     assert priv["features"]["observation.environment_state"]["shape"] == [14]
     assert obs_spec.feature_keys(spec, "vision") == (
         "observation.images.wrist",
-        "observation.images.global",
         "observation.state",
     )
     assert obs_spec.feature_keys(spec, "privileged") == (
@@ -101,7 +100,7 @@ def test_synthetic_hdf5_vision_conversion(tmp_path):
     )
     assert written["episodes"] == 3
     assert written["frames"] == 15
-    assert written["video_keys"] == ["observation.images.wrist", "observation.images.global"]
+    assert written["video_keys"] == ["observation.images.wrist"]
     verify = vision_dataset.verify_root(root, obs_variant="vision")
     assert verify["ok"], verify["failures"]
     info = json.loads((root / "meta/info.json").read_text())
@@ -111,7 +110,7 @@ def test_synthetic_hdf5_vision_conversion(tmp_path):
     assert info["features"]["action"]["shape"] == [7]
     assert info["video_path"] == "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"
     assert (root / "videos/observation.images.wrist/chunk-000/file-000.mp4").stat().st_size > 0
-    assert (root / "videos/observation.images.global/chunk-000/file-000.mp4").stat().st_size > 0
+    assert not (root / "videos/observation.images.global").exists()
     import pyarrow.parquet as pq
 
     data = pq.read_table(root / "data/chunk-000/file-000.parquet")
@@ -140,7 +139,7 @@ def test_synthetic_hdf5_vision_conversion(tmp_path):
     assert np.asarray(stats["observation.state/std"]).shape == (15,)
     assert np.asarray(stats["action/std"]).shape == (7,)
     assert np.asarray(stats["observation.images.wrist/std"]).shape == (3, 1, 1)
-    assert np.asarray(stats["observation.images.global/mean"]).shape == (3, 1, 1)
+    assert "observation.images.global/mean" not in stats
 
 
 def test_synthetic_hdf5_privileged_conversion(tmp_path):
@@ -427,7 +426,7 @@ def test_recompute_stats_cli_rewrites_only_stats_json(tmp_path):
                 np.asarray(good_stats[f"{key}/{stat}"], dtype=np.float64),
                 atol=1e-5,
             ), f"{key}/{stat}"
-    for vkey in ("observation.images.wrist", "observation.images.global"):
+    for vkey in ("observation.images.wrist",):
         assert np.asarray(recomputed[f"{vkey}/mean"]).shape == (3, 1, 1)
         assert np.asarray(recomputed[f"{vkey}/std"]).shape == (3, 1, 1)
         assert np.allclose(

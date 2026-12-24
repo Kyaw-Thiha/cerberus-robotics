@@ -622,7 +622,7 @@ def _make_adapter(env_state: dict[str, Any], num_envs: int, dt: float) -> Any:
     state = dict(env_state)
     state.setdefault("env_id", "go2_arx5_kitchen_pick_and_place")
     state.setdefault("scene", "lightwheel:1:1")
-    state.setdefault("camera_mode", "none")
+    state.setdefault("camera_mode", "arm")
     state.setdefault("camera_sensors", {})
     state.setdefault("image_resolution", [224, 224])
     state.setdefault("control_rate_hz", 1.0 / float(dt))

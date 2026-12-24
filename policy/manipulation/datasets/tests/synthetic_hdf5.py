@@ -6,7 +6,7 @@ Default ``layout="real"`` mirrors the box HDF5 structure measured on the real da
   states/rigid_object/<asset>/root_pose (T,7) + root_velocity
   states/articulation/robot/{root_pose,joint_position,joint_velocity,root_velocity} (T,..)
   obs/{joint_pos,joint_vel,eef_pos,eef_quat,gripper_pos,actions}
-  camera_obs/{wrist_cam_rgb,global_cam_rgb,wrist_cam_depth}
+  camera_obs/{wrist_cam_rgb,wrist_cam_depth}
   actions (T,7)
 ``layout="legacy"`` keeps the older flat root_pos/root_quat fixture for backward-compat tests.
 """
@@ -79,7 +79,6 @@ def write_synthetic_hdf5(
             obs.create_dataset("actions", data=actions)
             cam = demo.create_group("camera_obs")
             cam.create_dataset("wrist_cam_rgb", data=_rgb_frames(ep, n, 0, resolution, resolution))
-            cam.create_dataset("global_cam_rgb", data=_rgb_frames(ep, n, 33, resolution, resolution))
             cam.create_dataset(
                 "wrist_cam_depth", data=np.ones((n, resolution, resolution, 1), dtype=np.float32)
             )
@@ -127,7 +126,7 @@ def write_synthetic_hdf5(
     return path
 
 
-DRAWER_CAMERA_KEYS = ("wrist_cam_rgb", "global_cam_rgb")
+DRAWER_CAMERA_KEYS = ("wrist_cam_rgb",)
 
 
 def write_synthetic_drawer_hdf5(

@@ -34,7 +34,6 @@ def _payload(T=4, res=224, n_robot=20, n_cab=4):
     cams = {
         "wrist_cam_rgb": np.zeros((T, res, res, 3), dtype=np.uint8),
         "wrist_cam_depth": np.ones((T, res, res, 1), dtype=np.float32),
-        "global_cam_rgb": np.zeros((T, res, res, 3), dtype=np.uint8),
     }
     initial_state = {
         "articulation": {
@@ -83,7 +82,7 @@ def test_load_config_committed_and_validation(tmp_path):
     assert cfg.recording["check_episodes"] == 10
     assert cfg.recording["check_min_strict"] == 8
     assert cfg.recording["record_min_strict"] == 100
-    assert cfg.recording["recorder_keys"] == ["wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"]
+    assert cfg.recording["recorder_keys"] == ["wrist_cam_rgb", "wrist_cam_depth"]
 
     doc = rd._load_yaml(rd.DEFAULT_CONFIG)
     doc["status"] = "MEASURED"
@@ -110,7 +109,7 @@ def test_dry_run_plan_check_and_record(capsys, tmp_path):
     assert plan_check["target_strict_episodes"] == 10
     assert plan_check["min_strict_required"] == 8
     assert plan_check["status"] == "UNTESTED_IN_SIMULATOR"
-    assert set(plan_check["recorder_keys"]) == {"wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"}
+    assert set(plan_check["recorder_keys"]) == {"wrist_cam_rgb", "wrist_cam_depth"}
 
     plan_record = rd.build_plan(
         parser.parse_args(["--mode", "record", "--out-dir", str(tmp_path / "out")]),
@@ -140,7 +139,7 @@ def test_write_episode_group_hdf5_layout_and_attrs():
             predicate_version="articulated_open_strict_v1",
             task="open the top drawer",
             image_shape=(224, 224, 3),
-            camera_keys=["wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"],
+            camera_keys=["wrist_cam_rgb", "wrist_cam_depth"],
         )
     assert info["episode_key"] == "demo_0" and info["num_samples"] == 4
     fobj = open_h5.store[str(path)]
@@ -222,7 +221,6 @@ def test_assemble_payload_shapes_match_actions():
     cameras = {
         "wrist_cam_rgb": [np.zeros((224, 224, 3), dtype=np.uint8) for _ in range(T)],
         "wrist_cam_depth": [np.zeros((224, 224, 1), dtype=np.float32) for _ in range(T)],
-        "global_cam_rgb": [np.zeros((224, 224, 3), dtype=np.uint8) for _ in range(T)],
     }
     payload = rd._assemble_payload(
         actions=[np.zeros(10, dtype=np.float32) for _ in range(T)],
@@ -247,7 +245,7 @@ def test_manifest_records_drawer_action_and_obs_dims(tmp_path):
     m = load_manifest(path)
     assert m.data_source == "scripted" and m.skill == "articulated_open" and m.task == "drawer"
     assert m.n_episodes == 10 and m.action_dim == 10 and m.obs_dim == 57
-    assert m.camera_keys == ("wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb")
+    assert m.camera_keys == ("wrist_cam_rgb", "wrist_cam_depth")
     assert m.image_shape == (224, 224, 3) and m.fps == 20.0
     with pytest.raises(ValueError, match="n_episodes"):
         rd.write_manifest(tmp_path, cfg, 0)

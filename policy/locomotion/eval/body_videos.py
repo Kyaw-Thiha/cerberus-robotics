@@ -58,6 +58,44 @@ def _scenario_filter(raw: Any) -> list[str] | None:
 
 
 VIDEO_FIRST_SCENARIOS = ("standing_normal", "standing_low", "walking_reach", "replay_path_true")
+FRAME_CHECK_COUNT = 3
+FRAME_FLAT_STD = 1.0
+
+
+def _frame_uint8(frame: Any) -> np.ndarray:
+    """Normalise a captured frame to H x W x 3 uint8 RGB."""
+    arr = np.asarray(frame)
+    if arr.ndim == 2:
+        arr = np.repeat(arr[..., None], 3, axis=-1)
+    if arr.ndim != 3 or arr.shape[-1] < 3:
+        raise ValueError(f"viewport frame must be H x W x 3, got {arr.shape}")
+    arr = arr[..., :3]
+    if arr.dtype != np.uint8:
+        values = arr.astype(np.float64)
+        if values.size and float(np.nanmax(values)) <= 1.0 + 1e-6:
+            values = values * 255.0
+        arr = np.clip(np.nan_to_num(values), 0.0, 255.0).astype(np.uint8)
+    return np.ascontiguousarray(arr)
+
+
+def _frame_stats(frame: Any) -> dict[str, Any]:
+    """Mean and per-channel spatial std of a frame; flat means almost one colour."""
+    arr = _frame_uint8(frame).astype(np.float64)
+    channel_std = arr.std(axis=(0, 1))
+    gray = arr.mean(axis=-1)
+    return {
+        "height": int(arr.shape[0]),
+        "width": int(arr.shape[1]),
+        "mean": float(gray.mean()),
+        "std": float(channel_std.max()),
+        "channel_std": [float(v) for v in channel_std],
+        "min": int(arr.min()),
+        "max": int(arr.max()),
+    }
+
+
+def _frame_is_flat(frame: Any, max_std: float = FRAME_FLAT_STD) -> bool:
+    return bool(_frame_stats(frame)["std"] <= float(max_std))
 
 
 def _order_video_clips(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -331,16 +369,10 @@ def _update_scene(raw_env: Any, env_index: int, markers: dict[str, Any], video_c
     _draw_axes(markers, "target", target_w, target_q_w, video_cfg)
     _draw_axes(markers, "hand", hand_w, hand_q_w, video_cfg)
 
-    points = torch.cat([root_pos, hand_w, target_w], dim=0)
-    centre = points.mean(dim=0, keepdim=True)
-    radius = float(torch.linalg.norm(points - centre, dim=-1).max().item())
-    direction = torch.tensor(video_cfg["camera_eye_offset_m"], device=root_pos.device, dtype=root_pos.dtype)
-    direction = direction / torch.linalg.norm(direction).clamp_min(1e-12)
-    distance = max(
-        float(video_cfg["camera_min_distance_m"]),
-        2.0 * radius + float(video_cfg["camera_target_margin_m"]),
-    )
-    eye = centre + direction.reshape(1, 3) * distance
+    # S22 framing: fixed offset from the robot root (it filmed correctly before).
+    centre = root_pos + torch.tensor([0.0, 0.0, 0.10], device=root_pos.device, dtype=root_pos.dtype)
+    offset = torch.tensor(video_cfg["camera_eye_offset_m"], device=root_pos.device, dtype=root_pos.dtype)
+    eye = centre + offset.reshape(1, 3)
     lookat = centre
     for viz in raw_env.sim.visualizers:
         if hasattr(viz, "reapply_origin"):
@@ -388,6 +420,8 @@ def _replay_body(
     *,
     stride: int,
     on_started: Any = None,
+    max_steps: int | None = None,
+    probe_png: str | Path | None = None,
 ) -> dict[str, Any]:
     from policy.locomotion.core.script_utils import capture_viewport_frame, point_viewport_at_env
 
@@ -401,16 +435,25 @@ def _replay_body(
     _show_only(env.unwrapped, env_id)
     cmd = record["command"]
     steps = int(record["steps"])
+    if max_steps is not None:
+        steps = min(steps, int(max_steps))
     dt = float(record["dt"])
     start = record["start_state"]
+
+    def _first_steps(values: Any) -> np.ndarray:
+        arr = np.asarray(values, dtype=np.float32)
+        if arr.ndim >= 1 and arr.shape[0] >= steps:
+            return arr[:steps]
+        return arr
+
     command = {
-        "hand_pos": _broadcast_path(cmd["hand_pos"], num_envs),
-        "hand_quat": _broadcast_path(cmd["hand_quat"], num_envs),
-        "base_lin_vel": _broadcast_constant(cmd["base_lin_vel"], num_envs, "base_lin_vel"),
-        "base_yaw_rate": _broadcast_constant(cmd["base_yaw_rate"], num_envs, "base_yaw_rate"),
+        "hand_pos": _broadcast_path(_first_steps(cmd["hand_pos"]), num_envs),
+        "hand_quat": _broadcast_path(_first_steps(cmd["hand_quat"]), num_envs),
+        "base_lin_vel": _broadcast_constant(_first_steps(cmd["base_lin_vel"]), num_envs, "base_lin_vel"),
+        "base_yaw_rate": _broadcast_constant(_first_steps(cmd["base_yaw_rate"]), num_envs, "base_yaw_rate"),
         "arm_targets": None
         if cmd.get("arm_targets") is None
-        else _broadcast_path(cmd["arm_targets"], num_envs),
+        else _broadcast_path(_first_steps(cmd["arm_targets"]), num_envs),
         "static_smooth": False,
         "move_duration_s": float(cmd["move_duration_s"]),
         "initial_arm_stowed": bool(cmd.get("initial_arm_stowed", False)),
@@ -418,12 +461,34 @@ def _replay_body(
     }
     frames: list[np.ndarray] = []
     capture_steps: list[int] = []
+    frame_checks: list[dict[str, Any]] = []
+    black_state = {"black": False, "stats": None}
+
+    def _capture(raw: Any, step: int) -> None:
+        _update_scene(raw, env_id, markers, video_cfg)
+        frame = _frame_uint8(capture_viewport_frame(raw))
+        frames.append(frame)
+        capture_steps.append(int(step))
+        check_count = 1 if probe_png is not None else FRAME_CHECK_COUNT
+        if len(frame_checks) < check_count:
+            frame_checks.append(_frame_stats(frame))
+        if (
+            not black_state["black"]
+            and len(frame_checks) >= check_count
+            and all(float(st["std"]) <= FRAME_FLAT_STD for st in frame_checks)
+        ):
+            black_state["black"] = True
+            black_state["stats"] = frame_checks[-1]
 
     def on_step(step: int, raw: Any) -> None:
+        if black_state["black"]:
+            return
+        if probe_png is not None:
+            if step == steps - 1:
+                _capture(raw, step)
+            return
         if step % int(stride) == 0:
-            _update_scene(raw, env_id, markers, video_cfg)
-            frames.append(np.asarray(capture_viewport_frame(raw)))
-            capture_steps.append(int(step))
+            _capture(raw, step)
 
     run = common.run_eval_loop(
         env,
@@ -494,7 +559,7 @@ def _replay_body(
                 f"restore {first['field']}: {first['diff']:.4g} > {first['tolerance']:.4g}"
             )
         annotated.append(_annotate(frame, lines))
-    return {
+    result = {
         "body": entry["body"],
         "frames": annotated,
         "replay_label": label,
@@ -507,7 +572,27 @@ def _replay_body(
         "restore_mismatches": restore_mismatches,
         "restore_diffs": run.get("restore_diffs"),
         "fall_step": fall_step,
+        "steps": int(steps),
+        "black": bool(black_state["black"]),
+        "frame_stats": black_state["stats"] if black_state["black"] else (frame_checks[0] if frame_checks else None),
+        "probe_png": None if probe_png is None else str(probe_png),
     }
+    if probe_png is not None:
+        png_path = Path(probe_png)
+        png_path.parent.mkdir(parents=True, exist_ok=True)
+        import cv2
+
+        image = annotated[-1] if annotated else np.zeros((64, 64, 3), dtype=np.uint8)
+        cv2.imwrite(str(png_path), image)
+        result["probe_png"] = str(png_path)
+        print(
+            f"[probe] {entry['body']} {scenario_name} ep{env_id}: steps={steps} "
+            f"frames={len(frames)} black={result['black']} stats={result['frame_stats']} png={png_path}",
+            flush=True,
+        )
+        if result["black"]:
+            print(f"[probe] BLACK frame written to {png_path}", flush=True)
+    return result
 
 
 def _compose_side_by_side(panels: list[list[np.ndarray]]) -> list[np.ndarray]:
@@ -542,8 +627,6 @@ def _record_clip(
     fps: int,
     on_started: Any = None,
 ) -> None:
-    import imageio
-
     out_path = Path(clip["out"])
     out_path.parent.mkdir(parents=True, exist_ok=True)
     panels: list[list[np.ndarray]] = []
@@ -563,6 +646,19 @@ def _record_clip(
             stride=stride,
             on_started=on_started,
         )
+        entry["black"] = bool(result.get("black"))
+        entry["frame_stats"] = result.get("frame_stats")
+        if result.get("black"):
+            entry["replay_differs"] = result.get("replay_differs")
+            clip["status"] = "BLACK"
+            clip["black"] = True
+            clip["frame_stats"] = result.get("frame_stats")
+            clip["frames"] = len(result.get("frames") or [])
+            print(
+                f"[video] {clip['name']}: BLACK frame stats={result.get('frame_stats')}",
+                flush=True,
+            )
+            return
         entry["replay_label"] = result["replay_label"]
         entry["replay_no_fall"] = result["replay_no_fall"]
         entry["replay_reached"] = result["replay_reached"]
@@ -595,6 +691,8 @@ def _record_clip(
                 }
             )
         panels.append(result["frames"])
+    import imageio
+
     combined = _compose_side_by_side(panels)
     writer = imageio.get_writer(str(out_path), fps=int(fps))
     try:
@@ -611,6 +709,7 @@ def _record_clip(
 def video_identity(args: argparse.Namespace, plan: dict[str, Any], cfg: dict[str, Any], stride: int, fps: int) -> dict[str, Any]:
     return {
         "script": SENSOR_SCRIPT,
+        "revision": 2,  # black-frame safety / S22 root camera framing; ignore pre-fix resume records
         "bodies": list(args.body),
         "clips": [
             {
@@ -662,6 +761,11 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--device", default=None)
     ap.add_argument("--resume", action="store_true", help="skip clips already recorded (same config hash)")
+    ap.add_argument(
+        "--probe",
+        action="store_true",
+        help="film 20 steps of the first record, write one PNG, exit",
+    )
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
     if add_launcher:
         from common.cerberus_compat.launcher import add_launcher_args
@@ -734,6 +838,32 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 bodies_loaded[body_name] = (body, card)
             markers = _make_markers(cfg["video"])
+            if args.probe:
+                clip = pending[0]
+                entry = clip["bodies"][0]
+                record = _load_record(entry["body_json"], entry["body"], clip["scenario"], clip["episode_id"])
+                body, card = bodies_loaded[entry["body"]]
+                probe_png = Path(args.out_dir) / "probe.png"
+                result = _replay_body(
+                    env,
+                    body,
+                    card,
+                    clip,
+                    entry,
+                    record,
+                    cfg,
+                    markers,
+                    stride=1,
+                    on_started=_on_started,
+                    max_steps=20,
+                    probe_png=probe_png,
+                )
+                print(
+                    f"[probe] wrote {result.get('probe_png')} black={result.get('black')} "
+                    f"body={entry['body']} scenario={clip['scenario']} episode={clip['episode_id']}",
+                    flush=True,
+                )
+                return 0
             for clip in pending:
                 t0 = time.monotonic()
                 _record_clip(

@@ -995,3 +995,81 @@ def test_body_identity_tolerates_missing_target_task_config():
     scenarios = body_test.resolve_scenarios(cfg)
     identity = body_test._body_identity(args, "go2_arx5_joint_body_v2", card, cfg, replay, scenarios)
     assert len(identity) == 12
+
+
+def _video_main_mocks(monkeypatch, tmp_path, name, *, record_clip=None, replay_body=None):
+    events = []
+
+    class _App:
+        def close(self):
+            events.append("app_closed")
+
+    class _Env:
+        num_envs = 4
+        device = "cpu"
+
+        def close(self):
+            events.append("env_closed")
+
+    body_dir = tmp_path / "body_test"
+    _write_body_test_json(body_dir / f"body_test_{name}.json", name, _video_body_rows())
+    out_dir = tmp_path / "videos"
+    monkeypatch.setattr(videos.common, "launch_app", lambda args, enable_cameras=True: _App())
+    monkeypatch.setattr(
+        videos.common, "setup_whole_body_play", lambda args, num_envs, capture=False: (_Env(), object())
+    )
+    monkeypatch.setattr(
+        videos.common, "load_card", lambda body_name: {"_path": str(tmp_path / "card.yaml"), "checkpoint_path": "mock.pt"}
+    )
+    monkeypatch.setattr(videos.common, "load_body_backend", lambda *a, **k: SimpleNamespace())
+    monkeypatch.setattr(videos, "_make_markers", lambda cfg: {})
+    if record_clip is not None:
+        monkeypatch.setattr(videos, "_record_clip", record_clip)
+    if replay_body is not None:
+        monkeypatch.setattr(videos, "_replay_body", replay_body)
+    return body_dir, out_dir, events
+
+
+def test_videos_probe_films_20_steps_writes_one_png_and_exits(tmp_path, monkeypatch):
+    _stub_isaaclab_app(monkeypatch)
+    name = "go2_arx5_joint_body_v1"
+    calls = []
+
+    def fake_replay_body(env, body, card, clip, entry, record, cfg, markers, *, stride, on_started=None,
+                         max_steps=None, probe_png=None):
+        calls.append((clip["name"], entry["body"], stride, max_steps, str(probe_png)))
+        Path(probe_png).parent.mkdir(parents=True, exist_ok=True)
+        Path(probe_png).write_bytes(b"png")
+        return {"probe_png": str(probe_png), "black": False, "frame_stats": {"std": 10.0}}
+
+    body_dir, out_dir, events = _video_main_mocks(monkeypatch, tmp_path, name, replay_body=fake_replay_body)
+    rc = videos.main([
+        "--body", name, "--body-json", str(body_dir), "--fall-json", str(tmp_path / "fall"),
+        "--out-dir", str(out_dir), "--probe",
+    ])
+    assert rc == 0
+    assert calls == [("standing_normal__ep0000__reached", name, 1, 20, str(out_dir / "probe.png"))]
+    assert (out_dir / "probe.png").read_bytes() == b"png"
+    assert not (out_dir / "body_videos.json").exists()
+    assert events == ["env_closed", "app_closed"]
+
+
+def test_videos_black_clip_writes_videos_not_ok(tmp_path, monkeypatch, capsys):
+    _stub_isaaclab_app(monkeypatch)
+    name = "go2_arx5_joint_body_v1"
+
+    def fake_record_clip(env, bodies_loaded, clip, cfg, markers, *, stride, fps, on_started=None):
+        clip["status"] = "BLACK"
+        clip["black"] = True
+        print(f"[video] {clip['name']}: BLACK", flush=True)
+
+    body_dir, out_dir, _ = _video_main_mocks(monkeypatch, tmp_path, name, record_clip=fake_record_clip)
+    rc = videos.main([
+        "--body", name, "--body-json", str(body_dir), "--fall-json", str(tmp_path / "fall"),
+        "--out-dir", str(out_dir), "--max-clips", "1",
+    ])
+    assert rc == 0
+    payload = json.loads((out_dir / "body_videos.json").read_text())
+    assert payload["videos_ok"] is False and payload["status"] == "PARTIAL"
+    assert payload["clips"][0]["status"] == "BLACK" and payload["clips"][0]["black"] is True
+    assert "BLACK" in capsys.readouterr().out

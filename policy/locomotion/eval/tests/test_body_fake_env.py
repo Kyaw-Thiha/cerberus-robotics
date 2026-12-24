@@ -1126,9 +1126,8 @@ def test_videos_replay_restore_mismatch_marks_picture_and_keeps_filming(monkeypa
     import policy.locomotion.core.script_utils as script_utils
 
     monkeypatch.setattr(script_utils, "point_viewport_at_env", lambda raw_env, env_index: None)
-    monkeypatch.setattr(
-        script_utils, "capture_viewport_frame", lambda raw_env: np.zeros((4, 4, 3), dtype=np.uint8)
-    )
+    normal = np.arange(4 * 4 * 3, dtype=np.uint8).reshape(4, 4, 3)
+    monkeypatch.setattr(script_utils, "capture_viewport_frame", lambda raw_env: normal.copy())
     clip = {"name": "standing_normal__ep0000__not_reached", "scenario": "standing_normal", "episode_id": 0}
     entry = {"body": "go2_arx5_joint_body_v1", "expected_label": "not_reached"}
     result = videos._replay_body(
@@ -1144,3 +1143,106 @@ def test_videos_replay_restore_mismatch_marks_picture_and_keeps_filming(monkeypa
     assert any(body_test.ROLL_SIGN_TEXT in line for line in seen_lines[0])
     assert any(body_test.PITCH_SIGN_TEXT in line for line in seen_lines[0])
     assert not any("nose up" in line for lines in seen_lines for line in lines)
+
+
+def _video_record(card, steps: int = 8, episode_id: int = 0) -> dict:
+    raw = FakeEnv(1, card)
+    start = common.capture_start_state(raw, torch, [0])
+    start_state = {key: value[0] for key, value in start.items()}
+    p, q = common.stowed_hand_pose(np.zeros(6))
+    return {
+        "episode_id": episode_id,
+        "scenario": "standing_normal",
+        "family": "static",
+        "seeds": {"env": 301},
+        "steps": int(steps),
+        "dt": 0.02,
+        "start_state": start_state,
+        "command": {
+            "hand_pos": np.tile(np.asarray(p, dtype=np.float64)[None], (steps, 1)).tolist(),
+            "hand_quat": np.tile(np.asarray(q, dtype=np.float64)[None], (steps, 1)).tolist(),
+            "base_lin_vel": np.zeros((steps, 2), dtype=np.float64).tolist(),
+            "base_yaw_rate": np.zeros((steps, 1), dtype=np.float64).tolist(),
+            "arm_targets": None,
+            "reset_hand_pos": np.asarray(p, dtype=np.float64).tolist(),
+            "reset_hand_quat": np.asarray(q, dtype=np.float64).tolist(),
+            "static_smooth": False,
+            "move_duration_s": 0.02,
+            "initial_arm_stowed": False,
+            "payload_kg": 0.0,
+        },
+    }
+
+
+def test_black_and_normal_frame_detection():
+    black = np.zeros((32, 48, 3), dtype=np.uint8)
+    assert videos._frame_is_flat(black) is True
+    red = np.full((32, 48, 3), (255, 0, 0), dtype=np.uint8)
+    assert videos._frame_is_flat(red) is True
+    normal = np.tile(np.linspace(0, 255, 48, dtype=np.uint8)[None, :, None], (32, 1, 3))
+    assert videos._frame_is_flat(normal) is False
+    stats = videos._frame_stats(normal)
+    assert stats["std"] > 50.0 and stats["mean"] > 100.0
+    assert videos._frame_is_flat(np.zeros((8, 8, 3), dtype=np.float32)) is True
+    assert videos._frame_stats(black)["std"] == 0.0
+
+
+def test_probe_films_20_steps_writes_png_and_black_replay_is_flagged(tmp_path, monkeypatch):
+    cfg = common.load_eval_config("body_test.yaml")
+    card = _card("go2_arx5_joint_body_v1")
+    raw = FakeEnv(1, card)
+    record = _video_record(card, steps=25)
+    monkeypatch.setattr(videos, "_show_only", lambda raw_env, env_index: None)
+    monkeypatch.setattr(videos, "_update_scene", lambda raw_env, env_index, markers, video_cfg: None)
+    import policy.locomotion.core.script_utils as script_utils
+
+    monkeypatch.setattr(script_utils, "point_viewport_at_env", lambda raw_env, env_index: None)
+    normal = np.tile(np.linspace(0, 255, 48, dtype=np.uint8)[None, :, None], (32, 1, 3))
+    monkeypatch.setattr(script_utils, "capture_viewport_frame", lambda raw_env: normal.copy())
+    clip = {"name": "standing_normal__ep0000__reached", "scenario": "standing_normal", "episode_id": 0}
+    entry = {"body": "go2_arx5_joint_body_v1", "expected_label": "reached"}
+    probe_png = tmp_path / "probe.png"
+    result = videos._replay_body(
+        Wrapper(raw), _body("go2_arx5_joint_body_v1"), card, clip, entry, record, cfg, {},
+        stride=1, max_steps=20, probe_png=probe_png,
+    )
+    assert probe_png.is_file() and Path(result["probe_png"]) == probe_png
+    assert result["black"] is False and len(result["frames"]) == 1 and result["steps"] == 20
+    assert result["frame_stats"]["std"] > 1.0
+
+    monkeypatch.setattr(script_utils, "capture_viewport_frame", lambda raw_env: np.zeros((32, 48, 3), dtype=np.uint8))
+    raw2 = FakeEnv(1, card)
+    black_result = videos._replay_body(
+        Wrapper(raw2), _body("go2_arx5_joint_body_v1"), card, clip, entry, record, cfg, {}, stride=1
+    )
+    assert black_result["black"] is True
+    assert len(black_result["frames"]) == 3
+    assert black_result["frame_stats"]["std"] == 0.0
+
+
+def test_record_clip_marks_black_status_and_prints(monkeypatch, capsys):
+    clip = {
+        "name": "standing_normal__ep0000__reached",
+        "scenario": "standing_normal",
+        "episode_id": 0,
+        "out": "/tmp/should_not_write.mp4",
+        "bodies": [{"body": "go2_arx5_joint_body_v1", "body_json": "unused.json", "expected_label": "reached"}],
+    }
+    monkeypatch.setattr(
+        videos, "_load_record", lambda path, body, scenario, episode: {"episode_id": 0}
+    )
+    monkeypatch.setattr(
+        videos,
+        "_replay_body",
+        lambda *a, **k: {
+            "black": True, "frame_stats": {"mean": 0.0, "std": 0.0},
+            "replay_differs": False, "frames": [np.zeros((4, 4, 3), dtype=np.uint8)],
+        },
+    )
+    videos._record_clip(
+        env=None, bodies_loaded={"go2_arx5_joint_body_v1": (None, {})}, clip=clip,
+        cfg={"video": {}}, markers={}, stride=1, fps=25,
+    )
+    assert clip["status"] == "BLACK" and clip["black"] is True
+    assert clip["bodies"][0]["black"] is True
+    assert "BLACK" in capsys.readouterr().out

@@ -284,3 +284,13 @@ existing JEPLO CTS `--resume-checkpoint` path. S20 source: `outputs/s20_status/b
 - DART noise 0.005 recorder: `scripts/record_pick_place_dart.py` adds N(0, 0.005) to the 6 pose-delta dims, stores the clean expert action as the `actions` label, and expands layout by 0.03 m / why — broaden demo variation / default — unaugmented scripted recorder.
 - v2.1 sampler widened (carry configuration): fifth carry mode (weight 0.20; carry pose `[0.0, 1.94, 1.30, -0.95, 0.0, 0.28]` rad; base speeds 0.5/0.75/1.0 m/s) + warm start from v2 it18965 (`model_18965.pt`) / why — retrain rule fired / default — fresh v2 recipe without carry mode or warm start.
 - Drawer-teacher checkpoint selection: last stable fixed checkpoint `it300` from deterministic eval of fixed 200/300/400 (not cumulative-average best) / why — it400 collapsed to 1/256 / default — cumulative-average/best-metric checkpoint.
+
+### Joint body recipe v2 (S23)
+
+Configs `joint_body_v2*.yaml` are overlays (`extends`) on `joint_body_v1`; same task code. All numbers below: simulation, nearly flat ground, one training seed.
+
+- Level body: `-2.5 * (roll^2 + pitch^2)`, off when standing with low or high targets. Weight and shape: QuadArm-VLA Table D.5 (2611.40244, paper only, no code used); the switch by target type is ours.
+- Hand position and hand angle are separate rewards, each wide plus narrow. Idea: Isaac Lab Reach task (BSD-3-Clause), coarse plus fine terms; weights are ours.
+- Low and high targets come from a pool made forwards from legal body and arm poses (`reachable_targets.py`), so every target can be reached. Ours. Before, only 26% of the low test targets could be reached with the right angle (MEASURED, n = 256, CPU kinematics).
+- MEASURED (S22 checkpoint to v2, 3 h 54 min of training): normal targets reached 15.5% to 89.0% (n = 1,024), low 0.8% to 28.1% (n = 256), mean roll while walking -15.4 to -8.2 degrees (n = 1,024).
+- Box lesson: Ubuntu's automatic updates restarted GPU services under running jobs; `provision.sh` now switches them off.

@@ -34,7 +34,8 @@ command:
 rate_hz: 50
 name: go2_arx5_joint_body_v2
 backend: policy.locomotion.bodies.joint_body:JointBodyV1
-checkpoint_path: s23/checkpoints/go2_arx5_joint_body_v2/checkpoint/model.pt
+# R2 path (partial: low targets, the fast replay and a level body while walking miss their goals; nearly flat ground only).
+checkpoint_path: s23/checkpoints/go2_arx5_joint_body_v2_partial/checkpoint/model_5983.pt
 checkpoint_available: false
 licence: GPL-3.0
 native_task_id: Isaac-WholeBody-JeploLab3-Play-v1

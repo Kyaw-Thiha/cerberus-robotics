@@ -44,7 +44,7 @@ def _body_scenarios(body_json: dict[str, Any] | None, body: str) -> dict[str, An
     if body_json is None:
         return {}
     payload = (body_json.get("bodies") or {}).get(body) or {}
-    return payload.get("scenarios") or {}
+    return payload.get("scenarios") or payload.get("cells") or {}
 
 
 def _scenario_filter(raw: Any) -> list[str] | None:
@@ -57,7 +57,18 @@ def _scenario_filter(raw: Any) -> list[str] | None:
     return names
 
 
-VIDEO_FIRST_SCENARIOS = ("standing_normal", "standing_low", "walking_reach", "replay_path_true")
+VIDEO_PRIORITY = (
+    "standing_low_holdable",
+    "standing_low",
+    "standing_floor",
+    "walking_look",
+    "stairs_15_up",
+    "box_20",
+    "standing_normal",
+    "walking_reach",
+    "replay_path_true",
+    "stairs_15_down",
+)
 FRAME_CHECK_COUNT = 3
 FRAME_FLAT_STD = 1.0
 
@@ -99,19 +110,21 @@ def _frame_is_flat(frame: Any, max_std: float = FRAME_FLAT_STD) -> bool:
 
 
 def _order_video_clips(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Early-stop-friendly order: first reached/not-reached pair per scenario, then second pairs, then rest."""
+    """Priority order for a time limit: first passed + failed pair of each scenario, then the rest."""
     by_scenario: dict[str, list[dict[str, Any]]] = {}
     for clip in clips:
         by_scenario.setdefault(str(clip["scenario"]), []).append(clip)
-    priority = [name for name in VIDEO_FIRST_SCENARIOS if name in by_scenario]
+    priority = [name for name in VIDEO_PRIORITY if name in by_scenario]
     other = [name for name in by_scenario if name not in priority]
     groups: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for name, items in by_scenario.items():
-        bucket = {"reached": [], "not_reached": [], "other": []}
+        bucket = {"pass": [], "fail": [], "other": []}
         for clip in items:
             label = str(clip["bodies"][0]["expected_label"]) if clip.get("bodies") else ""
-            if label in ("reached", "not_reached"):
-                bucket[label].append(clip)
+            if label in ("reached", "success"):
+                bucket["pass"].append(clip)
+            elif label in ("not_reached", "fall", "timeout"):
+                bucket["fail"].append(clip)
             else:
                 bucket["other"].append(clip)
         groups[name] = bucket
@@ -121,7 +134,7 @@ def _order_video_clips(clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
         while True:
             added = False
             for name in priority:
-                for label in ("reached", "not_reached"):
+                for label in ("pass", "fail"):
                     bucket = groups[name][label]
                     if round_index < len(bucket):
                         ordered.append(bucket[round_index])
@@ -147,8 +160,10 @@ def plan_videos(
     standing_only: bool = False,
     scenarios: Any = None,
     max_clips: int | None = None,
+    terrain_dir: str | Path | None = None,
+    side_by_side: bool = False,
 ) -> dict[str, Any]:
-    """Plan one side-by-side clip per recorded episode of the configured video scenarios."""
+    """Plan one clip per recorded episode (one body per clip unless side_by_side)."""
     del fall_json_dir  # fall-test clips are not replayed here
     cfg = common.load_eval_config("body_test.yaml")
     scenario_cfg = {str(s["name"]): s for s in cfg["scenarios"]}
@@ -210,19 +225,109 @@ def plan_videos(
                 )
             if not entries:
                 continue
-            primary_label = entries[0]["expected_label"]
-            name = f"{scenario_name}__ep{int(episode_id):04d}__{primary_label}"
-            clips.append(
-                {
-                    "name": name,
-                    "scenario": scenario_name,
-                    "episode_id": int(episode_id),
-                    "label": primary_label,
-                    "bodies": entries,
-                    "out": str(out / f"{name}.mp4"),
-                    "status": "NOT RUN",
-                }
-            )
+            if side_by_side:
+                primary_label = entries[0]["expected_label"]
+                name = f"{scenario_name}__ep{int(episode_id):04d}__{primary_label}"
+                clips.append(
+                    {
+                        "name": name,
+                        "scenario": scenario_name,
+                        "episode_id": int(episode_id),
+                        "env_slot": int(episode_id),
+                        "label": primary_label,
+                        "terrain": False,
+                        "bodies": entries,
+                        "out": str(out / f"{name}.mp4"),
+                        "status": "NOT RUN",
+                    }
+                )
+            else:
+                for entry in entries:
+                    primary_label = entry["expected_label"]
+                    name = f"{entry['body']}__{scenario_name}__ep{int(episode_id):04d}__{primary_label}"
+                    clips.append(
+                        {
+                            "name": name,
+                            "scenario": scenario_name,
+                            "episode_id": int(episode_id),
+                            "env_slot": int(episode_id),
+                            "label": primary_label,
+                            "terrain": False,
+                            "bodies": [entry],
+                            "out": str(out / f"{name}.mp4"),
+                            "status": "NOT RUN",
+                        }
+                    )
+    if terrain_dir is not None:
+        terrain_cfg = common.load_eval_config("terrain_test.yaml")
+        for cell_name in terrain_cfg.get("video_cells", []):
+            cell_name = str(cell_name)
+            by_body: dict[str, list[dict[str, Any]]] = {}
+            for body in bodies:
+                path = Path(terrain_dir) / f"terrain_test_{body}.json"
+                data = _read_json(path)
+                if data is None:
+                    notes.append(f"terrain JSON missing for {body}: {path}")
+                    continue
+                rows = _body_scenarios(data, body)
+                row = rows.get(cell_name)
+                if row is None:
+                    notes.append(f"{body} terrain cell {cell_name}: missing from {path}")
+                    continue
+                records = {int(r["episode_id"]): r for r in row.get("episode_records") or []}
+                ids = row.get("video_episode_ids") or sorted(records)
+                by_body[body] = [
+                    {
+                        "body": body,
+                        "body_json": str(path),
+                        "expected_label": str(records[int(eid)]["label"]) if int(eid) in records else "unknown",
+                        "expected_no_fall": bool(records[int(eid)].get("no_fall")) if int(eid) in records else None,
+                        "expected_reached": bool(records[int(eid)].get("reached_finish")) if int(eid) in records else None,
+                        "episode_id": int(eid),
+                    }
+                    for eid in ids
+                ]
+            if not by_body:
+                continue
+            count = max(len(v) for v in by_body.values())
+            for idx in range(count):
+                per_body = {body: entries[idx] for body, entries in by_body.items() if idx < len(entries)}
+                if not per_body:
+                    continue
+                if side_by_side:
+                    entries = list(per_body.values())
+                    primary = entries[0]["expected_label"]
+                    name = f"{cell_name}__ep{idx:02d}__{primary}"
+                    clips.append(
+                        {
+                            "name": name,
+                            "scenario": cell_name,
+                            "episode_id": int(entries[0]["episode_id"]),
+                            "env_slot": 0,
+                            "label": primary,
+                            "terrain": True,
+                            "bodies": entries,
+                            "out": str(out / f"{name}.mp4"),
+                            "status": "NOT RUN",
+                        }
+                    )
+                else:
+                    for body, entry in per_body.items():
+                        primary = entry["expected_label"]
+                        name = f"{body}__{cell_name}__ep{int(entry['episode_id']):02d}__{primary}"
+                        clips.append(
+                            {
+                                "name": name,
+                                "scenario": cell_name,
+                                "episode_id": int(entry["episode_id"]),
+                                "env_slot": 0,
+                                "label": primary,
+                                "terrain": True,
+                                "bodies": [entry],
+                                "out": str(out / f"{name}.mp4"),
+                                "status": "NOT RUN",
+                            }
+                        )
     clips = _order_video_clips(clips)
     if max_clips is not None:
         clips = clips[: int(max_clips)]
@@ -236,6 +341,8 @@ def plan_videos(
         "stride": int(stride),
         "fps": int(fps),
         "standing_only": bool(standing_only),
+        "side_by_side": bool(side_by_side),
+        "terrain_dir": None if terrain_dir is None else str(terrain_dir),
         "scenarios": _scenario_filter(scenarios),
         "max_clips": None if max_clips is None else int(max_clips),
         "bodies": list(bodies),
@@ -408,6 +515,16 @@ def _broadcast_constant(values: Any, num_envs: int, name: str) -> np.ndarray:
     return np.tile(arr[0:1], (int(num_envs), 1)).astype(np.float32)
 
 
+def _base_command(values: Any, steps: int, num_envs: int, name: str) -> np.ndarray:
+    """Constant base command or a recorded per-step path (steps, dim)."""
+    arr = np.asarray(values, dtype=np.float32)[:steps]
+    if arr.ndim != 2 or arr.shape[1] < 1:
+        raise ValueError(f"recorded {name} must be (steps, dim), got {arr.shape}")
+    if np.allclose(arr, arr[0:1]):
+        return _broadcast_constant(arr, num_envs, name)
+    return np.tile(arr[:, None, :], (1, int(num_envs), 1)).astype(np.float32)
+
+
 def _replay_body(
     env: Any,
     body: Any,
@@ -427,7 +544,7 @@ def _replay_body(
 
     video_cfg = cfg["video"]
     num_envs = int(env.num_envs)
-    env_id = int(clip["episode_id"])
+    env_id = int(clip.get("env_slot", clip["episode_id"]))
     if not 0 <= env_id < num_envs:
         raise ValueError(f"episode id {env_id} outside env num_envs {num_envs}")
     common.seed_env(env, int(record["seeds"]["env"]))
@@ -449,8 +566,8 @@ def _replay_body(
     command = {
         "hand_pos": _broadcast_path(_first_steps(cmd["hand_pos"]), num_envs),
         "hand_quat": _broadcast_path(_first_steps(cmd["hand_quat"]), num_envs),
-        "base_lin_vel": _broadcast_constant(_first_steps(cmd["base_lin_vel"]), num_envs, "base_lin_vel"),
-        "base_yaw_rate": _broadcast_constant(_first_steps(cmd["base_yaw_rate"]), num_envs, "base_yaw_rate"),
+        "base_lin_vel": _base_command(cmd["base_lin_vel"], steps, num_envs, "base_lin_vel"),
+        "base_yaw_rate": _base_command(cmd["base_yaw_rate"], steps, num_envs, "base_yaw_rate"),
         "arm_targets": None
         if cmd.get("arm_targets") is None
         else _broadcast_path(_first_steps(cmd["arm_targets"]), num_envs),
@@ -522,20 +639,69 @@ def _replay_body(
     no_fall = fall_step < 0
     reached_cfg = cfg["reached"]
     family = str(record.get("family", "static"))
-    start_step = 0 if family == "replay" else round(float(cmd["move_duration_s"]) / dt)
-    reached = bool(
-        body_test_mod._reached_mask(
-            pos_err[:, None],
-            ori_err[:, None],
-            np.array([fall_step]),
-            position_m=float(reached_cfg["position_m"]),
-            orientation_rad=math.radians(float(reached_cfg["orientation_deg"])),
-            hold_s=float(reached_cfg["hold_s"]),
-            dt=dt,
-            start_step=start_step,
-        )[0]
-    )
-    label = body_test_mod._label(bool(no_fall), reached)
+    terrain_rc = family == "terrain"
+    extra_lines: list[str] = []
+    success = False
+    if terrain_rc:
+        geom = record["cell_geometry"]
+        base_xy = np.asarray(metrics["base_xy"][:steps, env_id, :], dtype=np.float64)
+        origin = np.asarray(geom["origin_xy_m"], dtype=np.float64)
+        rel = base_xy - origin[None, :]
+        limit = int(geom["limit_steps"])
+        signed = (rel[:, 0] - float(geom["finish_x_m"])) * float(geom["finish_dir_x"]) + (
+            rel[:, 1] - float(geom["finish_y_m"])
+        ) * float(geom["finish_dir_y"])
+        off_tile = (np.abs(rel[:, 0]) > float(geom["tile_half_size_m"])) | (
+            np.abs(rel[:, 1]) > float(geom["tile_half_size_m"])
+        )
+        first_off = int(np.argmax(off_tile)) if bool(off_tile.any()) else -1
+        first_fall = fall_step if fall_step >= 0 else first_off
+        if fall_step >= 0 and first_off >= 0:
+            first_fall = min(fall_step, first_off)
+        if first_fall >= limit:
+            first_fall = -1
+        crossed = signed > 0.0
+        first_cross = int(np.argmax(crossed)) if bool(crossed.any()) else -1
+        within = first_cross >= 0 and first_cross < limit
+        reached = bool(within and (first_fall < 0 or first_cross <= first_fall))
+        lo_x = geom.get("lateral_x_min_m")
+        hi_x = geom.get("lateral_x_max_m")
+        half_w = geom.get("lateral_half_width_m")
+        if lo_x is None or hi_x is None or half_w is None:
+            lateral_ok = True
+        else:
+            in_x = (rel[:, 0] >= float(lo_x)) & (rel[:, 0] <= float(hi_x))
+            active_steps = np.arange(steps) < limit
+            if first_fall >= 0:
+                active_steps &= np.arange(steps) < first_fall
+            inside = in_x & active_steps
+            lateral_ok = bool(
+                bool(inside.any())
+                and float(np.max(np.abs(rel[inside, 1]))) <= float(half_w) + 1e-9
+            )
+        success = bool(within and (first_fall < 0 or first_cross < first_fall) and lateral_ok)
+        no_fall = first_fall < 0
+        label = "success" if success else ("fall" if not no_fall else "timeout")
+        extra_lines.append(f"tile: {record.get('tile')}   cell: {record.get('terrain_cell')}")
+        extra_lines.append(
+            f"start rel x={float(rel[0, 0]):.2f} y={float(rel[0, 1]):.2f}   "
+            f"finish crossed={'yes' if reached else 'no'}"
+        )
+    else:
+        start_step = 0 if family == "replay" else round(float(cmd["move_duration_s"]) / dt)
+        reached = bool(
+            body_test_mod._reached_mask(
+                pos_err[:, None],
+                ori_err[:, None],
+                np.array([fall_step]),
+                position_m=float(reached_cfg["position_m"]),
+                orientation_rad=math.radians(float(reached_cfg["orientation_deg"])),
+                hold_s=float(reached_cfg["hold_s"]),
+                dt=dt,
+                start_step=start_step,
+            )[0]
+        )
+        label = body_test_mod._label(bool(no_fall), reached)
     expected = str(entry["expected_label"])
     label_differs = label != expected
     restore_mismatches = list(run.get("restore_mismatches") or [])
@@ -550,6 +716,7 @@ def _replay_body(
             f"roll {float(np.degrees(rolls[step])):.1f} deg   pitch {float(np.degrees(pitches[step])):.1f} deg",
             f"{body_test_mod.ROLL_SIGN_TEXT}; {body_test_mod.PITCH_SIGN_TEXT}",
             f"label: {label.replace('_', ' ')}",
+            *extra_lines,
         ]
         if differs:
             lines.append("REPLAY DIFFERS")
@@ -566,6 +733,7 @@ def _replay_body(
         "expected_label": expected,
         "replay_no_fall": bool(no_fall),
         "replay_reached": bool(reached),
+        "replay_terrain_success": bool(success),
         "replay_differs": bool(differs),
         "replay_label_differs": bool(label_differs),
         "restore_differs": restore_differs,
@@ -730,6 +898,8 @@ def video_identity(args: argparse.Namespace, plan: dict[str, Any], cfg: dict[str
         "stride": int(stride),
         "fps": int(fps),
         "standing_only": bool(args.standing_only),
+        "side_by_side": bool(getattr(args, "side_by_side", False)),
+        "terrain_json_dir": getattr(args, "terrain_json_dir", None),
         "scenarios": _scenario_filter(getattr(args, "scenarios", None)),
         "max_clips": None if getattr(args, "max_clips", None) is None else int(args.max_clips),
     }
@@ -740,6 +910,9 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     ap.add_argument("--body", nargs="+", required=True, help="body card name(s)")
     ap.add_argument("--body-json", default="outputs/s22_status/tests/body_test")
     ap.add_argument("--fall-json", default="outputs/s22_status/tests/body_fall")
+    ap.add_argument("--terrain-json-dir", default=None, help="directory with terrain_test_*.json for terrain clips")
+    ap.add_argument("--terrain", action="store_true", help="record the terrain cell clips (needs --terrain-json-dir)")
+    ap.add_argument("--side-by-side", action="store_true", help="put bodies side by side; default one body per clip")
     ap.add_argument("--replay-arm", default="replay_arm.npz")
     ap.add_argument("--out-dir", default="outputs/s22_status/tests/videos")
     ap.add_argument(
@@ -792,6 +965,8 @@ def main(argv: list[str] | None = None) -> int:
         standing_only=bool(args.standing_only),
         scenarios=args.scenarios,
         max_clips=args.max_clips,
+        terrain_dir=args.terrain_json_dir,
+        side_by_side=bool(args.side_by_side),
     )
     if args.dry_run:
         print(json.dumps(common.json_safe(plan), indent=2, sort_keys=True))
@@ -811,7 +986,12 @@ def main(argv: list[str] | None = None) -> int:
                 prev = done.get(clip["name"])
                 if prev is not None and Path(prev["out"]).is_file():
                     clip.update(prev)
-    pending = [c for c in plan["clips"] if not str(c.get("status", "")).startswith("RECORDED")]
+    mode = bool(args.terrain)
+    pending = [
+        c
+        for c in plan["clips"]
+        if bool(c.get("terrain", False)) == mode and not str(c.get("status", "")).startswith("RECORDED")
+    ]
 
     started = time.monotonic()
     env = None
@@ -826,7 +1006,16 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if pending:
             app = common.launch_app(args, enable_cameras=True)
-            env, _raw_env = common.setup_whole_body_play(args, int(cfg["max_envs"]), capture=True)
+            configure = None
+            if any(bool(c.get("terrain", False)) for c in pending):
+                terrain_test_mod = _load("_body_videos_terrain_test", Path(__file__).with_name("terrain_test.py"))
+                configure = terrain_test_mod._load_scene_module
+            if configure is None:
+                env, _raw_env = common.setup_whole_body_play(args, int(cfg["max_envs"]), capture=True)
+            else:
+                env, _raw_env = common.setup_whole_body_play(
+                    args, int(cfg["max_envs"]), capture=True, configure_cfg=configure
+                )
             bodies_loaded: dict[str, tuple[Any, Any]] = {}
             for body_name in args.body:
                 card = common.load_card(body_name)

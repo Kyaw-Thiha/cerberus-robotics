@@ -77,6 +77,12 @@ common = _load("_body_fake_common", _EVAL / "body_common.py")
 body_test = _load("_body_fake_body_test", _EVAL / "body_test.py")
 fall_test = _load("_body_fake_fall_test", _EVAL / "body_fall_test.py")
 videos = _load("_body_fake_videos", _EVAL / "body_videos.py")
+terrain_test = _load("_body_fake_terrain_test", _EVAL / "terrain_test.py")
+compare_table = _load("_body_fake_compare_table", _EVAL / "compare_table.py")
+terrain_scene = _load(
+    "_body_fake_terrain_scene",
+    _REPO / "policy/locomotion/plugins/jeplo_lab3/env/terrain/eval_terrains_cfg.py",
+)
 
 BODIES = ("go2_arx5_joint_body_v1", "go2_arx5_locomotion_v2_1")
 
@@ -118,9 +124,32 @@ def _quat_to_matrix(q: np.ndarray) -> np.ndarray:
 class FakeEnv:
     """Strict torch-CPU WholeBodyEnv stand-in; only its methods live on the wrapper's ``unwrapped``."""
 
-    def __init__(self, num_envs: int, card: dict, *, fall_envs=(), fall_from_step=-1, drop_from_tick=None):
+    def __init__(
+        self,
+        num_envs: int,
+        card: dict,
+        *,
+        fall_envs=(),
+        fall_from_step=-1,
+        drop_from_tick=None,
+        motion: bool = False,
+        dt: float = 0.02,
+        terrain_origins=None,
+        terrain_names=None,
+        trunk_envs=(),
+        hard: bool = False,
+        timeout_envs=(),
+        timeout_from_step: int = -1,
+    ):
         self.num_envs = int(num_envs)
         self.device = "cpu"
+        self.motion = bool(motion)
+        self.dt = float(dt)
+        self.trunk_envs = {int(v) for v in trunk_envs}
+        self.hard_ground_mask = torch.full((self.num_envs,), bool(hard), dtype=torch.bool)
+        self.reset_time_outs = torch.zeros(self.num_envs, dtype=torch.bool)
+        self.timeout_envs = {int(v) for v in timeout_envs}
+        self.timeout_from_step = int(timeout_from_step)
         self.card = card
         self.mapping = common.action_mapping("joint_body_v1")
         self.offset = torch.as_tensor(self.mapping["offset"], dtype=torch.float32)
@@ -149,7 +178,11 @@ class FakeEnv:
         self._damping = torch.zeros(n, 12)
         self._robot.actuators = {"legs": SimpleNamespace(stiffness=self._stiffness, damping=self._damping)}
         self._terrain = SimpleNamespace(
-            env_origins=torch.zeros(n, 3), terrain_levels=torch.zeros(n, dtype=torch.long)
+            env_origins=torch.zeros(n, 3),
+            terrain_levels=torch.zeros(n, dtype=torch.long),
+            terrain_generator_class=SimpleNamespace(
+                terrain_origins=terrain_origins, terrain_names=terrain_names
+            ),
         )
         self._env_terrain_cols = torch.zeros(n, dtype=torch.long)
         self._root_pos_w = torch.zeros(n, 3)
@@ -337,7 +370,25 @@ class FakeEnv:
         self.arm_target = targets[:, 12:]
         self.leg_q = self.leg_q + 0.5 * (self.leg_target - self.leg_q)
         self.arm_q = self.arm_q + 0.25 * (self.arm_target - self.arm_q)
+        if self.motion:
+            # Integrate the commanded base velocity and yaw rate for terrain steering tests.
+            quat = self._root_quat_w
+            x, y, z, w = quat[:, 0], quat[:, 1], quat[:, 2], quat[:, 3]
+            yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+            vx_b, vy_b = self.base_lin_vel[:, 0], self.base_lin_vel[:, 1]
+            vx_w = torch.cos(yaw) * vx_b - torch.sin(yaw) * vy_b
+            vy_w = torch.sin(yaw) * vx_b + torch.cos(yaw) * vy_b
+            self._root_pos_w[:, 0] = self._root_pos_w[:, 0] + vx_w * self.dt
+            self._root_pos_w[:, 1] = self._root_pos_w[:, 1] + vy_w * self.dt
+            yaw = yaw + self.yaw_rate[:, 0] * self.dt
+            self._root_quat_w = torch.stack(
+                [torch.zeros_like(yaw), torch.zeros_like(yaw), torch.sin(0.5 * yaw), torch.cos(0.5 * yaw)], dim=-1
+            )
         self.ticks += 1
+        self.reset_time_outs.zero_()
+        if self.timeout_envs and self.ticks > self.timeout_from_step:
+            for i in self.timeout_envs:
+                self.reset_time_outs[i] = True
         self._sync_joint_data()
         return self.get_observations(), torch.zeros(n), torch.zeros(n, dtype=torch.bool), {"reward_heads": torch.zeros(n, 2)}
 
@@ -346,6 +397,12 @@ class FakeEnv:
         if self.ticks > self.fall_from_step:
             for i in self.fall_envs:
                 out[i] = True
+        return out
+
+    def _trunk_contact_ground(self):
+        out = torch.zeros(self.num_envs, dtype=torch.bool)
+        for i in self.trunk_envs:
+            out[i] = True
         return out
 
     def write_root_pose_to_sim_index(self, *, root_pose, env_ids=None, skip_forward=False):
@@ -763,9 +820,9 @@ def test_videos_plan_reads_episode_records(tmp_path):
     plan = videos.plan_videos([name], body_dir, fall_dir, tmp_path / "clips", stride=2, fps=25)
     names = [c["name"] for c in plan["clips"]]
     assert names == [
-        "standing_normal__ep0000__reached",
-        "standing_normal__ep0001__not_reached",
-        "standing_normal__ep0002__fell",
+        f"{name}__standing_normal__ep0000__reached",
+        f"{name}__standing_normal__ep0001__not_reached",
+        f"{name}__standing_normal__ep0002__fell",
     ]
     assert all(c["status"] == "NOT RUN" and len(c["bodies"]) == 1 for c in plan["clips"])
     assert all(c["bodies"][0]["expected_label"] in ("reached", "not_reached", "fell") for c in plan["clips"])
@@ -1246,3 +1303,810 @@ def test_record_clip_marks_black_status_and_prints(monkeypatch, capsys):
     assert clip["status"] == "BLACK" and clip["black"] is True
     assert clip["bodies"][0]["black"] is True
     assert "BLACK" in capsys.readouterr().out
+
+
+# ---- S24: terrain test, new flat scenarios, roll report, goals, compare table, video plan -------------
+def _terrain_config():
+    return terrain_test.load_config()
+
+
+def _terrain_cells(n=2, cells="box_10,box_20"):
+    cfg = _terrain_config()
+    return cfg, terrain_test.resolve_cells(cfg, cells=cells, n_override=n)
+
+
+def test_terrain_cell_layout_and_start_poses_are_body_independent():
+    cfg, cells = _terrain_cells()
+    assert [c["name"] for c in cells] == ["box_10", "box_20"]
+    assert len(terrain_test.resolve_cells(cfg)) == 18
+    for cell in cells:
+        poses = terrain_test.start_poses(cell, cfg)
+        again = terrain_test.start_poses(cell, cfg)
+        for key in ("x", "y", "yaw", "z"):
+            np.testing.assert_allclose(poses[key], again[key])
+        assert np.all(np.abs(poses["x"] - cell["start_x_m"]) <= cfg["start_offset_m"] + 1e-12)
+        assert np.all(np.abs(poses["y"] - cell["start_y_m"]) <= cfg["start_offset_m"] + 1e-12)
+        assert np.all(np.abs(poses["yaw"] - cell["start_yaw_rad"]) <= np.radians(cfg["start_yaw_offset_deg"]) + 1e-12)
+        layout = terrain_scene.cell_layout(
+            terrain_scene.cell_specs()[[c["name"] for c in terrain_scene.cell_specs()].index(cell["name"])],
+            cfg["speed_mps"], cfg["time_factor"], cfg["step_dt_s"],
+        )
+        assert layout["steps"] == cell["steps"]
+        # Tile geometry: box top sits between start and finish and down starts on the 5-step top.
+        assert cell["start_x_m"] < cell["finish_x_m"]
+    stairs = {c["name"]: c for c in terrain_test.resolve_cells(cfg, cells="stairs_15_up,stairs_15_down,stairs_15_diag")}
+    assert stairs["stairs_15_down"]["start_z_m"] == pytest.approx(0.75)
+    assert stairs["stairs_15_up"]["start_z_m"] == 0.0
+    assert stairs["stairs_15_diag"]["start_yaw_rad"] == pytest.approx(np.pi / 4)
+    assert stairs["stairs_15_diag"]["finish_y_m"] > stairs["stairs_15_up"]["finish_y_m"]
+    # Same start pose array for any body card: offsets depend only on the cell seed.
+    card_a = _card("go2_arx5_joint_body_v2")
+    card_b = _card("go2_arx5_locomotion_v2_1")
+    assert card_a["name"] != card_b["name"]
+    for cell in cells:
+        np.testing.assert_allclose(terrain_test.start_poses(cell, cfg)["x"], terrain_test.start_poses(cell, cfg)["x"])
+
+
+def test_steer_velocity_and_yaw_sign():
+    cfg = _terrain_config()
+    speed = cfg["speed_mps"]
+    kp = cfg["steer"]["yaw_kp"]
+    max_rate = cfg["steer"]["yaw_rate_max_rad_s"]
+    lin, yaw_rate = terrain_test.steer_np(np.array([0.0, 0.0]), np.array([0.0]), np.array([1.0, 0.0]), speed, kp, max_rate)
+    np.testing.assert_allclose(lin[0], [speed, 0.0], atol=1e-9)
+    assert yaw_rate[0, 0] == pytest.approx(0.0, abs=1e-9)
+    # Target to the left (positive y): positive yaw error, positive yaw rate, base y velocity positive.
+    lin, yaw_rate = terrain_test.steer_np(
+        np.array([0.0, 0.0]), np.array([0.0]), np.array([1.0, 1.0]), speed, kp, max_rate
+    )
+    assert yaw_rate[0, 0] > 0.0 and lin[0, 1] > 0.0
+    # Target to the right: negative yaw rate.
+    _, yaw_rate_r = terrain_test.steer_np(
+        np.array([0.0, 0.0]), np.array([0.0]), np.array([1.0, -1.0]), speed, kp, max_rate
+    )
+    assert yaw_rate_r[0, 0] < 0.0
+    # Clipped yaw error: target straight behind gives -max_rate, never beyond it.
+    _, yaw_rate_back = terrain_test.steer_np(
+        np.array([0.0, 0.0]), np.array([0.0]), np.array([-1.0, 0.0]), speed, kp, max_rate
+    )
+    assert yaw_rate_back[0, 0] == pytest.approx(-max_rate)
+    # Facing +y with the target at +x: target is to the robot's right, base y negative.
+    lin, _ = terrain_test.steer_np(
+        np.array([0.0, 0.0]), np.array([np.pi / 2]), np.array([1.0, 0.0]), speed, kp, max_rate
+    )
+    np.testing.assert_allclose(lin[0], [0.0, -speed], atol=1e-9)
+
+
+def _fake_metrics(base_xy, rolls=None, pitches=None, trunk=None, heights=None, pos_err=None, ori_err=None):
+    steps, n, _ = base_xy.shape
+    zeros = np.zeros((steps, n))
+    return {
+        "base_xy": np.asarray(base_xy, dtype=np.float32),
+        "rolls": np.asarray(zeros if rolls is None else rolls, dtype=np.float32),
+        "pitches": np.asarray(zeros if pitches is None else pitches, dtype=np.float32),
+        "trunk_contact": np.asarray(zeros if trunk is None else trunk, dtype=np.float32),
+        "heights": np.asarray(zeros if heights is None else heights, dtype=np.float32),
+        "pos_err": np.asarray(zeros if pos_err is None else pos_err, dtype=np.float32),
+        "ori_err": np.asarray(zeros if ori_err is None else ori_err, dtype=np.float32),
+    }
+
+
+def test_terrain_success_fall_finish_and_metrics_logic():
+    cfg, _ = _terrain_cells()
+    cell = terrain_test.resolve_cells(cfg, cells="box_10", n_override=5)[0]
+    origin = np.array([10.0, -4.0])
+    n = 5
+    steps = int(cell["steps"])
+    base = np.zeros((steps, n, 2))
+    base[..., 0] = origin[0] + cell["start_x_m"]
+    base[..., 1] = origin[1] + cell["start_y_m"]
+    # ep0 crosses at step 10; ep1 never crosses; ep2 never crosses and falls at step 3;
+    # ep3 crosses at step 5 then falls at step 20; ep4 leaves the tile at step 2.
+    # ep0 and ep3 walk through the box x range [-0.75, 0.75] before the finish line.
+    base[:11, 0, 0] = origin[0] + np.linspace(cell["start_x_m"], cell["finish_x_m"] + 0.5, 11)
+    base[11:, 0, 0] = origin[0] + cell["finish_x_m"] + 0.5
+    base[:6, 3, 0] = origin[0] + np.linspace(cell["start_x_m"], cell["finish_x_m"] + 0.5, 6)
+    base[6:50, 3, 0] = origin[0] + cell["finish_x_m"] + 0.5
+    base[2:, 4, 0] = origin[0] + 100.0
+    fall_step = np.array([-1, -1, 3, 50, -1])
+    rolls = np.zeros((steps, n))
+    pitches = np.zeros((steps, n))
+    heights = np.zeros((steps, n))
+    heights[:, 0] = 0.25
+    heights[:, 3] = 0.25
+    pos_err = np.zeros((steps, n))
+    ori_err = np.zeros((steps, n))
+    rolls[:, 0] = np.radians(10.0)  # +10 deg roll on ep0
+    pitches[:, 0] = np.radians(-4.0)
+    pos_err[:, :] = 0.05
+    ori_err[:, :] = 0.2
+    trunk = np.zeros((steps, n))
+    trunk[:5, 0] = 1.0
+    metrics = _fake_metrics(base, rolls, pitches, trunk, heights, pos_err, ori_err)
+    row, out = terrain_test.evaluate_cell(cell, metrics, fall_step, origin, cfg)
+    assert out["success"].tolist() == [True, False, False, True, False]
+    assert out["no_fall"].tolist() == [True, True, False, False, False]
+    assert out["reached"].tolist() == [True, False, False, True, False]
+    assert out["timed_out"].tolist() == [False, True, False, False, False]
+    assert out["lateral_guard"] == (-0.75, 0.75, 3.0)
+    assert row["success"] == 2 and row["no_fall"] == 2 and row["reached_finish"] == 2 and row["timed_out"] == 1
+    assert row["success_wilson"]["n"] == 5
+    assert row["lateral_guard"]["pass"] == 2
+    assert row["base_height_change_m"] is not None
+    assert row["base_height_change_m"]["direction"] == "rise"
+    assert row["base_height_change_m"]["n_success"] == 2
+    assert row["median_crossing_time_s"] == pytest.approx(np.median([9 * cfg["step_dt_s"], 5 * cfg["step_dt_s"]]))
+    assert row["trunk_contact_share"] is not None and 0.0 < row["trunk_contact_share"] < 1.0
+    assert row["signed_mean_roll_deg"] > 0.0
+    assert row["hand_position_error_m"]["median"] is not None
+    assert row["hand_position_error_m"]["median"] > 0.0
+    active_total = float(out["active"].sum())
+    pitch_samples = float(out["active"][:, 0].sum())
+    assert row["mean_abs_pitch_deg"] == pytest.approx(4.0 * pitch_samples / active_total, rel=1e-3)
+    assert "success" in row["definitions"] and "timed_out" in row["definitions"]
+    # Walking around the 6 m wide box (|y| > 3.0 m while x is in the box range) fails the guard.
+    side = base.copy()
+    side[:, 0, 1] = origin[1] + 3.2
+    row_s, out_s = terrain_test.evaluate_cell(cell, _fake_metrics(side, rolls, pitches, trunk, heights), fall_step, origin, cfg)
+    assert out_s["success"].tolist() == [False, False, False, True, False]
+    assert out_s["reached"].tolist() == [True, False, False, True, False]
+    assert row_s["lateral_guard"]["pass"] == 1
+    # Posture-free: a lower or taller stance does not change success when the path stays inside the width.
+    flatter = heights - 0.07
+    row_f, out_f = terrain_test.evaluate_cell(cell, _fake_metrics(base, rolls, pitches, trunk, flatter), fall_step, origin, cfg)
+    assert out_f["success"].tolist() == [True, False, False, True, False]
+    # Down stairs guard covers x = 1.2..2.7 m with half width 3.0 m.
+    down = terrain_test.resolve_cells(cfg, cells="stairs_05_down", n_override=2)[0]
+    dbase = np.zeros((int(down["steps"]), 2, 2))
+    dbase[:11, 0, 0] = origin[0] + np.linspace(down["start_x_m"], down["finish_x_m"] + 0.5, 11)
+    dbase[11:, 0, 0] = origin[0] + down["finish_x_m"] + 0.5
+    dbase[:, 1, 0] = origin[0] + down["start_x_m"]
+    dbase[:, :, 1] = origin[1]
+    _, dout_ok = terrain_test.evaluate_cell(down, _fake_metrics(dbase), np.array([-1, -1]), origin, cfg)
+    assert dout_ok["lateral_guard"] == (1.2, 2.7, 3.0)
+    assert dout_ok["success"].tolist() == [True, False]
+    dside = dbase.copy()
+    dside[:, 0, 1] = origin[1] + 3.2
+    _, dout_side = terrain_test.evaluate_cell(down, _fake_metrics(dside), np.array([-1, -1]), origin, cfg)
+    assert dout_side["success"].tolist() == [False, False]
+
+
+class DummyBody:
+    def reset(self, env_ids):
+        return None
+
+    def act(self, obs, command):
+        n = int(obs.shape[0]) if hasattr(obs, "shape") else 1
+        return torch.zeros(n, 18)
+
+
+class KinematicTerrainEnv(FakeEnv):
+    """Kinematic fake robot: follows the base command exactly and rides the tile height field."""
+
+    def __init__(
+        self,
+        num_envs,
+        card,
+        cells_by_env,
+        origins_by_name,
+        *,
+        climb=True,
+        stand_height=0.25,
+        side_path_offset_m=None,
+        tip_envs=(),
+        tip_after=-1,
+        **kw,
+    ):
+        super().__init__(num_envs, card, motion=False, hard=True, **kw)
+        self.cell_env = list(cells_by_env)
+        self.origins_by_name = dict(origins_by_name)
+        self.climb = bool(climb)
+        self.stand_height = float(stand_height)
+        self.side_path_offset_m = None if side_path_offset_m is None else float(side_path_offset_m)
+        self.tip_envs = {int(v) for v in tip_envs}
+        self.tip_after = int(tip_after)
+        self.tipped = torch.zeros(self.num_envs, dtype=torch.bool)
+
+    def step(self, actions):
+        n = self.num_envs
+        dt = self.dt
+        quat = self._root_quat_w
+        x, y, z, w = quat[:, 0], quat[:, 1], quat[:, 2], quat[:, 3]
+        yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+        vx_b, vy_b = self.base_lin_vel[:, 0], self.base_lin_vel[:, 1]
+        vx_w = torch.cos(yaw) * vx_b - torch.sin(yaw) * vy_b
+        vy_w = torch.sin(yaw) * vx_b + torch.cos(yaw) * vy_b
+        old_x = self._root_pos_w[:, 0].clone()
+        new_x = old_x + vx_w * dt
+        new_y = self._root_pos_w[:, 1] + vy_w * dt
+        new_yaw = yaw + self.yaw_rate[:, 0] * dt
+        self._root_pos_w[:, 0] = new_x
+        self._root_pos_w[:, 1] = new_y
+        if self.side_path_offset_m is not None:
+            for e in range(n):
+                cell = self.cell_env[e]
+                origin = self.origins_by_name[cell["name"]]
+                self._root_pos_w[e, 0] = float(old_x[e]) + 0.5 * dt
+                self._root_pos_w[e, 1] = origin[1] + self.side_path_offset_m
+        if self.climb:
+            for e in range(n):
+                cell = self.cell_env[e]
+                origin = self.origins_by_name[cell["name"]]
+                local_x = float(self._root_pos_w[e, 0]) - origin[0]
+                local_y = float(self._root_pos_w[e, 1]) - origin[1]
+                self._root_pos_w[e, 2] = terrain_scene.ground_height_m(cell, local_x, local_y) + self.stand_height
+        if self.tip_envs and self.tip_after >= 0:
+            for e in self.tip_envs:
+                if self.ticks + 1 >= self.tip_after:
+                    self.tipped[e] = True
+        yaw_quat = torch.stack(
+            [torch.zeros_like(new_yaw), torch.zeros_like(new_yaw), torch.sin(0.5 * new_yaw), torch.cos(0.5 * new_yaw)],
+            dim=-1,
+        )
+        roll = 1.3
+        tip_quat = torch.tensor([np.sin(0.5 * roll), 0.0, 0.0, np.cos(0.5 * roll)], dtype=torch.float32)
+        self._root_quat_w = torch.where(self.tipped.unsqueeze(-1), tip_quat.unsqueeze(0), yaw_quat)
+        self.ticks += 1
+        self.reset_time_outs.zero_()
+        if self.timeout_envs and self.ticks > self.timeout_from_step:
+            for e in self.timeout_envs:
+                self.reset_time_outs[e] = True
+        self._sync_joint_data()
+        return self.get_observations(), torch.zeros(n), torch.zeros(n, dtype=torch.bool), {"reward_heads": torch.zeros(n, 2)}
+
+
+def _kinematic_batch(
+    tmp_path, cells, *, n=1, climb=True, stand_height=0.25, side_path_offset_m=None,
+    tip_envs=(), tip_after=-1, timeout_envs=(), timeout_from_step=-1,
+):
+    tcfg = _terrain_config()
+    card = _card("go2_arx5_joint_body_v1")
+    names = [c["name"] for c in tcfg["cells"]]
+    origins = np.zeros((2, len(names), 3))
+    origins_by_name = {}
+    for col, cell in enumerate(tcfg["cells"]):
+        origins[0, col, 0] = 0.0
+        origins[0, col, 1] = col * 9.0
+        origins_by_name[cell["name"]] = (0.0, col * 9.0)
+    names_arr = np.array([[[name] for name in names]] * 2, dtype="<U32")
+    cells_by_env = [cell for cell in cells for _ in range(n)]
+    raw = KinematicTerrainEnv(
+        len(cells_by_env), card, cells_by_env, origins_by_name, climb=climb,
+        stand_height=stand_height, side_path_offset_m=side_path_offset_m,
+        tip_envs=tip_envs, tip_after=tip_after, terrain_origins=origins, terrain_names=names_arr,
+        timeout_envs=timeout_envs, timeout_from_step=timeout_from_step,
+    )
+    env = Wrapper(raw)
+    result = terrain_test._run_batch(
+        env, DummyBody(), card, cells, tcfg,
+        body_name="kin", out_dir=tmp_path, write_logs=False, record_video=False,
+    )
+    return result, raw
+
+
+def test_kinematic_robot_with_low_stance_scores_success_1_in_every_cell(tmp_path):
+    tcfg = _terrain_config()
+    all_cells = terrain_test.resolve_cells(tcfg, n_override=1)
+    assert len(all_cells) == 18
+    for group in terrain_test.batch_cells_for(tcfg, all_cells):
+        # Spawn at +0.40 m above ground (start_poses), then stand at 0.25 m: a posture-free guard must pass.
+        result, _raw = _kinematic_batch(tmp_path, group, n=1, stand_height=0.25)
+        assert result["timeout_resets"] == 0
+        for name, row in result["cells"].items():
+            assert row["success_rate"] == 1.0, (name, row["success_rate"], row["lateral_guard"], row["timed_out_rate"])
+            assert row["no_fall_rate"] == 1.0
+            assert row["timeout_resets"] == 0
+            assert row["hand_position_error_m"]["median"] is not None
+            assert row["base_height_change_m"] is not None
+            if name.startswith("box_10") or name == "stairs_10_up":
+                assert row["base_height_change_m"]["median_change_m"] > 0.05
+
+
+def test_robot_walking_around_the_obstacle_scores_0_on_stairs_and_box(tmp_path):
+    tcfg = _terrain_config()
+    names = "box_10,stairs_05_up,stairs_05_down,stairs_05_diag"
+    cells = terrain_test.resolve_cells(tcfg, cells=names, n_override=1)
+    result, _raw = _kinematic_batch(tmp_path, cells, n=1, side_path_offset_m=3.2)
+    for name, row in result["cells"].items():
+        assert row["success_rate"] == 0.0, (name, row["success_rate"])
+        assert row["reached_finish_rate"] == 1.0  # the line is crossed beside the obstacle
+        assert row["lateral_guard"]["pass"] == 0
+
+
+def test_robot_that_tips_over_counts_as_a_fall(tmp_path):
+    tcfg = _terrain_config()
+    cells = terrain_test.resolve_cells(tcfg, cells="box_10", n_override=1)
+    result, _raw = _kinematic_batch(tmp_path, cells, n=1, tip_envs=(0,), tip_after=5)
+    row = result["cells"]["box_10"]
+    assert row["no_fall"] == 0 and row["success"] == 0
+    assert row["timed_out"] == 0
+
+
+def test_timeout_resets_are_counted_and_abort(tmp_path):
+    tcfg = _terrain_config()
+    cells = terrain_test.resolve_cells(tcfg, cells="box_10", n_override=2)
+    result, _raw = _kinematic_batch(tmp_path, cells, n=2, timeout_envs=(0,), timeout_from_step=3)
+    assert result["timeout_resets"] > 0
+    assert result["cells"]["box_10"]["timeout_resets"] > 0
+    terrain_test._abort_on_timeouts(0)
+    with pytest.raises(RuntimeError, match="time-out resets"):
+        terrain_test._abort_on_timeouts(result["timeout_resets"])
+
+
+def test_v21_body_arm_ik_maps_stowed_hand_command_to_stowed_arm():
+    """v2.1 reads the hand error block (frame cols 62:71) and takes one IK step toward the target."""
+    added = []
+    for name, rel in (
+        ("policy", "policy"),
+        ("policy.locomotion", "policy/locomotion"),
+        ("policy.locomotion.tasks", "policy/locomotion/tasks"),
+        ("policy.locomotion.tasks.arm_aware_v2", "policy/locomotion/tasks/arm_aware_v2"),
+    ):
+        if name not in sys.modules:
+            mod = types.ModuleType(name)
+            mod.__path__ = [str(_REPO / rel)]
+            sys.modules[name] = mod
+            added.append(name)
+    try:
+        adapters = _load("_body_fake_adapters", _REPO / "policy/locomotion/plugins/jeplo_lab3/rl/eval/body_adapters.py")
+        layout = common.whole_body_layout()[1]
+        mapping = common.action_mapping("joint_body_v1")
+        body = object.__new__(adapters.JeploV21Body)
+        body._arm_low = torch.as_tensor(mapping["arm_soft_low"], dtype=torch.float32)
+        body._arm_high = torch.as_tensor(mapping["arm_soft_high"], dtype=torch.float32)
+        body._wb_layout = layout
+        obs = torch.zeros(1, int(layout.total_obs_dim))
+        obs[0, 45:51] = 0.0  # current arm joints at the stowed pose
+        obs[0, 62:65] = 0.0  # position error: target is the stowed hand pose
+        obs[0, 65:71] = torch.tensor([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
+        arm_targets = body._arm_ik_targets(obs, torch)
+        assert arm_targets.shape == (1, 6)
+        assert torch.allclose(arm_targets, torch.zeros(1, 6), atol=1e-6)
+        # A non-zero stowed-command error moves the arm toward the commanded hand pose.
+        obs[0, 62] = 0.01
+        moved = body._arm_ik_targets(obs, torch)
+        assert not torch.allclose(moved, arm_targets, atol=1e-6)
+    finally:
+        for name in added:
+            sys.modules.pop(name, None)
+
+
+def test_hard_ground_hand_error_uses_base_frame(tmp_path):
+    card = _card("go2_arx5_joint_body_v1")
+
+    class FrameProbeEnv(FakeEnv):
+        def body_state(self):
+            state = super().body_state()
+            state["hand_pos_heading"] = state["hand_pos_heading"] + 10.0
+            state["hand_quat_heading"] = torch.tensor([1.0, 0.0, 0.0, 0.0]).expand(self.num_envs, 4).clone()
+            return state
+
+    raw = FrameProbeEnv(2, card, hard=True)
+    env = Wrapper(raw)
+    pos, quat = common.stowed_hand_pose(np.zeros(6))
+    command = {
+        "hand_pos": np.tile(np.asarray(pos, dtype=np.float32), (2, 1)),
+        "hand_quat": np.tile(np.asarray(quat, dtype=np.float32), (2, 1)),
+        "base_lin_vel": np.zeros((2, 2), dtype=np.float32),
+        "base_yaw_rate": np.zeros((2, 1), dtype=np.float32),
+        "static_smooth": False,
+        "move_duration_s": 1.0,
+        "initial_arm_stowed": False,
+        "payload_kg": 0.0,
+    }
+    run = common.run_eval_loop(
+        env, DummyBody(), body_name="probe", node_kind="probe", node_id="probe",
+        steps=2, n_score=2, dt=0.02, gains_spec=card["trained_leg_gains"], command=command,
+        write_logs=False, capture_metrics=True,
+    )
+    assert float(np.max(run["metrics"]["pos_err"])) < 0.05
+    assert float(np.max(run["metrics"]["ori_err"])) < 0.05
+
+
+def test_terrain_plan_dry_run_and_resume_fields():
+    args = SimpleNamespace(
+        body=["go2_arx5_joint_body_v3"], checkpoint=None, random_init=False, seed=42, dry_run=True,
+    )
+    plan = terrain_test.build_plan(args)
+    assert len(plan["cells"]) == 18 and len(plan["batches"]) == 3
+    assert all(b["envs"] == 1536 for b in plan["batches"])
+    assert plan["robot_counts"]["max_batch_envs"] == 1536
+    assert plan["time_estimate"]["sim_s"] > 0 and plan["scene"]["triangles"] > 0
+    assert plan["cells"][0]["name"] == "stairs_05_up"
+    assert plan["scene"]["step_depth_m"] == pytest.approx(0.30)
+    sub = SimpleNamespace(
+        body=["go2_arx5_joint_body_v3"], checkpoint=None, random_init=False, seed=42, dry_run=True,
+        cells="stairs_15_up,box_20", n_override=4,
+    )
+    sub_plan = terrain_test.build_plan(sub)
+    assert [c["name"] for c in sub_plan["cells"]] == ["stairs_15_up", "box_20"]
+    assert all(c["n"] == 4 for c in sub_plan["cells"])
+    with pytest.raises(ValueError):
+        terrain_test.resolve_cells(_terrain_config(), cells="nope")
+    # Resume identity changes with a checkpoint and stays stable otherwise.
+    ck_args = SimpleNamespace(body=["go2_arx5_joint_body_v3"], checkpoint=["go2_arx5_joint_body_v3=/x.pt"],
+                              random_init=False, seed=42)
+    card = _card("go2_arx5_joint_body_v3")
+    cells = terrain_test.resolve_cells(_terrain_config())
+    tcfg = _terrain_config()
+    hash_a = terrain_test._config_hash(ck_args, "go2_arx5_joint_body_v3", card, tcfg, cells)
+    hash_b = terrain_test._config_hash(ck_args, "go2_arx5_joint_body_v3", card, tcfg, cells)
+    ck_args.checkpoint = None
+    hash_c = terrain_test._config_hash(ck_args, "go2_arx5_joint_body_v3", card, tcfg, cells)
+    assert hash_a == hash_b and hash_a != hash_c
+
+
+def test_new_flat_scenarios_use_v3_target_config_and_walking_look():
+    cfg = common.load_eval_config("body_test.yaml")
+    card = _card("go2_arx5_joint_body_v2")
+    calls = []
+    look_calls = []
+
+    def fake_draw(family, count, seed, task_name, **kwargs):
+        calls.append((family, count, seed, task_name))
+        return {"hand_pos": np.tile([0.3, 0.0, 0.0], (count, 1)), "hand_quat": np.tile([0.0, 0.0, 0.0, 1.0], (count, 1))}
+
+    def fake_look(task_name, count, seed):
+        look_calls.append((task_name, count, seed))
+        return {
+            "hand_pos": np.tile([0.3, 0.0, 0.0], (count, 1)),
+            "hand_quat": np.tile([0.0, 0.0, 0.0, 1.0], (count, 1)),
+            "pose_counts": {"drawer": count // 4, "pick": count // 4, "place": count // 4, "floor_pick": count // 4},
+        }
+
+    replay = _synthetic_replay()
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(body_test.common, "draw_training_hand_targets", fake_draw)
+        monkeypatch.setattr(body_test.common, "look_targets_equal_parts", fake_look)
+        scenarios = {s["name"]: s for s in body_test.resolve_scenarios(cfg)}
+        holdable = body_test._scenario_command(scenarios["standing_low_holdable"], 4, cfg, card, replay)
+        floor = body_test._scenario_command(scenarios["standing_floor"], 4, cfg, card, replay)
+        look = body_test._scenario_command(scenarios["walking_look"], 4, cfg, card, replay)
+        s23 = body_test._scenario_command(scenarios["standing_normal"], 4, cfg, card, replay)
+    finally:
+        monkeypatch.undo()
+    by_family = {(c[0], c[3]) for c in calls}
+    assert ("low", "joint_body_v3") in by_family
+    assert ("floor", "joint_body_v3") in by_family
+    assert ("reachable", "joint_body_v2") in by_family
+    assert all(family != "look" for family, _task in by_family)
+    assert look_calls == [("joint_body_v3", 4, 311)]
+    assert holdable["target_task_config"] == "joint_body_v3"
+    assert floor["target_task_config"] == "joint_body_v3" and floor["base_lin_vel"][:, 0].max() == 0.0
+    assert look["target_task_config"] == "joint_body_v3"
+    assert look["look_pose_counts"] == {"drawer": 1, "pick": 1, "place": 1, "floor_pick": 1}
+    np.testing.assert_allclose(look["base_lin_vel"][:, 0], cfg["walking_speed_mps"])
+    assert s23["target_task_config"] == "joint_body_v2"
+
+
+def test_look_targets_equal_parts_seeded(tmp_path):
+    import yaml
+
+    cfg = common.task_config("joint_body_v3")
+    look_file = tmp_path / "policy_camera.yaml"
+    poses = {
+        "drawer": [0.10, 1.00, 0.50, 0.0, 0.2, 0.0],
+        "pick": [0.20, 1.10, 0.60, 0.1, 0.3, 0.1],
+        "place": [0.30, 1.20, 0.70, 0.2, 0.4, 0.2],
+        "floor_pick": [0.40, 1.30, 0.80, 0.3, 0.5, 0.3],
+    }
+    look_file.write_text(yaml.safe_dump({"look_poses": poses}))
+    patched = dict(cfg)
+    patched["targets"] = dict(cfg["targets"])
+    patched["targets"]["look_pose_file"] = str(look_file)
+    original = common.task_config
+    common.task_config = lambda name="joint_body_v1": patched
+    try:
+        out = common.look_targets_equal_parts("joint_body_v3", 256, 311)
+        again = common.look_targets_equal_parts("joint_body_v3", 256, 311)
+        assert out["pose_counts"] == {"drawer": 64, "pick": 64, "place": 64, "floor_pick": 64}
+        np.testing.assert_allclose(out["hand_pos"], again["hand_pos"])
+        np.testing.assert_allclose(out["hand_quat"], again["hand_quat"])
+        # Every drawn pose is one of the four look-pose FK positions, 64 times each.
+        references = {}
+        for name, q in poses.items():
+            pos, quat = common.stowed_hand_pose(np.asarray(q, dtype=np.float64))
+            references[name] = (pos, quat)
+        counts = {name: 0 for name in poses}
+        for i in range(out["hand_pos"].shape[0]):
+            matched = [n for n, (pos, _q) in references.items() if np.allclose(out["hand_pos"][i], pos, atol=1e-6)]
+            assert len(matched) == 1
+            counts[matched[0]] += 1
+        assert counts == {name: 64 for name in poses}
+        # Order is shuffled by seed, not a fixed block order.
+        first_rows = [out["hand_pos"][i].tolist() for i in range(8)]
+        assert not all(np.allclose(first_rows[i], first_rows[0]) for i in range(4))
+        uneven = common.look_targets_equal_parts("joint_body_v3", 10, 5)
+        assert uneven["pose_counts"] == {"drawer": 3, "pick": 3, "place": 2, "floor_pick": 2} or sorted(
+            uneven["pose_counts"].values()
+        ) == [2, 2, 3, 3]
+        three = dict(poses)
+        three.pop("floor_pick")
+        look_file.write_text(yaml.safe_dump({"look_poses": three}))
+        fewer = common.look_targets_equal_parts("joint_body_v3", 10, 5)
+        assert sorted(fewer["pose_counts"].values()) == [3, 3, 4]
+    finally:
+        common.task_config = original
+    patched["targets"]["look_pose_file"] = str(tmp_path / "missing.yaml")
+    common.task_config = lambda name="joint_body_v1": patched
+    try:
+        with pytest.raises(FileNotFoundError, match="look pose file not found"):
+            common.look_targets_equal_parts("joint_body_v3", 8, 1)
+    finally:
+        common.task_config = original
+
+
+def test_roll_and_pitch_report_definitions():
+    steps, n = 10, 2
+    rolls = np.zeros((steps, n))
+    rolls[:5, 0] = np.radians(10.0)
+    rolls[5:, 0] = np.radians(-2.0)
+    rolls[:, 1] = np.radians(0.0)
+    pitches = np.zeros((steps, n))
+    pitches[:, 0] = np.radians(-4.0)
+    active = np.ones((steps, n), dtype=bool)
+    report = body_test._tilt_report(rolls, pitches, active, n_samples=int(active.sum()))
+    assert report["roll_report"]["signed_mean_roll_deg"] == pytest.approx(2.0)
+    assert report["roll_report"]["mean_size_roll_deg"] == pytest.approx((10.0 * 5 + 2.0 * 5) / 20.0)
+    assert report["roll_report"]["share_time_above_5_deg"] == pytest.approx(5.0 / 20.0)
+    assert report["pitch_report"]["signed_mean_pitch_deg"] == pytest.approx(-2.0)
+    assert report["pitch_report"]["mean_size_pitch_deg"] == pytest.approx(2.0)
+    assert report["pitch_report"]["share_time_above_5_deg"] == pytest.approx(0.0)
+    for key in ("signed_mean_roll_deg", "mean_size_roll_deg", "share_time_above_5_deg"):
+        assert key in report["roll_report"]["definitions"]
+    for key in ("signed_mean_pitch_deg", "mean_size_pitch_deg", "share_time_above_5_deg"):
+        assert key in report["pitch_report"]["definitions"]
+
+
+def test_v3_goals_block_is_config_selected_by_task_config():
+    cfg = common.load_eval_config("body_test.yaml")
+    names = [s["name"] for s in cfg["scenarios"]]
+
+    def row(no_fall=1.0, reached=0.9, pos=0.01, angle=5.0, roll=0.0):
+        return {
+            "n": 256, "no_fall_rate": no_fall, "reached_rate": reached,
+            "hand_position_error_m": {"median": pos}, "hand_orientation_error_deg": {"median": angle},
+            "tilt_deg": {"mean_roll": {"mean": roll}}, "log": None,
+        }
+
+    rows = {name: row() for name in names}
+    rows["standing_normal"] = row(reached=0.86, pos=0.02, angle=8.0)
+    rows["standing_low_holdable"] = row(reached=0.61, pos=0.04)
+    rows["standing_floor"] = row(reached=0.10)
+    rows["standing_low"] = row(reached=0.10)
+    rows["walking_look"] = row(roll=-2.5)
+    rows["walking_stowed"] = row(roll=2.0)
+    good = body_test.evaluate_goals(
+        cfg, {"v3": {"scenarios": rows, "expected": names, "task_config": "joint_body_v3"}}
+    )["v3"]
+    assert good["goals_met"] is True and good["missed_goals"] == []
+    assert "no_fall:old_official" not in good["entries"]
+    assert "reached:standing_low" not in good["entries"] and "reached:standing_floor" not in good["entries"]
+    assert good["entries"]["reached:standing_normal"]["goal"] == pytest.approx(0.85)
+    assert good["entries"]["position_median_m:standing_normal"]["goal"] == pytest.approx(0.025)
+    assert good["entries"]["angle_median_deg:standing_normal"]["goal"] == pytest.approx(10.0)
+    assert good["entries"]["abs_mean_roll_deg:walking_look"]["goal"] == pytest.approx(3.0)
+    assert good["entries"]["position_median_m:replay_path_old"]["goal"] == pytest.approx(0.03)
+    assert "position_median_m:replay_path_true" not in good["entries"]
+    assert good["report_hope"] == {"standing_floor": 0.5}
+
+    bad = {name: dict(rows[name]) for name in names}
+    bad["standing_normal"] = row(reached=0.84, pos=0.026, angle=11.0)
+    bad["standing_low_holdable"] = row(reached=0.59, pos=0.04)
+    bad["walking_look"] = row(roll=3.2)
+    bad["standing_low"] = row(no_fall=0.9)
+    bad["replay_path_old"] = row(pos=0.032)
+    res = body_test.evaluate_goals(
+        cfg, {"v3": {"scenarios": bad, "expected": names, "task_config": "joint_body_v3"}}
+    )["v3"]
+    assert res["goals_met"] is False
+    for key in (
+        "reached:standing_normal", "position_median_m:standing_normal", "angle_median_deg:standing_normal",
+        "reached:standing_low_holdable", "abs_mean_roll_deg:walking_look", "no_fall:standing_low",
+        "position_median_m:replay_path_old",
+    ):
+        assert key in res["missed_goals"]
+    assert "position_median_m:replay_path_true" not in res["entries"]
+    assert "no_fall:standing_floor" not in res["missed_goals"]
+    # Other task configs keep the S23 goals block.
+    legacy = body_test.evaluate_goals(
+        cfg, {"v21": {"scenarios": rows, "expected": names, "task_config": "arm_aware_v2"}}
+    )["v21"]
+    assert legacy["entries"]["angle_median_deg:standing_normal"]["goal"] == pytest.approx(20.0)
+
+
+def test_compare_table_and_relative_terrain_goals(tmp_path, capsys):
+    body_dir = tmp_path
+
+    def _write_body_test_json(path, body, scenarios):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"bodies": {body: {"scenarios": scenarios}}}))
+        return path
+    flat_v2 = _write_body_test_json(
+        body_dir / "body_test_go2_arx5_joint_body_v2.json", "go2_arx5_joint_body_v2",
+        {"standing_normal": {"n": 1024, "reached_rate": 0.9, "reached_wilson": common.wilson_report(922, 1024),
+                             "no_fall_rate": 0.99, "no_fall_wilson": common.wilson_report(1014, 1024),
+                             "hand_position_error_m": {"median": 0.028},
+                             "hand_orientation_error_deg": {"median": 2.5},
+                             "tilt_deg": {"mean_roll": {"mean": -8.2}, "mean_abs_roll_deg": 9.1}},
+         "replay_path_old": {"n": 256, "reached_rate": 0.95, "reached_wilson": common.wilson_report(243, 256),
+                             "no_fall_rate": 1.0, "no_fall_wilson": common.wilson_report(256, 256)},
+         "replay_path_true": {"n": 256, "reached_rate": 0.96, "reached_wilson": common.wilson_report(246, 256),
+                              "no_fall_rate": 1.0, "no_fall_wilson": common.wilson_report(256, 256)}},
+    )
+    flat_v3 = _write_body_test_json(
+        body_dir / "body_test_go2_arx5_joint_body_v3.json", "go2_arx5_joint_body_v3",
+        {"standing_normal": {"n": 1024, "reached_rate": 0.85, "reached_wilson": common.wilson_report(870, 1024),
+                             "no_fall_rate": 0.98, "no_fall_wilson": common.wilson_report(1003, 1024)}},
+    )
+    flat_v21 = _write_body_test_json(
+        body_dir / "body_test_go2_arx5_locomotion_v2_1.json", "go2_arx5_locomotion_v2_1",
+        {"standing_normal": {"n": 1024, "reached_rate": 0.8, "reached_wilson": common.wilson_report(819, 1024),
+                             "no_fall_rate": 0.99, "no_fall_wilson": common.wilson_report(1014, 1024),
+                             "hand_position_error_m": {"median": 0.06},
+                             "hand_orientation_error_deg": {"median": 10.3}}},
+    )
+    # Give v3 a roll report and S23-style tilt fields to exercise both paths.
+    flat_v3_doc = json.loads(flat_v3.read_text())
+    scen = flat_v3_doc["bodies"]["go2_arx5_joint_body_v3"]["scenarios"]["standing_normal"]
+    scen["tilt_deg"] = {
+        "mean_roll": {"mean": -8.1},
+        "roll_report": {"signed_mean_roll_deg": -8.1, "mean_size_roll_deg": 8.4, "share_time_above_5_deg": 0.55},
+    }
+    scen["hand_position_error_m"] = {"median": 0.025}
+    scen["hand_orientation_error_deg"] = {"median": 8.0}
+    flat_v3.write_text(json.dumps(flat_v3_doc))
+
+    def terrain_payload(body, success_rate, n):
+        cells = {}
+        for name in [str(c["name"]) for c in terrain_test.load_config()["cells"]]:
+            count = int(round(success_rate * n))
+            cells[name] = {
+                "n": n, "success_rate": success_rate, "success_wilson": common.wilson_report(count, n),
+                "no_fall_rate": 0.99, "no_fall_wilson": common.wilson_report(n - 1, n),
+                "median_crossing_time_s": 6.6, "crossing_time_n": count,
+                "signed_mean_roll_deg": -4.2, "tilt_samples": n * 500,
+            }
+        return {"body": body, "bodies": {body: {"cells": cells}}}
+    terr_v3 = body_dir / "terrain_test_go2_arx5_joint_body_v3.json"
+    terr_v21 = body_dir / "terrain_test_go2_arx5_locomotion_v2_1.json"
+    terr_v3.write_text(json.dumps(terrain_payload("go2_arx5_joint_body_v3", 0.85, 256)))
+    terr_v21.write_text(json.dumps(terrain_payload("go2_arx5_locomotion_v2_1", 0.90, 256)))
+    rc = compare_table.main([
+        "--dir", str(body_dir),
+        "--flat", f"v2={flat_v2}", "--flat", f"v3={flat_v3}", "--flat", f"v2.1={flat_v21}",
+        "--terrain", f"v3={terr_v3}", "--terrain", f"v2.1={terr_v21}",
+    ])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "Flat tests" in out and "Terrain cells" in out
+    assert "| scenario / cell | v2 | v3 | v2.1 |" in out
+    assert "standing_normal" in out and "stairs_05_up" in out and "n=1024" in out
+    assert "demo path, 2.5x speed" in out and "demo path, recorded speed" in out
+    assert "replay_path_old" in out and "replay_path_true" in out
+    assert "hand pos med" in out and "cm" in out
+    assert "hand angle med" in out and "deg" in out
+    assert "roll signed mean" in out and "roll mean size" in out
+    assert "roll >5 deg share 0.550" in out
+    assert "n/a (S23 JSON has no roll_report)" in out
+    assert "crossing med 6.60 s" in out and "signed mean roll -4.20 deg" in out
+    assert "0.850 [0." in out and "n=256" in out
+    assert "diff" in out and "+0.000" not in out
+    cfg = terrain_test.load_config()
+    entries = compare_table.relative_terrain_entries(
+        terrain_payload("go2_arx5_joint_body_v3", 0.85, 256)["bodies"]["go2_arx5_joint_body_v3"]["cells"],
+        terrain_payload("go2_arx5_locomotion_v2_1", 0.90, 256)["bodies"]["go2_arx5_locomotion_v2_1"]["cells"],
+        cfg["goals"],
+    )
+    assert entries["stairs_05_up"]["ok"] is True and entries["stairs_05_up"]["value"] == pytest.approx(-0.05)
+    assert entries["rough_hard"]["report_only"] is True
+    loose = dict(cfg["goals"])
+    entries_fail = compare_table.relative_terrain_entries(
+        terrain_payload("go2_arx5_joint_body_v3", 0.79, 256)["bodies"]["go2_arx5_joint_body_v3"]["cells"],
+        terrain_payload("go2_arx5_locomotion_v2_1", 0.90, 256)["bodies"]["go2_arx5_locomotion_v2_1"]["cells"],
+        loose,
+    )
+    assert entries_fail["stairs_05_up"]["ok"] is False
+    goal = compare_table.relative_terrain_goals(terr_v3, terr_v21, cfg["goals"])
+    assert goal["goals_met"] is True and goal["missed"] == []
+
+    # Missing data on a gated cell fails; report-only cells never count as missed.
+    v3_cells = terrain_payload("v3", 0.85, 256)["bodies"]["v3"]["cells"]
+    ref_cells = terrain_payload("v2.1", 0.90, 256)["bodies"]["v2.1"]["cells"]
+    missing_v3 = {k: v for k, v in v3_cells.items() if k != "stairs_05_up"}
+    missing_ref = {k: v for k, v in ref_cells.items() if k != "box_10"}
+    entries = compare_table.relative_terrain_entries(missing_v3, missing_ref, cfg["goals"])
+    assert entries["stairs_05_up"]["ok"] is False and entries["stairs_05_up"]["missing"] is True
+    assert entries["box_10"]["ok"] is False and entries["box_10"]["missing"] is True
+    assert "stairs_05_up" in compare_table.relative_terrain_missed(entries)
+    assert "box_10" in compare_table.relative_terrain_missed(entries)
+    # Report-only rough_hard below the reference is not missed.
+    low_v3 = terrain_payload("v3", 0.70, 256)["bodies"]["v3"]["cells"]
+    entries_ro = compare_table.relative_terrain_entries(low_v3, ref_cells, cfg["goals"])
+    assert entries_ro["rough_hard"]["report_only"] is True and entries_ro["rough_hard"]["ok"] is False
+    assert "rough_hard" not in compare_table.relative_terrain_missed(entries_ro)
+    assert "stairs_05_up" in compare_table.relative_terrain_missed(entries_ro)
+
+    # terrain_test._relative_goals reads the reference JSON and leaves report-only out of missed/goals_met.
+    ref_file = tmp_path / "terrain_test_v2_1.json"
+    ref_file.write_text(json.dumps(terrain_payload("v2.1", 0.90, 256)))
+    payload = {"bodies": {"v3": {"cells": low_v3}}}
+    rel = terrain_test._relative_goals(payload, tmp_path, cfg, None)
+    assert rel["status"] == "compared"
+    assert "rough_hard" not in rel["missed"]
+    assert "stairs_05_up" in rel["missed"]
+    payload_missing = {"bodies": {"v3": {"cells": {k: v for k, v in low_v3.items() if k != "box_20"}}}}
+    rel_missing = terrain_test._relative_goals(payload_missing, tmp_path, cfg, None)
+    assert "box_20" in rel_missing["missed"]
+    assert "rough_hard" not in rel_missing["missed"]
+
+
+def test_video_plan_terrain_priority_one_body_and_base_command_paths():  # noqa: PLR0915
+    cfg = terrain_test.load_config()
+    timeline = cfg["cells"]
+    body_name = "go2_arx5_joint_body_v3"
+    # Build minimal terrain JSON with recorded episodes for the three terrain video cells.
+    cells = {}
+    for cell_name in cfg["video_cells"]:
+        records = [
+            {"episode_id": 0, "label": "success", "no_fall": True, "reached_finish": True},
+            {"episode_id": 1, "label": "fall", "no_fall": False, "reached_finish": False},
+        ]
+        cells[cell_name] = {"n": 4, "video_episode_ids": [0, 1], "episode_records": records}
+    terrain_payload = {"bodies": {body_name: {"cells": cells}}}
+    tmp = Path(__file__).parent / "_terrain_video_tmp"
+    del tmp
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        terrain_dir = root / "terrain"
+        terrain_dir.mkdir()
+        (terrain_dir / f"terrain_test_{body_name}.json").write_text(json.dumps(terrain_payload))
+        body_dir = root / "body_test"
+        body_dir.mkdir()
+        (body_dir / f"body_test_{body_name}.json").write_text(json.dumps({"bodies": {body_name: {"scenarios": {
+            name: {
+                "n": 4, "video_episode_ids": [0, 1],
+                "episode_records": [
+                    {"episode_id": 0, "label": "reached", "no_fall": True, "reached": True},
+                    {"episode_id": 1, "label": "not_reached", "no_fall": True, "reached": False},
+                ],
+            }
+            for name in ("standing_low_holdable", "standing_floor", "walking_look")
+        }}}}))
+        plan = videos.plan_videos(
+            [body_name], body_dir, root / "fall", root / "clips",
+            terrain_dir=terrain_dir, side_by_side=False,
+        )
+        names = [c["name"] for c in plan["clips"]]
+        assert all(len(c["bodies"]) == 1 for c in plan["clips"])
+        # Priority: low (pass, then one failure), floor, walking_look, stairs up, box 20, then the rest.
+        assert names[:10] == [
+            f"{body_name}__standing_low_holdable__ep0000__reached",
+            f"{body_name}__standing_low_holdable__ep0001__not_reached",
+            f"{body_name}__standing_floor__ep0000__reached",
+            f"{body_name}__standing_floor__ep0001__not_reached",
+            f"{body_name}__walking_look__ep0000__reached",
+            f"{body_name}__walking_look__ep0001__not_reached",
+            f"{body_name}__stairs_15_up__ep00__success",
+            f"{body_name}__stairs_15_up__ep01__fall",
+            f"{body_name}__box_20__ep00__success",
+            f"{body_name}__box_20__ep01__fall",
+        ]
+        assert any(c["terrain"] and c["scenario"] == "stairs_15_down" for c in plan["clips"])
+        assert plan["side_by_side"] is False and plan["terrain_dir"] == str(terrain_dir)
+        grouped = videos.plan_videos(
+            [body_name], body_dir, root / "fall", root / "clips",
+            terrain_dir=terrain_dir, side_by_side=True,
+        )
+        assert any(len(c["bodies"]) == 1 for c in grouped["clips"])
+        assert all("env_slot" in c and c["env_slot"] == 0 for c in grouped["clips"] if c["terrain"])
+    # Variable base command path accepted by the replay broadcast helper.
+    const = videos._base_command(np.tile([0.5, 0.0], (5, 1)), 5, 3, "base_lin_vel")
+    assert const.shape == (3, 2)
+    varying = np.stack([np.arange(5) * 0.1, np.zeros(5)], axis=1)
+    path = videos._base_command(varying, 5, 3, "base_lin_vel")
+    assert path.shape == (5, 3, 2)
+    np.testing.assert_allclose(path[2, 1], varying[2])

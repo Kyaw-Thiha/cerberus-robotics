@@ -77,6 +77,11 @@ def parse_scenario_names(raw: Any) -> list[str] | None:
     return names
 
 
+def scenario_target_task(scenario: dict[str, Any], cfg: dict[str, Any]) -> str:
+    """Task config declared for a scenario (``target_task_config``, else the file default)."""
+    return str(scenario.get("target_task_config", cfg["target_task_config"]))
+
+
 def resolve_scenarios(
     cfg: dict[str, Any],
     *,
@@ -117,6 +122,7 @@ def resolve_scenarios(
                 "speed_vs_recorded": None if replay_speed is None else 2.5 * replay_speed,
                 "walking_speed_mps": float(cfg["walking_speed_mps"]),
                 "target_sampler": str(raw.get("target_sampler", "training")),
+                "target_task_config": scenario_target_task(raw, cfg),
             }
         )
     return out
@@ -155,21 +161,25 @@ def _body_identity(
     replay: dict[str, Any],
     scenarios: list[dict[str, Any]],
 ) -> str:
-    target_task = str(cfg["target_task_config"])
-    target_path = common.task_config_path(target_task)
-    target_sha = common.file_sha256(target_path) if target_path.is_file() else "missing"
-    try:
-        target_cfg_hash = common.config_hash(common.task_config(target_task))
-    except FileNotFoundError:
-        target_cfg_hash = "missing"
+    task_configs = sorted({scenario_target_task(s, cfg) for s in scenarios} | {str(cfg["target_task_config"])})
+    per_task = {}
+    for name in task_configs:
+        path = common.task_config_path(name)
+        try:
+            cfg_hash = common.config_hash(common.task_config(name))
+        except FileNotFoundError:
+            cfg_hash = "missing"
+        per_task[name] = {
+            "yaml_sha": common.file_sha256(path) if path.is_file() else "missing",
+            "config_hash": cfg_hash,
+        }
     return common.config_hash(
         {
             "script": SENSOR_SCRIPT,
             "body": body,
             "card_sha": common.file_sha256(card["_path"]),
-            "target_task_config": target_task,
-            "target_task_yaml_sha": target_sha,
-            "target_task_config_hash": target_cfg_hash,
+            "target_task_config": str(cfg["target_task_config"]),
+            "target_task_configs": per_task,
             "test_yaml_sha": common.file_sha256(common.CONFIGS_DIR / "body_test.yaml"),
             "replay_sha": replay["source_sha256"],
             "checkpoint": checkpoint_for(args, body) or card["checkpoint_path"],
@@ -233,6 +243,20 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "max_envs": env_count,
         "max_envs_allowed": max_allowed,
         "scenarios": scenarios,
+        "time_estimate": {
+            "sim_s": float(
+                sum(
+                    80.0 * (s["steps"] / 500.0) * (max_allowed / 1024.0)
+                    for s in scenarios
+                )
+                if scenarios
+                else 0.0
+            ),
+            "rule": "S23: 80 s per 500 steps of a scenario of up to 1,024 robots; the env holds max(n) robots",
+            "envs": max_allowed,
+            "launch_overhead_s_estimate": 600,
+        },
+        "goals_by_task_config": cfg.get("goals_by_task_config", {}),
         "logs": {
             "fields": list(common.LOG_FIELDS),
             "field_dims": common.LOG_FIELD_DIMS,
@@ -255,7 +279,8 @@ def _scenario_command(
 ) -> dict[str, Any]:
     family = scenario["family"]
     legacy = scenario.get("target_sampler") == "legacy"
-    target_task = "joint_body_v1" if legacy else str(cfg["target_task_config"])
+    declared_task = scenario_target_task(scenario, cfg)
+    target_task = "joint_body_v1" if legacy else declared_task
     check_forward = scenario["name"] != "old_official"
     if family == "replay":
         path = common.hand_path_from_replay(replay, num_envs, scenario["steps"], float(scenario["replay_speed"]))
@@ -269,6 +294,10 @@ def _scenario_command(
             hand_quat = np.tile(quat.astype(np.float32)[None], (num_envs, 1))
         elif legacy:
             sampled = common.sample_hand_targets(family, num_envs, int(scenario["seed"]))
+            hand_pos = sampled["hand_pos"].astype(np.float32)
+            hand_quat = sampled["hand_quat"].astype(np.float32)
+        elif family == "look":
+            sampled = common.look_targets_equal_parts(target_task, num_envs, int(scenario["seed"]))
             hand_pos = sampled["hand_pos"].astype(np.float32)
             hand_quat = sampled["hand_quat"].astype(np.float32)
         else:
@@ -298,6 +327,8 @@ def _scenario_command(
         "base_yaw_rate": yaw_rate,
         "static_smooth": static_smooth,
         "move_duration_s": move_duration,
+        "target_task_config": declared_task,
+        "look_pose_counts": None if family != "look" else sampled.get("pose_counts"),
         "initial_arm_stowed": bool(scenario["name"] == "walking_stowed"),
         "payload_kg": float(scenario["payload_kg"]),
     }
@@ -373,8 +404,33 @@ def _tilt_report(
     else:
         mean_roll = mean_pitch = spread_roll = spread_pitch = None
         ci_roll = ci_pitch = None
+    roll_report = {
+        "signed_mean_roll_deg": mean_roll,
+        "mean_size_roll_deg": float(np.abs(roll[active]).mean()) if n_samples else None,
+        "share_time_above_5_deg": float((np.abs(roll[active]) > 5.0).mean()) if n_samples else None,
+        "n_samples": int(n_samples),
+        "definitions": {
+            "signed_mean_roll_deg": "mean signed roll over active samples; positive = +y (left) side up",
+            "mean_size_roll_deg": "mean of |roll| over active samples",
+            "share_time_above_5_deg": "share of active samples with |roll| > 5 degrees",
+            "active_samples": "after skip_first_s, before fall, all scored episodes",
+        },
+    }
+    pitch_report = {
+        "signed_mean_pitch_deg": mean_pitch,
+        "mean_size_pitch_deg": float(np.abs(pitch[active]).mean()) if n_samples else None,
+        "share_time_above_5_deg": float((np.abs(pitch[active]) > 5.0).mean()) if n_samples else None,
+        "n_samples": int(n_samples),
+        "definitions": {
+            "signed_mean_pitch_deg": "mean signed pitch over active samples; positive = nose down",
+            "mean_size_pitch_deg": "mean of |pitch| over active samples",
+            "share_time_above_5_deg": "share of active samples with |pitch| > 5 degrees",
+        },
+    }
     return {
         "sign_convention": ATTITUDE_SIGN_CONVENTION,
+        "roll_report": roll_report,
+        "pitch_report": pitch_report,
         "mean_roll": {
             "mean": mean_roll,
             "spread": spread_roll,
@@ -703,12 +759,13 @@ def evaluate_goals(
     cfg: dict[str, Any],
     results_by_body: dict[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    goal_cfg = cfg["goals"]
-    min_rate = float(goal_cfg["no_fall_min"])
-    excluded = set(str(v) for v in goal_cfg.get("no_fall_exclude", []))
-    report_only = set(str(v) for v in goal_cfg.get("report_only", []))
     out: dict[str, dict[str, Any]] = {}
     for body, payload in results_by_body.items():
+        task_config = str(payload.get("task_config") or cfg["target_task_config"])
+        goal_cfg = (cfg.get("goals_by_task_config") or {}).get(task_config) or cfg["goals"]
+        min_rate = float(goal_cfg["no_fall_min"])
+        excluded = set(str(v) for v in goal_cfg.get("no_fall_exclude", []))
+        report_only = set(str(v) for v in goal_cfg.get("report_only", []))
         scenarios = payload["scenarios"]
         expected = list(payload.get("expected", scenarios.keys()))
         entries: dict[str, dict[str, Any]] = {}
@@ -766,6 +823,8 @@ def evaluate_goals(
             "entries": entries,
             "goals_met": bool(not missed),
             "missed_goals": missed,
+            "task_config": task_config,
+            "report_hope": dict(goal_cfg.get("report_hope", {}) or {}),
         }
     return out
 
@@ -811,7 +870,8 @@ def _compose_body_payload(
     ordered = {name: body_results[name] for name in ordered_names if name in body_results}
     missing = [name for name in ordered_names if name not in ordered]
     goal_eval = evaluate_goals(
-        cfg, {body_name: {"scenarios": ordered, "expected": ordered_names}}
+        cfg,
+        {body_name: {"scenarios": ordered, "expected": ordered_names, "task_config": card.get("task_config")}},
     )[body_name]
     logs = [row["log"] for row in ordered.values() if row.get("log") is not None]
     video_ids = {
@@ -837,6 +897,7 @@ def _compose_body_payload(
         "simulator_status": "RAN IN SIMULATOR",
         "config_hash": config_hash,
         "target_task_config": str(cfg["target_task_config"]),
+        "task_config": card.get("task_config"),
         "body": body_name,
         "joint_names": common.policy_joint_names(),
         "checkpoint": checkpoint_for(args, body_name) or card["checkpoint_path"],
@@ -846,6 +907,7 @@ def _compose_body_payload(
         "goals": goal_eval["entries"],
         "goals_met": goal_eval["goals_met"],
         "missed_goals": goal_eval["missed_goals"],
+        "report_hope": goal_eval.get("report_hope", {}),
         "wall_clock_s": wall_clock_s,
     }
 

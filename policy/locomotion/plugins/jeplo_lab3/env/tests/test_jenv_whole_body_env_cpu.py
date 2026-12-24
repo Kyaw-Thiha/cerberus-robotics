@@ -9,12 +9,14 @@ from __future__ import annotations
 import copy
 import importlib
 import importlib.util
+import math
 import sys
 import tempfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -114,9 +116,37 @@ def env_ctx():
         elif name == "isaaclab.utils":
             mod.configclass = lambda cls=None, **kw: (cls if cls is not None else (lambda c: c))
         elif name == "isaaclab.utils.math":
+            def _sample_uniform(low, high, shape, device):
+                lo = torch.as_tensor(low, device=device, dtype=torch.float32)
+                hi = torch.as_tensor(high, device=device, dtype=torch.float32)
+                return lo + torch.rand(shape, device=device) * (hi - lo)
+
+            def _wrap_to_pi(angle):
+                return torch.remainder(angle + math.pi, 2.0 * math.pi) - math.pi
+
+            def _quat_apply_inv(q, v):
+                q = q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
+                q_inv = torch.stack([-q[..., 0], -q[..., 1], -q[..., 2], q[..., 3]], dim=-1)
+                u = q_inv[..., :3]
+                w = q_inv[..., 3:4]
+                t = 2.0 * torch.cross(u, v, dim=-1)
+                return v + w * t + torch.cross(u, t, dim=-1)
+
+            def _yaw_quat(q):
+                q = q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
+                x, y, z, w = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+                yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+                zeros = torch.zeros_like(yaw)
+                return torch.stack([zeros, zeros, torch.sin(0.5 * yaw), torch.cos(0.5 * yaw)], dim=-1)
+
+            mod.sample_uniform = _sample_uniform
+            mod.wrap_to_pi = _wrap_to_pi
+            mod.quat_apply_inverse = _quat_apply_inv
+            mod.quat_rotate_inverse = _quat_apply_inv
+            mod.yaw_quat = _yaw_quat
             mod.__getattr__ = lambda attr: (lambda *a, **k: None)
         elif name == "isaaclab.envs":
-            mod.DirectRLEnv = type("DirectRLEnv", (), {})
+            mod.DirectRLEnv = type("DirectRLEnv", (), {"_reset_idx": lambda self, ids: None})
         elif name == "isaaclab.assets":
             mod.Articulation = type("Articulation", (), {})
         elif name == "gymnasium":
@@ -215,6 +245,16 @@ def env_ctx():
         dtype=np.float32,
     )
     np.savez(pose_npz, poses=poses)
+    pool_npz = Path(tmp.name) / "target_pool_placeholder.npz"
+    rng = np.random.default_rng(11)
+    pool_arrays = {}
+    for family in ("low", "high", "floor"):
+        pos = rng.uniform([0.3, -0.3, -0.2], [0.7, 0.3, 0.2], size=(32, 3)).astype(np.float32)
+        quat = np.zeros((32, 4), dtype=np.float32)
+        quat[:, 3] = 1.0
+        pool_arrays[f"{family}_pos"] = pos
+        pool_arrays[f"{family}_quat"] = quat
+    np.savez(pool_npz, **pool_arrays)
     yield SimpleNamespace(
         mod=wb_env_mod,
         torch_ops=torch_ops,
@@ -226,6 +266,8 @@ def env_ctx():
         arm_config=load_arm_config(),
         pose_npz=pose_npz,
         pose_poses=poses,
+        pool_npz=pool_npz,
+        look_yaml=_REPO / "policy/manipulation/skills/policy_camera.yaml",
         go2_events=sys.modules[f"{pkg_name}.tasks.go2_loco_events"],
         whole_body_events=wb_events_mod,
         arm_tasks_dir=_REPO / "policy" / "locomotion" / "tasks" / "arm_aware_v2",
@@ -267,17 +309,28 @@ def _make_env(
     hand_goal_seen: bool | None = None,
     hand_rewards: bool | None = None,
     stage: str = "short",
+    terrain_names: list[str] | None = None,
+    arm_driver: str | None = None,
+    body_commands: dict | None = None,
+    supports_arm_replay: bool = False,
 ):
     cfg_dict = env_ctx.wb_config.load_config(config_name)
     import copy
 
     cfg_dict = copy.deepcopy(cfg_dict)
+    if config_name.startswith("joint_body_v3"):
+        cfg_dict["targets"]["pool_npz"] = str(env_ctx.pool_npz)
+        cfg_dict["targets"]["look_pose_file"] = str(env_ctx.look_yaml)
     if terrain_sensor is not None:
         cfg_dict["switches"]["terrain_sensor"] = terrain_sensor
     if hand_goal_seen is not None:
         cfg_dict["switches"]["hand_goal_seen"] = hand_goal_seen
     if hand_rewards is not None:
         cfg_dict["switches"]["hand_rewards"] = hand_rewards
+    if arm_driver is not None:
+        cfg_dict["switches"]["arm_driver"] = arm_driver
+    if body_commands is not None:
+        cfg_dict["body_commands"] = copy.deepcopy(body_commands)
     env_ctx.wb_config.validate_config(cfg_dict)
     device = torch.device("cpu")
     n_bodies = 27
@@ -326,14 +379,15 @@ def _make_env(
         def reset(self, seed=None, options=None):
             # Simulator reset stand-in: resample commands, reset arm pose, then reset all episodes.
             ids = torch.arange(self._n, device=self._device, dtype=torch.long)
-            self._cmd_sampler.sample(ids, self._stage)
-            lin, yaw = self._cmd_sampler.current()
-            self._cmd_lin_vel.copy_(lin)
-            self._cmd_ang_vel.copy_(yaw)
+            if getattr(self, "_use_reset_idx", False):
+                self._reset_idx(ids)
+                return self._get_observations(), {}
+            self._reset_speed(torch.ones(self._n, dtype=torch.bool, device=self._device))
             self._arm_reset(ids)
             self._reset_episode(ids)
             return self._get_observations(), {}
 
+    _FakeEnv.supports_arm_replay = supports_arm_replay
     env = object.__new__(_FakeEnv)
     env._device = device
     env._n = n
@@ -470,11 +524,6 @@ def _make_env(
     env._foot_clearance = torch.zeros(n, 4)
     env._physics_parameters = torch.zeros(n, 3)
     env._delta_masses = torch.zeros(n, 1)
-    env._flat_terrain_mask = torch.ones(n, dtype=torch.bool)
-    env._gap_terrain_mask = torch.zeros(n, dtype=torch.bool)
-    env._waypoint_command_terrain_mask = torch.zeros(n, dtype=torch.bool)
-    env._direct_command_terrain_mask = torch.ones(n, dtype=torch.bool)
-    env._non_flat_terrain_mask = torch.zeros(n, dtype=torch.bool)
     env._spherical_depth_gen = SimpleNamespace(
         update=lambda counter: None,
         get_depth_image=lambda: torch.zeros(n, 25, 60),
@@ -482,8 +531,51 @@ def _make_env(
     )
     env._arm_occlusion_masker = SimpleNamespace(enabled=False)
     env._occlusion_level = torch.zeros(n)
-    env._terrain = SimpleNamespace(terrain_generator_class=SimpleNamespace(num_goals=4))
+    tiles = list(terrain_names) if terrain_names is not None else ["parkour_flat"] * n
+    if len(tiles) != n:
+        raise ValueError(f"terrain_names needs {n} entries, got {len(tiles)}")
+    tile_array = np.array([[name] for name in tiles], dtype="<U32")
+    env._env_terrain_names = tile_array
+    is_flat = np.array([name == "parkour_flat" for name in tiles])
+    direct_names = ("parkour_flat", "parkour_pyramid_stairs", "parkour_inverted_pyramid_stairs", "parkour_discrete_grid")
+    is_direct = np.isin(tiles, direct_names)
+    env._flat_terrain_mask = torch.tensor(is_flat, dtype=torch.bool)
+    env._non_flat_terrain_mask = ~env._flat_terrain_mask
+    env._gap_terrain_mask = torch.zeros(n, dtype=torch.bool)
+    env._direct_command_terrain_mask = torch.tensor(is_direct, dtype=torch.bool)
+    env._waypoint_command_terrain_mask = ~env._direct_command_terrain_mask
+    num_rows = 4
+    tile_rows = np.array(tiles, dtype="<U32")[None, :, None]
+    terrain_class = SimpleNamespace(
+        num_goals=4,
+        terrain_names=np.tile(tile_rows, (num_rows, 1, 1)),
+    )
+    env._terrain = SimpleNamespace(
+        terrain_generator_class=terrain_class,
+        terrain_levels=torch.zeros(n, dtype=torch.long),
+        env_origins=torch.zeros(n, 3),
+        terrain_origins=torch.zeros(num_rows, n, 3),
+    )
+    env._env_terrain_cols = torch.arange(n, dtype=torch.long)
+    env._terrain_goals = torch.zeros(num_rows, n, 4, 3)
+    env._env_goals = torch.zeros(n, 4, 3)
+    env._terrain_goal_y_shift_ranges = torch.zeros(num_rows, n, 4)
+    env.num_terrain_rows = num_rows
     env._env_next_goals_idx = torch.zeros(n, dtype=torch.long)
+    env._cmd_resample_interval = (4.0, 4.0)
+    env._ui_in_place_rotation = torch.zeros(n, dtype=torch.bool)
+    env._ui_in_place_ang_vel = torch.zeros(n)
+    env._cmd_heading_offset = torch.zeros(n)
+    env._cmd_commands_low = torch.tensor([0.5, 0.5, -2.0])
+    env._cmd_commands_high = torch.tensor([1.0, 1.0, 2.0])
+    env._cmd_not_zero_out_prob = torch.tensor([0.9, 0.75, 0.5])
+    env._commands_xy_accumulation = torch.zeros(n, 2)
+    env._max_move_distance = torch.zeros(n)
+    env._invalidate_prob_scale = torch.ones(n)
+    env._non_leg_joint_ids_t = torch.tensor([], dtype=torch.long)
+    env.reset_terminated = torch.zeros(n, dtype=torch.bool)
+    env.reset_time_outs = torch.zeros(n, dtype=torch.bool)
+    env._first_reset = True
     env.episode_length_buf = torch.zeros(n, dtype=torch.long)
     env.common_step_counter = 0
     env.extras = {}
@@ -511,7 +603,9 @@ def _make_env(
     env._arm_action = _ArmAction()
     env.cfg = SimpleNamespace(
         terrain_sensor=cfg_dict["switches"]["terrain_sensor"],
+        cmd_resample_interval=(4.0, 4.0),
         hand_goal_seen=cfg_dict["switches"]["hand_goal_seen"],
+        arm_driver=cfg_dict["switches"]["arm_driver"],
         observation_space=1236,
         num_obs_hist=10,
         obs_proprio_dim=77,
@@ -522,10 +616,17 @@ def _make_env(
         action_target_clip=(-100.0, 100.0),
         is_play_env=False,
         scene=SimpleNamespace(
+            terrain=SimpleNamespace(
+                terrain_generator=SimpleNamespace(
+                    size=(9.0, 9.0),
+                    sub_terrain_border_width=0.5,
+                    sub_terrains={name: SimpleNamespace(proportion=1.0) for name in set(tiles)},
+                )
+            ),
             mid360=SimpleNamespace(
                 pattern_cfg=SimpleNamespace(vertical_num_rays=25, horizontal_num_rays=60),
                 max_distance=2.0,
-            )
+            ),
         ),
     )
     arm_cfg = copy.deepcopy(env_ctx.arm_config)
@@ -1193,3 +1294,433 @@ def test_set_payload_mass_writes_all_envs_in_one_call(env_ctx):
     assert torch.allclose(inertias[:, 0], expected_inertia, atol=1e-5)
     assert body_ids_i.tolist() == [1] and env_ids_i.tolist() == [0, 1, 2, 3]
     assert torch.allclose(term.payload_mass, payload, atol=1e-6)
+
+
+# --------------------------------------------------------------------------- v3 mixed ground
+_V3_MIXED = [
+    "parkour_flat",
+    "parkour_box",
+    "parkour_flat",
+    "parkour_discrete_grid",
+    "parkour_pyramid_stairs",
+    "parkour_flat",
+    "parkour_discrete_obstacles",
+    "parkour_inverted_pyramid_stairs",
+]
+
+
+def test_v3_hard_mask_quick_test_uses_flat_ids_only_and_keeps_hard_levels(env_ctx):
+    tiles = ["parkour_box"] * 4 + ["parkour_flat"] * 4
+    env = _make_env(env_ctx, n=8, config_name="joint_body_v3", terrain_names=tiles, stage="full")
+    assert env.hard_ground_mask.tolist() == [True] * 4 + [False] * 4
+    env._terrain.terrain_levels.copy_(torch.tensor([1, 2, 3, 0, 0, 0, 0, 0]))
+    before = env._terrain.terrain_levels.clone()
+    env.begin_quick_test(2)
+    assert env.quick_test_groups.tolist() == [-1, -1, -1, -1, 0, 1, 2, -1]
+    assert torch.equal(env._terrain.terrain_levels, before)
+    env.end_quick_test()
+    assert torch.equal(env._terrain.terrain_levels, before)
+
+
+def test_v3_body_fixed_goal_and_base_frame_set_command(env_ctx):
+    env = _make_env(
+        env_ctx, n=2, config_name="joint_body_v3",
+        terrain_names=["parkour_box", "parkour_flat"], stage="full",
+    )
+    env.reset()
+    frames0 = env._hand_and_target_frames()
+    hard_pos0 = frames0["target_pos_b"][0].clone()
+    hard_quat0 = frames0["target_quat_b"][0].clone()
+    flat_pos0 = frames0["target_pos_b"][1].clone()
+    pitch_q = _quat_from_euler(0.0, 0.4, 0.0)
+    _set_state(env, root_pos=[0.0, 0.0, 0.38], root_quat=pitch_q)
+    frames1 = env._hand_and_target_frames()
+    assert torch.allclose(frames1["target_pos_b"][0], hard_pos0, atol=1e-6)
+    assert torch.allclose(frames1["target_quat_b"][0], hard_quat0, atol=1e-6)
+    assert not torch.allclose(frames1["target_pos_b"][1], flat_pos0, atol=1e-4)
+    # Hard robots read external hand poses in the base frame.
+    env.set_command(
+        hand_pos=[0.40, 0.10, 0.20], hand_quat=[0.0, 0.0, 0.0, 1.0],
+        base_lin_vel=[0.0, 0.0], base_yaw_rate=0.0, env_ids=[0],
+    )
+    frames2 = env._hand_and_target_frames()
+    assert torch.allclose(frames2["target_pos_b"][0], torch.tensor([0.40, 0.10, 0.20]), atol=1e-6)
+    assert torch.allclose(frames2["target_quat_b"][0], torch.tensor([0.0, 0.0, 0.0, 1.0]), atol=1e-6)
+    _set_state(env, root_pos=[0.0, 0.0, 0.38], root_quat=_quat_from_euler(0.0, 0.7, 0.0))
+    frames3 = env._hand_and_target_frames()
+    assert torch.allclose(frames3["target_pos_b"][0], torch.tensor([0.40, 0.10, 0.20]), atol=1e-6)
+    # Release returns the hard robot's hand goal to its reset (stowed+jitter) pose.
+    env.release_command()
+    frames4 = env._hand_and_target_frames()
+    assert torch.allclose(frames4["target_pos_b"][0], env._arm_reset_pos[0], atol=1e-6)
+    assert torch.allclose(frames4["target_quat_b"][0], env._arm_reset_quat[0], atol=1e-6)
+    assert not hasattr(env, "_saved_hard_lin") and not hasattr(env, "_saved_hard_target_pos_b")
+
+
+def test_v3_hard_dones_and_fall_mask(env_ctx):
+    env = _make_env(
+        env_ctx, n=2, config_name="joint_body_v3",
+        terrain_names=["parkour_box", "parkour_flat"], stage="full",
+    )
+    _init_episodes(env)
+    env._pre_physics_step(torch.zeros(2, 18))
+    _set_state(env, root_pos=[0.0, 0.0, 0.38], root_quat=[0.0, 0.0, 0.0, 1.0])
+    died, _ = env._get_dones()
+    assert not bool(died.any()) and not bool(env.fall_mask().any())
+    # Trunk contact ends flat episodes but not hard ones.
+    forces = env._contact_sensor.data.net_forces_w.torch.clone()
+    forces[:, 0, 2] = 10.0
+    env._contact_sensor.data.net_forces_w = _Proxy(forces)
+    died, _ = env._get_dones()
+    assert died.tolist() == [False, True]
+    forces[:, 0, 2] = 0.0
+    env._contact_sensor.data.net_forces_w = _Proxy(forces)
+    # Base height below 0.15 m is a flat fall only.
+    _set_state(env, root_pos=[0.0, 0.0, 0.10])
+    died, _ = env._get_dones()
+    assert not bool(died.any())
+    assert env.fall_mask().tolist() == [False, True]
+    # Roll 1.2 rad: hard fall statistic on, episode continues; 1.6 rad ends both.
+    _set_state(env, root_pos=[0.0, 0.0, 0.38], root_quat=_quat_from_euler(1.2, 0.0, 0.0))
+    died, _ = env._get_dones()
+    assert not bool(died.any())
+    assert env.fall_mask().tolist() == [True, False]
+    _set_state(env, root_pos=[0.0, 0.0, 0.38], root_quat=_quat_from_euler(1.6, 0.0, 0.0))
+    died, _ = env._get_dones()
+    assert died.tolist() == [True, True]
+
+
+def test_v3_local_slope_aligned_roll_zero_and_pitch_free(env_ctx):
+    env = _make_env(
+        env_ctx, n=1, config_name="joint_body_v3", terrain_names=["parkour_box"], stage="full",
+    )
+    env.reset()
+    root = torch.tensor([0.0, 0.0, 0.38])
+    xs = torch.linspace(-0.8, 0.8, 20)
+    ys = torch.linspace(-0.6, 0.6, 15)
+    grid_x, grid_y = torch.meshgrid(xs, ys, indexing="ij")
+    slope = 0.25
+    hits = torch.zeros(300, 3)
+    hits[:, 0] = grid_x.reshape(-1)
+    hits[:, 1] = grid_y.reshape(-1)
+    hits[:, 2] = torch.tan(torch.tensor(slope)) * hits[:, 1]
+    env._height_scanner = SimpleNamespace(data=SimpleNamespace(ray_hits_w=_Proxy(hits.unsqueeze(0))))
+    _set_state(env, root_pos=root, root_quat=[0.0, 0.0, 0.0, 1.0])
+    ground_roll = env._local_ground_roll()
+    assert float(ground_roll[0]) == pytest.approx(slope, abs=0.02)
+    # Robot aligned with the side slope (roll = ground roll, any pitch) has zero hard roll penalty.
+    _set_state(env, root_pos=root, root_quat=_quat_from_euler(slope, 0.4, 0.0))
+    frames_inputs = env._reward_inputs()
+    v3 = env._body_cfg
+    rates = env_ctx.wb_rewards.added_reward_rates(frames_inputs, v3)
+    assert float(rates["level_roll_hard"][0]) == pytest.approx(0.0, abs=1e-3)
+    # Pure pitch on level ground is never punished by level_roll_hard.
+    env._height_scanner = SimpleNamespace(
+        data=SimpleNamespace(ray_hits_w=_Proxy(torch.zeros(1, 300, 3)))
+    )
+    _set_state(env, root_pos=root, root_quat=_quat_from_euler(0.0, 0.6, 0.0))
+    rates = env_ctx.wb_rewards.added_reward_rates(env._reward_inputs(), v3)
+    assert float(rates["level_roll_hard"][0]) == pytest.approx(0.0, abs=1e-6)
+
+
+def test_v3_goal_reached_raises_hard_level_and_flat_stays_zero(env_ctx):
+    env = _make_env(
+        env_ctx, n=2, config_name="joint_body_v3",
+        terrain_names=["parkour_box", "parkour_flat"], stage="full",
+    )
+    _init_episodes(env)
+    env._first_reset = False
+    env._env_next_goals_idx[0] = 4  # all waypoint goals covered
+    env._env_next_goals_idx[1] = 4
+    env._reset_idx(torch.tensor([0, 1]))
+    assert env._terrain.terrain_levels.tolist() == [1, 0]
+
+
+def test_v3_level_restore_per_terrain_type(env_ctx):
+    tiles = ["parkour_flat", "parkour_box", "parkour_discrete_grid", "parkour_pyramid_stairs"]
+    env = _make_env(env_ctx, n=4, config_name="joint_body_v3", terrain_names=tiles, stage="full")
+    _init_episodes(env)
+    saved = {
+        "common_step_counter": 12,
+        "terrain_levels": torch.tensor([1, 2, 3, 3]),
+        "terrain_names": ["parkour_flat", "parkour_box", "parkour_box", "parkour_box"],
+    }
+    env.load_curriculum_state(saved)
+    levels = env._terrain.terrain_levels.tolist()
+    assert levels[0] == 1
+    assert levels[1] in (2, 3)
+    assert levels[2] == 0 and levels[3] == 0
+    # A v2-style checkpoint (all flat, level 0) starts every hard robot at level 0.
+    env.load_curriculum_state(
+        {
+            "common_step_counter": 0,
+            "terrain_levels": torch.zeros(4, dtype=torch.long),
+            "terrain_names": ["parkour_flat"] * 4,
+        }
+    )
+    assert env._terrain.terrain_levels.tolist() == [0, 0, 0, 0]
+
+
+def test_v3_terrain_assignment_share_over_10000_and_both_grounds_in_student_and_teacher(env_ctx):
+    body_cfg = env_ctx.wb_config.load_config("joint_body_v3")
+    proportions = env_ctx.wb_config.ground_terrain_proportions(body_cfg["ground"])
+    assert proportions["parkour_flat"] == pytest.approx(0.5)
+    for name in body_cfg["ground"]["hard_terrains"]:
+        assert proportions[name] == pytest.approx(0.1)
+    n = 10000
+    sub_terrains = {
+        name: SimpleNamespace(proportion=proportion) for name, proportion in proportions.items()
+    }
+    names = list(sub_terrains)
+    per_type_columns = {name: 1000 for name in names}
+    column_names = []
+    for name in names:
+        column_names.extend([name] * per_type_columns[name])
+    terrain_names = np.stack([np.array(column_names, dtype="<U32")[:, None]], axis=0)
+    terrain_class = SimpleNamespace(terrain_names=terrain_names)
+    terrain = SimpleNamespace(
+        terrain_generator_class=terrain_class,
+        terrain_origins=torch.zeros(1, n, 3),
+        env_origins=torch.zeros(n, 3),
+        terrain_levels=torch.zeros(n, dtype=torch.long),
+    )
+    sensor = SimpleNamespace(data=SimpleNamespace(ray_hits_w=None))
+    scene = SimpleNamespace(
+        terrain=terrain,
+        articulations={"robot": object()},
+        sensors={
+            "contact_sensor": object(),
+            "height_scanner": sensor,
+            "height_scanner_small": sensor,
+            "mid360": sensor,
+        },
+    )
+    cfg = SimpleNamespace(
+        scene=SimpleNamespace(
+            terrain=SimpleNamespace(
+                terrain_generator=SimpleNamespace(
+                    num_rows=1,
+                    num_cols=n,
+                    sub_terrains=sub_terrains,
+                )
+            ),
+            height_scanner=SimpleNamespace(
+                pattern_cfg=SimpleNamespace(size=(2.0, 1.5), resolution=0.1)
+            ),
+        )
+    )
+    fake = SimpleNamespace(
+        cfg=cfg, scene=scene, num_envs=n, device=torch.device("cpu")
+    )
+    env_ctx.mod.Go2LocoEnv._setup_scene(fake)
+    assigned_names = np.asarray(column_names)[fake._env_terrain_cols.numpy()]
+    hard_share = float(np.mean(assigned_names != "parkour_flat"))
+    assert hard_share == pytest.approx(0.5, abs=0.01)
+    for name in body_cfg["ground"]["hard_terrains"]:
+        assert float(np.mean(assigned_names == name)) == pytest.approx(0.1, abs=0.01)
+    student = assigned_names[: n // 4]
+    teacher = assigned_names[n // 4 :]
+    assert bool((student == "parkour_flat").any()) and bool((student != "parkour_flat").any())
+    assert bool((teacher == "parkour_flat").any()) and bool((teacher != "parkour_flat").any())
+
+
+def test_v3_hard_counts_as_moving_stowed_jitter_and_no_family_resample(env_ctx):
+    env = _make_env(
+        env_ctx, n=2, config_name="joint_body_v3",
+        terrain_names=["parkour_box", "parkour_flat"], stage="short",
+    )
+    env.reset()
+    assert env._standing_mask().tolist() == [False, True]
+    hard_q = env._arm_reset_q[0]
+    assert float((hard_q - env._default_arm_q).abs().max()) <= env._stowed_jitter_rad + 1e-6
+    assert bool(torch.isinf(env._hand_target_sampler._wait[0]))
+    target0 = env._hand_and_target_frames()["target_pos_b"][0].clone()
+    for _ in range(100):
+        env._pre_physics_step(torch.zeros(2, 18))
+    assert torch.allclose(env._hand_and_target_frames()["target_pos_b"][0], target0, atol=1e-6)
+    assert int(env._current_target_family()[0]) == 3  # stowed, not resampled to another family
+    inputs = env._reward_inputs()
+    inputs["base_height"] = torch.tensor([0.5, 0.30])
+    rate = env_ctx.wb_rewards.height_rate(inputs["base_height"], inputs["standing"], env._body_cfg)
+    assert float(rate[0]) == pytest.approx(0.12**2, abs=1e-6)
+    assert float(rate[1]) == pytest.approx(0.0, abs=1e-9)
+
+
+def test_v3_quick_test_begin_and_end_do_not_move_hard_levels_after_first_reset(env_ctx):
+    tiles = ["parkour_box", "parkour_discrete_grid"] + ["parkour_flat"] * 4
+    env = _make_env(env_ctx, n=6, config_name="joint_body_v3", terrain_names=tiles, stage="full")
+    env._use_reset_idx = True
+    env._cmd_commands_low = torch.tensor([1.0, 1.0, 1.0])
+    env._cmd_commands_high = torch.tensor([1.0, 1.0, 1.0])
+    env._cmd_not_zero_out_prob = torch.ones(3)
+    env.reset()  # real first reset: _first_reset becomes False
+    assert env._first_reset is False
+    env._terrain.terrain_levels.copy_(torch.tensor([2, 2, 0, 0, 0, 0]))
+    env._env_next_goals_idx.zero_()
+    env._commands_xy_accumulation.zero_()
+    env._max_move_distance.zero_()
+    before = env._terrain.terrain_levels.clone()
+    env.begin_quick_test(1)
+    assert torch.equal(env._terrain.terrain_levels, before)
+    env.end_quick_test()
+    assert torch.equal(env._terrain.terrain_levels, before)
+
+
+def test_random_arm_driver_body_commands_and_replay_override(env_ctx):
+    bc = {
+        "roll_rad": [-0.4, 0.4],
+        "pitch_rad": [-0.4, 0.4],
+        "height_m": [0.20, 0.42],
+        "resample_interval_s": [0.04, 0.04],
+        "move_duration_s": 0.1,
+    }
+    env = _make_env(env_ctx, n=4, arm_driver="random", hand_goal_seen=False, body_commands=bc)
+    env.reset()
+    assert env._body_cmd_enabled and env._arm_driver == "random"
+    for tensor, (lo, hi) in (
+        (env.body_roll_cmd, (-0.4, 0.4)),
+        (env.body_pitch_cmd, (-0.4, 0.4)),
+        (env.body_height_cmd, (0.20, 0.42)),
+    ):
+        assert bool(((tensor >= lo - 1e-6) & (tensor <= hi + 1e-6)).all())
+    assert bool(env._arm_random_initialized.all())
+    assert torch.allclose(env._arm_random_current, env._arm_reset_q)
+    assert bool(((env._arm_reset_q >= env._arm_soft_low) & (env._arm_reset_q <= env._arm_soft_high)).all())
+    # Policy arm actions are ignored; the processed PD target is the sampled reachable pose.
+    env._actions[:, env._arm_action_slice] = 100.0
+    env._arm_pre_physics_step()
+    assert torch.allclose(
+        env._arm_action.processed,
+        env._arm_random_current.clamp(min=env._arm_soft_low, max=env._arm_soft_high),
+    )
+    # Force a body-command resample and check the linear move over move_duration_s.
+    env.reset()
+    env._body_cmd_timer.zero_()
+    env._body_cmd_wait.fill_(0.04)
+    env._body_command_step(0.0)  # no-op
+    env._body_command_step(0.02)  # timer 0.02
+    env._body_command_step(0.02)  # due: new goal starts from current target
+    start = env._body_cmd_start.clone()
+    goal = env._body_cmd_goal.clone()
+    env._body_command_step(0.02)  # elapsed 0.02
+    env._body_command_step(0.02)  # elapsed 0.04 (alpha 0.4), then due again
+    expected = start + 0.4 * (goal - start)
+    assert torch.allclose(env._body_cmd_current, expected, atol=1e-5)
+    inputs = env._reward_inputs()
+    assert torch.allclose(inputs["command_roll"], env.body_roll_cmd)
+    assert torch.allclose(inputs["command_pitch"], env.body_pitch_cmd)
+    assert torch.allclose(inputs["command_height"], env.body_height_cmd)
+    state = env.body_state()
+    assert torch.allclose(state["body_roll_cmd"], env.body_roll_cmd)
+    assert torch.allclose(state["body_pitch_cmd"], env.body_pitch_cmd)
+    assert torch.allclose(state["body_height_cmd"], env.body_height_cmd)
+
+    # Replay raises in WholeBodyEnv start unless a subclass declares it drives the arm.
+    with pytest.raises(NotImplementedError, match="arm_driver=replay"):
+        _make_env(env_ctx, n=4, arm_driver="replay")
+    replay = _make_env(env_ctx, n=4, arm_driver="replay", supports_arm_replay=True)
+    replay.reset()
+    q = torch.full((4, 6), 0.1)
+    replay.set_arm_joint_targets(q)
+    replay._arm_pre_physics_step()
+    assert torch.allclose(replay._arm_action.processed, q)
+    # Buffers are only allocated when their driver/block is used.
+    plain = _make_env(env_ctx, n=2)
+    assert not hasattr(plain, "_arm_random_current")
+    assert not hasattr(plain, "_body_cmd_current")
+
+
+def test_body_commands_fill_first_three_hidden_goal_columns_only(env_ctx):
+    bc = {
+        "roll_rad": [-0.4, 0.4],
+        "pitch_rad": [-0.4, 0.4],
+        "height_m": [0.20, 0.42],
+        "resample_interval_s": [3.0, 6.0],
+        "move_duration_s": 1.0,
+    }
+    base = _make_env(env_ctx, n=2, hand_goal_seen=False)
+    env = _make_env(env_ctx, n=2, hand_goal_seen=False, body_commands=bc)
+    for e in (base, env):
+        _init_episodes(e)
+    _set_state(base, root_pos=[0.0, 0.0, 0.38], hand_pos=[0.5, 0.1, 0.1])
+    _set_state(env, root_pos=[0.0, 0.0, 0.38], hand_pos=[0.5, 0.1, 0.1])
+    cmd = torch.tensor([[0.12, -0.08, 0.28], [-0.15, 0.11, 0.36]])
+    env._body_cmd_current.copy_(cmd)
+    torch.manual_seed(7)
+    obs_base = base._get_observations()["policy"]
+    torch.manual_seed(7)
+    obs_env = env._get_observations()["policy"]
+    assert obs_base.shape == obs_env.shape == (2, 1236)
+    nominal = env._nominal_height
+    expected = torch.stack([cmd[:, 0], cmd[:, 1], cmd[:, 2] - nominal], dim=-1)
+    # Newest observation frame newest-first at frame 0, frame hand block at 62:77.
+    frame_env = obs_env[:, 0:770].reshape(2, 10, 77)
+    frame_base = obs_base[:, 0:770].reshape(2, 10, 77)
+    assert torch.allclose(frame_env[:, 0, 62:65], expected)
+    assert torch.all(frame_env[:, 0, 65:77] == 0.0)
+    # Privileged and critic hand blocks carry the same first three columns.
+    assert torch.allclose(obs_env[:, 1070 + 69:1070 + 72], expected)
+    assert torch.all(obs_env[:, 1070 + 72:1070 + 84] == 0.0)
+    assert torch.allclose(obs_env[:, 1159 + 62:1159 + 65], expected)
+    assert torch.all(obs_env[:, 1159 + 65:1236] == 0.0)
+    # Every other column is unchanged; base with hidden goal has zero hand block.
+    allowed = set()
+    for frame in range(10):
+        allowed.update({frame * 77 + 62, frame * 77 + 63, frame * 77 + 64})
+    allowed.update({1070 + 69, 1070 + 70, 1070 + 71, 1159 + 62, 1159 + 63, 1159 + 64})
+    for col in range(1236):
+        if col not in allowed:
+            assert torch.allclose(obs_env[:, col], obs_base[:, col], atol=1e-6), col
+    assert torch.all(frame_base[:, 0, 62:77] == 0.0)
+    # Configuration file load check: v3 must not carry body_commands, and its hand columns
+    # are the ordinary visible-goal block.
+    assert "body_commands" not in env_ctx.wb_config.load_config("joint_body_v3")
+    v3 = _make_env(env_ctx, n=2, config_name="joint_body_v3")
+    _init_episodes(v3)
+    _set_state(v3, root_pos=[0.0, 0.0, 0.38], hand_pos=[0.5, 0.1, 0.1])
+    assert not hasattr(v3, "_body_cmd_current")
+    frames = v3._hand_and_target_frames()
+    expected_v3 = env_ctx.wb_observation.hand_block(
+        frames["hand_pos_b"],
+        frames["hand_quat_b"],
+        frames["target_pos_b"],
+        frames["target_quat_b"],
+        v3._actions[:, v3._arm_action_slice],
+        goal_seen=bool(v3.cfg.hand_goal_seen),
+        action_scale=0.1,
+    )
+    assert torch.allclose(v3._hand_block_obs(frames), expected_v3)
+    assert float(expected_v3[:, :9].abs().sum()) > 0.0
+
+
+def test_random_arm_driver_holds_hard_robots_at_stowed_jitter_reset_pose(env_ctx):
+    tiles = ["parkour_flat", "parkour_flat", "parkour_box", "parkour_box"]
+    env = _make_env(env_ctx, n=4, arm_driver="random", terrain_names=tiles)
+    env.reset()
+    hard = env.hard_ground_mask
+    assert hard.tolist() == [False, False, True, True]
+    assert env._arm_random_hold.tolist() == [False, False, True, True]
+    hard_q = env._arm_random_current[hard].clone()
+    assert torch.allclose(hard_q, env._arm_reset_q[hard])
+    # Hard targets stay at the stowed+jitter reset pose; flat robots resample.
+    flat_before = env._arm_random_current[~hard].clone()
+    env._arm_random_wait[~hard] = 0.0
+    env._arm_random_step(0.02)  # flat due: new goal; hard hold ignored
+    new_flat_goal = env._arm_random_goal[~hard].clone()
+    # Each new goal is a row of the filtered reachable pose set.
+    for row in new_flat_goal:
+        assert bool((env._poses_q == row).all(dim=-1).any())
+    assert torch.allclose(env._arm_random_goal[hard], hard_q)
+    # Smooth move for flat robots; hard robots are held.
+    target = flat_before + 0.2
+    env._arm_random_start[~hard] = flat_before
+    env._arm_random_goal[~hard] = target
+    env._arm_random_current[~hard] = flat_before
+    env._arm_random_elapsed[~hard] = 0.0
+    env._arm_random_wait[~hard] = 1e6
+    env._arm_random_step(0.2 * env._arm_random_move_duration)
+    assert torch.allclose(env._arm_random_current[~hard], flat_before + 0.2 * 0.2, atol=1e-5)
+    assert torch.allclose(env._arm_random_current[hard], hard_q)
+    # Hard reset pose is within stowed jitter of default arm q.
+    offset = (hard_q - env._default_arm_q).abs()
+    assert float(offset.max()) <= env._stowed_jitter_rad + 1e-6

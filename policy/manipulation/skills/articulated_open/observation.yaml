@@ -23,8 +23,8 @@ env:
   scene: lab_cabinet_drawer
   robot: go2_arx5
   base: fixed                 # pinned Go2 base (pin_base), arm-only; no leg actions
-  camera_mode: body
-  camera_sensors: {wrist: wrist_cam, global: global_cam}
+  camera_mode: arm
+  camera_sensors: {wrist: wrist_cam}
   image_resolution: [224, 224]
   control_rate_hz: 20          # env_cfg: sim.dt=0.01 s * decimation=5 -> dt=0.05 s
   control_dt_s: 0.05
@@ -55,7 +55,6 @@ hdf5_terms:
   gripper_pos: obs/gripper_pos      # (T, 2) finger joints joint7/joint8
   camera_obs:
     wrist: camera_obs/wrist_cam_rgb # (T, 224, 224, 3) uint8 RGB
-    global: camera_obs/global_cam_rgb # (T, 224, 224, 3) uint8 RGB
     wrist_depth: camera_obs/wrist_cam_depth # optional, recorded but UNUSED
   initial_state: initial_state      # optional scene state dict
   states: states                    # optional per-step scene state dict
@@ -87,17 +86,11 @@ variants:
   vision:
     label: headline
     description: >-
-      Two 224x224 RGB cameras (wrist + global) plus arm proprioception. No leg joints, no velocities,
-      no drawer state in the input.
+      One 224x224 RGB arm-mounted wrist camera (selected policy_camera.yaml candidate) plus arm
+      proprioception. No leg joints, no velocities, no drawer state in the input.
     features:
       observation.images.wrist:
         source: camera_obs/wrist_cam_rgb
-        dtype: uint8
-        shape: [224, 224, 3]
-        color_order: RGB
-        lerobot_dtype: video
-      observation.images.global:
-        source: camera_obs/global_cam_rgb
         dtype: uint8
         shape: [224, 224, 3]
         color_order: RGB

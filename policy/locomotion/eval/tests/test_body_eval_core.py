@@ -195,7 +195,7 @@ def test_cards_do_not_copy_joint_names_or_action_and_mapping_reads_sources():
     names = common.available_cards()
     assert names == [
         "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
-        "go2_arx5_locomotion_v2_1",
+        "go2_arx5_joint_body_v3", "go2_arx5_locomotion_v2_1",
     ]
     v1 = common.load_card("go2_arx5_joint_body_v1")
     v21 = common.load_card("go2_arx5_locomotion_v2_1")
@@ -272,7 +272,7 @@ def test_register_bodies():
         assert registry.available_backends("body") == []
         expected = [
             "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
-            "go2_arx5_locomotion_v2_1",
+            "go2_arx5_joint_body_v3", "go2_arx5_locomotion_v2_1",
         ]
         assert bodies_pkg.register_bodies() == expected
         assert bodies_pkg.register_bodies() == expected
@@ -347,7 +347,14 @@ def test_body_test_plan_scenarios_goals_and_checkpoint_override(tmp_path):
     assert list(by_name) == [
         "standing_normal", "standing_low", "standing_high", "replay_path_old", "replay_path_true",
         "walking_stowed", "walking_stretched_0p3kg", "walking_reach", "old_official",
+        "standing_low_holdable", "standing_floor", "walking_look",
     ]
+    assert by_name["standing_normal"]["target_task_config"] == "joint_body_v2"
+    assert by_name["standing_low_holdable"]["target_task_config"] == "joint_body_v3"
+    assert by_name["standing_floor"]["target_task_config"] == "joint_body_v3"
+    assert by_name["walking_look"]["target_task_config"] == "joint_body_v3"
+    assert by_name["standing_low_holdable"]["n"] == 256 and by_name["standing_floor"]["family"] == "floor"
+    assert by_name["walking_look"]["family"] == "look" and by_name["walking_look"]["command"] == "walking"
     assert by_name["standing_normal"]["n"] == 1024 and by_name["standing_low"]["n"] == 256
     assert by_name["standing_high"]["n"] == 256 and by_name["walking_stowed"]["n"] == 1024
     assert by_name["walking_reach"]["n"] == 256 and by_name["walking_reach"]["command"] == "walking"
@@ -357,13 +364,16 @@ def test_body_test_plan_scenarios_goals_and_checkpoint_override(tmp_path):
     assert by_name["old_official"]["seed"] == 201 and by_name["old_official"]["target_sampler"] == "legacy"
     assert by_name["standing_normal"]["seed"] == 301 and by_name["walking_reach"]["target_sampler"] == "training"
     assert by_name["standing_normal"]["steps"] == 500
-    assert len({s["seed"] for s in plan["scenarios"]}) == 9
+    assert len({s["seed"] for s in plan["scenarios"]}) == 12
     assert plan["target_task_config"] == "joint_body_v2"
     assert plan["reached"]["position_m"] == 0.05 and plan["reached"]["hold_s"] == 1.0
     assert plan["reached"]["strict_position_m"] == 0.03 and plan["reached"]["strict_orientation_deg"] == 10.0
     assert plan["goals"]["no_fall_min"] == 0.95
     assert plan["goals"]["no_fall_exclude"] == ["old_official"]
-    assert plan["video_scenarios"] == ["standing_normal", "standing_low", "walking_reach", "replay_path_true"]
+    assert plan["video_scenarios"] == [
+        "standing_low_holdable", "standing_low", "standing_floor", "walking_look",
+        "standing_normal", "walking_reach", "replay_path_true",
+    ]
     assert plan["bodies"]["go2_arx5_joint_body_v1"]["checkpoint"] == "/ckpt/j.pt"
     assert plan["bodies"]["go2_arx5_locomotion_v2_1"]["checkpoint"] == "default.pt"
     assert plan["bodies"]["go2_arx5_joint_body_v1"]["config_hash"] != plan["bodies"]["go2_arx5_locomotion_v2_1"]["config_hash"]
@@ -624,7 +634,7 @@ def test_videos_plan_replays_records_side_by_side_and_resume(tmp_path, monkeypat
     out_dir = tmp_path / "clips"
     for body in bodies:
         _write_body_test_json(body_dir / f"body_test_{body}.json", body, _video_body_rows())
-    plan = videos.plan_videos(bodies, body_dir, fall_dir, out_dir, stride=2, fps=25)
+    plan = videos.plan_videos(bodies, body_dir, fall_dir, out_dir, stride=2, fps=25, side_by_side=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     assert len(plan["clips"]) == 16
     assert all(len(c["bodies"]) == 2 for c in plan["clips"])
@@ -636,7 +646,7 @@ def test_videos_plan_replays_records_side_by_side_and_resume(tmp_path, monkeypat
     assert "success" not in " ".join(c["name"] for c in plan["clips"]).lower()
     assert all(Path(c["out"]).suffix == ".mp4" for c in plan["clips"])
     names = [c["name"] for c in plan["clips"]]
-    scenario_order = ["standing_normal", "standing_low", "walking_reach", "replay_path_true"]
+    scenario_order = ["standing_low", "standing_normal", "walking_reach", "replay_path_true"]
     assert names[:8] == [
         name
         for scenario in scenario_order
@@ -651,11 +661,13 @@ def test_videos_plan_replays_records_side_by_side_and_resume(tmp_path, monkeypat
         bodies, body_dir, fall_dir, out_dir, scenarios="standing_normal,walking_reach", max_clips=1
     )
     assert len(limited["clips"]) == 1 and limited["clips"][0]["scenario"] == "standing_normal"
+    single = videos.plan_videos(bodies, body_dir, fall_dir, out_dir, stride=2, fps=25)
+    assert len(single["clips"]) == 32 and all(len(c["bodies"]) == 1 for c in single["clips"])
     assert limited["max_clips"] == 1
 
     replay = _write_replay_npz(tmp_path / "replay_arm.npz", _synthetic_replay())
     cfg = common.load_eval_config("body_test.yaml")
-    args_ns = SimpleNamespace(body=bodies, checkpoint=None, random_init=False, standing_only=False)
+    args_ns = SimpleNamespace(body=bodies, checkpoint=None, random_init=False, standing_only=False, side_by_side=True, terrain_json_dir=None)
     identity = videos.video_identity(args_ns, plan, cfg, 2, 25)
     for clip in plan["clips"]:
         Path(clip["out"]).write_bytes(b"x")
@@ -666,7 +678,7 @@ def test_videos_plan_replays_records_side_by_side_and_resume(tmp_path, monkeypat
     )
     assert videos.main([
         "--body", *bodies, "--body-json", str(body_dir), "--fall-json", str(fall_dir),
-        "--replay-arm", str(replay), "--out-dir", str(out_dir), "--resume",
+        "--replay-arm", str(replay), "--out-dir", str(out_dir), "--side-by-side", "--resume",
     ]) == 0
     resumed = json.loads((out_dir / "body_videos.json").read_text())
     assert resumed["videos_ok"] is True and resumed["status"] == "MEASURED"
@@ -733,8 +745,8 @@ def test_videos_reuses_one_env_and_writes_json_after_each_clip(tmp_path, monkeyp
     ])
     assert rc == 0
     assert snapshots == [
-        ("standing_normal__ep0000__reached", 0),
-        ("standing_normal__ep0001__not_reached", 1),
+        (f"{name}__standing_low__ep0000__reached", 0),
+        (f"{name}__standing_low__ep0001__not_reached", 1),
     ]
     assert notifier.count(("setup",)) == 1 and notifier.count(("body",)) == 1 and notifier.count(("app",)) == 1
     assert notifier.count(("env_closed",)) == 1 and notifier.count(("closed",)) == 1
@@ -1048,7 +1060,7 @@ def test_videos_probe_films_20_steps_writes_one_png_and_exits(tmp_path, monkeypa
         "--out-dir", str(out_dir), "--probe",
     ])
     assert rc == 0
-    assert calls == [("standing_normal__ep0000__reached", name, 1, 20, str(out_dir / "probe.png"))]
+    assert calls == [(f"{name}__standing_low__ep0000__reached", name, 1, 20, str(out_dir / "probe.png"))]
     assert (out_dir / "probe.png").read_bytes() == b"png"
     assert not (out_dir / "body_videos.json").exists()
     assert events == ["env_closed", "app_closed"]

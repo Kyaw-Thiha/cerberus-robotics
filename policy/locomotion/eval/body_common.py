@@ -848,6 +848,46 @@ def draw_training_hand_targets(
     }
 
 
+def look_targets_equal_parts(task_name: str, count: int, seed: int) -> dict[str, Any]:
+    """Static hand targets from the configured look poses in equal parts, order shuffled by seed."""
+    count = int(count)
+    if count <= 0:
+        raise ValueError("count must be > 0")
+    targets = task_config(task_name).get("targets") or {}
+    raw = targets.get("look_pose_file")
+    if not raw:
+        raise ValueError(f"{task_name}: targets.look_pose_file is not configured")
+    path = Path(raw)
+    if not path.is_absolute():
+        path = REPO_ROOT / path
+    if not path.is_file():
+        raise FileNotFoundError(f"look pose file not found: {path}")
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    poses = data.get("look_poses") if isinstance(data, Mapping) else None
+    if not isinstance(poses, Mapping) or not poses:
+        raise ValueError(f"{path}: look_poses must be a non-empty mapping")
+    names = [str(name) for name in poses]
+    q = np.asarray([np.asarray(poses[name], dtype=np.float64).reshape(-1) for name in names], dtype=np.float64)
+    if q.ndim != 2 or q.shape[1] != 6 or not np.isfinite(q).all():
+        raise ValueError(f"{path}: each look pose must be 6 finite joint values")
+    k = len(names)
+    base, extra = divmod(count, k)
+    counts = [base + (1 if i < extra else 0) for i in range(k)]
+    labels = np.concatenate([np.full(c, i, dtype=np.int64) for i, c in enumerate(counts)])
+    rng = np.random.default_rng(int(seed))
+    rng.shuffle(labels)
+    chosen = q[labels]
+    kin = arm_kinematics()
+    pos, rot = kin.forward_kinematics(chosen)
+    return {
+        "hand_pos": np.asarray(pos, dtype=np.float64),
+        "hand_quat": quat_xyzw_from_matrix(rot),
+        "pose_names": names,
+        "pose_counts": {names[i]: int(counts[i]) for i in range(k)},
+        "selection": "poses in file order assigned in equal parts (remainder to the first poses), order shuffled by seed",
+    }
+
+
 def assert_targets_forward(hand_pos: Any, min_x: float, scenario_name: str) -> float:
     """Raise unless every target x is strictly beyond ``min_x`` (no target behind the robot)."""
     x = np.asarray(hand_pos, dtype=np.float64)[..., 0]
@@ -1090,7 +1130,7 @@ def launch_app(args: Any, *, enable_cameras: bool | None = None):
     return launcher.app
 
 
-def setup_whole_body_play(args: Any, num_envs: int, capture: bool = False):
+def setup_whole_body_play(args: Any, num_envs: int, capture: bool = False, configure_cfg: Any = None):
     """Create the registered WholeBodyEnv Play env in ONE launch; UNTESTED IN SIMULATOR."""
     import gymnasium as gym
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
@@ -1118,6 +1158,8 @@ def setup_whole_body_play(args: Any, num_envs: int, capture: bool = False):
         from policy.locomotion.core.script_utils import ensure_capture_visualizer
 
         ensure_capture_visualizer(env_cfg)
+    if configure_cfg is not None:
+        configure_cfg(env_cfg)
     env = gym.make(task_id, cfg=env_cfg, render_mode=None)
     raw_env = env.unwrapped
     env = RslRlVecEnvWrapper(env, clip_actions=None)
@@ -1434,6 +1476,9 @@ def run_eval_loop(
     restore_env_id: int | None = None,
     restore_tolerance: Mapping[str, float] | None = None,
     capture_record: bool = False,
+    on_reset: Any = None,
+    steer: Any = None,
+    trunk_contact_fn: Any = None,
 ) -> dict[str, Any]:
     """One reset/step/fall/log loop shared by the fall test and body test (all env calls on ``raw_env``).
 
@@ -1465,12 +1510,27 @@ def run_eval_loop(
     arm_low = torch.as_tensor(mapping["arm_soft_low"], dtype=torch.float32, device=device)
     arm_high = torch.as_tensor(mapping["arm_soft_high"], dtype=torch.float32, device=device)
 
-    base_lin = torch.as_tensor(command["base_lin_vel"], dtype=torch.float32, device=device)
-    base_yaw = torch.as_tensor(command["base_yaw_rate"], dtype=torch.float32, device=device)
+    base_lin_raw = torch.as_tensor(command["base_lin_vel"], dtype=torch.float32, device=device)
+    base_yaw_raw = torch.as_tensor(command["base_yaw_rate"], dtype=torch.float32, device=device)
+    lin_path = base_lin_raw if base_lin_raw.ndim == 3 else None
+    yaw_path = base_yaw_raw if base_yaw_raw.ndim == 3 else None
+    if lin_path is not None:
+        if lin_path.shape != (steps, num_envs, 2):
+            raise ValueError(f"base_lin_vel path {tuple(lin_path.shape)} != ({steps}, {num_envs}, 2)")
+        base_lin = lin_path[0]
+    else:
+        base_lin = base_lin_raw
+    if yaw_path is not None:
+        if yaw_path.shape != (steps, num_envs, 1):
+            raise ValueError(f"base_yaw_rate path {tuple(yaw_path.shape)} != ({steps}, {num_envs}, 1)")
+        base_yaw = yaw_path[0]
+    else:
+        base_yaw = base_yaw_raw
     if base_lin.shape != (num_envs, 2):
         raise ValueError(f"base_lin_vel shape {tuple(base_lin.shape)} != ({num_envs}, 2)")
     if base_yaw.shape != (num_envs, 1):
         raise ValueError(f"base_yaw_rate shape {tuple(base_yaw.shape)} != ({num_envs}, 1)")
+    base_lin_init, base_yaw_init = base_lin, base_yaw
     hand_pos_in = torch.as_tensor(command["hand_pos"], dtype=torch.float32, device=device)
     hand_quat_in = torch.as_tensor(command["hand_quat"], dtype=torch.float32, device=device)
     is_path = hand_pos_in.ndim == 3
@@ -1520,6 +1580,15 @@ def run_eval_loop(
     policy_obs = torch.as_tensor(policy_obs, dtype=torch.float32, device=device)
     if depth is not None:
         depth = torch.as_tensor(depth, dtype=torch.float32, device=device)
+    if on_reset is not None:
+        on_reset(raw_env)
+        if hasattr(env, "get_observations"):
+            refreshed = env.get_observations()
+            obs_container, extra = unpack_observations(refreshed)
+            policy_obs, depth = split_observation(obs_container, extra)
+            policy_obs = torch.as_tensor(policy_obs, dtype=torch.float32, device=device)
+            if depth is not None:
+                depth = torch.as_tensor(depth, dtype=torch.float32, device=device)
     restore_report = None
     if restore is not None:
         restore_report = restore_start_state(
@@ -1585,8 +1654,8 @@ def run_eval_loop(
             else target_quat_const.detach().cpu().numpy().astype(np.float64),
             "reset_hand_pos": _np_value(hp0).astype(np.float64),
             "reset_hand_quat": _np_value(hq0).astype(np.float64),
-            "base_lin_vel": base_lin.detach().cpu().numpy().astype(np.float64),
-            "base_yaw_rate": base_yaw.detach().cpu().numpy().astype(np.float64),
+            "base_lin_vel": base_lin_init.detach().cpu().numpy().astype(np.float64),
+            "base_yaw_rate": base_yaw_init.detach().cpu().numpy().astype(np.float64),
             "arm_targets": None
             if arm_targets is None
             else arm_targets.detach().cpu().numpy().astype(np.float64),
@@ -1604,6 +1673,11 @@ def run_eval_loop(
     heights = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     pitches = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     rolls = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
+    base_xy = np.zeros((steps, n_score, 2), dtype=np.float32) if capture_metrics else None
+    trunk_contact = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
+    steer_history = (
+        {"base_lin_vel": [], "base_yaw_rate": []} if (capture_record and steer is not None) else None
+    )
 
     fallen = torch.zeros(num_envs, dtype=torch.bool, device=device)
     fell_old = torch.zeros(num_envs, dtype=torch.bool, device=device)
@@ -1643,10 +1717,20 @@ def run_eval_loop(
                     hp_t, hq_t = path_pos[step], path_quat[step]
                 else:
                     hp_t, hq_t = target_pos_const, target_quat_const
-                _require_method(raw_env, "set_command")(hp_t, hq_t, base_lin, base_yaw, env_ids=None)
+                if steer is not None:
+                    base_lin_t, base_yaw_t = steer(step, state)
+                    base_lin_t = base_lin_t.to(device=device, dtype=torch.float32)
+                    base_yaw_t = base_yaw_t.to(device=device, dtype=torch.float32)
+                    if steer_history is not None:
+                        steer_history["base_lin_vel"].append(base_lin_t.detach().cpu().numpy())
+                        steer_history["base_yaw_rate"].append(base_yaw_t.detach().cpu().numpy())
+                else:
+                    base_lin_t = lin_path[step] if lin_path is not None else base_lin
+                    base_yaw_t = yaw_path[step] if yaw_path is not None else base_yaw
+                _require_method(raw_env, "set_command")(hp_t, hq_t, base_lin_t, base_yaw_t, env_ids=None)
                 if arm_targets is not None:
                     _require_method(raw_env, "set_arm_joint_targets")(arm_targets[step], env_ids=None)
-                command_tensor = torch.cat([hp_t, hq_t, base_lin, base_yaw], dim=-1)
+                command_tensor = torch.cat([hp_t, hq_t, base_lin_t, base_yaw_t], dim=-1)
 
                 targets = disk_tensor(torch, body.act(body_obs, command_tensor), device)
                 if targets.shape != (num_envs, 18):
@@ -1689,6 +1773,14 @@ def run_eval_loop(
                 if capture_metrics:
                     hand_pos = state_value(torch, state, "hand_pos_heading", device, (num_envs, 3))
                     hand_quat = state_value(torch, state, "hand_quat_heading", device, (num_envs, 4))
+                    # Hard robots read the hand command in the base frame (contract.md); compare there.
+                    hard_mask = getattr(raw_env, "hard_ground_mask", None)
+                    if hard_mask is not None and "hand_pos_base" in state:
+                        hard = disk_tensor(torch, hard_mask, device).reshape(-1)[:num_envs] > 0.5
+                        hand_pos_b = state_value(torch, state, "hand_pos_base", device, (num_envs, 3))
+                        hand_quat_b = state_value(torch, state, "hand_quat_base", device, (num_envs, 4))
+                        hand_pos = torch.where(hard.unsqueeze(-1), hand_pos_b, hand_pos)
+                        hand_quat = torch.where(hard.unsqueeze(-1), hand_quat_b, hand_quat)
                     lin_vel_b = state_value(torch, state, "root_lin_vel_b", device, (num_envs, 3))
                     pos_e = torch.linalg.norm(hand_pos - hp_t, dim=-1)
                     dot = (hand_quat * hq_t).sum(dim=-1).abs().clamp(0.0, 1.0)
@@ -1703,6 +1795,11 @@ def run_eval_loop(
                     heights[step] = root_z[:n_score].detach().cpu().numpy()
                     pitches[step] = pitch[:n_score].detach().cpu().numpy()
                     rolls[step] = roll[:n_score].detach().cpu().numpy()
+                    base_xy[step] = root_pos[:n_score, :2].detach().cpu().numpy()
+                    if trunk_contact_fn is not None:
+                        trunk_contact[step] = disk_tensor(torch, trunk_contact_fn(raw_env), device).reshape(-1)[
+                            :n_score
+                        ].detach().cpu().numpy()
 
                 if ring is not None:
                     torques, contacts = read_robot_extras(raw_env, torch, device, num_envs)
@@ -1786,6 +1883,8 @@ def run_eval_loop(
             "heights": heights,
             "pitches": pitches,
             "rolls": rolls,
+            "base_xy": base_xy,
+            "trunk_contact": trunk_contact,
         }
     result = {
         "steps": steps,
@@ -1807,6 +1906,13 @@ def run_eval_loop(
         result["restore_mismatches"] = restore_report["mismatches"]
         result["restore_ok"] = restore_report["ok"]
     if record_context is not None:
+        if steer_history is not None:
+            record_context["base_lin_vel_path"] = np.asarray(steer_history["base_lin_vel"], dtype=np.float64)
+            record_context["base_yaw_rate_path"] = np.asarray(steer_history["base_yaw_rate"], dtype=np.float64)
+        elif lin_path is not None:
+            record_context["base_lin_vel_path"] = lin_path.detach().cpu().numpy().astype(np.float64)
+        if yaw_path is not None:
+            record_context["base_yaw_rate_path"] = yaw_path.detach().cpu().numpy().astype(np.float64)
         result["record_context"] = record_context
     return result
 

@@ -3,7 +3,7 @@
 Same per-env action-queue discipline as pick_place's rollout.py. Raw obs protocol:
   joint_pos (B,20), gripper_pos (B,2), eef_pos (B,3), eef_quat (B,4), drawer_joint_pos (B,),
   joint_lower scalar/(B,), joint_upper scalar/(B,), optional done bool (B,), optional images dict
-  ({wrist_cam_rgb, global_cam_rgb}: (B,224,224,3) uint8). Predicate = articulated_open_success
+  ({wrist_cam_rgb}: (B,224,224,3) uint8). Predicate = articulated_open_success
   (>=33% of joint range held 1.0 s; 75% reached reported as secondary).
 """
 

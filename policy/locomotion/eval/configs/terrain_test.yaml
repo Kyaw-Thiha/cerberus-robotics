@@ -1,0 +1,89 @@
+# S24 terrain test: 18 cells x n robots on the deterministic terrain test scene.
+schema: 1
+name: terrain_test
+step_dt_s: 0.02
+seed: 42
+max_envs: 2048
+n_per_cell: 256
+speed_mps: 0.5
+time_factor: 1.6
+episode_length_s: 60.0
+start_offset_m: 0.2
+start_yaw_offset_deg: 10.0
+fall_tilt_rad: 1.0
+tile_half_size_m: 4.5
+steer:
+  yaw_kp: 2.0
+  yaw_rate_max_rad_s: 1.0
+  waypoint_beyond_finish_m: 1.5
+cells:
+  - {name: stairs_05_up, seed: 4101}
+  - {name: stairs_05_down, seed: 4102}
+  - {name: stairs_05_diag, seed: 4103}
+  - {name: stairs_10_up, seed: 4104}
+  - {name: stairs_10_down, seed: 4105}
+  - {name: stairs_10_diag, seed: 4106}
+  - {name: stairs_15_up, seed: 4107}
+  - {name: stairs_15_down, seed: 4108}
+  - {name: stairs_15_diag, seed: 4109}
+  - {name: stairs_20_up, seed: 4110}
+  - {name: stairs_20_down, seed: 4111}
+  - {name: stairs_20_diag, seed: 4112}
+  - {name: box_10, seed: 4113}
+  - {name: box_20, seed: 4114}
+  - {name: box_30, seed: 4115}
+  - {name: box_40, seed: 4116}
+  - {name: rough_easy, seed: 4117}
+  - {name: rough_hard, seed: 4118}
+batches:
+  - [stairs_05_up, stairs_05_down, stairs_05_diag, stairs_10_up, stairs_10_down, stairs_10_diag]
+  - [stairs_15_up, stairs_15_down, stairs_15_diag, stairs_20_up, stairs_20_down, stairs_20_diag]
+  - [box_10, box_20, box_30, box_40, rough_easy, rough_hard]
+video_cells: [stairs_15_up, stairs_15_down, box_20]
+video_episode_selection: [1, 1]  # success, failure per cell by seed order
+goals:
+  relative_max_drop: 0.10
+  relative_cells:
+    - stairs_05_up
+    - stairs_05_down
+    - stairs_05_diag
+    - stairs_10_up
+    - stairs_10_down
+    - stairs_10_diag
+    - stairs_15_up
+    - stairs_15_down
+    - stairs_15_diag
+    - box_10
+    - box_20
+  report_only:
+    - stairs_20_up
+    - stairs_20_down
+    - stairs_20_diag
+    - box_30
+    - box_40
+    - rough_easy
+    - rough_hard
+  compare_body_glob: terrain_test_*_v2_1.json
+restore_tolerance:
+  root_pos_m: 0.0001
+  root_quat: 0.0001
+  root_lin_vel_mps: 0.001
+  root_ang_vel_radps: 0.001
+  joint_pos_rad: 0.0001
+  joint_vel_radps: 0.001
+  leg_gain: 0.001
+  payload_kg: 0.000001
+  env_origin_m: 0.0001
+  terrain_cell: 0.0
+video:
+  stride: 2
+  fps: 25
+  marker_radius_m: 0.03
+  axis_length_m: 0.08
+  axis_radius_m: 0.004
+  camera_eye_offset_m: [1.3, -1.5, 0.7]
+  camera_min_distance_m: 1.6
+  camera_target_margin_m: 0.25
+log:
+  n_fall: 32
+  n_survive: 32

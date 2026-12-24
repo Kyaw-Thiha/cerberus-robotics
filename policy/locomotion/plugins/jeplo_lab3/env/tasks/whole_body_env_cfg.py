@@ -21,6 +21,7 @@ from common.cerberus_description.go2_arx5_spec import TCP_BODY_NAME
 from policy.locomotion.jeplo_layout.whole_body_layout import joint_body_layout
 from policy.locomotion.tasks.whole_body_v1.config import (
     config_hash,
+    ground_terrain_proportions,
     load_config,
     validate_config,
 )
@@ -39,6 +40,22 @@ def _flat_terrain_generator():
     flat = deepcopy(PARKOUR_TERRAINS_CFG.sub_terrains["parkour_flat"])
     flat.proportion = 1.0
     generator.sub_terrains = {"parkour_flat": flat}
+    return generator
+
+
+def _mixed_terrain_generator(ground: dict):
+    """Flat substrate plus the configured hard terrains sharing the non-flat proportion equally."""
+    generator = deepcopy(PARKOUR_TERRAINS_CFG)
+    proportions = ground_terrain_proportions(ground)
+    for name in proportions:
+        if name not in PARKOUR_TERRAINS_CFG.sub_terrains:
+            raise ValueError(f"ground terrain {name!r} is not in the parkour terrain set")
+    sub_terrains = {}
+    for name, proportion in proportions.items():
+        terrain = deepcopy(PARKOUR_TERRAINS_CFG.sub_terrains[name])
+        terrain.proportion = proportion
+        sub_terrains[name] = terrain
+    generator.sub_terrains = sub_terrains
     return generator
 
 
@@ -131,7 +148,11 @@ class WholeBodyEnvCfg(Go2LocoEnvCfg):
         self.obs_curr_proprio_range = layout.obs_curr_proprio_range
         assert self.observation_space == layout.observation_space
 
-        self.scene.terrain.terrain_generator = _flat_terrain_generator()
+        ground = body_cfg.get("ground")
+        if ground is not None and float(ground["hard_share"]) > 0.0 and not self.play:
+            self.scene.terrain.terrain_generator = _mixed_terrain_generator(ground)
+        else:
+            self.scene.terrain.terrain_generator = _flat_terrain_generator()
 
         stage = stage_spec(body_cfg, self.stage)
         payload = self.events.randomize_payload_mass
@@ -166,4 +187,5 @@ __all__ = [
     "WholeBodyEnvCfg_PLAY",
     "WholeBodyEventCfg",
     "_flat_terrain_generator",
+    "_mixed_terrain_generator",
 ]

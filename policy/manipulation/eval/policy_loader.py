@@ -77,6 +77,38 @@ def check_pretrained_backbone_log(log_path: str | Path, expected: str = EXPECTED
     }
 
 
+def _contains_global_camera_reference(obj: Any) -> bool:
+    global_keys = {"observation.images.global", "global_cam_rgb", "global_cam", "global_cam_depth"}
+    if isinstance(obj, Mapping):
+        for key, value in obj.items():
+            if str(key) in global_keys:
+                return True
+            if isinstance(value, str) and value in global_keys:
+                return True
+            if _contains_global_camera_reference(value):
+                return True
+    elif isinstance(obj, list):
+        return any(_contains_global_camera_reference(v) for v in obj)
+    return False
+
+
+def assert_checkpoint_arm_camera_only(checkpoint: str | Path) -> None:
+    """Raise a clear parity error for checkpoints trained with a global/front camera."""
+    cfg_path = _find_checkpoint_config(checkpoint)
+    if cfg_path is None:
+        return
+    try:
+        data = json.loads(cfg_path.read_text())
+    except Exception as exc:  # noqa: BLE001
+        raise PolicyLoadError(f"could not read checkpoint config {cfg_path}: {exc}") from exc
+    if _contains_global_camera_reference(data):
+        raise PolicyLoadError(
+            f"checkpoint {checkpoint} was trained with a legacy global/front camera "
+            "(observation.images.global or global_cam_rgb in its config); policy cameras are ARM-mounted only "
+            "now (observation.images.wrist from the selected arm camera): re-record and retrain"
+        )
+
+
 def validate_temporal_ensemble_coeff(value: float | None) -> float | None:
     """Validate the optional ACT temporal-ensembling coefficient (None = off)."""
     if value is None:
@@ -122,6 +154,7 @@ class LeRobotEvalPolicy:
     def _ensure_loaded(self) -> None:
         if self._loaded:
             return
+        assert_checkpoint_arm_camera_only(self.checkpoint)
         import torch  # noqa: F401 - verify torch available
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.factory import get_policy_class

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Provision a fresh S23 GPU box and start the queue detached (idempotent; safe to re-run after reboot).
-# Does: NVIDIA 580 driver + GL (reboot marker on first install), rclone, ffmpeg, docker image pull,
-# rclone config file mode 600 outside the repo (built from R2_* env, never printed), package download
-# and sha256 check, asset install, then starts scripts/box/queue_runner.py with nohup/setsid.
+# Provision a fresh S24 GPU box and start the queue detached (idempotent; safe to re-run after reboot).
+# Does: switches off Ubuntu automatic updates first and waits for running ones, NVIDIA 580 driver + GL
+# (reboot marker on first install), rclone, ffmpeg, docker image pull, rclone config file mode 600
+# outside the repo (built from R2_* env, never printed), package download and sha256 check, asset
+# install, then starts scripts/box/queue_runner.py with nohup/setsid.
 # Exit 0 = ready and queue started (or already running), 42 = reboot required, 1 = failed check.
 #
 # Usage: provision.sh --commit <full-sha> [--box-created ISO] [--work-dir DIR] [--data-dir DIR]
-#                     [--repo-dir DIR] [--r2-prefix s23/box_a] [--queue FILE] [--dry-run] [--no-start]
+#                     [--repo-dir DIR] [--r2-prefix s24/box_a] [--queue FILE] [--dry-run] [--no-start]
 set -uo pipefail
 
 COMMIT=""
@@ -14,7 +15,7 @@ BOX_CREATED="${BOX_CREATED:-}"
 HOST_DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 REPO_DIR="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
 WORK_DIR=""
-R2_PREFIX="s23/box_a"
+R2_PREFIX="s24/box_a"
 QUEUE_FILE=""
 DRY=0
 NO_START=0
@@ -35,17 +36,17 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$COMMIT" ]] || { echo "provision: --commit <full-sha> is required" >&2; exit 2; }
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "provision: --commit must be a full 40-char sha" >&2; exit 2; }
-WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s23_status/queue}"
-QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s23.yaml}"
+WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s24_status/queue}"
+QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s24.yaml}"
 STATE_DIR="$WORK_DIR/state"
 REBOOT_MARKER="$STATE_DIR/reboot_required"
-R2_CONFIG="${S22_R2_CONFIG:-$HOME/.config/cerberus/rclone.conf}"
+R2_CONFIG="${S24_R2_CONFIG:-$HOME/.config/cerberus/rclone.conf}"
 IMAGE="${CERBERUS_IMAGE:-kevinkyawthiha/cerberus-remote-v6:v6-ga}"
 R2_BUCKET_ENV="${R2_BUCKET:-}"
-REMOTE_NAME="cerberus_s23"
-PACKAGE_REMOTE="s23/code/$COMMIT/code.tar.gz"
+REMOTE_NAME="cerberus_s24"
+PACKAGE_REMOTE="s24/code/$COMMIT/code.tar.gz"
 
-say() { echo "[s23-prov $(date -u +%H:%M:%S)] $*"; }
+say() { echo "[s24-prov $(date -u +%H:%M:%S)] $*"; }
 FAILS=0
 record() { echo "$1 $2 $3"; [[ "$2" == PASS || "$2" == SKIP ]] || FAILS=$((FAILS + 1)); }
 as_root() { if [[ "$(id -u)" == "0" ]]; then "$@"; else sudo -n "$@"; fi; }
@@ -60,14 +61,19 @@ if [[ $DRY -eq 1 ]]; then
     echo "[provision] dry-run commit=$COMMIT box_created=${BOX_CREATED:-<now>} repo=$REPO_DIR data=$HOST_DATA work=$WORK_DIR"
     echo "[provision] driver 580 packages, reboot marker $REBOOT_MARKER, rclone, ffmpeg, docker pull $IMAGE"
     echo "[provision] R2 config $R2_CONFIG mode 600 outside repo, package rclone copyto $PACKAGE_REMOTE (sha256 checked)"
-    echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/s22/{checkpoints,body,assets/go2_arx5}"
+    echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/s24/{checkpoints,body}"
     echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue $QUEUE_FILE --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
     exit 0
 fi
 
 # Ubuntu's automatic updates restart services (NVIDIA daemon, Docker) under a running job.
 as_root systemctl disable --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades >/dev/null 2>&1 || true
-for _ in $(seq 1 60); do pgrep -f '/usr/bin/unattended-upgrade$' >/dev/null || break; as_root pkill -TERM -x unattended-upgr; sleep 3; done
+# Wait for update jobs already running before any apt work; stop unattended-upgrade politely.
+for _ in $(seq 1 60); do
+    pgrep -f '/usr/bin/unattended-upgrade$|/usr/lib/apt/apt.systemd.daily|/usr/bin/apt-get|/usr/bin/dpkg' >/dev/null || break
+    as_root pkill -TERM -x unattended-upgr >/dev/null 2>&1 || true
+    sleep 3
+done
 
 # The runner requires the shader cache folder; it is empty on a fresh box.
 mkdir -p "$STATE_DIR" "$REPO_DIR" "$HOST_DATA/cache/shader"
@@ -136,7 +142,7 @@ from pathlib import Path
 path = Path(sys.argv[1])
 path.parent.mkdir(parents=True, exist_ok=True)
 content = (
-    "[cerberus_s23]\n"
+    "[cerberus_s24]\n"
     "type = s3\n"
     "provider = Cloudflare\n"
     f"access_key_id = {os.environ['R2_ACCESS_KEY_ID']}\n"
@@ -215,15 +221,14 @@ if [[ -d "$TMP/unpack/repo" ]]; then
     fi
     say "code unpacked -> $REPO_DIR"
 fi
-if [[ -d "$TMP/unpack/box_data/s22" ]]; then
-    mkdir -p "$HOST_DATA/s22"
-    cp -a "$TMP/unpack/box_data/s22/." "$HOST_DATA/s22/"
-    say "assets unpacked -> $HOST_DATA/s22"
+if [[ -d "$TMP/unpack/box_data/s24" ]]; then
+    mkdir -p "$HOST_DATA/s24"
+    cp -a "$TMP/unpack/box_data/s24/." "$HOST_DATA/s24/"
+    say "assets unpacked -> $HOST_DATA/s24"
 fi
-# Earlier boxes kept the robot USD inside the repo tree; mirror it there when absent.
-if [[ -d "$HOST_DATA/s22/assets/go2_arx5" ]]; then
+if [[ -d "$HOST_DATA/s24/assets/go2_arx5" ]]; then
     mkdir -p "$REPO_DIR/data/assets/go2_arx5"
-    cp -a "$HOST_DATA/s22/assets/go2_arx5/." "$REPO_DIR/data/assets/go2_arx5/"
+    cp -a "$HOST_DATA/s24/assets/go2_arx5/." "$REPO_DIR/data/assets/go2_arx5/"
 fi
 
 [[ $FAILS -eq 0 ]] || { say "provision failed $FAILS check(s)"; exit 1; }

@@ -1,0 +1,34 @@
+extends: joint_body_v2
+
+name: joint_body_v3
+
+ground:
+  hard_share: 0.5
+  hard_terrains: [parkour_box, parkour_discrete_obstacles, parkour_discrete_grid, parkour_pyramid_stairs, parkour_inverted_pyramid_stairs]
+  flat_terrain: parkour_flat
+  stowed_jitter_rad: 0.10
+
+targets:
+  pool_npz: outputs/whole_body_v3/target_pool.npz
+  look_pose_file: policy/manipulation/skills/policy_camera.yaml
+  floor:
+    height_m: [0.015, 0.16]
+    radius_m: [0.35, 0.80]
+    psi_deg: [-45.0, 45.0]
+    orientation_deg: [-90.0, 90.0]
+
+stages:
+  full:
+    standing_families: {reachable: 0.35, low: 0.3333, floor: 0.1667, high: 0.15}
+    moving_families: {stowed: 0.50, look: 0.25, reachable: 0.25}
+
+rewards:
+  hand_position_tracking:
+    wide_amplitude: 2.1
+    narrow_amplitude: 0.3
+  level_body:
+    off_when_standing_families: [low, high, floor]
+  tables:
+    jeplo_plus_hand:
+      level_body: -25.0
+      level_roll_hard: -2.5

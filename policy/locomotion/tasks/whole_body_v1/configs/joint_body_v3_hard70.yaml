@@ -1,0 +1,6 @@
+extends: joint_body_v3
+
+name: joint_body_v3_hard70
+
+ground:
+  hard_share: 0.70

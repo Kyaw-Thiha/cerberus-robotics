@@ -494,19 +494,15 @@ def test_object_grasped_by_gripper_with_fakes():
     )  # one finger open
 
 
-def test_wrist_camera_spawn_uses_a_square_aperture():
-    """No 16:9 vertical aperture on a square frame: Lab ignores it in the intrinsics and crops the view."""
-    from common.cerberus_description.sensors import arm_camera_config as cam
-
+def test_camera_spawn_uses_policy_camera_optics():
+    """Spawn optics come from the selected candidate config (no duplicated wrist/global constants)."""
     source = (ROOT / "common" / "cerberus_worlds" / "arena_assets" / "go2_arx5_embodiment.py").read_text()
-    function = source.split("def _wrist_spawn()", 1)[1].split("def _global_spawn()", 1)[0]
-    assert "vertical_aperture" not in function
-    assert "**WRIST_CAMERA_OPTICS" in function
-    assert cam.WRIST_CAMERA_OPTICS["horizontal_aperture"] == 5.376
-    assert "vertical_aperture" not in cam.WRIST_CAMERA_OPTICS
-    global_function = source.split("def _global_spawn()", 1)[1].split("def _camera_cfg(", 1)[0]
-    assert "**GLOBAL_CAMERA_OPTICS" in global_function
-    assert "vertical_aperture" not in cam.GLOBAL_CAMERA_OPTICS
+    spawn = source.split("def _spawn_for(", 1)[1].split("def make_camera_rig", 1)[0]
+    for token in ("PinholeCameraCfg(", 'camera["focal_length"]', 'camera["focus_distance"]',
+                  'camera["horizontal_aperture"]', 'camera["clipping_range"]'):
+        assert token in spawn
+    assert "vertical_aperture" not in spawn
+    assert "WRIST_CAMERA_OPTICS" not in source and "GLOBAL_CAMERA_OPTICS" not in source
 
 
 def test_camera_spec_composition_wires_embodiment_and_cli_flags():
@@ -543,4 +539,4 @@ def test_camera_spec_composition_wires_embodiment_and_cli_flags():
         assert token in camera_cfg
     make_rig = source.split("def make_camera_rig(", 1)[1].split("class Go2Arx5ActionsCfg", 1)[0]
     assert "camera_rig_placeholders(spec, robot_xy)" in make_rig
-    assert 'spawn = _wrist_spawn() if "depth" in camera["data_types"] else _global_spawn()' in make_rig
+    assert "spawn = _spawn_for(camera)" in make_rig

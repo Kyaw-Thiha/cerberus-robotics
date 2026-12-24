@@ -22,15 +22,10 @@ from common.cerberus_description.go2_arx5_spec import (
     with_actuator_velocity_limit,
 )
 from common.cerberus_description.sensors.arm_camera_config import (
-    BODY_GLOBAL_CAMERA_LINK,
-    BODY_GLOBAL_CAMERA_PRIM_PATH,
-    GLOBAL_CAMERA_OPTICS,
-    WRIST_CAMERA_LINK,
-    WRIST_CAMERA_OPTICS,
-    WRIST_CAMERA_PRIM_PATH,
-    body_front_camera_mount,
+    load_policy_camera_config,
+    policy_camera_entry,
+    policy_camera_tiled_spec,
     validate_policy_cameras,
-    wrist_camera_mount,
 )
 from policy.interfaces.structured_arm_rollpitch import StructuredArmRollPitch
 from policy.manipulation.skills.articulated_open.rewards import (
@@ -99,38 +94,14 @@ DRAWER_CAMERA_RESOLUTION = 224
 
 
 def drawer_camera_specs() -> dict[str, dict[str, Any]]:
-    """Optional 224x224 TiledCamera rig: canonical wrist mount and robot-mounted front camera.
-
-    Both sensors are RGB only; the mount helpers in ``arm_camera_config`` supply their poses.
-    """
-    wrist = wrist_camera_mount()
-    body = body_front_camera_mount()
-    specs = {
-        "wrist_cam": {
-            "prim_path": WRIST_CAMERA_PRIM_PATH,
-            "parent_link": WRIST_CAMERA_LINK,
-            "pos": tuple(float(v) for v in wrist.pos_xyz),
-            "rot": tuple(float(v) for v in wrist.rot_xyzw),
-            "convention": "ros",
-            "height": DRAWER_CAMERA_RESOLUTION,
-            "width": DRAWER_CAMERA_RESOLUTION,
-            "data_types": ["rgb"],
-            **WRIST_CAMERA_OPTICS,
-        },
-        "global_cam": {
-            "prim_path": BODY_GLOBAL_CAMERA_PRIM_PATH,
-            "parent_link": BODY_GLOBAL_CAMERA_LINK,
-            "pos": tuple(float(v) for v in body.pos_xyz),
-            "rot": tuple(float(v) for v in body.rot_xyzw),
-            "convention": "ros",
-            "height": DRAWER_CAMERA_RESOLUTION,
-            "width": DRAWER_CAMERA_RESOLUTION,
-            "data_types": ["rgb"],
-            **GLOBAL_CAMERA_OPTICS,
-        },
-    }
-    validate_policy_cameras(specs)
-    return specs
+    """The single selected policy camera mounted on an ARX5 arm link (arms-only policy input)."""
+    cfg = load_policy_camera_config()
+    name, _entry = policy_camera_entry(config=cfg)
+    spec = policy_camera_tiled_spec(
+        name, config=cfg, resolution=DRAWER_CAMERA_RESOLUTION, data_types=("rgb", "depth"), sensor_name="wrist_cam"
+    )
+    validate_policy_cameras({name: {"prim_path": spec["prim_path"], "parent_link": spec["parent_link"]}})
+    return {"wrist_cam": spec}
 
 
 def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:
@@ -719,7 +690,9 @@ if _HAS_ISAACLAB:
         mid360: RayCasterCfg | None = None
         # Optional drawer camera rig (recipe.cameras; default None so training env has no cameras).
         wrist_cam: Any = None
-        global_cam: Any = None
+        d435: Any = None
+        d405: Any = None
+        pi_wide: Any = None
 
     @configclass
     class ActionsCfg:
@@ -1000,16 +973,15 @@ if _HAS_ISAACLAB:
                 self._wire_lab_rewards(task=variant, target_joint=target_joint)
 
         def enable_camera_rig(self) -> Any:
-            """Attach the optional 224x224 RGB TiledCamera rig (wrist_cam + global_cam) to the scene.
+            """Attach the selected arm-mounted 224x224 RGB policy camera to the scene.
 
             Idempotent; call after `load_env_cfg(...)` in an eval harness that needs cameras when
             the loaded teacher config left `recipe.cameras: false`.
             """
             if getattr(self, "cameras_enabled", False):
                 return self
-            camera_specs = drawer_camera_specs()
-            self.scene.wrist_cam = _drawer_tiled_camera_cfg(camera_specs["wrist_cam"])
-            self.scene.global_cam = _drawer_tiled_camera_cfg(camera_specs["global_cam"])
+            for name, spec in drawer_camera_specs().items():
+                setattr(self.scene, name, _drawer_tiled_camera_cfg(spec))
             self.cameras_enabled = True
             return self
 

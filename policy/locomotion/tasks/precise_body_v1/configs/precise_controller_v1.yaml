@@ -1,0 +1,66 @@
+meta:
+  schema: 1
+  name: whole_body_precise_controller_v1
+task_config: precise_body_v1
+training:
+  num_envs: 4096
+  num_steps_per_env: 24
+  iterations: 17000
+  seed: 42
+  save_interval: 250
+  logger: tensorboard
+  export_onnx_on_save: true
+  onnx_opset: 20
+algorithm:
+  num_learning_epochs: 5
+  num_mini_batches: 4
+  clip_param: 0.2
+  gamma: 0.99
+  lam: 0.95
+  value_loss_coef: 2.0
+  entropy_coef: 0.01
+  learning_rate: 0.0003
+  student_encoder_learning_rate: 0.0002
+  student_encoder_loss_coef: 1.0
+  max_grad_norm: 1.0
+  use_clipped_value_loss: true
+  schedule: adaptive
+  desired_kl: 0.01
+  student_env_ratio: 0.25
+  warmup_iters: [0, 0]
+  normalize_advantage_per_mini_batch: false
+  normalize_advantage_per_group: true
+  critic_only_updates: 10
+policy:
+  network: jeplo_cts
+  actor_hidden_dims: [512, 256, 128]
+  critic_trunk_dims: [512, 256]
+  critic_branch_dims: [128]
+  init_noise_std: 1.0
+  jepa_feature_dim: 512
+estimator:
+  update_interval: 5
+  num_depth_channels: 2
+  learning_rate: 0.0005
+  num_mini_batches: 2
+  num_learning_epochs: 5
+  max_grad_norm: 10.0
+  sigreg_num_slices: 512
+  sigreg_coef: 0.1
+  sigreg_knots: 17
+  activation: elu
+run:
+  output_root: policy/locomotion/checkpoints/whole_body
+  quick_test_minutes: 60
+  measure_throughput_minutes: 5
+  max_minutes: null
+  short_gate:
+    episodes: 1024
+    duration_s: 10.0
+    min_no_fall_rate: 0.9
+    max_median_pos_error_m: 0.12
+    require_final_below_early: true
+smoke:
+  num_envs: 64
+  updates: 20
+  probe_updates: 5

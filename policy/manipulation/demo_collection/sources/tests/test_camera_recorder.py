@@ -19,26 +19,22 @@ def make_frame(resolution=224, rng=None, depth_fill=0.5):
     return {
         "wrist_cam_rgb": rng.integers(0, 255, size=shape3, dtype=np.uint8),
         "wrist_cam_depth": np.full(shape1, depth_fill, dtype=np.float32),
-        "global_cam_rgb": rng.integers(0, 255, size=shape3, dtype=np.uint8),
-        "global_cam_depth": np.full(shape1, depth_fill + 0.1, dtype=np.float32),
     }
 
 
-def test_specs_default_224_rgbd_wrist_and_global():
+def test_specs_default_224_rgbd_wrist_only():
     specs = cr.load_camera_specs()
-    assert set(specs) == {"wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb", "global_cam_depth"}
+    assert set(specs) == {"wrist_cam_rgb", "wrist_cam_depth"}
     assert specs["wrist_cam_rgb"].shape == (224, 224, 3)
     assert specs["wrist_cam_rgb"].dtype == "uint8"
     assert specs["wrist_cam_depth"].shape == (224, 224, 1)
     assert specs["wrist_cam_depth"].dtype == "float32"
-    assert specs["global_cam_rgb"].shape == (224, 224, 3)
-    assert specs["global_cam_depth"].shape == (224, 224, 1)
 
 
 def test_resolution_is_configurable():
     specs = cr.load_camera_specs(resolution=64)
     assert specs["wrist_cam_rgb"].shape == (64, 64, 3)
-    assert specs["global_cam_depth"].shape == (64, 64, 1)
+    assert specs["wrist_cam_depth"].shape == (64, 64, 1)
     with pytest.raises(ValueError, match="resolution"):
         cr.load_camera_specs(resolution=0)
 
@@ -56,8 +52,6 @@ def test_successful_episode_buffers_and_stacks_frames():
     assert result is not None
     assert result["wrist_cam_rgb"].shape == (3, 8, 8, 3)
     assert result["wrist_cam_depth"].shape == (3, 8, 8, 1)
-    assert result["global_cam_rgb"].shape == (3, 8, 8, 3)
-    assert result["global_cam_depth"].shape == (3, 8, 8, 1)
     assert np.array_equal(result["wrist_cam_rgb"][1], frames[1]["wrist_cam_rgb"])
     assert rec.buffered_frames == 0 and not rec.active
 
@@ -99,7 +93,7 @@ def test_shape_dtype_key_and_finite_validation():
         rec.add_frame(bad_dtype)
 
     missing = make_frame(8)
-    del missing["global_cam_rgb"]
+    del missing["wrist_cam_depth"]
     with pytest.raises(ValueError, match="missing"):
         rec.add_frame(missing)
 
@@ -164,8 +158,6 @@ def test_write_camera_frames_to_hdf5_creates_camera_obs_under_episode(tmp_path):
     frames = {
         "wrist_cam_rgb": np.zeros((2, 8, 8, 3), dtype=np.uint8),
         "wrist_cam_depth": np.ones((2, 8, 8, 1), dtype=np.float32),
-        "global_cam_rgb": np.zeros((2, 8, 8, 3), dtype=np.uint8),
-        "global_cam_depth": np.ones((2, 8, 8, 1), dtype=np.float32),
     }
     summary = cr.write_camera_frames_to_hdf5(
         path, "demo_0", frames, open_h5=open_h5, resolution=8
@@ -174,7 +166,7 @@ def test_write_camera_frames_to_hdf5_creates_camera_obs_under_episode(tmp_path):
     assert episode["obs"]["joint_pos"].shape == (2, 3)
     assert episode["actions"].shape == (2, 7)
     assert episode["camera_obs"]["wrist_cam_rgb"].shape == (2, 8, 8, 3)
-    assert episode["camera_obs"]["global_cam_depth"].shape == (2, 8, 8, 1)
+    assert episode["camera_obs"]["wrist_cam_depth"].shape == (2, 8, 8, 1)
     assert episode.attrs["camera_keys"] == list(frames.keys())
     assert summary["camera_shapes"]["wrist_cam_rgb"] == [2, 8, 8, 3]
 

@@ -30,7 +30,6 @@ env_task_id: articulated_open
 observation_modes:
   - proprio
   - wrist_rgbd
-  - global_rgbd
 version: "0.1.0"
 tasks:
   drawer:

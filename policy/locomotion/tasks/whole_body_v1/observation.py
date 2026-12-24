@@ -41,6 +41,8 @@ def hand_block(
     """Concatenated hand block (..., 9 + n_arm): pos err 3, rot err 6, arm actions * scale.
 
     Positions and quaternions are in the base frame; errors are target minus current.
+    With goal_seen false and body commands configured, the first three goal columns carry
+    (roll command, pitch command, height command - nominal height) and the rest stay zero.
     """
     pos_err = target_pos - hand_pos
     rot_err = hand_rot_error_6d(hand_quat, target_quat)

@@ -1,31 +1,33 @@
 #!/usr/bin/env bash
-# Build the S23 box package locally: committed code + runtime assets git does not hold
-# (v2.1/v2/S22 checkpoints, reachable_pose_set.npz, target_pool.npz, replay_arm.npz,
-# go2_arx5 USD/URDF, JEPLO lejepa, go2_parkour + mid360.npy, rsl_rl and the JEPLO licence)
-# with sizes and sha256 in a manifest. Refuses .env, keys, GRScenes asset files or any file
-# over 200 MB. Never uploads. Inputs come from arguments or environment variables; no
-# machine-specific default paths.
+# Build the S24 box package locally: committed code + runtime assets git does not hold
+# (v2 model_5983.pt, v2.1, replay_arm.npz, reachable_pose_set.npz, whole_body_v2 and
+# whole_body_v3 target pools, go2_arx5 USD/URDF, JEPLO lejepa, go2_parkour + mid360.npy,
+# rsl_rl and the JEPLO licence) with sizes and sha256 in a manifest. policy_camera.yaml is
+# committed in git. Refuses .env, keys, GRScenes asset files or any file over 200 MB.
+# Never uploads. Inputs come from arguments or environment variables; no machine-specific
+# default paths.
 #
-# Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL] [--v21 PATH] [--v2 PATH]
-#                   [--s22-ckpt PATH] [--reachable PATH] [--target-pool PATH]
-#                   [--replay-arm PATH] [--usd-dir DIR] [--dry-run]
+# Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL]
+#                   [--v2-ckpt PATH] [--v21-ckpt PATH] [--replay-arm PATH]
+#                   [--reachable PATH] [--target-pool-v2 PATH] [--target-pool-v3 PATH]
+#                   [--usd-dir DIR] [--dry-run]
 #                   package.sh --check-tree DIR
 set -euo pipefail
 
-REPO="${S22_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
-SCRATCH_ROOT="${S22_SCRATCH:-}"
+REPO="${S24_REPO:-${S22_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
+SCRATCH_ROOT="${S24_SCRATCH:-${S22_SCRATCH:-}}"
 COMMIT="HEAD"
 OUT_TARBALL=""
 OUT_DIR=""
 CHECK_TREE=""
-V21="${S22_V21_CKPT:-}"
-V2="${S22_V2_CKPT:-}"
-REACHABLE="${S23_REACHABLE:-${S22_REACHABLE:-$REPO/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz}}"
-TARGET_POOL="${S23_TARGET_POOL:-$REPO/outputs/whole_body_v2/target_pool.npz}"
-S22_CKPT="${S23_S22_CKPT:-}"
-REPLAY_ARM="${S22_REPLAY_ARM:-}"
-USD_DIR="${S22_USD_DIR:-$REPO/data/assets/go2_arx5}"
-JEPLO_DIR="${S22_JEPLO_DIR:-$REPO/third_party/jeplo}"
+V21="${S24_V21_CKPT:-}"
+V2="${S24_V2_CKPT:-}"
+REACHABLE="${S24_REACHABLE:-$REPO/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz}"
+TARGET_POOL_V2="${S24_TARGET_POOL_V2:-$REPO/outputs/whole_body_v2/target_pool.npz}"
+TARGET_POOL_V3="${S24_TARGET_POOL_V3:-$REPO/outputs/whole_body_v3/target_pool.npz}"
+REPLAY_ARM="${S24_REPLAY_ARM:-}"
+USD_DIR="${S24_USD_DIR:-$REPO/data/assets/go2_arx5}"
+JEPLO_DIR="${S24_JEPLO_DIR:-$REPO/third_party/jeplo}"
 DRY=0
 
 while [[ $# -gt 0 ]]; do
@@ -33,11 +35,11 @@ while [[ $# -gt 0 ]]; do
         --scratch) SCRATCH_ROOT="$2"; shift 2 ;;
         --commit) COMMIT="$2"; shift 2 ;;
         --out) OUT_TARBALL="$2"; shift 2 ;;
-        --v21) V21="$2"; shift 2 ;;
-        --v2) V2="$2"; shift 2 ;;
-        --s22-ckpt) S22_CKPT="$2"; shift 2 ;;
+        --v21|--v21-ckpt) V21="$2"; shift 2 ;;
+        --v2|--v2-ckpt) V2="$2"; shift 2 ;;
         --reachable) REACHABLE="$2"; shift 2 ;;
-        --target-pool) TARGET_POOL="$2"; shift 2 ;;
+        --target-pool-v2) TARGET_POOL_V2="$2"; shift 2 ;;
+        --target-pool-v3) TARGET_POOL_V3="$2"; shift 2 ;;
         --replay-arm) REPLAY_ARM="$2"; shift 2 ;;
         --usd-dir) USD_DIR="$2"; shift 2 ;;
         --jeplo-dir) JEPLO_DIR="$2"; shift 2 ;;
@@ -107,15 +109,14 @@ SHA="$(git -C "$REPO" rev-parse --verify "${COMMIT}^{commit}")" || {
 
 if [[ -n "$SCRATCH_ROOT" ]]; then
     OUT_DIR="${OUT_DIR:-$SCRATCH_ROOT/queue}"
-    V21="${V21:-$SCRATCH_ROOT/r2/v21_model_20513.pt}"
-    V2="${V2:-$SCRATCH_ROOT/r2/v2_model_18965.pt}"
-    S22_CKPT="${S22_CKPT:-$SCRATCH_ROOT/r2/ckpt/checkpoint/model_3494.pt}"
-    REPLAY_ARM="${REPLAY_ARM:-$SCRATCH_ROOT/tests/replay_arm.npz}"
+    V2="${V2:-$SCRATCH_ROOT/r2/v2/checkpoint/model_5983.pt}"
+    V21="${V21:-$SCRATCH_ROOT/r2/s22/checkpoints/v21_model_20513.pt}"
+    REPLAY_ARM="${REPLAY_ARM:-$SCRATCH_ROOT/r2/s22/body/replay_arm.npz}"
 fi
 if [[ -z "$OUT_DIR" && -n "$OUT_TARBALL" ]]; then OUT_DIR="$(dirname "$OUT_TARBALL")"; fi
 [[ -n "$OUT_DIR" ]] || {
     echo "package: pass --scratch DIR or --out TARBALL (no default output path)" >&2; exit 2; }
-TARBALL="${OUT_TARBALL:-$OUT_DIR/s23_code_${SHA:0:12}.tar.gz}"
+TARBALL="${OUT_TARBALL:-$OUT_DIR/s24_code_${SHA:0:12}.tar.gz}"
 [[ "$TARBALL" == "$OUT_DIR"/* ]] || {
     echo "package: refusing to write outside $OUT_DIR (got $TARBALL)" >&2; exit 2; }
 
@@ -125,7 +126,7 @@ RSL_RL="$JEPLO_DIR/training/rsl_rl"
 SCAN_NPY="$GO2_PARKOUR/go2_parkour/sensor/scan_mode/mid360.npy"
 
 missing=0
-for f in "$V21" "$V2" "$S22_CKPT" "$REACHABLE" "$TARGET_POOL" "$REPLAY_ARM" \
+for f in "$V21" "$V2" "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
          "$USD_DIR/go2_arx5.usd" "$LEJEPA/pyproject.toml" "$GO2_PARKOUR/pyproject.toml" \
          "$GO2_PARKOUR/go2_parkour" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
     [[ -e "$f" ]] || { echo "package: missing asset: $f" >&2; missing=1; }
@@ -135,7 +136,7 @@ done
 if [[ $DRY -eq 1 ]]; then
     echo "[package] dry-run: commit $SHA ($COMMIT) -> $TARBALL"
     echo "[package] code: git archive (committed files only, no .git)"
-    for f in "$V21" "$V2" "$S22_CKPT" "$REACHABLE" "$TARGET_POOL" "$REPLAY_ARM" \
+    for f in "$V21" "$V2" "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
              "$USD_DIR" "$LEJEPA" "$GO2_PARKOUR/go2_parkour" \
              "$GO2_PARKOUR/pyproject.toml" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
         if [[ -d "$f" ]]; then
@@ -154,11 +155,11 @@ STAGE="$(mktemp -d "$OUT_DIR/stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/pkg"
 JEPLO_OUT="$PKG/repo/third_party/jeplo"
-mkdir -p "$PKG/repo" "$PKG/box_data/s22/checkpoints" "$PKG/box_data/s22/body" \
+mkdir -p "$PKG/repo" "$PKG/box_data/s24/checkpoints" "$PKG/box_data/s24/body" \
     "$JEPLO_OUT/training/lejepa" "$JEPLO_OUT/training/go2_parkour/go2_parkour" \
     "$JEPLO_OUT/training/rsl_rl" "$PKG/repo/data/assets/go2_arx5" \
     "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set" \
-    "$PKG/repo/outputs/whole_body_v2"
+    "$PKG/repo/outputs/whole_body_v2" "$PKG/repo/outputs/whole_body_v3"
 
 git -C "$REPO" archive --format=tar "$SHA" | tar -x -C "$PKG/repo"
 # Runtime assets git does not hold (mirrors what package_code.sh ships for the plugin).
@@ -174,11 +175,11 @@ for notice in LICENSE DISCLAIMER README.md; do
 done
 copy_clean "$USD_DIR" "$PKG/repo/data/assets/go2_arx5"
 cp -f "$REACHABLE" "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz"
-cp -f "$TARGET_POOL" "$PKG/repo/outputs/whole_body_v2/target_pool.npz"
-cp -f "$V21" "$PKG/box_data/s22/checkpoints/v21_model_20513.pt"
-cp -f "$V2" "$PKG/box_data/s22/checkpoints/v2_model_18965.pt"
-cp -f "$S22_CKPT" "$PKG/box_data/s22/checkpoints/s22_model_3494.pt"
-cp -f "$REPLAY_ARM" "$PKG/box_data/s22/body/replay_arm.npz"
+cp -f "$TARGET_POOL_V2" "$PKG/repo/outputs/whole_body_v2/target_pool.npz"
+cp -f "$TARGET_POOL_V3" "$PKG/repo/outputs/whole_body_v3/target_pool.npz"
+cp -f "$V21" "$PKG/box_data/s24/checkpoints/v21_model_20513.pt"
+cp -f "$V2" "$PKG/box_data/s24/checkpoints/model_5983.pt"
+cp -f "$REPLAY_ARM" "$PKG/box_data/s24/body/replay_arm.npz"
 
 refuse_check "$PKG" || exit $?
 
@@ -199,19 +200,20 @@ for path in sorted(pkg.rglob("*")):
             h.update(chunk)
     files.append({"path": rel, "size": path.stat().st_size, "sha256": h.hexdigest()})
 manifest = {
-    "schema": "cerberus.s23.code_package/1",
+    "schema": "cerberus.s24.code_package/1",
     "commit": sha,
     "requested_ref": ref,
     "files": files,
     "box_unpack": "scripts/box/provision.sh --commit <sha>",
     "layout": {
-        "repo/": "git archive of the commit (no .git, no uncommitted files)",
-        "box_data/s22/checkpoints/": "v2.1, v2 and S22 joint-body checkpoints",
-        "box_data/s22/body/": "replay_arm.npz",
+        "repo/": "git archive of the commit (no .git, no uncommitted files; includes policy_camera.yaml)",
+        "box_data/s24/checkpoints/": "v2 model_5983.pt and v2.1 checkpoints",
+        "box_data/s24/body/": "replay_arm.npz",
         "repo/third_party/jeplo/": "lejepa, go2_parkour + mid360.npy, rsl_rl, JEPLO LICENSE/README/DISCLAIMER",
         "repo/data/assets/go2_arx5/": "go2_arx5 USD/URDF assets",
         "repo/outputs/arm_aware_v2/reachable_pose_set/": "reachable_pose_set.npz",
         "repo/outputs/whole_body_v2/": "target_pool.npz",
+        "repo/outputs/whole_body_v3/": "target_pool.npz",
     },
     "never_includes": [".env", "any key", "GRScenes asset files", "any file over 200 MB"],
 }

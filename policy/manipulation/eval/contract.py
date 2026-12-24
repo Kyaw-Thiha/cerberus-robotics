@@ -39,6 +39,17 @@ def load_dataset_contract(
         raise EvalContractError(
             f"unknown obs_variant {variant!r} in dataset contract for skill {contract_skill!r}"
         )
+    sensors = contract.get("camera_sensors")
+    if isinstance(sensors, Mapping) and (set(sensors) != {"wrist"} or any("global" in str(v).lower() for v in sensors.values())):
+        raise EvalContractError(
+            f"legacy dataset uses a global/front camera (camera_sensors={dict(sensors)!r}); policy cameras are "
+            "ARM-mounted only now: re-record with the selected arm camera (wrist_cam only)"
+        )
+    if contract.get("camera_mode") != "arm":
+        raise EvalContractError(
+            f"legacy dataset camera_mode {contract.get('camera_mode')!r} != 'arm'; policy cameras are ARM-mounted "
+            "only now: re-record with the selected arm camera"
+        )
     problems = validate_feature_compatibility(info.get("features", {}), spec, variant)
     if problems:
         raise EvalContractError("dataset features mismatch obs spec: " + "; ".join(problems))
@@ -77,6 +88,13 @@ def normalize_scene_ref(ref: Any) -> str:
 def assert_runtime_contract(contract: Mapping[str, Any], runtime: Mapping[str, Any]) -> None:
     """Assert env id, scene, camera config, image resolution and control rate equal dataset metadata."""
     mismatches: list[str] = []
+    for label, obj in (("dataset contract", contract), ("eval runtime", runtime)):
+        sensors = obj.get("camera_sensors") if isinstance(obj, Mapping) else None
+        if isinstance(sensors, Mapping) and (set(sensors) != {"wrist"} or any("global" in str(v).lower() for v in sensors.values())):
+            raise EvalContractError(
+                f"{label} names a global/front camera (camera_sensors={dict(sensors)!r}); policy cameras are "
+                "ARM-mounted only now (wrist/wrist_cam only)"
+            )
     for key in ("env_id", "scene", "camera_mode", "camera_sensors", "image_resolution",
                 "control_rate_hz", "control_dt_s"):
         if key not in runtime:

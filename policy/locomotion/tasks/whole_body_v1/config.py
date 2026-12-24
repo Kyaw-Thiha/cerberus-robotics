@@ -25,6 +25,15 @@ _TOP = {
     "disturbances",
     "rewards",
 }
+_TOP_OPTIONAL_KEYS = {"ground", "body_commands"}
+_GROUND_KEYS = {"hard_share", "hard_terrains", "flat_terrain", "stowed_jitter_rad"}
+_BODY_COMMAND_KEYS = {
+    "roll_rad",
+    "pitch_rad",
+    "height_m",
+    "resample_interval_s",
+    "move_duration_s",
+}
 _SWITCH_KEYS = {
     "hand_goal_seen",
     "hand_rewards",
@@ -58,7 +67,11 @@ _TARGET_KEYS = {
     "body_box_margin_m",
     "max_tries",
     "pool_npz",
+    "look_pose_file",
+    "floor",
 }
+_TARGET_OPTIONAL_KEYS = {"pool_npz", "look_pose_file", "floor"}
+_FLOOR_TARGET_KEYS = {"height_m", "radius_m", "psi_deg", "orientation_deg"}
 _REACHABLE_TARGET_KEYS = {"position_radius_m", "rotation_radius_deg"}
 _REACHABLE_TARGET_OPTIONAL_KEYS = {"joint1_limit_deg"}
 _STAGE_KEYS = {
@@ -109,10 +122,12 @@ _REWARD_OPTIONAL_KEYS = {
     "hand_position_tracking",
     "hand_angle_tracking",
     "level_body",
+    "body_commands",
 }
 _HAND_POSITION_KEYS = {"wide_amplitude", "wide_scale_m", "narrow_amplitude", "narrow_scale_m"}
 _HAND_ANGLE_KEYS = {"wide_amplitude", "wide_scale_rad", "narrow_amplitude", "narrow_scale_rad"}
 _LEVEL_BODY_KEYS = {"off_when_standing_families"}
+_REWARD_BODY_COMMAND_KEYS = {"roll_pitch_std_rad"}
 _PAPER_PARAM_KEYS = {
     "planar_vel_std",
     "yaw_rate_std",
@@ -124,7 +139,7 @@ _PAPER_PARAM_KEYS = {
     "gait_force_sigma_n",
     "gait_velocity_sigma_mps",
 }
-_FAMILIES = {"reachable", "low", "high", "stowed"}
+_FAMILIES = {"reachable", "low", "high", "stowed", "floor", "look"}
 _JEPLO_TABLE_TERMS = {
     "track_lin_vel_xy_exp",
     "track_ang_vel_z_exp",
@@ -145,6 +160,9 @@ _JEPLO_TABLE_TERMS = {
     "hand_position_tracking",
     "hand_angle_tracking",
     "level_body",
+    "level_roll_hard",
+    "body_roll_pitch_tracking",
+    "body_height_tracking",
     "feet_on_ground",
     "base_tilt_tolerance",
     "arm_action_rate",
@@ -223,9 +241,19 @@ def _families_weights(value: Any, path: str) -> None:
     _require(abs(total - 1.0) < 1e-6, f"{path} weights must sum to 1, got {total}")
 
 
+def ground_terrain_proportions(ground: Mapping[str, Any]) -> dict[str, float]:
+    """Flat proportion is 1 - hard_share; the hard terrains share the rest equally."""
+    hard_share = float(ground["hard_share"])
+    proportions = {str(ground["flat_terrain"]): 1.0 - hard_share}
+    hard_terrains = list(ground["hard_terrains"])
+    for name in hard_terrains:
+        proportions[str(name)] = hard_share / len(hard_terrains)
+    return proportions
+
+
 def validate_config(config: Mapping[str, Any]) -> None:
     """Raise ValueError on unknown keys, bad types or out-of-domain switches."""
-    _check_keys(config, _TOP, "config")
+    _check_optional_keys(config, _TOP, _TOP_OPTIONAL_KEYS, "config")
     _require(config["schema"] == 1, "config.schema must be 1")
     _require(isinstance(config["name"], str) and config["name"], "config.name must be a non-empty string")
 
@@ -233,18 +261,16 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _check_keys(switches, _SWITCH_KEYS, "switches")
     for key in ("hand_goal_seen", "hand_rewards", "warm_start"):
         _require(isinstance(switches[key], bool), f"switches.{key} must be a boolean")
-    _require(switches["arm_driver"] in ("policy", "replay"), "switches.arm_driver must be policy or replay")
+    _require(
+        switches["arm_driver"] in ("policy", "random", "replay"),
+        "switches.arm_driver must be policy, random or replay",
+    )
     _require(switches["terrain_sensor"] in ("lidar", "none"), "switches.terrain_sensor must be lidar or none")
     _require(switches["network"] in ("jeplo_cts", "shared_mlp"), "switches.network must be jeplo_cts or shared_mlp")
     _require(
         switches["reward_table"] in ("jeplo_plus_hand", "paper"),
         "switches.reward_table must be jeplo_plus_hand or paper",
     )
-    if switches["arm_driver"] == "replay":
-        raise NotImplementedError(
-            "arm_driver=replay is not implemented in this session: demo replay for the joint body "
-            "is out of scope; set arm_driver=policy"
-        )
 
     obs = config["observation"]
     _check_keys(obs, _OBS_KEYS, "observation")
@@ -276,7 +302,9 @@ def validate_config(config: Mapping[str, Any]) -> None:
     )
 
     targets = config["targets"]
-    _check_optional_keys(targets, _TARGET_KEYS - {"pool_npz"}, {"pool_npz"}, "targets")
+    _check_optional_keys(
+        targets, _TARGET_KEYS - _TARGET_OPTIONAL_KEYS, _TARGET_OPTIONAL_KEYS, "targets"
+    )
     _pair(targets["resample_interval_s"], "targets.resample_interval_s")
     _require(float(targets["move_duration_s"]) > 0.0, "targets.move_duration_s must be positive")
     _check_optional_keys(
@@ -289,11 +317,19 @@ def validate_config(config: Mapping[str, Any]) -> None:
             float(targets["reachable"]["joint1_limit_deg"]) > 0.0,
             "targets.reachable.joint1_limit_deg must be positive",
         )
-    if "pool_npz" in targets:
-        _require(
-            isinstance(targets["pool_npz"], str) and bool(targets["pool_npz"]),
-            "targets.pool_npz must be a non-empty path string",
-        )
+    for key in ("pool_npz", "look_pose_file"):
+        if key in targets:
+            _require(
+                isinstance(targets[key], str) and bool(targets[key]),
+                f"targets.{key} must be a non-empty path string",
+            )
+    if "floor" in targets:
+        floor = targets["floor"]
+        _check_keys(floor, _FLOOR_TARGET_KEYS, "targets.floor")
+        _pair(floor["height_m"], "targets.floor.height_m")
+        _pair(floor["radius_m"], "targets.floor.radius_m")
+        _pair(floor["psi_deg"], "targets.floor.psi_deg")
+        _pair(floor["orientation_deg"], "targets.floor.orientation_deg")
     for family in ("low", "high"):
         _check_keys(targets[family], {"height_m"}, f"targets.{family}")
         _pair(targets[family]["height_m"], f"targets.{family}.height_m")
@@ -380,6 +416,70 @@ def validate_config(config: Mapping[str, Any]) -> None:
         )
         unknown = sorted(set(families) - _FAMILIES)
         _require(not unknown, f"rewards.level_body has unknown families: {unknown}")
+    if "body_commands" in rewards:
+        rbc = rewards["body_commands"]
+        _check_keys(rbc, _REWARD_BODY_COMMAND_KEYS, "rewards.body_commands")
+        _require(
+            float(rbc["roll_pitch_std_rad"]) > 0.0,
+            "rewards.body_commands.roll_pitch_std_rad must be positive",
+        )
+    if "ground" in config:
+        ground = config["ground"]
+        _check_keys(ground, _GROUND_KEYS, "ground")
+        _require(
+            0.0 <= float(ground["hard_share"]) <= 1.0, "ground.hard_share must be in [0, 1]"
+        )
+        _require(
+            isinstance(ground["flat_terrain"], str) and bool(ground["flat_terrain"]),
+            "ground.flat_terrain must be a non-empty string",
+        )
+        hard_terrains = ground["hard_terrains"]
+        _require(
+            isinstance(hard_terrains, (list, tuple))
+            and all(isinstance(name, str) and name for name in hard_terrains)
+            and len(hard_terrains) == len(set(hard_terrains)),
+            "ground.hard_terrains must be a list of unique terrain names",
+        )
+        _require(
+            ground["flat_terrain"] not in hard_terrains,
+            "ground.hard_terrains must not contain ground.flat_terrain",
+        )
+        _require(bool(hard_terrains), "ground.hard_terrains must not be empty")
+        _require(
+            float(ground["stowed_jitter_rad"]) >= 0.0,
+            "ground.stowed_jitter_rad must be >= 0",
+        )
+    if "body_commands" in config:
+        _require(
+            not bool(switches["hand_goal_seen"]),
+            "body_commands requires switches.hand_goal_seen false",
+        )
+        bc = config["body_commands"]
+        _check_keys(bc, _BODY_COMMAND_KEYS, "body_commands")
+        for key in ("roll_rad", "pitch_rad", "height_m", "resample_interval_s"):
+            _pair(bc[key], f"body_commands.{key}")
+        _require(
+            float(bc["resample_interval_s"][0]) > 0.0,
+            "body_commands.resample_interval_s must be positive",
+        )
+        _require(
+            float(bc["move_duration_s"]) > 0.0,
+            "body_commands.move_duration_s must be positive",
+        )
+    else:
+        uses_body_commands = any(
+            "body_roll_pitch_tracking" in table or "body_height_tracking" in table
+            for table in rewards["tables"].values()
+        )
+        _require(
+            not uses_body_commands,
+            "rewards.tables body_roll_pitch_tracking/body_height_tracking need config.body_commands",
+        )
+    if any("body_roll_pitch_tracking" in table for table in rewards["tables"].values()):
+        _require(
+            "body_commands" in rewards,
+            "rewards.body_commands.roll_pitch_std_rad is required for body_roll_pitch_tracking",
+        )
     _check_keys(rewards["paper_params"], _PAPER_PARAM_KEYS, "rewards.paper_params")
     _require(float(rewards["paper_params"]["gait_force_sigma_n"]) > 0.0, "gait_force_sigma_n must be positive")
     _require(
@@ -443,4 +543,4 @@ def config_hash(config: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
 
-__all__ = ["CONFIG_DIR", "config_hash", "deep_merge", "load_config", "validate_config"]
+__all__ = ["CONFIG_DIR", "config_hash", "deep_merge", "ground_terrain_proportions", "load_config", "validate_config"]

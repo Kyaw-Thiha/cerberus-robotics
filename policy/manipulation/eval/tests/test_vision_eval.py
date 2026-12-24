@@ -42,14 +42,11 @@ def _raw_obs_batch(batch: int, base: float = 0.0, frames: bool = False) -> dict:
     }
     raw["joint_pos"][:, 8] = base
     if frames:
-        imgs = {}
-        for key, shift in (("wrist_cam_rgb", 0), ("global_cam_rgb", 10)):
-            arr = np.zeros((batch, 224, 224, 3), dtype=np.uint8)
-            arr[..., 0] = 10 + shift
-            arr[..., 1] = 20 + shift
-            arr[..., 2] = 30 + shift
-            imgs[key] = arr
-        raw["images"] = imgs
+        arr = np.zeros((batch, 224, 224, 3), dtype=np.uint8)
+        arr[..., 0] = 10
+        arr[..., 1] = 20
+        arr[..., 2] = 30
+        raw["images"] = {"wrist_cam_rgb": arr}
     return raw
 
 
@@ -57,7 +54,7 @@ def test_obs_builder_vision_shapes_rgb_order_and_range():
     spec = obs_spec.load_observation_spec()
     raw = _raw_obs_batch(2, base=0.5, frames=True)
     obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
-    assert set(obs) == {"observation.state", "observation.images.wrist", "observation.images.global"}
+    assert set(obs) == {"observation.state", "observation.images.wrist"}
     assert obs["observation.state"].shape == (2, 15)
     assert obs["observation.state"].dtype == np.float32
     wrist = obs["observation.images.wrist"]
@@ -67,7 +64,11 @@ def test_obs_builder_vision_shapes_rgb_order_and_range():
     assert wrist[0, 1, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
     assert wrist[0, 2, 0, 0] == pytest.approx(30 / 255.0, abs=1e-6)
     assert float(wrist.min()) >= 0.0 and float(wrist.max()) <= 1.0
-    assert obs["observation.images.global"][0, 0, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
+    assert "observation.images.global" not in obs
+    legacy = _raw_obs_batch(1, frames=True)
+    legacy["images"]["global_cam_rgb"] = legacy["images"]["wrist_cam_rgb"].copy()
+    with pytest.raises(obs_builder.ObservationBuilderError, match="ARM-mounted only"):
+        obs_builder.build_eval_observation_batch(legacy, spec=spec, obs_variant="vision")
     assert obs_builder.assert_eval_observation(obs, spec=spec, obs_variant="vision") == []
 
 
@@ -139,7 +140,7 @@ def test_load_dataset_contract_from_converted_dataset(tmp_path):
     assert loaded["scene"] == "lightwheel:1:1"
     assert loaded["control_rate_hz"] == 20
     assert loaded["image_resolution"] == [224, 224]
-    assert loaded["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert loaded["camera_sensors"] == {"wrist": "wrist_cam"}
     assert loaded["predicate_version"] == "pick_place_strict_v1"
 
 
@@ -411,7 +412,7 @@ def test_effective_eval_spec_reports_padboxes_and_flags():
     assert eff["strict_place_half_extents_m"] == [0.05, 0.05]
     assert eff["strict_place_z_tol_m"] == 0.015
     assert eff["strict_place_rest_s"] == 1.0
-    assert eff["camera_mode"] == "body"
+    assert eff["camera_mode"] == "arm"
     assert eff["camera_resolution"] == 224
     assert eff["enable_cameras"] is True
     assert eff["pre_settle_steps"] == 10
@@ -574,8 +575,8 @@ def test_env_adapter_reset_slots_converts_numpy_initial_state_to_torch():
         "plate_thickness_m": 0.01,
         "env_id": "go2_arx5_kitchen_pick_and_place",
         "scene": "lightwheel:1:1",
-        "camera_mode": "body",
-        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "camera_mode": "arm",
+        "camera_sensors": {"wrist": "wrist_cam"},
         "image_resolution": [224, 224],
         "control_rate_hz": 20.0,
         "dt": 0.05,
@@ -728,8 +729,8 @@ def _free_base_state(
         "plate_thickness_m": 0.01,
         "env_id": "go2_arx5_kitchen_pick_and_place",
         "scene": "lightwheel:1:1",
-        "camera_mode": "body",
-        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "camera_mode": "arm",
+        "camera_sensors": {"wrist": "wrist_cam"},
         "image_resolution": [224, 224],
         "control_rate_hz": 20.0,
         "dt": 0.05,
@@ -855,3 +856,54 @@ def test_pick_place_adapter_free_base_requires_leg_models_and_zero_base_command(
         vision_sim.IsaacPickPlaceEnvAdapter(
             _free_base_state(poses=poses, base_cmd=(0.1, 0.0, 0.0))
         )
+
+
+def test_legacy_global_dataset_contract_and_checkpoint_fail_with_clear_message(tmp_path):
+    from policy.manipulation.eval import policy_loader
+
+    root = tmp_path / "legacy_dataset"
+    (root / "meta").mkdir(parents=True)
+    (root / "meta" / "info.json").write_text(json.dumps({"fps": 20.0, "features": {}}))
+    (root / "meta" / "cerberus_contract.json").write_text(json.dumps({
+        "skill": "pick_place",
+        "obs_variant": "vision",
+        "env_id": "go2_arx5_kitchen_pick_and_place",
+        "scene": "lightwheel:1:1",
+        "camera_mode": "arm",
+        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "image_resolution": [224, 224],
+        "control_rate_hz": 20.0,
+        "control_dt_s": 0.05,
+        "action_dim": 7,
+        "state_dim": 15,
+        "predicate_version": "pick_place_strict_v1",
+    }))
+    with pytest.raises(contract.EvalContractError, match="ARM-mounted only"):
+        contract.load_dataset_contract(root)
+
+    ckpt = tmp_path / "legacy_ckpt"
+    ckpt.mkdir()
+    (ckpt / "config.json").write_text(json.dumps({
+        "type": "act",
+        "input_features": {
+            "observation.images.wrist": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.images.global": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.state": {"type": "STATE", "shape": [15]},
+        },
+    }))
+    with pytest.raises(policy_loader.PolicyLoadError, match="ARM-mounted only"):
+        policy_loader.assert_checkpoint_arm_camera_only(ckpt)
+    wrapper = policy_loader.LeRobotEvalPolicy(ckpt, "vision", device="cpu")
+    with pytest.raises(policy_loader.PolicyLoadError, match="ARM-mounted only"):
+        wrapper._ensure_loaded()
+
+    ok = tmp_path / "arm_ckpt"
+    ok.mkdir()
+    (ok / "config.json").write_text(json.dumps({
+        "type": "act",
+        "input_features": {
+            "observation.images.wrist": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.state": {"type": "STATE", "shape": [15]},
+        },
+    }))
+    policy_loader.assert_checkpoint_arm_camera_only(ok)

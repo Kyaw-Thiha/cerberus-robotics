@@ -19,23 +19,27 @@ reached:
   strict_position_m: 0.03
   strict_orientation_deg: 10.0
 scenarios:
-  - {name: standing_normal, n: 1024, family: reachable, command: standing, seed: 301}
-  - {name: standing_low, n: 256, family: low, command: standing, seed: 302}
-  - {name: standing_high, n: 256, family: high, command: standing, seed: 303}
-  - {name: replay_path_old, n: 256, family: replay, replay_speed: 1.0, command: standing, seed: 304}
-  - {name: replay_path_true, n: 256, family: replay, replay_speed: 0.4, command: standing, seed: 305}
-  - {name: walking_stowed, n: 1024, family: stowed, command: walking, seed: 306}
+  - {name: standing_normal, n: 1024, family: reachable, command: standing, seed: 301, target_task_config: joint_body_v2}
+  - {name: standing_low, n: 256, family: low, command: standing, seed: 302, target_task_config: joint_body_v2}
+  - {name: standing_high, n: 256, family: high, command: standing, seed: 303, target_task_config: joint_body_v2}
+  - {name: replay_path_old, n: 256, family: replay, replay_speed: 1.0, command: standing, seed: 304, target_task_config: joint_body_v2}
+  - {name: replay_path_true, n: 256, family: replay, replay_speed: 0.4, command: standing, seed: 305, target_task_config: joint_body_v2}
+  - {name: walking_stowed, n: 1024, family: stowed, command: walking, seed: 306, target_task_config: joint_body_v2}
   - name: walking_stretched_0p3kg
     n: 256
     family: stretched
     command: walking
     payload_kg: 0.3
     seed: 307
-  - {name: walking_reach, n: 256, family: reachable, command: walking, seed: 308}
-  - {name: old_official, n: 1024, family: reachable, command: standing, seed: 201, target_sampler: legacy}
+    target_task_config: joint_body_v2
+  - {name: walking_reach, n: 256, family: reachable, command: walking, seed: 308, target_task_config: joint_body_v2}
+  - {name: old_official, n: 1024, family: reachable, command: standing, seed: 201, target_sampler: legacy, target_task_config: joint_body_v2}
+  - {name: standing_low_holdable, n: 256, family: low, command: standing, seed: 309, target_task_config: joint_body_v3}
+  - {name: standing_floor, n: 256, family: floor, command: standing, seed: 310, target_task_config: joint_body_v3}
+  - {name: walking_look, n: 256, family: look, command: walking, seed: 311, target_task_config: joint_body_v3}
 stretched_arm_q: [0.0, 1.3, 1.0, 0.0, 0.0, 0.0]
 replay_target: hand_path
-video_scenarios: [standing_normal, standing_low, walking_reach, replay_path_true]
+video_scenarios: [standing_low_holdable, standing_low, standing_floor, walking_look, standing_normal, walking_reach, replay_path_true]
 video_episode_selection: [2, 2]  # reached, not reached per scenario by seed order
 restore_tolerance:
   root_pos_m: 0.0001
@@ -74,6 +78,25 @@ goals:
     replay_path_true: 20.0
   abs_mean_roll_max_deg:
     walking_stowed: 3.0
+goals_by_task_config:
+  joint_body_v3:
+    no_fall_min: 0.95
+    no_fall_exclude: [old_official]
+    report_only: [standing_low, standing_floor, standing_high, walking_reach, walking_stretched_0p3kg, replay_path_true]
+    reached_min:
+      standing_normal: 0.85
+      standing_low_holdable: 0.60
+    position_median_max_m:
+      standing_normal: 0.025
+      standing_low_holdable: 0.05
+      replay_path_old: 0.03
+    angle_median_max_deg:
+      standing_normal: 10.0
+    abs_mean_roll_max_deg:
+      walking_stowed: 3.0
+      walking_look: 3.0
+    report_hope:
+      standing_floor: 0.50
 log:
   n_fall: 32
   n_survive: 32

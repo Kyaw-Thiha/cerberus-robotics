@@ -41,7 +41,6 @@ def test_drawer_obs_spec_vision_only_and_action_semantics():
     assert set(spec["variants"]) == {"vision"}
     assert obs_spec.feature_keys(spec, "vision") == (
         "observation.images.wrist",
-        "observation.images.global",
         "observation.state",
     )
     with pytest.raises(obs_spec.ObsSpecError):
@@ -84,7 +83,7 @@ def test_synthetic_drawer_hdf5_conversion_contract_stats_and_lists(tmp_path):
     )
     assert written["episodes"] == 3
     assert written["frames"] == 15
-    assert written["video_keys"] == ["observation.images.wrist", "observation.images.global"]
+    assert written["video_keys"] == ["observation.images.wrist"]
     verify = vision_dataset.verify_root(root)
     assert verify["ok"], verify["failures"]
     info = json.loads((root / "meta/info.json").read_text())
@@ -107,7 +106,7 @@ def test_synthetic_drawer_hdf5_conversion_contract_stats_and_lists(tmp_path):
     assert np.asarray(stats["observation.state/std"]).shape == (15,)
     assert np.asarray(stats["action/std"]).shape == (7,)
     assert np.asarray(stats["observation.images.wrist/std"]).shape == (3, 1, 1)
-    assert np.asarray(stats["observation.images.global/mean"]).shape == (3, 1, 1)
+    assert "observation.images.global/mean" not in stats
     lists = json.loads((root / "meta/episode_lists.json").read_text())
     assert lists == {"1": [0], "2": [0, 1], "3": [0, 1, 2]}
     # Nothing drawer-specific leaks into pick_place contract resolution.
@@ -163,7 +162,7 @@ def test_convert_drawer_vision_cli_and_recompute_stats(tmp_path):
     assert vision_dataset.validate_stats_shapes(recomputed, info["features"]) == []
     assert np.asarray(recomputed["observation.state/std"]).shape == (15,)
     assert np.asarray(recomputed["action/std"]).shape == (7,)
-    for vkey in ("observation.images.wrist", "observation.images.global"):
+    for vkey in ("observation.images.wrist",):
         assert np.asarray(recomputed[f"{vkey}/std"]).shape == (3, 1, 1)
         assert float(np.asarray(recomputed[f"{vkey}/std"]).min()) > 0.0
     # Default subset-counts (through 500) requires at least 500 episodes: tiny dataset fails clearly.

@@ -93,9 +93,6 @@ def seed_hdf5(path, open_h5, demo_keys, *, cameras=True, resolution=224):
             cams.create_dataset(
                 "wrist_cam_depth", data=np.zeros((4, resolution, resolution, 1), dtype=np.float32)
             )
-            cams.create_dataset(
-                "global_cam_rgb", data=np.zeros((4, resolution, resolution, 3), dtype=np.uint8)
-            )
     return root
 
 
@@ -140,7 +137,7 @@ def test_place_spec_and_q4_command():
     assert spec["grasp_yaw_deg"] == 0.0
     assert spec["asset"] == "padboxes" and spec["pad_box_thickness_mm"] == 5.0
     assert spec["hold"] == "as_run" and spec["procedure"] == "pick_pipeline"
-    assert spec["enable_cameras"] is True and spec["camera_mode"] == "body"
+    assert spec["enable_cameras"] is True and spec["camera_mode"] == "arm"
     assert spec["camera_resolution"] == 224 and spec["stills"] is False
     assert spec["grasp_forward_offset_m"] == 0.0 and spec["place_forward_offset_m"] == 0.0
     cmd = csd.build_q4_command(cfg, 80, "/tmp/shard", python="/isaac-sim/python.sh")
@@ -164,8 +161,8 @@ def test_dry_run_plan_resume_and_attempt_budget():
     assert plan["attempts_next_shard"] == 25 * 1 + 5
     assert plan["dataset_path"].endswith("pick_place_scripted.hdf5")
     assert plan["camera_spec_shapes"]["wrist_cam_rgb"] == [224, 224, 3]
-    assert plan["camera_recorder_keys"] == ["wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb"]
-    assert plan["camera_desired_not_in_rig"] == ["global_cam_depth"]
+    assert plan["camera_recorder_keys"] == ["wrist_cam_rgb", "wrist_cam_depth"]
+    assert plan["camera_desired_not_in_rig"] == []
     resumed = csd.dry_run_plan(cfg, 25, "/tmp/out", existing=25)
     assert resumed["remaining"] == 0 and resumed["q4_command"] == []
 
@@ -316,7 +313,7 @@ def test_manifest_has_data_source_cameras_and_224_shape(tmp_path):
     csd.write_collection_manifest(tmp_path, cfg, n_episodes=3, created_with="git:abc")
     manifest = load_manifest(tmp_path / "manifest.yaml")
     assert manifest.data_source == "scripted"
-    assert manifest.camera_keys == ("wrist_cam_rgb", "wrist_cam_depth", "global_cam_rgb")
+    assert manifest.camera_keys == ("wrist_cam_rgb", "wrist_cam_depth")
     assert manifest.image_shape == (224, 224, 3)
     assert manifest.n_episodes == 3 and manifest.predicate_version == "pick_place_strict_v1"
     assert manifest.created_with == "git:abc"

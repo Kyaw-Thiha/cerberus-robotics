@@ -25,7 +25,7 @@ _DEFAULT_EVAL = {
     "seed": 1000,
     "resolution": 224,
 }
-CAMERA_KEYS_SCENE = {"wrist_cam_rgb": "wrist_cam", "global_cam_rgb": "global_cam"}
+CAMERA_KEYS_SCENE = {"wrist_cam_rgb": "wrist_cam"}
 BASE_MODES = ("pinned", "free")
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 FREE_BASE_EVAL_CONFIG = _REPO_ROOT / "policy" / "manipulation" / "skills" / "articulated_open" / "eval_free_base.yaml"
@@ -34,6 +34,8 @@ ARM_GRIPPER_ACTION_DIM = 7
 
 
 def _to_numpy(value: Any) -> np.ndarray:
+    if hasattr(value, "torch") and not callable(value.torch):
+        value = value.torch
     if hasattr(value, "detach"):
         value = value.detach()
     if hasattr(value, "cpu"):
@@ -82,7 +84,7 @@ def _camera_rgb_array(raw: Any, num_envs: int, name: str, *, resolution: int) ->
 
 
 def _grab_drawer_cameras(env: Any, *, resolution: int) -> dict[str, np.ndarray]:
-    """Read wrist_cam/global_cam RGB frames exactly as the recorder does (same keys/sensor names/RGB)."""
+    """Read the selected arm wrist_cam RGB frame exactly as the recorder does (same key/sensor/RGB)."""
     try:
         env.sim.render()
     except Exception:  # noqa: BLE001 - render is best-effort; sensors may already hold fresh frames
@@ -103,11 +105,11 @@ def _grab_drawer_cameras(env: Any, *, resolution: int) -> dict[str, np.ndarray]:
         out[key] = _camera_rgb_array(
             output["rgb"], num_envs, sensor_name, resolution=int(resolution)
         )
-    # Verify exact enum order wrist/global (recorder CAMERA_KEYS) and sensor mapping.
+    # Verify exact wrist-only recorder keys/sensors; old datasets with global_cam are rejected.
     from scripts.box_g import record_teacher_rollouts as rec
 
-    if tuple(rec.CAMERA_KEYS) != ("wrist_cam_rgb", "global_cam_rgb") or dict(rec.CAMERA_SCENE) != CAMERA_KEYS_SCENE:
-        raise EvalContractError("recorder camera keys/sensors changed; update drawer eval camera mapping")
+    if tuple(rec.CAMERA_KEYS) != ("wrist_cam_rgb",) or dict(rec.CAMERA_SCENE) != CAMERA_KEYS_SCENE:
+        raise EvalContractError("recorder camera keys/sensors changed; drawer eval expects arm wrist_cam only")
     return out
 
 
@@ -204,8 +206,10 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     )
     if not getattr(env_cfg, "cameras_enabled", False):
         raise EvalContractError("recorder env cfg reports cameras_enabled=false")
-    if not hasattr(env_cfg.scene, "wrist_cam") or not hasattr(env_cfg.scene, "global_cam"):
-        raise EvalContractError("drawer env cfg lacks wrist_cam/global_cam camera rig")
+    if not hasattr(env_cfg.scene, "wrist_cam"):
+        raise EvalContractError("drawer env cfg lacks the selected arm wrist_cam camera")
+    if getattr(env_cfg.scene, "global_cam", None) is not None:
+        raise EvalContractError("legacy global/front drawer camera present; policy cameras are ARM-mounted only")
     # The recorder uses the episode timeout for its own episode boundaries; eval stops each slot at
     # max_steps and resets explicitly in reset_slots. Extend the env horizon by one step so Kit does
     # not auto-reset on the final recorded step (which would overwrite that step's obs with closed q=0).
@@ -244,7 +248,7 @@ def build_drawer_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "resolution": resolution,
         "image_resolution": [resolution, resolution],
         "camera_mode": DEFAULT_CAMERA_MODE,
-        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "camera_sensors": {"wrist": "wrist_cam"},
         "env_id": str(rec.TASK_ID_DRAWER),
         "scene": str(eval_cfg.get("scene", "lab_cabinet_drawer")),
         "device": device,

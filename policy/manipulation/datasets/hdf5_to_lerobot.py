@@ -112,6 +112,12 @@ def validate_converter_config(cfg: Mapping[str, Any]) -> None:
     missing = [field for field in required if field not in cfg or cfg[field] is None]
     if missing:
         raise ValueError(f"converter config is missing required field(s): {missing}")
+    pov = str(cfg.get("pov_cam_name_sim", ""))
+    if "global" in pov.lower():
+        raise ValueError(
+            f"converter pov_cam_name_sim {pov!r} names a legacy global camera; policy cameras are ARM-mounted only "
+            "(use wrist_cam_rgb)"
+        )
     for field in ("data_root", "hdf5_name", "language_instruction"):
         value = cfg[field]
         if not isinstance(value, str) or not value.strip():

@@ -1,0 +1,35 @@
+schema: 1
+name: precise_dataset_v1
+rate_hz: 50
+joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+units:
+  arm_joint_pos: rad
+  body_roll: rad
+  body_pitch: rad
+  body_height: m
+  base_lin_vel: m/s
+  base_yaw_rate: rad/s
+  command.hand_pos: m
+  command.hand_quat: '-'
+  command.base_lin_vel: m/s
+  command.base_yaw_rate: rad/s
+smoothing:
+  # PAPER Appendix D.3 (QuadArm-VLA Table 9.3): 2nd-order zero-phase Butterworth low-pass.
+  filter: butterworth
+  order: 2
+  zero_phase: true
+  cutoffs_hz:
+    body_roll: 0.17
+    body_pitch: 0.11
+    body_height: 0.17   # PROPOSED (the paper has no height command)
+    arm_joint_pos:
+      joint1: 0.27
+      joint2: 0.46
+      joint3: 0.42
+      joint4: 0.75
+      joint5: 0.40
+      joint6: 0.40
+sampler:
+  window_steps: 50      # PROPOSED 1.0 s at 50 Hz
+  val_fraction: 0.1     # PROPOSED
+  seed: 42

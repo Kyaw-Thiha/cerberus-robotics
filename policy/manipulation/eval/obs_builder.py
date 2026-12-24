@@ -42,8 +42,8 @@ def build_eval_observation_batch(
 
     Raw observation keys (leading batch dimension optional for single env):
       joint_pos (B,20), gripper_pos (B,2), eef_pos (B,3), eef_quat (B,4);
-      vision: camera images under ``images.wrist``/``images.global`` or ``wrist_cam_rgb``/``global_cam_rgb``
-              (uint8 RGB HWC, 0..255);
+      vision: camera image under ``images.wrist`` or ``wrist_cam_rgb`` (uint8 RGB HWC, 0..255);
+              global/front-camera observations are rejected (arm-mounted policy camera only);
       privileged: cube/plate poses as ``cube_pose`` (B,7) [pos3+quat4 xyzw] and ``plate_pose`` (B,7)
               in env-local world frame, or ``states`` dict with cube/plate root_pos/root_quat.
     Images become float32 CHW in [0, 1] with channels kept in RGB order (no BGR swap).
@@ -69,6 +69,13 @@ def build_eval_observation_batch(
         cam_key = source.rsplit("/", 1)[-1]
         frame = None
         images = raw_obs.get("images")
+        if isinstance(images, Mapping) and (
+            "global_cam_rgb" in images or "observation.images.global" in images
+        ):
+            raise ObservationBuilderError(
+                "raw observation contains a legacy global/front camera image; policy cameras are ARM-mounted only "
+                "(observation.images.wrist from the selected arm camera)"
+            )
         if isinstance(images, Mapping):
             frame = images.get(cam) if cam in images else images.get(cam_key)
         if frame is None:
@@ -136,7 +143,10 @@ def assert_eval_observation(
     if missing:
         problems.append(f"missing keys {sorted(missing)}")
     if extra:
-        problems.append(f"unexpected keys {sorted(extra)}")
+        if any("global" in str(k).lower() for k in extra):
+            problems.append("legacy global/front camera key present; ARM-mounted wrist camera only")
+        else:
+            problems.append(f"unexpected keys {sorted(extra)}")
     state = np.asarray(obs.get(STATE_KEY, []))
     if state.ndim != 2 or state.shape[1] != 15 or state.dtype != np.float32:
         problems.append(f"observation.state shape/dtype {state.shape}/{state.dtype}")

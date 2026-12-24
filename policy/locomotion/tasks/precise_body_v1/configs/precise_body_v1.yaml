@@ -1,0 +1,29 @@
+extends: joint_body_v3
+
+# Precise controller task (QuadArm-VLA Appendix D.2/D.3): arm joints replay a recorded joint-body
+# rollout while the leg policy follows the recorded body roll, pitch, height and velocity.
+name: precise_body_v1
+
+switches:
+  hand_goal_seen: false
+  hand_rewards: false
+  arm_driver: replay
+
+body_commands:
+  roll_rad: [-0.436332, 0.436332]      # PROPOSED 25 deg, validation/fallback when no dataset
+  pitch_rad: [-0.436332, 0.436332]     # PROPOSED 25 deg
+  height_m: [0.20, 0.42]               # PROPOSED standing band of the joint body
+  resample_interval_s: [3.0, 6.0]      # PROPOSED
+  move_duration_s: 1.0                 # PROPOSED
+
+rewards:
+  body_commands:
+    roll_pitch_std_rad: 0.5            # PROPOSED (paper gives no scale for this term)
+  tables:
+    jeplo_plus_hand:
+      # Paper Table 9.5 tracking terms for the decoupled base policy (PAPER).
+      track_lin_vel_xy_exp: 1.5        # PAPER planar velocity tracking
+      track_ang_vel_z_exp: 0.75        # PAPER yaw-rate tracking
+      body_roll_pitch_tracking: 1.5    # PAPER base roll/pitch tracking
+      body_height_tracking: -5.0       # PAPER base height error (flat robots only)
+      level_body: 0.0                  # off on flat: explicit roll/pitch commands replace the flat-body penalty

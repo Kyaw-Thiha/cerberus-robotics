@@ -63,10 +63,7 @@ def _drawer_raw(batch: int, q=None, *, frames: bool = False, frame_size: int = 3
         wrist = np.zeros((batch, frame_size, frame_size, 3), dtype=np.uint8)
         wrist[..., 0] = 200
         wrist[..., 1] = 20
-        glob = np.zeros((batch, frame_size, frame_size, 3), dtype=np.uint8)
-        glob[..., 2] = 200
-        glob[..., 1] = 20
-        raw["images"] = {"wrist_cam_rgb": wrist, "global_cam_rgb": glob}
+        raw["images"] = {"wrist_cam_rgb": wrist}
     if done is not None:
         raw["done"] = np.asarray(done, dtype=bool)
     return raw
@@ -78,7 +75,7 @@ def test_drawer_contract_load_predicate_parity_and_abort(tmp_path):
     assert loaded["skill"] == "articulated_open"
     assert loaded["obs_variant"] == "vision"
     assert loaded["env_id"] == "Cerberus-Go2Arx5-ArticulatedOpen-v0"
-    assert loaded["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert loaded["camera_sensors"] == {"wrist": "wrist_cam"}
     assert loaded["image_resolution"] == [224, 224]
     assert loaded["control_rate_hz"] == 20
     assert loaded["control_dt_s"] == 0.05
@@ -93,15 +90,15 @@ def test_drawer_contract_load_predicate_parity_and_abort(tmp_path):
     assert runtime == {
         "env_id": "Cerberus-Go2Arx5-ArticulatedOpen-v0",
         "scene": "lab_cabinet_drawer",
-        "camera_mode": "body",
-        "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
+        "camera_mode": "arm",
+        "camera_sensors": {"wrist": "wrist_cam"},
         "image_resolution": [224, 224],
         "control_rate_hz": 20,
         "control_dt_s": 0.05,
     }
     contract.assert_runtime_contract(loaded, runtime)
     for key, badval in (("env_id", "other"), ("scene", "other_scene"),
-                        ("camera_sensors", {"wrist": "wrist_cam"}),
+                        ("camera_sensors", {"wrist": "other_cam"}),
                         ("image_resolution", [128, 128]), ("control_rate_hz", 10.0)):
         bad = dict(runtime)
         bad[key] = badval
@@ -128,14 +125,12 @@ def test_drawer_eval_observation_builder_shapes_rgb_order():
     spec = obs_spec.load_observation_spec(skill="articulated_open")
     raw = _drawer_raw(2, frames=True)
     raw["images"]["wrist_cam_rgb"][..., :] = np.asarray([10, 20, 30], dtype=np.uint8)
-    raw["images"]["global_cam_rgb"][..., :] = np.asarray([200, 100, 50], dtype=np.uint8)
     with pytest.raises(obs_builder.ObservationBuilderError, match="resolution"):
         obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
     # 224x224 frames are required by the drawer spec.
     raw = _drawer_raw(2, frames=False)
     raw["images"] = {
         "wrist_cam_rgb": np.full((2, 224, 224, 3), [10, 20, 30], dtype=np.uint8),
-        "global_cam_rgb": np.full((2, 224, 224, 3), [200, 100, 50], dtype=np.uint8),
     }
     obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
     assert obs_builder.assert_eval_observation(obs, spec=spec, obs_variant="vision") == []
@@ -145,9 +140,14 @@ def test_drawer_eval_observation_builder_shapes_rgb_order():
     assert wrist[0, 0, 0, 0] == pytest.approx(10 / 255.0, abs=1e-6)
     assert wrist[0, 1, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
     assert wrist[0, 2, 0, 0] == pytest.approx(30 / 255.0, abs=1e-6)
-    glob = obs["observation.images.global"]
-    assert glob[0, 0, 0, 0] == pytest.approx(200 / 255.0, abs=1e-6)
-    assert glob[0, 2, 0, 0] == pytest.approx(50 / 255.0, abs=1e-6)
+    assert "observation.images.global" not in obs
+    legacy = _drawer_raw(2, frames=False)
+    legacy["images"] = {
+        "wrist_cam_rgb": np.full((2, 224, 224, 3), [10, 20, 30], dtype=np.uint8),
+        "global_cam_rgb": np.full((2, 224, 224, 3), [200, 100, 50], dtype=np.uint8),
+    }
+    with pytest.raises(obs_builder.ObservationBuilderError, match="ARM-mounted only"):
+        obs_builder.build_eval_observation_batch(legacy, spec=spec, obs_variant="vision")
 
 
 def test_drawer_predicate_scoring_and_failure_tags():
@@ -321,34 +321,27 @@ def test_drawer_episode_json_includes_predicate_fields(tmp_path):
     assert doc["step_first_33"] == 12 and doc["failure_tag"] == "success"
 
 
-def test_pick_place_video_default_order_unchanged_and_drawer_order_wrist_global(tmp_path):
+def test_video_collector_is_wrist_only_and_rejects_legacy_global_order(tmp_path):
     _need_h5_pyarrow_ffmpeg()
-    seen = []
-    for order, cell in ((("global", "wrist"), "pick_cell"), (("wrist", "global"), "drawer_cell")):
-        collector = videos.VideoCollector(
-            tmp_path / cell, "cell", fps=20, max_successes=1, max_failures=0, order=order,
-        )
-        for _ in range(3):
-            collector.on_step(0, 1, _drawer_raw(1, frames=True))
-        collector.on_episode_end(0, {"seed": 1000, "success": True, "failure_tag": "success"})
-        assert len(collector.written) == 1
-        path = Path(collector.written[0])
-        assert path.is_file() and path.stat().st_size > 0
-        proc = subprocess.run(
-            ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
-             "-pix_fmt", "rgb24", "-"],
-            capture_output=True, check=False,
-        )
-        assert proc.returncode == 0
-        frame = np.frombuffer(proc.stdout, dtype=np.uint8).reshape(32, 64, 3)
-        left, right = frame[:, :32], frame[:, 32:]
-        seen.append((order, float(left[..., 0].mean()), float(right[..., 2].mean())))
-    # global|wrist: left is blue-ish global, right is red-ish wrist; wrist|global reverses.
-    # explicit pixel-order proof on the decoded first frame colors
-    _, pick_left_r, pick_right_b = seen[0]
-    _, drawer_left_r, drawer_right_b = seen[1]
-    assert drawer_left_r > 100.0 and pick_left_r < 100.0
-    assert drawer_right_b > 100.0
+    with pytest.raises(ValueError, match="wrist only"):
+        videos.VideoCollector(tmp_path / "bad", "cell", order=("global", "wrist"))
+    collector = videos.VideoCollector(
+        tmp_path / "wrist_cell", "cell", fps=20, max_successes=1, max_failures=0,
+    )
+    for _ in range(3):
+        collector.on_step(0, 1, _drawer_raw(1, frames=True))
+    collector.on_episode_end(0, {"seed": 1000, "success": True, "failure_tag": "success"})
+    assert len(collector.written) == 1
+    path = Path(collector.written[0])
+    assert path.is_file() and path.stat().st_size > 0
+    proc = subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1", "-f", "rawvideo",
+         "-pix_fmt", "rgb24", "-"],
+        capture_output=True, check=False,
+    )
+    assert proc.returncode == 0
+    frame = np.frombuffer(proc.stdout, dtype=np.uint8).reshape(32, 32, 3)
+    assert float(frame[..., 0].mean()) > 150.0  # wrist frame R=200
 
 
 def test_drawer_checkpoint_and_seed_validation(tmp_path):
@@ -413,8 +406,6 @@ def test_grab_drawer_cameras_and_teacher_policy_adapter():
         def __getitem__(self, key):
             if key == "wrist_cam":
                 return _FakeSensor(np.full((2, 224, 224, 3), 40, dtype=np.uint8))
-            if key == "global_cam":
-                return _FakeSensor(np.full((2, 224, 224, 3), 90, dtype=np.uint8))
             raise KeyError(key)
 
     class _FakeSim:
@@ -427,10 +418,9 @@ def test_grab_drawer_cameras_and_teacher_policy_adapter():
         sim = _FakeSim()
 
     frames = drawer_sim._grab_drawer_cameras(_FakeEnv(), resolution=224)
-    assert set(frames) == {"wrist_cam_rgb", "global_cam_rgb"}
+    assert set(frames) == {"wrist_cam_rgb"}
     assert frames["wrist_cam_rgb"].shape == (2, 224, 224, 3)
     assert int(frames["wrist_cam_rgb"].mean()) == 40
-    assert int(frames["global_cam_rgb"].mean()) == 90
     with pytest.raises(contract.EvalContractError, match="resolution"):
         drawer_sim._grab_drawer_cameras(_FakeEnv(), resolution=128)
 
@@ -510,7 +500,7 @@ def test_drawer_build_env_reuses_recorder_construction(monkeypatch, tmp_path):
 
     class _FakeCfg:
         cameras_enabled = True
-        scene = SimpleNamespace(wrist_cam=object(), global_cam=object())
+        scene = SimpleNamespace(wrist_cam=object())
         episode_length_s = 0.0
 
     def fake_create_env(args, *, num_envs, effective_cfg_path, effective_cfg):
@@ -536,7 +526,7 @@ def test_drawer_build_env_reuses_recorder_construction(monkeypatch, tmp_path):
     assert eff["recipe"]["switches"]["start_open_curriculum"] is False
     assert eff["recipe"]["pin_base"] is True
     assert state["env_id"] == rec.TASK_ID_DRAWER
-    assert state["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert state["camera_sensors"] == {"wrist": "wrist_cam"}
     assert state["effective_teacher_config"] == str(cfg_dir / "teacher_effective.yaml")
     # Horizon extends one step past max_steps so Kit does not auto-reset on the final eval step.
     assert state["env_cfg"].episode_length_s == pytest.approx(601 * 0.05)
@@ -582,7 +572,7 @@ def test_drawer_build_env_free_mode_builds_leg_bridge_and_pinned_unchanged(monke
 
     class _FakeCfg:
         cameras_enabled = True
-        scene = SimpleNamespace(wrist_cam=object(), global_cam=object())
+        scene = SimpleNamespace(wrist_cam=object())
         episode_length_s = 0.0
 
     def fake_create_env(args, *, num_envs, effective_cfg_path, effective_cfg):
@@ -612,7 +602,7 @@ def test_drawer_build_env_free_mode_builds_leg_bridge_and_pinned_unchanged(monke
         "arm_lidar_mask", "arm_target_rate_limit", "depth_delay",
     }
     assert state["env_id"] == rec.TASK_ID_DRAWER
-    assert state["camera_sensors"] == {"wrist": "wrist_cam", "global": "global_cam"}
+    assert state["camera_sensors"] == {"wrist": "wrist_cam"}
     assert state["env_cfg"].episode_length_s == pytest.approx(601 * 0.05)
 
     # Pinned default stays unchanged (no leg models, pin_base true).

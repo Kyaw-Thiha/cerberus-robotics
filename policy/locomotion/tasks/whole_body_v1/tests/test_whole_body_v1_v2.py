@@ -277,7 +277,7 @@ def test_level_body_follows_sampler_family_after_resample():
     inputs["target_family"] = sampler.current_family()
     torch.testing.assert_close(rw.added_reward_rates(inputs, cfg)["level_body"], torch.full((3,), 0.25))
     # Resample into low (family 1) and check the standing gate.
-    sampler._family_probs[:] = torch.tensor([0.0, 1.0, 0.0, 0.0])
+    sampler._family_probs[:] = torch.tensor([0.0, 1.0, 0.0, 0.0, 0.0, 0.0])
     sampler._wait[:] = 0.0
     sampler.step(0.02)
     assert sampler.current_family().tolist() == [1, 1, 1]
@@ -471,7 +471,7 @@ def test_normal_family_pose_filter_and_x_rejection_when_key_present():
 
 
 def test_family_index_map_comes_from_hand_targets():
-    assert rw.FAMILIES == ht.FAMILIES == ("reachable", "low", "high", "stowed")
+    assert rw.FAMILIES == ht.FAMILIES == ("reachable", "low", "high", "stowed", "floor", "look")
     assert not hasattr(rw, "TARGET_FAMILIES")
     cfg = config.load_config("joint_body_v2")
     inputs = _reward_inputs(4)

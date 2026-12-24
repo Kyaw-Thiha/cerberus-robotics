@@ -701,7 +701,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         default=False,
         help="Run-1 debug: add one extra RGB camera aimed at the two finger pads and write closeup.mp4 "
-             "into the camera proof dir (off by default; does not alter wrist/global cameras)",
+             "into the camera proof dir (off by default; does not alter the selected arm wrist camera)",
     )
     p.add_argument(
         "--debug_closeup_resolution",
@@ -766,12 +766,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--capture-attempts", type=int, default=5, help="first N attempts to film")
     p.add_argument("--capture-every", type=int, default=3, help="capture one frame every N control steps")
     p.add_argument("--capture-fps", type=int, default=10, help="playback fps of the MP4")
-    # Camera proof: stills/mp4 from the configured sensors (wrist + global), not the capture rig above.
+    # Camera proof: stills/mp4 from the configured arm wrist sensor, not the capture rig above.
     p.add_argument(
         "--camera-proof-dir",
         type=str,
         default="",
-        help="save wrist RGB/depth + global RGB PNGs at phase boundaries, per-image stats and one side-by-side mp4 "
+        help="save selected arm wrist RGB/depth PNGs at phase boundaries, per-image stats and one mp4 "
              "per attempt here (only with --enable_cameras)",
     )
     p.add_argument(
@@ -1728,7 +1728,7 @@ class _AttemptVideo:
 
 
 class _CameraProof:
-    """Proof frames from the configured sensors (``wrist_cam`` + optional ``global_cam``), one instance per attempt."""
+    """Proof frames from the selected arm ``wrist_cam`` sensor, one instance per attempt."""
 
     def __init__(
         self,
@@ -1764,6 +1764,8 @@ class _CameraProof:
     # -- reading -------------------------------------------------------------------------------------------
     @staticmethod
     def _to_numpy(value) -> np.ndarray:
+        if hasattr(value, "torch") and not callable(value.torch):
+            value = value.torch
         if hasattr(value, "detach"):
             value = value.detach()
         if hasattr(value, "cpu"):
@@ -1850,7 +1852,7 @@ class _CameraProof:
         if capture:
             if self.camera_names:
                 side = camera_proof.side_by_side(
-                    frames["rgb"].get("wrist_cam"), frames["rgb"].get("global_cam")
+                    frames["rgb"].get("wrist_cam"), None
                 )
                 if self.ring_enabled:
                     self._frames.append(side)
@@ -2098,7 +2100,7 @@ def _run_record(args: argparse.Namespace, plan: dict, report: dict, report_path:
     # The LIFT ramp and the settle delay are step based: use the env's own control period, not a default.
     _control_dt = float(env.cfg.sim.dt) * int(env.cfg.decimation)
     # Camera proof needs both switches; --no-stills keeps cameras on without saving proof output.
-    camera_names = [n for n in ("wrist_cam", "global_cam") if n in scene_keys]
+    camera_names = [n for n in ("wrist_cam",) if n in scene_keys]
     proof_enabled = bool(args.camera_proof_dir) and camera_sensors_enabled(args) and not args.no_stills
     if proof_enabled and not camera_names:
         proof_enabled = False

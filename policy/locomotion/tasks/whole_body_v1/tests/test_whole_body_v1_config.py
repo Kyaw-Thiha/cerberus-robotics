@@ -93,11 +93,55 @@ def test_missing_key_rejected():
         config.validate_config(cfg)
 
 
-def test_arm_driver_replay_raises_clear_not_implemented():
-    cfg = config.load_config("joint_body_v1")
-    cfg["switches"]["arm_driver"] = "replay"
-    with pytest.raises(NotImplementedError, match="replay"):
+def test_arm_driver_accepts_policy_random_and_replay():
+    base = config.load_config("joint_body_v1")
+    for driver in ("policy", "random", "replay"):
+        cfg = copy.deepcopy(base)
+        cfg["switches"]["arm_driver"] = driver
         config.validate_config(cfg)
+    bad = copy.deepcopy(base)
+    bad["switches"]["arm_driver"] = "teleport"
+    with pytest.raises(ValueError, match="arm_driver"):
+        config.validate_config(bad)
+
+
+def test_body_commands_block_and_reward_terms_validated():
+    cfg = copy.deepcopy(config.load_config("joint_body_v1"))
+    assert "body_commands" not in cfg
+    cfg["switches"]["hand_goal_seen"] = False
+    cfg["body_commands"] = {
+        "roll_rad": [-0.436332, 0.436332],
+        "pitch_rad": [-0.436332, 0.436332],
+        "height_m": [0.20, 0.42],
+        "resample_interval_s": [3.0, 6.0],
+        "move_duration_s": 1.0,
+    }
+    cfg["rewards"]["body_commands"] = {"roll_pitch_std_rad": 0.5}
+    cfg["rewards"]["tables"]["jeplo_plus_hand"]["body_roll_pitch_tracking"] = 1.5
+    cfg["rewards"]["tables"]["jeplo_plus_hand"]["body_height_tracking"] = -5.0
+    config.validate_config(cfg)
+    for name, head in (("body_roll_pitch_tracking", "loco"), ("body_height_tracking", "loco")):
+        assert rewards.TERM_HEAD[name] == head
+    bad = copy.deepcopy(cfg)
+    bad["switches"]["hand_goal_seen"] = True
+    with pytest.raises(ValueError, match="hand_goal_seen false"):
+        config.validate_config(bad)
+    bad = copy.deepcopy(cfg)
+    bad["body_commands"]["move_duration_s"] = 0.0
+    with pytest.raises(ValueError, match="move_duration_s"):
+        config.validate_config(bad)
+    bad = copy.deepcopy(cfg)
+    bad["body_commands"]["roll_rad"] = [0.4, -0.4]
+    with pytest.raises(ValueError, match="roll_rad"):
+        config.validate_config(bad)
+    bad = copy.deepcopy(cfg)
+    del bad["rewards"]["body_commands"]
+    with pytest.raises(ValueError, match="roll_pitch_std_rad"):
+        config.validate_config(bad)
+    bad = copy.deepcopy(cfg)
+    del bad["body_commands"]
+    with pytest.raises(ValueError, match="body_commands"):
+        config.validate_config(bad)
 
 
 def test_config_hash_stable_and_content_sensitive():
@@ -159,3 +203,52 @@ def test_arm_soft_limits_inside_robot_spec_and_contain_pose_set_and_stowed():
                 )
             assert cfg_lo <= stowed_pos[joint] <= cfg_hi
             assert cfg_lo <= offsets[joint] <= cfg_hi
+
+
+def test_body_command_reward_terms_and_rates():
+    import torch
+
+    cfg = copy.deepcopy(config.load_config("joint_body_v1"))
+    cfg["switches"]["hand_goal_seen"] = False
+    cfg["body_commands"] = {
+        "roll_rad": [-0.436332, 0.436332],
+        "pitch_rad": [-0.436332, 0.436332],
+        "height_m": [0.20, 0.42],
+        "resample_interval_s": [3.0, 6.0],
+        "move_duration_s": 1.0,
+    }
+    cfg["rewards"]["body_commands"] = {"roll_pitch_std_rad": 0.5}
+    n = 4
+    inputs = {
+        "standing": torch.tensor([True, False, True, False]),
+        "base_tilt_rad": torch.full((n,), 0.2),
+        "hand_pos_err": torch.full((n,), 0.05),
+        "hand_rot_err": torch.full((n,), 0.1),
+        "feet_contact": torch.ones((n, 4), dtype=torch.bool),
+        "arm_contact_forces": torch.zeros((n, 2)),
+        "arm_joint_pos": torch.zeros((n, 6)),
+        "arm_actions": torch.zeros((n, 6)),
+        "arm_prev_actions": torch.zeros((n, 6)),
+        "arm_torque": torch.zeros((n, 6)),
+        "arm_acc": torch.zeros((n, 6)),
+        "arm_soft_lower": torch.full((n, 6), -1.0),
+        "arm_soft_upper": torch.full((n, 6), 1.0),
+        "foot_xy_speed": torch.zeros((n, 4)),
+        "base_roll": torch.tensor([0.1, -0.2, 0.0, 0.3]),
+        "base_pitch": torch.tensor([0.05, 0.1, -0.1, 0.0]),
+        "base_height": torch.tensor([0.38, 0.30, 0.42, 0.25]),
+        "command_roll": torch.tensor([0.0, -0.1, 0.1, 0.2]),
+        "command_pitch": torch.tensor([0.0, 0.2, -0.05, 0.0]),
+        "command_height": torch.tensor([0.38, 0.32, 0.40, 0.28]),
+    }
+    rates = rewards.added_reward_rates(inputs, cfg)
+    expected_rp = torch.exp(
+        -(
+            torch.square(inputs["base_roll"] - inputs["command_roll"])
+            + torch.square(inputs["base_pitch"] - inputs["command_pitch"])
+        )
+        / (0.5 * 0.5)
+    )
+    expected_h = torch.square(inputs["base_height"] - inputs["command_height"])
+    assert torch.allclose(rates["body_roll_pitch_tracking"], expected_rp)
+    assert torch.allclose(rates["body_height_tracking"], expected_h)

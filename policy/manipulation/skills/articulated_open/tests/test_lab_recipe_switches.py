@@ -93,41 +93,28 @@ def test_lab_reward_params_thresholds_match_franka_cabinet_source():
     assert 'actuators["panda_arm"].joint_velocity_limit = 0.3' in franka
 
 
-def test_drawer_camera_specs_are_224_rgb_tiled_cameras():
+def test_drawer_camera_specs_are_selected_arm_camera_only():
     specs = env_cfg.drawer_camera_specs()
-    assert set(specs) == {"wrist_cam", "global_cam"}
-    for spec in specs.values():
-        assert spec["height"] == spec["width"] == 224
-        assert spec["data_types"] == ["rgb"]
-        assert spec["convention"] == "ros"
-        norm = float(np.linalg.norm(spec["rot"]))
-        assert norm == pytest.approx(1.0, abs=1e-6)
-    assert specs["wrist_cam"]["prim_path"].endswith("/link5/wrist_cam")
-    assert specs["wrist_cam"]["pos"] == pytest.approx((0.0, 0.0, 0.190026), abs=1e-4)
-    assert specs["wrist_cam"]["parent_link"] == "link5"
-    assert specs["global_cam"]["prim_path"] == "{ENV_REGEX_NS}/Robot/Geometry/base/front_cam"
-    assert specs["global_cam"]["parent_link"] == "base"
-    assert specs["global_cam"]["pos"] == pytest.approx((0.32715, -0.00003, 0.04297))
-    # Global camera optical +Z points along the robot body's +X axis.
-    forward = np.array([1.0, 0.0, 0.0])
-    eye_q = specs["global_cam"]["rot"]
-    optical_z = np.array(
-        [
-            2 * (eye_q[0] * eye_q[2] + eye_q[3] * eye_q[1]),
-            2 * (eye_q[1] * eye_q[2] - eye_q[3] * eye_q[0]),
-            1 - 2 * (eye_q[0] ** 2 + eye_q[1] ** 2),
-        ]
-    )
-    # quaternion (x,y,z,w): R[:,2] = (2xz+2yw, 2yz-2xw, 1-2x^2-2y^2)
-    np.testing.assert_allclose(optical_z, forward, atol=1e-6)
+    assert set(specs) == {"wrist_cam"}
+    spec = specs["wrist_cam"]
+    assert spec["height"] == spec["width"] == 224
+    assert spec["data_types"] == ["rgb", "depth"]
+    assert spec["convention"] == "ros"
+    assert float(np.linalg.norm(spec["rot"])) == pytest.approx(1.0, abs=1e-6)
+    assert spec["prim_path"].endswith("/link5/wrist_cam")
+    assert spec["parent_link"] == "link5"
+    assert spec["pos"] == pytest.approx((0.055, 0.025, -0.06), abs=1e-6)
+    assert spec["focal_length"] == 24.0
+    assert spec["horizontal_aperture"] == pytest.approx(25.62423, abs=1e-5)
+    assert "global_cam" not in specs
 
 
 def test_fixed_room_camera_is_rejected_as_a_policy_input():
     from common.cerberus_description.sensors.arm_camera_config import validate_policy_cameras
 
-    with pytest.raises(ValueError, match="not attached to the robot"):
+    with pytest.raises(ValueError, match="ARM link"):
         validate_policy_cameras(
-            {"global_cam": {"prim_path": "{ENV_REGEX_NS}/GlobalCam", "parent_link": None}}
+            {"legacy_cam": {"prim_path": "{ENV_REGEX_NS}/GlobalCam", "parent_link": None}}
         )
 
 

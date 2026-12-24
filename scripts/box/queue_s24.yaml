@@ -1,0 +1,159 @@
+# S24 unattended box queue: one GPU box tests the S23 joint body on terrain, trains v3, tests, films.
+# Run: python3 scripts/box/queue_runner.py --queue scripts/box/queue_s24.yaml \
+#        --work-dir ~/cerberus-robotics/outputs/s24_status/queue \
+#        --box-created <VM creation ISO time> --r2-prefix s24/box_a
+# Box clock = VM creation time; nothing starts that cannot end before box hour 8.1, and at 8.2 h
+# the runner stops all jobs, does a last sync and writes/uploads QUEUE_DONE (never powers off).
+queue: s24-box-queue
+version: 1
+start_deadline_box_hour: 8.1
+stop_all_box_hour: 8.2
+sync:
+  r2_prefix: s24/box_a
+  checkpoint_dirs:
+    - ~/cerberus-robotics/outputs/s24_status/queue/runs
+    - ~/cerberus-robotics/policy/locomotion/checkpoints
+jobs:
+  - id: J0
+    cmd: >-
+      python3 scripts/box/box_jobs.py setup_proof_s24 --work-dir {work_dir} --result {result}
+      --job-id J0 --envs 64 --n 64
+      --body-scenarios standing_normal,walking_reach
+      --terrain-cells stairs_05_up,box_10 --still-setup drawer
+      --speed-envs 4096 --speed-lowered-envs 3072
+      --speed-min-updates-per-hour 450 --speed-minutes 5
+    needs: []
+    timeout_s: 3240
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J0.json
+    on_fail: continue
+    optional: false
+
+  - id: J1
+    cmd: >-
+      python3 scripts/box/box_jobs.py camera_stills --work-dir {work_dir} --result {result}
+      --job-id J1 --setups drawer,pick_place,floor_pick --candidates all
+      --launch-timeout-s 420
+    needs_finished: [J0]
+    when: "results/J0.json:queue_ok == true"
+    timeout_s: 1440
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J1.json
+    on_fail: continue
+    optional: false
+
+  - id: J2
+    cmd: >-
+      python3 scripts/box/box_jobs.py baseline_tests --work-dir {work_dir} --result {result}
+      --job-id J2 --scenarios standing_low_holdable,standing_floor,walking_look
+    needs_finished: [J0]
+    when: "results/J0.json:queue_ok == true"
+    timeout_s: 2160
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J2.json
+    on_fail: continue
+    optional: false
+
+  - id: J3
+    cmd: >-
+      python3 scripts/box/box_jobs.py train --work-dir {work_dir} --result {result}
+      --job-id J3 --config joint_body_v3 --stage long
+      --seed data:s24/checkpoints/model_5983.pt
+      --num-envs-from results/J0.json:num_envs
+      --quick-test-minutes 60 --save-interval 250 --max-minutes {max_minutes}
+    needs_finished: [J2]
+    when: "results/J0.json:queue_ok == true"
+    timeout_s: 4320
+    retries: 3
+    launch_margin_min: 9
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J3.json
+    on_fail: continue
+    optional: false
+
+  - id: J4
+    cmd: >-
+      python3 scripts/box/box_jobs.py halfway_change --work-dir {work_dir} --result {result}
+      --job-id J4 --from-job J3 --rule scripts/box/change_rule_s24.yaml
+    needs_finished: [J3]
+    when: "results/J3.json:has_checkpoint == true"
+    timeout_s: 1080
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J4.json
+    on_fail: continue
+    optional: false
+
+  - id: J5
+    cmd: >-
+      python3 scripts/box/box_jobs.py train --work-dir {work_dir} --result {result}
+      --job-id J5 --config-from results/J4.json:config --stage long --from-job J3
+      --num-envs-from results/J0.json:num_envs
+      --quick-test-minutes 60 --save-interval 250 --max-minutes {max_minutes}
+    needs_finished: [J4]
+    when: "results/J4.json:config != ''"
+    timeout_s: 10440
+    retries: 3
+    stop_by_box_hour: 6.4
+    launch_margin_min: 12
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J5.json
+    on_fail: continue
+    optional: false
+
+  - id: J6
+    cmd: >-
+      python3 scripts/box/box_jobs.py final_tests --work-dir {work_dir} --result {result}
+      --job-id J6 --body go2_arx5_joint_body_v3
+      --checkpoint go2_arx5_joint_body_v3=from_jobs:J5,J3
+    needs_finished: [J5]
+    timeout_s: 3600
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J6.json
+    on_fail: continue
+    optional: false
+
+  - id: J7
+    cmd: >-
+      python3 scripts/box/box_jobs.py body_videos --work-dir {work_dir} --result {result}
+      --job-id J7 --out-subdir J7 --body-json-subdir J6
+      --terrain-json-dir J6/terrain_test --both-passes
+      --clips stairs_15_up:pass,stairs_15_up:fail,box_20:any,standing_low_holdable:pass,standing_floor:pass,walking_look:any,standing_low_holdable:fail,walking_reach:pass
+      --terrain-time-limit-s 540 --flat-time-limit-s 780
+      --body go2_arx5_joint_body_v3
+      --checkpoint go2_arx5_joint_body_v3=from_jobs:J5,J3
+      --replay-arm data:s24/body/replay_arm.npz
+    needs_finished: [J6]
+    timeout_s: 1440
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J7.json
+    on_fail: continue
+    optional: false
+
+  - id: J8
+    cmd: >-
+      python3 scripts/box/box_jobs.py next_smoke --work-dir {work_dir} --result {result}
+      --job-id J8 --separate-config separate_body_v1 --precise-config precise_controller_v1
+      --envs 64
+    needs_finished: [J7]
+    start_by_box_hour: 8.0
+    timeout_s: 720
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J8.json
+    on_fail: continue
+    optional: true

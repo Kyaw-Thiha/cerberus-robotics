@@ -53,7 +53,7 @@ from ..joint_names import (
     select_indices_or_zero_pad,
 )
 from .go2_loco_arm_aware import Go2LocoArmAwareEnv
-from .go2_loco_env import _to_torch
+from .go2_loco_env import Go2LocoEnv, _to_torch
 from .go2_loco_rewards import (
     action_smoothness_l2,
     base_height,
@@ -71,6 +71,7 @@ _ANALYSIS_DIR = _REPO_ROOT / "policy" / "locomotion" / "analysis" / "arm_lidar_b
 _TRUNK_CONTACT_THRESHOLD_N = 1.0
 _QUICK_WALK_SPEED_MPS = 0.5
 _GROUND_HIT_THRESHOLD_M = 0.15
+_LOCAL_SLOPE_RADIUS_M = 0.5
 
 
 def _normalize_quat(q: torch.Tensor) -> torch.Tensor:
@@ -158,6 +159,7 @@ def _load_module_file(name: str, path: Path):
 
 class WholeBodyEnv(Go2LocoArmAwareEnv):
     cfg: WholeBodyEnvCfg
+    supports_arm_replay: bool = False
 
     def __init__(self, cfg: WholeBodyEnvCfg, render_mode: str | None = None, **kwargs):
         layout = joint_body_layout(history_length=int(cfg.num_obs_hist), height_scan_dim=300)
@@ -168,6 +170,10 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._whole_body_layout = layout
         self._body_cfg = dict(cfg.body_config or body_config.load_config(cfg.config_name))
         body_config.validate_config(self._body_cfg)
+        self._ground_cfg = dict(self._body_cfg.get("ground") or {})
+        self._ground_hard_share = float(self._ground_cfg.get("hard_share", 0.0))
+        self._flat_terrain_name = str(self._ground_cfg.get("flat_terrain", "parkour_flat"))
+        self._stowed_jitter_rad = float(self._ground_cfg.get("stowed_jitter_rad", 0.0))
         self._stage = str(cfg.stage)
         stages.stage_spec(self._body_cfg, self._stage)
         self._disturbances_allowed = False
@@ -178,9 +184,121 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._after_init()
 
     # ------------------------------------------------------------------ setup
+    def _refresh_ground_masks(self) -> None:
+        names = getattr(self, "_env_terrain_names", None)
+        if names is None:
+            hard = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        else:
+            tiles = names[:, -1] if getattr(names, "ndim", 0) > 1 else names
+            hard = torch.tensor(
+                [str(name) != self._flat_terrain_name for name in tiles],
+                dtype=torch.bool,
+                device=self.device,
+            )
+        self.hard_ground_mask = hard
+        self.flat_ground_mask = ~hard
+
+    def _setup_rewards(self):
+        super()._setup_rewards()
+        self._refresh_ground_masks()
+
+    def _command_curriculum_mask(self) -> torch.Tensor:
+        if getattr(self, "_quick_active", False) or getattr(self, "_suppress_curriculum_reset", False):
+            return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        return self.hard_ground_mask.clone()
+
+    def terrain_level_summary(self) -> dict[str, Any]:
+        terrain = getattr(self, "_terrain", None)
+        if terrain is None or not hasattr(terrain, "terrain_levels"):
+            return {}
+        levels = terrain.terrain_levels.to(torch.float32)
+        names = getattr(self, "_env_terrain_names", None)
+        tiles = (
+            [str(v) for v in names[:, -1]]
+            if names is not None
+            else [self._flat_terrain_name] * self.num_envs
+        )
+        by_type: dict[str, float] = {}
+        for name in sorted(set(tiles)):
+            mask = torch.tensor([tile == name for tile in tiles], device=self.device)
+            if bool(mask.any()):
+                by_type[name] = float(levels[mask].mean())
+        hard = self.hard_ground_mask
+        return {
+            "mean": float(levels.mean()),
+            "by_type": by_type,
+            "mean_hard": float(levels[hard].mean()) if bool(hard.any()) else 0.0,
+            "mean_flat": float(levels[~hard].mean()) if bool((~hard).any()) else 0.0,
+        }
+
+    def get_curriculum_state(self) -> dict:
+        terrain = getattr(self, "_terrain", None)
+        if terrain is None or not hasattr(terrain, "terrain_levels"):
+            return {}
+        names = getattr(self, "_env_terrain_names", None)
+        tiles = (
+            [str(v) for v in names[:, -1]]
+            if names is not None
+            else [self._flat_terrain_name] * self.num_envs
+        )
+        return {
+            "common_step_counter": int(self.common_step_counter),
+            "terrain_levels": terrain.terrain_levels.detach().cpu(),
+            "terrain_names": tiles,
+        }
+
+    def load_curriculum_state(self, state: dict) -> None:
+        saved_levels = state.get("terrain_levels")
+        if saved_levels is None:
+            return
+        saved = torch.as_tensor(saved_levels, dtype=torch.long).reshape(-1)
+        saved_names = state.get("terrain_names")
+        if saved_names is not None and len(saved_names) == saved.numel() and saved.numel() == self.num_envs:
+            by_type: dict[str, list[int]] = {}
+            for name, level in zip(saved_names, saved.tolist()):
+                by_type.setdefault(str(name), []).append(int(level))
+            names = getattr(self, "_env_terrain_names", None)
+            current_tiles = (
+                [str(v) for v in names[:, -1]]
+                if names is not None
+                else [self._flat_terrain_name] * self.num_envs
+            )
+            picked = []
+            for name in current_tiles:
+                pool = by_type.get(name)
+                if not pool:
+                    picked.append(0)
+                    continue
+                index = int(torch.randint(0, len(pool), (1,), device=self.device, generator=self._reset_generator).item())
+                picked.append(pool[index])
+            state = dict(state)
+            state["terrain_levels"] = torch.tensor(
+                picked, dtype=self._terrain.terrain_levels.dtype, device=self.device
+            )
+        super().load_curriculum_state(state)
+
     def _after_init(self):
         layout = getattr(self, "_whole_body_layout", self._layout)
         self._layout = layout
+        if not hasattr(self, "_ground_cfg"):
+            self._ground_cfg = dict(self._body_cfg.get("ground") or {})
+            self._ground_hard_share = float(self._ground_cfg.get("hard_share", 0.0))
+            self._flat_terrain_name = str(self._ground_cfg.get("flat_terrain", "parkour_flat"))
+            self._stowed_jitter_rad = float(self._ground_cfg.get("stowed_jitter_rad", 0.0))
+        if not hasattr(self, "_suppress_curriculum_reset"):
+            self._suppress_curriculum_reset = False
+        self._arm_driver = str(
+            getattr(self.cfg, "arm_driver", None)
+            or self._body_cfg["switches"].get("arm_driver", "policy")
+        )
+        if self._arm_driver == "replay" and not bool(getattr(self, "supports_arm_replay", False)):
+            raise NotImplementedError(
+                "arm_driver=replay is not implemented in WholeBodyEnv; subclasses that drive the "
+                "arm themselves set supports_arm_replay=True"
+            )
+        self._body_cmd_cfg = self._body_cfg.get("body_commands")
+        self._body_cmd_enabled = self._body_cmd_cfg is not None
+        self._refresh_ground_masks()
         if layout.frame_slices["arm_extra"] != slice(45, 62) or layout.frame_slices["hand"] != slice(62, 77):
             raise RuntimeError(f"unexpected whole-body frame slices: {layout.frame_slices}")
         if layout.priv_slices["payload_mass"] != slice(84, 85) or layout.priv_slices["mode"] != slice(88, 89):
@@ -251,6 +369,23 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._arm_reset_q = self._arm_offset_nominal.unsqueeze(0).repeat(self.num_envs, 1)
         self._arm_reset_pos = torch.zeros(self.num_envs, 3, device=self.device)
         self._arm_reset_quat = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self.device).repeat(self.num_envs, 1)
+        if self._body_cmd_enabled:
+            bc = self._body_cmd_cfg
+            self._body_cmd_generator = self._make_generator(45)
+            self._body_cmd_resample = (float(bc["resample_interval_s"][0]), float(bc["resample_interval_s"][1]))
+            self._body_cmd_move_duration = float(bc["move_duration_s"])
+            self._body_cmd_current = torch.zeros(self.num_envs, 3, device=self.device)
+            self._body_cmd_start = torch.zeros(self.num_envs, 3, device=self.device)
+            self._body_cmd_goal = torch.zeros(self.num_envs, 3, device=self.device)
+            self._body_cmd_elapsed = torch.zeros(self.num_envs, device=self.device)
+            self._body_cmd_timer = torch.zeros(self.num_envs, device=self.device)
+            self._body_cmd_wait = torch.full(
+                (self.num_envs,), self._body_cmd_resample[0], device=self.device
+            )
+            self._body_cmd_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self.body_roll_cmd = self._body_cmd_current[:, 0]
+            self.body_pitch_cmd = self._body_cmd_current[:, 1]
+            self.body_height_cmd = self._body_cmd_current[:, 2]
         self.quick_test_groups = torch.full(
             (self.num_envs,), -1, dtype=torch.long, device=self.device
         )
@@ -271,6 +406,10 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._leg_gain_damping = float(leg_gains_cfg["damping"])
         self._leg_gain_relative_range = float(leg_gains_cfg["relative_range"])
 
+        self._hard_target_pos_b = torch.zeros(self.num_envs, 3, device=self.device)
+        self._hard_target_quat_b = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self.device).repeat(
+            self.num_envs, 1
+        )
         self._reset_generator = torch.Generator(device=self.device)
         self._reset_generator.manual_seed(1234)
         self._default_arm_q = (
@@ -279,6 +418,23 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         arm_aware_cfg = load_arm_aware_config()
         self._poses_q = self._build_reachable_poses(arm_aware_cfg)
         self._trunk_geometry_data = self._build_trunk_geometry(arm_aware_cfg)
+        if self._arm_driver == "random":
+            self._arm_random_generator = self._make_generator(46)
+            self._arm_random_resample = (
+                float(self._body_cfg["targets"]["resample_interval_s"][0]),
+                float(self._body_cfg["targets"]["resample_interval_s"][1]),
+            )
+            self._arm_random_move_duration = float(self._body_cfg["targets"]["move_duration_s"])
+            self._arm_random_current = self._arm_reset_q.clone()
+            self._arm_random_start = self._arm_reset_q.clone()
+            self._arm_random_goal = self._arm_reset_q.clone()
+            self._arm_random_elapsed = torch.zeros(self.num_envs, device=self.device)
+            self._arm_random_timer = torch.zeros(self.num_envs, device=self.device)
+            self._arm_random_wait = torch.full(
+                (self.num_envs,), self._arm_random_resample[0], device=self.device
+            )
+            self._arm_random_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self._arm_random_hold = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._hand_target_sampler = hand_targets.HandTargetSampler(
             self._body_cfg,
             self._poses_q,
@@ -375,19 +531,34 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         root_pos_w, root_quat_w, yaw_q, rot_yaw, origin = self._heading_frame()
         hand_w = _to_torch(self._robot.data.body_pos_w)[:, self._eef_body_idx].to(torch.float32)
         hand_qw = _normalize_quat(_to_torch(self._robot.data.body_quat_w)[:, self._eef_body_idx].to(torch.float32))
-        target_w = origin + (rot_yaw @ self._target_pos_h.unsqueeze(-1)).squeeze(-1)
-        target_qw = _normalize_quat(quat_mul(yaw_q, self._target_quat_h))
+        hard = self.hard_ground_mask
+        hard_col = hard.unsqueeze(-1)
+
+        flat_target_w = origin + (rot_yaw @ self._target_pos_h.unsqueeze(-1)).squeeze(-1)
+        flat_target_qw = _normalize_quat(quat_mul(yaw_q, self._target_quat_h))
+        rot_root = quat_to_matrix(root_quat_w)
+        hard_target_w = root_pos_w + (rot_root @ self._hard_target_pos_b.unsqueeze(-1)).squeeze(-1)
+        hard_target_qw = _normalize_quat(quat_mul(root_quat_w, self._hard_target_quat_b))
+        target_w = torch.where(hard_col, hard_target_w, flat_target_w)
+        target_qw = torch.where(hard_col, hard_target_qw, flat_target_qw)
 
         rot_yaw_t = rot_yaw.transpose(-1, -2)
         hand_h = (rot_yaw_t @ (hand_w - origin).unsqueeze(-1)).squeeze(-1)
         hand_qh = _normalize_quat(quat_mul(_quat_inv(yaw_q), hand_qw))
-        target_qh = _normalize_quat(self._target_quat_h)
+        flat_target_h = self._target_pos_h
+        hard_target_h = (rot_yaw_t @ (hard_target_w - origin).unsqueeze(-1)).squeeze(-1)
+        target_h = torch.where(hard_col, hard_target_h, flat_target_h)
+        flat_target_qh = _normalize_quat(self._target_quat_h)
+        hard_target_qh = _normalize_quat(quat_mul(_quat_inv(yaw_q), hard_target_qw))
+        target_qh = torch.where(hard_col, hard_target_qh, flat_target_qh)
 
         hand_b = self._torch_ops.quat_rotate_inverse(root_quat_w, hand_w - root_pos_w)
-        target_b = self._torch_ops.quat_rotate_inverse(root_quat_w, target_w - root_pos_w)
         base_inv = _quat_inv(root_quat_w)
+        flat_target_b = self._torch_ops.quat_rotate_inverse(root_quat_w, flat_target_w - root_pos_w)
+        flat_target_qb = _normalize_quat(quat_mul(base_inv, flat_target_qw))
+        target_b = torch.where(hard_col, self._hard_target_pos_b, flat_target_b)
+        target_qb = torch.where(hard_col, self._hard_target_quat_b, flat_target_qb)
         hand_qb = _normalize_quat(quat_mul(base_inv, hand_qw))
-        target_qb = _normalize_quat(quat_mul(base_inv, target_qw))
         return {
             "hand_pos_w": hand_w,
             "hand_quat_w": hand_qw,
@@ -395,13 +566,57 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             "target_quat_w": target_qw,
             "hand_pos_h": hand_h,
             "hand_quat_h": hand_qh,
-            "target_pos_h": self._target_pos_h,
+            "target_pos_h": target_h,
             "target_quat_h": target_qh,
             "hand_pos_b": hand_b,
             "hand_quat_b": hand_qb,
             "target_pos_b": target_b,
             "target_quat_b": target_qb,
         }
+
+    def _local_ground_roll(self) -> torch.Tensor:
+        """Left-right local ground slope angle (roll that aligns the body with the height scan plane)."""
+        zeros = torch.zeros(self.num_envs, device=self.device, dtype=torch.float32)
+        if not bool(self.hard_ground_mask.any()):
+            return zeros
+        scanner = getattr(self, "_height_scanner", None)
+        if scanner is None:
+            return zeros
+        hits = _to_torch(scanner.data.ray_hits_w).to(device=self.device, dtype=torch.float32)
+        root_pos_w, _, _, rot_yaw, _ = self._heading_frame()
+        rel = hits[..., :2] - root_pos_w[:, None, :2]
+        rot_xy = rot_yaw[:, :2, :2]
+        xy = torch.einsum("nij,nkj->nki", rot_xy.transpose(-1, -2), rel)
+        valid = torch.isfinite(hits).all(dim=-1) & (
+            torch.linalg.norm(xy, dim=-1) <= _LOCAL_SLOPE_RADIUS_M
+        )
+        w = valid.to(torch.float32)
+        x = torch.where(valid, xy[..., 0], torch.zeros_like(w))
+        y = torch.where(valid, xy[..., 1], torch.zeros_like(w))
+        z = torch.where(valid, hits[..., 2], torch.zeros_like(w))
+        sxx = (w * x * x).sum(dim=1)
+        sxy = (w * x * y).sum(dim=1)
+        sx = (w * x).sum(dim=1)
+        syy = (w * y * y).sum(dim=1)
+        sy = (w * y).sum(dim=1)
+        s1 = w.sum(dim=1)
+        bx = (w * x * z).sum(dim=1)
+        by = (w * y * z).sum(dim=1)
+        bz = (w * z).sum(dim=1)
+        matrix = torch.stack(
+            [
+                torch.stack([sxx, sxy, sx], dim=-1),
+                torch.stack([sxy, syy, sy], dim=-1),
+                torch.stack([sx, sy, s1], dim=-1),
+            ],
+            dim=-2,
+        )
+        matrix = matrix + torch.eye(3, device=matrix.device, dtype=matrix.dtype).unsqueeze(0) * 1e-6
+        rhs = torch.stack([bx, by, bz], dim=-1)
+        solution = torch.linalg.solve(matrix, rhs.unsqueeze(-1)).squeeze(-1)
+        enough = (valid.sum(dim=1) >= 3) & self.hard_ground_mask
+        slope_y = torch.where(enough, solution[:, 1], torch.zeros_like(zeros))
+        return torch.atan(slope_y)
 
     def _arm_block_obs(self, frames=None) -> torch.Tensor:
         arch = self._arm_q()
@@ -434,7 +649,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
     def _hand_block_obs(self, frames=None) -> torch.Tensor:
         if frames is None:
             frames = self._hand_and_target_frames()
-        return body_observation.hand_block(
+        block = body_observation.hand_block(
             frames["hand_pos_b"],
             frames["hand_quat_b"],
             frames["target_pos_b"],
@@ -443,6 +658,15 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             goal_seen=bool(self.cfg.hand_goal_seen),
             action_scale=0.1,
         )
+        if not bool(self.cfg.hand_goal_seen) and self._body_cmd_enabled:
+            block = torch.zeros_like(block)
+            # Visible body commands are flat-only; hard robots see neutral columns.
+            flat = ~self.hard_ground_mask
+            zeros = torch.zeros_like(self.body_roll_cmd)
+            block[:, 0] = torch.where(flat, self.body_roll_cmd, zeros)
+            block[:, 1] = torch.where(flat, self.body_pitch_cmd, zeros)
+            block[:, 2] = torch.where(flat, self.body_height_cmd - self._nominal_height, zeros)
+        return block
 
     # ------------------------------------------------------------------ observation hooks
     def _get_observations(self, pure: bool = False) -> dict:
@@ -519,22 +743,28 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
 
     # ------------------------------------------------------------------ actions / physics hooks
     def _pre_physics_step(self, actions: torch.Tensor):
-        self._previous_previous_actions.copy_(self._previous_actions)
-        self._previous_actions.copy_(self._actions)
-        self._actions = actions.clone()
-        self._arm_pre_physics_step()
+        super()._pre_physics_step(actions)
 
     def _reset_speed(self, masks: torch.Tensor | None = None):
         ids = self._env_ids_from_mask(masks)
         if ids.numel() == 0:
             return
-        self._cmd_sampler.sample(ids, self._stage)
+        hard_sel = self.hard_ground_mask[ids]
+        hard_ids = ids[hard_sel]
+        if hard_ids.numel() > 0:
+            hard_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            hard_mask[hard_ids] = True
+            Go2LocoEnv._reset_speed(self, hard_mask)
+        flat_ids = ids[~hard_sel]
+        if flat_ids.numel() == 0:
+            return
+        self._cmd_sampler.sample(flat_ids, self._stage)
         lin, yaw = self._cmd_sampler.current()
-        self._cmd_lin_vel[ids] = lin[ids]
-        self._cmd_ang_vel[ids] = yaw[ids]
-        self._cmd_in_place_rotation[ids] = False
-        self._cmd_in_place_ang_vel[ids] = 0.0
-        self._cmd_speed[ids] = 0.0
+        self._cmd_lin_vel[flat_ids] = lin[flat_ids]
+        self._cmd_ang_vel[flat_ids] = yaw[flat_ids]
+        self._cmd_in_place_rotation[flat_ids] = False
+        self._cmd_in_place_ang_vel[flat_ids] = 0.0
+        self._cmd_speed[flat_ids] = 0.0
 
     def _write_leg_gains(self, env_ids, kp, kd) -> None:
         """Base-reset hook: write the one configured gain setting instead of the curriculum ramp."""
@@ -603,8 +833,101 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             self._robot.set_joint_position_target(joint_pos_target, joint_ids=self._leg_joint_ids)
         self._arm_apply_action()
 
+    def _body_command_values(self, ids: torch.Tensor) -> torch.Tensor:
+        cfg = self._body_cmd_cfg
+        n = ids.numel()
+        gen = self._body_cmd_generator
+        cols = []
+        for lo, hi in (cfg["roll_rad"], cfg["pitch_rad"], cfg["height_m"]):
+            cols.append(
+                float(lo)
+                + (float(hi) - float(lo))
+                * torch.rand(n, device=self.device, generator=gen, dtype=torch.float32)
+            )
+        return torch.stack(cols, dim=-1)
+
+    def _reset_body_commands(self, ids: torch.Tensor) -> None:
+        if not self._body_cmd_enabled or ids.numel() == 0:
+            return
+        n = ids.numel()
+        values = self._body_command_values(ids)
+        self._body_cmd_current[ids] = values
+        self._body_cmd_start[ids] = values
+        self._body_cmd_goal[ids] = values
+        self._body_cmd_elapsed[ids] = self._body_cmd_move_duration
+        self._body_cmd_timer[ids] = 0.0
+        lo, hi = self._body_cmd_resample
+        self._body_cmd_wait[ids] = lo + (hi - lo) * torch.rand(
+            n, device=self.device, generator=self._body_cmd_generator, dtype=torch.float32
+        )
+        self._body_cmd_initialized[ids] = True
+
+    def _body_command_step(self, dt: float) -> None:
+        if not self._body_cmd_enabled or float(dt) <= 0.0:
+            return
+        dt_f = float(dt)
+        active = self._body_cmd_initialized
+        self._body_cmd_elapsed[active] += dt_f
+        alpha = (self._body_cmd_elapsed / self._body_cmd_move_duration).clamp(0.0, 1.0)
+        moving = self._body_cmd_start + alpha.unsqueeze(-1) * (
+            self._body_cmd_goal - self._body_cmd_start
+        )
+        done = self._body_cmd_elapsed >= self._body_cmd_move_duration
+        moving = torch.where(done.unsqueeze(-1), self._body_cmd_goal, moving)
+        self._body_cmd_current[active] = moving[active]
+        self._body_cmd_timer[active] += dt_f
+        due = active & (self._body_cmd_timer >= self._body_cmd_wait)
+        if bool(due.any()):
+            due_ids = torch.nonzero(due, as_tuple=False).squeeze(-1)
+            values = self._body_command_values(due_ids)
+            self._body_cmd_start[due_ids] = self._body_cmd_current[due_ids]
+            self._body_cmd_goal[due_ids] = values
+            self._body_cmd_elapsed[due_ids] = 0.0
+            self._body_cmd_timer[due_ids] -= self._body_cmd_wait[due_ids]
+            lo, hi = self._body_cmd_resample
+            self._body_cmd_wait[due_ids] = lo + (hi - lo) * torch.rand(
+                due_ids.numel(), device=self.device, generator=self._body_cmd_generator, dtype=torch.float32
+            )
+
+    def _arm_random_sample(self, count: int) -> torch.Tensor:
+        index = torch.randint(
+            0,
+            self._poses_q.shape[0],
+            (count,),
+            device=self.device,
+            generator=self._arm_random_generator,
+        )
+        return self._poses_q[index].clamp(min=self._arm_soft_low, max=self._arm_soft_high)
+
+    def _arm_random_step(self, dt: float) -> torch.Tensor:
+        dt_f = float(dt)
+        if dt_f > 0.0:
+            active = self._arm_random_initialized
+            self._arm_random_elapsed[active] += dt_f
+            alpha = (self._arm_random_elapsed / self._arm_random_move_duration).clamp(0.0, 1.0)
+            moving = self._arm_random_start + alpha.unsqueeze(-1) * (
+                self._arm_random_goal - self._arm_random_start
+            )
+            done = self._arm_random_elapsed >= self._arm_random_move_duration
+            moving = torch.where(done.unsqueeze(-1), self._arm_random_goal, moving)
+            self._arm_random_current[active] = moving[active]
+            self._arm_random_timer[active] += dt_f
+            due = active & (~self._arm_random_hold) & (self._arm_random_timer >= self._arm_random_wait)
+            if bool(due.any()):
+                due_ids = torch.nonzero(due, as_tuple=False).squeeze(-1)
+                self._arm_random_start[due_ids] = self._arm_random_current[due_ids]
+                self._arm_random_goal[due_ids] = self._arm_random_sample(due_ids.numel())
+                self._arm_random_elapsed[due_ids] = 0.0
+                self._arm_random_timer[due_ids] -= self._arm_random_wait[due_ids]
+                lo, hi = self._arm_random_resample
+                self._arm_random_wait[due_ids] = lo + (hi - lo) * torch.rand(
+                    due_ids.numel(), device=self.device, generator=self._arm_random_generator, dtype=torch.float32
+                )
+        return self._arm_random_current.clone()
+
     def _arm_pre_physics_step(self):
         dt = float(self.step_dt)
+        self._body_command_step(dt)
         allowed = bool(self._disturbances_allowed) and not self._quick_active
         hand_force = self._disturbance_sampler.step(dt, allowed=allowed)
         self._hand_force_base = hand_force.to(device=self.device, dtype=torch.float32)
@@ -612,9 +935,13 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             (torch.linalg.norm(self._hand_force_base, dim=-1) > 0.0), self._hand_force_base
         )
 
+        flat = self.flat_ground_mask
+        hard = self.hard_ground_mask
         lin_vel, yaw_rate = self._cmd_sampler.step(dt)
-        cmd_lin = lin_vel.to(device=self.device, dtype=torch.float32).clone()
-        cmd_yaw = yaw_rate.to(device=self.device, dtype=torch.float32).clone()
+        cmd_lin = self._cmd_lin_vel.to(device=self.device, dtype=torch.float32).clone()
+        cmd_yaw = self._cmd_ang_vel.to(device=self.device, dtype=torch.float32).clone()
+        cmd_lin[flat] = lin_vel[flat]
+        cmd_yaw[flat] = yaw_rate[flat]
         ext = self._external_mask
         if bool(ext.any()):
             cmd_lin[ext] = self._external_cmd[ext, 7:9]
@@ -634,18 +961,29 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         pos_h, quat_h = self._hand_target_sampler.step(dt)
         pos_h = pos_h.to(device=self.device, dtype=torch.float32).clone()
         quat_h = _normalize_quat(quat_h.to(device=self.device, dtype=torch.float32).clone())
-        if bool(ext.any()):
-            ext_target = ext & ~((quick >= 0) & self._quick_active)
-            pos_h[ext_target] = self._external_cmd[ext_target, 0:3]
-            quat_h[ext_target] = self._external_cmd[ext_target, 3:7]
-        self._target_pos_h.copy_(pos_h)
-        self._target_quat_h.copy_(quat_h)
+        if bool((ext & hard).any()):
+            he = ext & hard
+            self._hard_target_pos_b[he] = self._external_cmd[he, 0:3]
+            self._hard_target_quat_b[he] = _normalize_quat(self._external_cmd[he, 3:7])
+        flat_ext = ext & flat & ~((quick >= 0) & self._quick_active)
+        if bool(flat_ext.any()):
+            pos_h[flat_ext] = self._external_cmd[flat_ext, 0:3]
+            quat_h[flat_ext] = self._external_cmd[flat_ext, 3:7]
+        if bool(flat.any()):
+            self._target_pos_h[flat] = pos_h[flat]
+            self._target_quat_h[flat] = quat_h[flat]
+        if bool(hard.any()):
+            frames = self._hand_and_target_frames()
+            self._target_pos_h[hard] = frames["target_pos_h"][hard]
+            self._target_quat_h[hard] = frames["target_quat_h"][hard]
 
         arm_target = (
             self._arm_offset_nominal.unsqueeze(0)
             + self._arm_action_scale * self._actions[:, self._arm_action_slice]
         )
         arm_target = arm_target.clamp(min=self._arm_soft_low, max=self._arm_soft_high)
+        if self._arm_driver == "random":
+            arm_target = self._arm_random_step(dt).clamp(min=self._arm_soft_low, max=self._arm_soft_high)
         override = self._arm_override_mask
         if bool(override.any()):
             override_q = self._arm_override_q.clamp(min=self._arm_soft_low, max=self._arm_soft_high)
@@ -802,9 +1140,11 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         undesired_forces = net_forces_w[:, undesired_ids, :]
         rear_hip_torque = leg_torque[:, [2, 3]]
 
-        return {
+        inputs = {
             "standing": self._standing_mask(),
             "target_family": self._current_target_family(),
+            "hard_ground": self.hard_ground_mask,
+            "ground_roll": self._local_ground_roll(),
             "base_height": measured_base_height,
             "base_tilt_rad": tilt,
             "hand_pos_err": hand_pos_err,
@@ -844,6 +1184,11 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             "rear_hip_torque": rear_hip_torque,
             "undesired_contact_forces": undesired_forces,
         }
+        if self._body_cmd_enabled:
+            inputs["command_roll"] = self.body_roll_cmd
+            inputs["command_pitch"] = self.body_pitch_cmd
+            inputs["command_height"] = self.body_height_cmd
+        return inputs
 
     def _jeplo_reward_rates(self) -> dict[str, torch.Tensor]:
         robot = self._robot
@@ -936,6 +1281,30 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             if name not in self._episode_sums:
                 self._episode_sums[name] = torch.zeros(self.num_envs, dtype=value.dtype, device=value.device)
             self._episode_sums[name] += value
+        if self._ground_hard_share > 0.0:
+            names = list(per_term)
+            values = torch.stack([per_term[name].to(self.device, torch.float32) for name in names], dim=1)
+            roll = inputs["base_roll"].to(self.device, torch.float32)
+            values = torch.cat([values, roll.unsqueeze(1), roll.abs().unsqueeze(1)], dim=1)
+            moving_flat = self.flat_ground_mask & (~self._standing_mask())
+            masks = torch.stack(
+                [
+                    self.flat_ground_mask.to(torch.float32),
+                    self.hard_ground_mask.to(torch.float32),
+                    moving_flat.to(torch.float32),
+                ],
+                dim=0,
+            )
+            counts = masks.sum(dim=1, keepdim=True).clamp_min(1.0)
+            means = (masks @ values) / counts
+            roll_offset = len(names)
+            group_log = {}
+            for row, label in enumerate(("flat", "hard")):
+                for column, name in enumerate(names):
+                    group_log[f"reward_term/{label}/{name}"] = means[row, column]
+            group_log["roll_flat_moving/signed_mean"] = means[2, roll_offset]
+            group_log["roll_flat_moving/abs_mean"] = means[2, roll_offset + 1]
+            self.extras["group_reward_log"] = group_log
         return total
 
     def _trunk_contact_ground(self) -> torch.Tensor:
@@ -959,12 +1328,16 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         root_pos_w = _to_torch(self._robot.data.root_pos_w).to(torch.float32)
         root_quat_w = _to_torch(self._robot.data.root_quat_w).to(torch.float32)
         roll, pitch, _ = self._torch_ops.euler_xyz_from_quat_xyzw(root_quat_w)
-        roll_cutoff = torch.abs(_wrap_to_pi(roll)) > 1.5
-        pitch_cutoff = torch.abs(_wrap_to_pi(pitch)) > 1.5
+        roll_abs = torch.abs(_wrap_to_pi(roll))
+        pitch_abs = torch.abs(_wrap_to_pi(pitch))
         height_cutoff = root_pos_w[:, 2] < -5.0
-        died = roll_cutoff | pitch_cutoff | height_cutoff | self._trunk_contact_ground()
+        jeplo_fall = (roll_abs > 1.5) | (pitch_abs > 1.5) | height_cutoff
+        flat_died = jeplo_fall | self._trunk_contact_ground()
+        died = torch.where(self.hard_ground_mask, jeplo_fall, flat_died)
         measured_height = self._measured_base_height()
-        self._fall_mask = died | (measured_height < _GROUND_HIT_THRESHOLD_M)
+        flat_fall = died | (measured_height < _GROUND_HIT_THRESHOLD_M)
+        hard_fall = (roll_abs > 1.0) | (pitch_abs > 1.0) | height_cutoff
+        self._fall_mask = torch.where(self.hard_ground_mask, hard_fall, flat_fall)
         self._reset_buf[:] = died
         if bool(died.any() or time_out.any()):
             self._terminal_obs[:] = self._get_observations(pure=True)["policy"]
@@ -991,6 +1364,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
 
     def _standing_mask(self) -> torch.Tensor:
         standing = self._cmd_sampler.standing_mask.clone()
+        standing[self.hard_ground_mask] = False
         if self._quick_active:
             quick = self.quick_test_groups
             standing[(quick == 0) | (quick == 1)] = True
@@ -1001,9 +1375,11 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         families = hand_targets.FAMILIES
         reachable = families.index("reachable")
         low = families.index("low")
+        stowed = families.index("stowed")
         family = self._hand_target_sampler.current_family().clone()
         # External ops and quick-test groups override the sampler's family.
         family[self._external_mask] = reachable
+        family[self.hard_ground_mask] = stowed
         if self._quick_active:
             quick = self.quick_test_groups
             family[quick == 0] = reachable
@@ -1021,21 +1397,63 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             pass
         n = ids.numel()
         gen = self._reset_generator
-        stowed = torch.rand(n, device=self.device, generator=gen) < 0.1
-        idx = torch.randint(
-            0, self._poses_q.shape[0], (n,), device=self.device, generator=gen
-        )
-        q = torch.where(
-            stowed.unsqueeze(-1), self._default_arm_q.unsqueeze(0), self._poses_q[idx]
-        )
+        hard = self.hard_ground_mask[ids]
+        if self._arm_driver == "random":
+            q = self._arm_reset_q[ids].clone()
+            flat_sel = ~hard
+            if bool(flat_sel.any()):
+                flat_q = self._arm_random_sample(int(flat_sel.sum()))
+                q[flat_sel] = flat_q
+            if bool(hard.any()):
+                jitter = (
+                    torch.rand((int(hard.sum()), self._default_arm_q.numel()), device=self.device, generator=self._arm_random_generator) * 2.0
+                    - 1.0
+                ) * self._stowed_jitter_rad
+                q = q.clone()
+                q[hard] = (self._default_arm_q.unsqueeze(0) + jitter).clamp(
+                    min=self._arm_soft_low, max=self._arm_soft_high
+                )
+        else:
+            stowed = torch.rand(n, device=self.device, generator=gen) < 0.1
+            idx = torch.randint(
+                0, self._poses_q.shape[0], (n,), device=self.device, generator=gen
+            )
+            q = torch.where(
+                stowed.unsqueeze(-1), self._default_arm_q.unsqueeze(0), self._poses_q[idx]
+            )
+            if bool(hard.any()):
+                jitter = (
+                    torch.rand((int(hard.sum()), self._default_arm_q.numel()), device=self.device, generator=gen) * 2.0
+                    - 1.0
+                ) * self._stowed_jitter_rad
+                q = q.clone()
+                q[hard] = (self._default_arm_q.unsqueeze(0) + jitter).clamp(
+                    min=self._arm_soft_low, max=self._arm_soft_high
+                )
         override = self._arm_override_mask[ids]
         if bool(override.any()):
             override_q = self._arm_override_q[ids].clamp(min=self._arm_soft_low, max=self._arm_soft_high)
             q = torch.where(override.unsqueeze(-1), override_q, q)
+        if self._arm_driver == "random":
+            self._arm_random_current[ids] = q
+            self._arm_random_start[ids] = q
+            self._arm_random_goal[ids] = q
+            self._arm_random_elapsed[ids] = self._arm_random_move_duration
+            self._arm_random_timer[ids] = 0.0
+            lo, hi = self._arm_random_resample
+            self._arm_random_wait[ids] = lo + (hi - lo) * torch.rand(
+                n, device=self.device, generator=self._arm_random_generator, dtype=torch.float32
+            )
+            self._arm_random_initialized[ids] = True
+            self._arm_random_hold[ids] = hard
         pos, quat = self._fk_pose(q)
         self._arm_reset_q[ids] = q
         self._arm_reset_pos[ids] = pos.to(torch.float32)
         self._arm_reset_quat[ids] = _normalize_quat(quat.to(torch.float32))
+        if bool(hard.any()):
+            hard_ids = ids[hard]
+            self._hard_target_pos_b[hard_ids] = pos[hard].to(torch.float32)
+            self._hard_target_quat_b[hard_ids] = _normalize_quat(quat[hard].to(torch.float32))
 
         robot = self._robot
         default_pos = _to_torch(robot.data.default_joint_pos)[:, self._arm_joint_ids_t]
@@ -1076,12 +1494,14 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
     def _reset_episode(self, ids: torch.Tensor):
         self._prev_feet_contact[ids] = False
         self._hand_force_base[ids] = 0.0
+        self._reset_body_commands(ids)
         self._disturbance_sampler.sample_episode(ids, self._stage)
 
         quick = self.quick_test_groups[ids]
         quick_mask = (quick >= 0) & self._quick_active
         reset_pos = self._arm_reset_pos[ids]
         reset_quat = self._arm_reset_quat[ids]
+        hard_mask = self.hard_ground_mask[ids]
 
         if bool(quick_mask.any()):
             qids = ids[quick_mask]
@@ -1090,8 +1510,9 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
                 qids, reset_pos[quick_mask], reset_quat[quick_mask], family=families
             )
         rest_mask = ~quick_mask
-        if bool(rest_mask.any()):
-            rids = ids[rest_mask]
+        flat_rest = rest_mask & ~hard_mask
+        if bool(flat_rest.any()):
+            rids = ids[flat_rest]
             standing = self._cmd_sampler.standing_mask[rids]
             spec = stages.stage_spec(self._body_cfg, self._stage)
             for subset_mask, weights in (
@@ -1101,17 +1522,31 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
                 if bool(subset_mask.any()):
                     sids = rids[subset_mask]
                     sel = torch.zeros(ids.numel(), dtype=torch.bool, device=self.device)
-                    sel[rest_mask] = subset_mask
+                    sel[flat_rest] = subset_mask
                     self._hand_target_sampler.set_target(
                         sids,
                         reset_pos[sel],
                         reset_quat[sel],
                         family=weights,
                     )
+        hard_rest = rest_mask & hard_mask
+        if bool(hard_rest.any()):
+            hids = ids[hard_rest]
+            self._hand_target_sampler.set_target(
+                hids, reset_pos[hard_rest], reset_quat[hard_rest], family="stowed"
+            )
+            self._hand_target_sampler.freeze(hids)
 
-        pos_h, quat_h = self._hand_target_sampler.current()
-        self._target_pos_h[ids] = pos_h[ids]
-        self._target_quat_h[ids] = quat_h[ids]
+        flat_ids = ids[~hard_mask]
+        if bool(flat_ids.numel() > 0):
+            pos_h, quat_h = self._hand_target_sampler.current()
+            self._target_pos_h[flat_ids] = pos_h[flat_ids]
+            self._target_quat_h[flat_ids] = quat_h[flat_ids]
+        hard_ids = ids[hard_mask]
+        if bool(hard_ids.numel() > 0):
+            frames = self._hand_and_target_frames()
+            self._target_pos_h[hard_ids] = frames["target_pos_h"][hard_ids]
+            self._target_quat_h[hard_ids] = frames["target_quat_h"][hard_ids]
 
         # Quick-test commands take precedence over sampler/external commands on reset.
         if bool(quick_mask.any()):
@@ -1134,8 +1569,19 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             ext_cmd = self._external_cmd[eids]
             self._cmd_lin_vel[eids] = ext_cmd[:, 7:9]
             self._cmd_ang_vel[eids, 0] = ext_cmd[:, 9]
-            self._target_pos_h[eids] = ext_cmd[:, 0:3]
-            self._target_quat_h[eids] = ext_cmd[:, 3:7]
+            hard_ext = self.hard_ground_mask[eids]
+            if bool(hard_ext.any()):
+                he = eids[hard_ext]
+                self._hard_target_pos_b[he] = ext_cmd[hard_ext, 0:3]
+                self._hard_target_quat_b[he] = _normalize_quat(ext_cmd[hard_ext, 3:7])
+                frames = self._hand_and_target_frames()
+                self._target_pos_h[he] = frames["target_pos_h"][he]
+                self._target_quat_h[he] = frames["target_quat_h"][he]
+            flat_ext = ~hard_ext
+            if bool(flat_ext.any()):
+                fe = eids[flat_ext]
+                self._target_pos_h[fe] = ext_cmd[flat_ext, 0:3]
+                self._target_quat_h[fe] = ext_cmd[flat_ext, 3:7]
 
     # ------------------------------------------------------------------ test / logging interface
     def hand_state(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -1151,7 +1597,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         return pos_err, rot_err
 
     def fall_mask(self) -> torch.Tensor:
-        """This step's (N,) fall mask (existing terminates, base height < 0.15 m, trunk contact)."""
+        """This step's (N,) fall mask (flat: terminates/base height/trunk; hard: tilt 1.0 rad or off-world)."""
         return self._fall_mask
 
     def payload_mass(self) -> torch.Tensor:
@@ -1201,7 +1647,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         joint_pos = _to_torch(robot.data.joint_pos).to(torch.float32)
         joint_vel = _to_torch(robot.data.joint_vel).to(torch.float32)
         frames = self._hand_and_target_frames()
-        return {
+        state = {
             "root_pos_w": _to_torch(robot.data.root_pos_w).to(torch.float32),
             "root_quat_w": _to_torch(robot.data.root_quat_w).to(torch.float32),
             "root_lin_vel_b": _to_torch(robot.data.root_lin_vel_b).to(torch.float32),
@@ -1213,8 +1659,8 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             "arm_joint_vel": joint_vel[:, self._arm_joint_ids_t],
             "hand_pos_heading": frames["hand_pos_h"],
             "hand_quat_heading": frames["hand_quat_h"],
-            "target_pos_heading": self._target_pos_h,
-            "target_quat_heading": self._target_quat_h,
+            "target_pos_heading": frames["target_pos_h"],
+            "target_quat_heading": frames["target_quat_h"],
             "hand_pos_base": frames["hand_pos_b"],
             "hand_quat_base": frames["hand_quat_b"],
             "target_pos_base": frames["target_pos_b"],
@@ -1228,6 +1674,11 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             "arm_override": self._arm_override_mask,
             "external_command": self._external_mask,
         }
+        if self._body_cmd_enabled:
+            state["body_roll_cmd"] = self.body_roll_cmd
+            state["body_pitch_cmd"] = self.body_pitch_cmd
+            state["body_height_cmd"] = self.body_height_cmd
+        return state
 
     def set_stage(self, name: str, disturb: bool) -> None:
         spec = stages.stage_spec(self._body_cfg, name)
@@ -1237,24 +1688,28 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         )
 
     def begin_quick_test(self, n_per_group: int) -> None:
-        """Assign the first 3*n envs to the three quick-test groups and reset all envs."""
+        """Assign 3*n flat envs to the three quick-test groups and reset all envs."""
         if self._quick_active:
             raise RuntimeError("quick test already active")
         n = int(n_per_group)
         if n <= 0:
             raise ValueError(f"n_per_group must be positive, got {n_per_group}")
-        if 3 * n > self.num_envs:
-            raise ValueError(f"quick test needs {3 * n} envs but only {self.num_envs} exist")
+        flat_ids = torch.nonzero(~self.hard_ground_mask, as_tuple=False).squeeze(-1)
+        n = min(n, flat_ids.numel() // 3)
+        if n <= 0:
+            raise ValueError(
+                f"quick test needs at least 3 flat envs but only {int(flat_ids.numel())} exist"
+            )
         self._quick_saved_stage = self._stage
         self._quick_saved_disturb = self._disturbances_allowed
-        quick_ids = torch.arange(3 * n, device=self.device, dtype=torch.long)
+        quick_ids = flat_ids[: 3 * n]
         self._quick_saved_quick_ids = quick_ids
         self._quick_saved_payload = self.payload_mass().clone()
         self._quick_active = True
         groups = torch.full((self.num_envs,), -1, dtype=torch.long, device=self.device)
-        groups[:n] = 0
-        groups[n : 2 * n] = 1
-        groups[2 * n : 3 * n] = 2
+        groups[quick_ids[:n]] = 0
+        groups[quick_ids[n : 2 * n]] = 1
+        groups[quick_ids[2 * n : 3 * n]] = 2
         self.quick_test_groups = groups
         # Clean episode: zero payload on the quick groups; targets start from the reset arm pose.
         self.set_payload_mass(0.0, env_ids=quick_ids)
@@ -1275,7 +1730,11 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._disturbances_allowed = self._quick_saved_disturb
         if quick_ids is not None and quick_ids.numel() > 0:
             self.set_payload_mass(saved_payload[quick_ids], env_ids=quick_ids)
-        self.reset()
+        self._suppress_curriculum_reset = True
+        try:
+            self.reset()
+        finally:
+            self._suppress_curriculum_reset = False
 
     def set_command(
         self,
@@ -1318,12 +1777,23 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         )
         HAND_POSE_BASE_VEL.validate(cmd)
         cmd = torch.cat([cmd[:, :3], _normalize_quat(cmd[:, 3:7]), cmd[:, 7:]], dim=-1)
+        hard = self.hard_ground_mask[ids]
+        if bool(hard.any()):
+            he = ids[hard]
+            self._hard_target_pos_b[he] = cmd[hard, 0:3]
+            self._hard_target_quat_b[he] = cmd[hard, 3:7]
+            frames = self._hand_and_target_frames()
+            self._target_pos_h[he] = frames["target_pos_h"][he]
+            self._target_quat_h[he] = frames["target_quat_h"][he]
+        flat = ~hard
+        if bool(flat.any()):
+            fe = ids[flat]
+            self._target_pos_h[fe] = cmd[flat, 0:3]
+            self._target_quat_h[fe] = cmd[flat, 3:7]
         self._external_cmd[ids] = cmd
         self._external_mask[ids] = True
         self._cmd_lin_vel[ids] = cmd[:, 7:9]
         self._cmd_ang_vel[ids, 0] = cmd[:, 9]
-        self._target_pos_h[ids] = cmd[:, 0:3]
-        self._target_quat_h[ids] = cmd[:, 3:7]
 
     def set_arm_joint_targets(self, q, env_ids=None) -> None:
         """Follow these absolute arm joint targets (soft-limit clipped) until release_command()."""
@@ -1350,15 +1820,24 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
 
     def release_command(self) -> None:
         """Drop external commands and arm joint-target overrides."""
+        hard = self.hard_ground_mask
         self._external_mask.fill_(False)
         self._arm_override_mask.fill_(False)
         lin, yaw = self._cmd_sampler.current()
         pos_h, quat_h = self._hand_target_sampler.current()
         keep_sampler = self.quick_test_groups < 0
-        self._cmd_lin_vel[keep_sampler] = lin[keep_sampler]
-        self._cmd_ang_vel[keep_sampler] = yaw[keep_sampler]
-        self._target_pos_h[keep_sampler] = pos_h[keep_sampler]
-        self._target_quat_h[keep_sampler] = quat_h[keep_sampler]
+        flat_keep = keep_sampler & ~hard
+        self._cmd_lin_vel[flat_keep] = lin[flat_keep]
+        self._cmd_ang_vel[flat_keep] = yaw[flat_keep]
+        self._target_pos_h[flat_keep] = pos_h[flat_keep]
+        self._target_quat_h[flat_keep] = quat_h[flat_keep]
+        if bool(hard.any()):
+            # Hard robots return to the pose they were reset to; JEPLO commands resume normally.
+            self._hard_target_pos_b[hard] = self._arm_reset_pos[hard]
+            self._hard_target_quat_b[hard] = self._arm_reset_quat[hard]
+            frames = self._hand_and_target_frames()
+            self._target_pos_h[hard] = frames["target_pos_h"][hard]
+            self._target_quat_h[hard] = frames["target_quat_h"][hard]
 
 
 __all__ = ["WholeBodyEnv"]

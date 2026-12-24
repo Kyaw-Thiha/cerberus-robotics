@@ -86,6 +86,11 @@ def validate_manifest(data: Mapping[str, Any]) -> None:
         raise ManifestError(f"manifest field 'camera_keys' must be a list of strings, got {camera_keys!r}")
     for key in camera_keys:
         _check_str("camera_keys[]", key)
+        if "global" in str(key).lower():
+            raise ManifestError(
+                f"legacy global/front camera key {key!r} in manifest camera_keys; policy cameras are ARM-mounted "
+                "only now (wrist_cam_rgb); re-record the dataset with the selected arm camera"
+            )
 
     image_shape = data["image_shape"]
     if isinstance(image_shape, str) or not isinstance(image_shape, Sequence):

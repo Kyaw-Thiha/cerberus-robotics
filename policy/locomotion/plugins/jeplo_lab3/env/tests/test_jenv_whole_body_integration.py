@@ -936,7 +936,7 @@ def _make_cfg(config_name: str = "joint_body_v1", num_envs: int = 24, arm_occlus
             np.savez(pool_path, **pool_arrays)
         body_cfg["targets"]["pool_npz"] = str(pool_path)
         body_cfg["targets"]["look_pose_file"] = str(
-            _REPO / "policy/locomotion/tasks/whole_body_v1/tests/data/look_poses_placeholder.yaml"
+            _REPO / "policy/manipulation/skills/policy_camera.yaml"
         )
         ground = body_cfg["ground"]
         hard_share = float(ground["hard_share"])

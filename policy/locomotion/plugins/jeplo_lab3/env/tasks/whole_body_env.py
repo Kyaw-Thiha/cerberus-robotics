@@ -269,7 +269,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
                 if not pool:
                     picked.append(0)
                     continue
-                index = int(torch.randint(0, len(pool), (1,), generator=self._reset_generator).item())
+                index = int(torch.randint(0, len(pool), (1,), device=self.device, generator=self._reset_generator).item())
                 picked.append(pool[index])
             state = dict(state)
             state["terrain_levels"] = torch.tensor(

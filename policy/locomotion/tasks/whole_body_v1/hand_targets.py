@@ -138,8 +138,10 @@ class HandTargetSampler:
         self._reachable_x_filter = "joint1_limit_deg" in self._targets["reachable"]
         self._filter_reachable_poses(cfg)
         self._pool = self._load_pool()
-        self._look_q: torch.Tensor | None = None
-        self._look_loaded = False
+        # Load the look poses with the sampler so a missing/broken file stops the run at start.
+        self._look_q = self._load_look_poses()
+        if self._look_q is None and self._look_family_enabled(cfg):
+            raise ValueError("look target family has positive weight but targets.look_pose_file is not set")
 
         self._initialized = torch.zeros(n, dtype=torch.bool, device=self._device)
         self._family_probs = torch.zeros((n, len(_FAMILIES)), dtype=self._dtype, device=self._device)
@@ -202,11 +204,19 @@ class HandTargetSampler:
                 pool[family] = (pos, _normalize(quat))
         return pool
 
-    def _look_poses(self) -> torch.Tensor | None:
-        if not self._look_loaded:
-            self._look_q = self._load_look_poses()
-            self._look_loaded = True
-        return self._look_q
+    @staticmethod
+    def _look_family_enabled(cfg: Mapping[str, Any]) -> bool:
+        stages = cfg.get("stages")
+        if not isinstance(stages, Mapping):
+            return False
+        for stage in stages.values():
+            if not isinstance(stage, Mapping):
+                continue
+            for key in ("standing_families", "moving_families"):
+                families = stage.get(key)
+                if isinstance(families, Mapping) and float(families.get("look", 0.0)) > 0.0:
+                    return True
+        return False
 
     def _load_look_poses(self) -> torch.Tensor | None:
         value = self._targets.get("look_pose_file")
@@ -339,13 +349,12 @@ class HandTargetSampler:
         if name == "floor":
             raise ValueError("floor target family needs floor_pos/floor_quat in targets.pool_npz")
         if name == "look":
-            look_q = self._look_poses()
-            if look_q is None:
+            if self._look_q is None:
                 raise ValueError("look target family needs targets.look_pose_file")
             index = torch.randint(
-                0, look_q.shape[0], (count,), device=self._device, generator=self._generator
+                0, self._look_q.shape[0], (count,), device=self._device, generator=self._generator
             )
-            pos, quat = self._fk(look_q[index])
+            pos, quat = self._fk(self._look_q[index])
             return pos, _normalize(quat)
         return self._draw_stowed(count)
 

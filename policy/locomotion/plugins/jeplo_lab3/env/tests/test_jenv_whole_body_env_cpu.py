@@ -267,7 +267,7 @@ def env_ctx():
         pose_npz=pose_npz,
         pose_poses=poses,
         pool_npz=pool_npz,
-        look_yaml=_REPO / "policy/locomotion/tasks/whole_body_v1/tests/data/look_poses_placeholder.yaml",
+        look_yaml=_REPO / "policy/manipulation/skills/policy_camera.yaml",
         go2_events=sys.modules[f"{pkg_name}.tasks.go2_loco_events"],
         whole_body_events=wb_events_mod,
         arm_tasks_dir=_REPO / "policy" / "locomotion" / "tasks" / "arm_aware_v2",

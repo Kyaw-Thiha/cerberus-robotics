@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
+import math
 import sys
 from pathlib import Path
 
@@ -13,6 +15,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 _ROOT = Path(__file__).resolve().parents[1]
+_REPO = _ROOT.parents[3]
 _V1_HASH = "244a509f9bd6"
 _V2_HASH = "0d821a9a4372"
 
@@ -62,7 +65,6 @@ def _v3_cfg(tmp_path: Path) -> dict:
     pool = tmp_path / "pool.npz"
     _write_pool(pool)
     cfg["targets"]["pool_npz"] = str(pool)
-    cfg["targets"]["look_pose_file"] = str(_ROOT / "tests" / "data" / "look_poses_placeholder.yaml")
     config.validate_config(cfg)
     return cfg
 
@@ -176,20 +178,154 @@ def test_floor_comes_from_pool_and_look_from_file(tmp_path):
     assert float(pos_look[:, 0].min()) > 0.0
 
 
-def test_missing_look_pose_file_is_lazy_until_a_look_target_is_drawn(tmp_path):
-    cfg = _v3_cfg(tmp_path)
-    missing = tmp_path / "missing_look_poses.yaml"
-    cfg["targets"]["look_pose_file"] = str(missing)
-    sampler = ht.HandTargetSampler(
-        cfg, 0.3 * torch.randn((16, 6)), _make_fk(), 64, "cpu", torch.Generator().manual_seed(5),
-        default_arm_q=torch.zeros(6),
+def _construct_sampler(cfg, n=64, seed=5):
+    return ht.HandTargetSampler(
+        cfg, 0.3 * torch.randn((16, 6)), _make_fk(), n, "cpu",
+        torch.Generator().manual_seed(seed), default_arm_q=torch.zeros(6),
     )
-    # Construction and non-look families (including low and floor) do not need the file.
-    sampler.sample(None, "low")
-    sampler.sample(None, "floor")
-    sampler.sample(None, "reachable")
+
+
+def test_missing_or_broken_look_pose_file_fails_at_construction(tmp_path):
+    missing = tmp_path / "missing_look_poses.yaml"
+    cfg = _v3_cfg(tmp_path)
+    cfg["targets"]["look_pose_file"] = str(missing)
     with pytest.raises(FileNotFoundError, match="look pose file not found"):
-        sampler.sample(None, "look")
+        _construct_sampler(cfg)
+    # A missing file also fails when look_pose_file is set but no stage weights look.
+    cfg_no_weight = _v3_cfg(tmp_path)
+    cfg_no_weight["targets"]["look_pose_file"] = str(missing)
+    cfg_no_weight["stages"]["full"]["moving_families"] = {"stowed": 1.0}
+    with pytest.raises(FileNotFoundError, match="look pose file not found"):
+        _construct_sampler(cfg_no_weight)
+    # Positive look weight with no look_pose_file fails at construction as well.
+    cfg_no_file = _v3_cfg(tmp_path)
+    del cfg_no_file["targets"]["look_pose_file"]
+    with pytest.raises(ValueError, match="look_pose_file"):
+        _construct_sampler(cfg_no_file)
+    # A broken pose file (wrong joint count) is rejected at construction.
+    broken = tmp_path / "broken_look_poses.yaml"
+    broken.write_text("look_poses:\n  bad: [0.0, 1.0]\n", encoding="utf-8")
+    cfg_broken = _v3_cfg(tmp_path)
+    cfg_broken["targets"]["look_pose_file"] = str(broken)
+    with pytest.raises(ValueError, match="6 joint values"):
+        _construct_sampler(cfg_broken)
+    # A non-look config with no look file still constructs.
+    cfg_v2 = copy.deepcopy(config.load_config("joint_body_v2"))
+    cfg_v2["targets"]["pool_npz"] = str(tmp_path / "pool.npz")
+    _construct_sampler(cfg_v2)
+
+
+def _load_arm_kinematics():
+    path = _REPO / "policy" / "locomotion" / "tasks" / "arm_aware_v2" / "arm_kinematics.py"
+    spec = importlib.util.spec_from_file_location("_wbv1_v3_arm_kinematics", path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_real_look_poses_are_inside_limits_in_front_and_sampled_uniformly():
+    import yaml
+
+    cfg = config.load_config("joint_body_v3")
+    camera_path = _REPO / "policy" / "manipulation" / "skills" / "policy_camera.yaml"
+    data = yaml.safe_load(camera_path.read_text(encoding="utf-8"))
+    poses = data["look_poses"]
+    names = cfg["robot"]["arm_joint_names"]
+    limits = cfg["robot"]["arm_soft_limits"]
+    ak = _load_arm_kinematics()
+    assert len(poses) > 0
+    for name, values in poses.items():
+        assert len(values) == 6, name
+        assert float(values[0]) == 0.0, f"{name}: joint1 must be zero"
+        for joint, value in zip(names, values, strict=True):
+            lo, hi = limits[joint]
+            assert float(lo) <= float(value) <= float(hi), f"{name}.{joint}={value} outside [{lo}, {hi}]"
+        pos, _ = ak.forward_kinematics(values)
+        assert float(pos[0]) > 0.0, f"{name}: hand position x={pos[0]} is not in front of the robot"
+
+    sampler = _construct_sampler(cfg, n=10000, seed=17)
+    loaded = sampler._look_q
+    assert loaded.shape == (len(poses), 6)
+    for index, values in enumerate(poses.values()):
+        torch.testing.assert_close(
+            loaded[index], torch.tensor(values, dtype=torch.float32), atol=0.0, rtol=0.0
+        )
+    # All file entries are the one shared pose, so observe the selected row through a marker FK.
+    n_poses = len(poses)
+    probe = _construct_sampler(cfg, n=10000, seed=19)
+    probe._look_q = torch.arange(n_poses, dtype=torch.float32).unsqueeze(1).repeat(1, 6)
+    probe._fk = lambda q: (q[:, :3], torch.tensor([0.0, 0.0, 0.0, 1.0]).expand(q.shape[0], 4))
+    probe.sample(None, "look")
+    pos, _ = probe.current()
+    counts = torch.bincount(pos[:, 0].round().long(), minlength=n_poses).float() / 10000.0
+    expected_share = 1.0 / n_poses
+    tolerance = max(0.02, 4.0 * math.sqrt(expected_share * (1.0 - expected_share) / 10000.0))
+    for index in range(n_poses):
+        assert abs(float(counts[index]) - expected_share) < tolerance, (index, float(counts[index]))
+
+
+def test_reward_check_v3_level_and_hand_position_at_v2_error_levels():
+    v2 = config.load_config("joint_body_v2")
+    v3 = config.load_config("joint_body_v3")
+    inputs = _reward_inputs(1)
+    inputs["standing"] = torch.tensor([False])
+    inputs["target_family"] = torch.tensor([ht.FAMILIES.index("reachable")])
+    inputs["hard_ground"] = torch.tensor([False])
+    inputs["ground_roll"] = torch.zeros(1)
+    inputs["base_pitch"] = torch.zeros(1)
+    inputs["base_roll"] = torch.tensor([math.radians(8.0)])
+
+    level = {}
+    for label, cfg in (("v2", v2), ("v3", v3)):
+        rate = rw.added_reward_rates(inputs, cfg)["level_body"][0]
+        weight = rw.reward_weights(cfg)["level_body"]
+        level[label] = float(rate) * float(weight)
+    assert abs(level["v2"] - (-0.04875)) < 1e-4
+    assert abs(level["v3"] - (-0.4874)) < 1e-3
+    print(f"level_body at 8 deg roll: v2={level['v2']:+.5f}/s; v3={level['v3']:+.5f}/s")
+
+    for label, err_m in (
+        ("walking_stowed", 0.0237),
+        ("standing_normal", 0.0286),
+        ("standing_low", 0.0619),
+    ):
+        err_inputs = _reward_inputs(1)
+        err_inputs["hand_pos_err"] = torch.tensor([err_m])
+        err_inputs["hand_rot_err"] = torch.zeros(1)
+        vals = {}
+        for cfg_label, cfg in (("v2", v2), ("v3", v3)):
+            rate = rw.added_reward_rates(err_inputs, cfg)["hand_position_tracking"][0]
+            weight = rw.reward_weights(cfg)["hand_position_tracking"]
+            vals[cfg_label] = float(rate) * float(weight)
+        assert abs(vals["v3"] - 1.5 * vals["v2"]) < 1e-5
+        print(
+            f"hand_position_tracking at {err_m * 100:.2f} cm ({label}): "
+            f"v2={vals['v2']:.5f}/s; v3={vals['v3']:.5f}/s"
+        )
+
+
+def test_torch_random_calls_with_generator_pass_device():
+    files = [
+        _REPO / "policy" / "locomotion" / "plugins" / "jeplo_lab3" / "env" / "tasks" / "whole_body_env.py",
+        _ROOT / "hand_targets.py",
+        _ROOT / "base_commands.py",
+        _ROOT / "disturbances.py",
+    ]
+    offenders = []
+    for path in files:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr not in {"rand", "randn", "randint", "randperm"}:
+                continue
+            if not (isinstance(node.func.value, ast.Name) and node.func.value.id == "torch"):
+                continue
+            keywords = {kw.arg for kw in node.keywords}
+            if "generator" in keywords and "device" not in keywords:
+                offenders.append(f"{path.relative_to(_REPO)}:{node.lineno} {ast.unparse(node)}")
+    assert not offenders, "torch random calls with generator missing device:\n" + "\n".join(offenders)
 
 
 def _reward_inputs(n: int = 8) -> dict[str, torch.Tensor]:

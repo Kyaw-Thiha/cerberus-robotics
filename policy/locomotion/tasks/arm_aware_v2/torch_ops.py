@@ -10,6 +10,7 @@ Quaternions here are Isaac Lab 3.0's native XYZW order. Rotations are plain 3x3 
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import sys
 from collections.abc import Sequence
@@ -99,16 +100,29 @@ def _as_q_tensor(q):
     return q
 
 
-def _batch_expand(values, shape, *, device, dtype):
+@functools.lru_cache(maxsize=256)
+def _cached_const(values: tuple[float, ...], device: str, dtype: Any):
+    """Constant vector per device, built once (rebuilding it every step costs real training time)."""
     torch = _torch()
-    base = torch.as_tensor(values, device=device, dtype=dtype)
-    return base.expand(*shape, -1)
+    with torch.inference_mode(False):
+        return torch.tensor(values, device=device, dtype=dtype)
+
+
+@functools.lru_cache(maxsize=256)
+def _cached_rpy_matrix(rpy: tuple[float, ...], device: str, dtype: Any):
+    torch = _torch()
+    with torch.inference_mode(False):
+        r, p, y = (torch.full((), v, device=device, dtype=dtype) for v in rpy)
+        return _rpy_matrix_t(r, p, y, device=device, dtype=dtype)
+
+
+def _batch_expand(values, shape, *, device, dtype):
+    return _cached_const(tuple(float(v) for v in values), str(device), dtype).expand(*shape, -1)
 
 
 def _rpy_matrix_const(rpy, shape, *, device, dtype):
-    torch = _torch()
-    r, p, y = (torch.full(shape, float(v), device=device, dtype=dtype) for v in rpy)
-    return _rpy_matrix_t(r, p, y, device=device, dtype=dtype)
+    """Read-only view of one constant rotation, expanded over the batch."""
+    return _cached_rpy_matrix(tuple(float(v) for v in rpy), str(device), dtype).expand(*shape, 3, 3)
 
 
 def forward_kinematics(q):

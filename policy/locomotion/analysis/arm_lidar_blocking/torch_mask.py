@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import sys
 from collections.abc import Mapping
@@ -17,6 +18,32 @@ except Exception:  # noqa: BLE001 - file-path load when not imported as a packag
     _dm = importlib.util.module_from_spec(_spec)
     sys.modules[_spec.name] = _dm
     _spec.loader.exec_module(_dm)
+
+
+@functools.lru_cache(maxsize=16)
+def _cached_config(config_path: str | None):
+    """The mask runs every LiDAR frame; parse its YAML once. Callers must not change the result."""
+    return _dm.load_config(config_path)
+
+
+@functools.lru_cache(maxsize=256)
+def _cached_const(values: tuple[float, ...], device: str):
+    import torch
+
+    with torch.inference_mode(False):
+        return torch.tensor(values, dtype=torch.float64, device=device)
+
+
+@functools.lru_cache(maxsize=256)
+def _cached_rpy_matrix(rpy: tuple[float, ...], device: str):
+    import torch
+
+    with torch.inference_mode(False):
+        return _rpy_matrix_torch(*rpy, torch, device=device)
+
+
+def _const64(values, device):
+    return _cached_const(tuple(float(v) for v in values), str(device))
 
 
 def _quat_matrix_torch(quat, torch):
@@ -80,11 +107,11 @@ def _link_transforms_torch(q, kin, gripper_q, torch):
     qmap = {name: q[:, k] for k, name in enumerate(kin.JOINT_NAMES)}
     for joint in kin.CHAIN:
         origin = torch.eye(4, dtype=torch.float64, device=device).unsqueeze(0).repeat(e, 1, 1)
-        origin[:, :3, :3] = _rpy_matrix_torch(*joint.origin_rpy, torch, device=device)
-        origin[:, :3, 3] = torch.tensor(joint.origin_xyz, dtype=torch.float64, device=device)
+        origin[:, :3, :3] = _cached_rpy_matrix(tuple(float(v) for v in joint.origin_rpy), str(device))
+        origin[:, :3, 3] = _const64(joint.origin_xyz, device)
         t = t @ origin
         if joint.kind == "revolute":
-            axis = torch.tensor(joint.axis, dtype=torch.float64, device=device)
+            axis = _const64(joint.axis, device)
             axis = axis / torch.linalg.norm(axis)
             r = torch.eye(4, dtype=torch.float64, device=device).unsqueeze(0).repeat(e, 1, 1)
             r[:, :3, :3] = _axis_angle_torch(axis, qmap[joint.name], torch)
@@ -99,9 +126,9 @@ def _link_transforms_torch(q, kin, gripper_q, torch):
     for jn in ("joint7", "joint8"):
         fspec = ARX5_FINGER_SPECS[jn]
         tf = torch.eye(4, dtype=torch.float64, device=device).unsqueeze(0).repeat(e, 1, 1)
-        tf[:, :3, 3] = torch.tensor(ARX5_FINGER_JOINT_ORIGINS_LINK6[jn], dtype=torch.float64, device=device)
+        tf[:, :3, 3] = _const64(ARX5_FINGER_JOINT_ORIGINS_LINK6[jn], device)
         slide = torch.eye(4, dtype=torch.float64, device=device).unsqueeze(0).repeat(e, 1, 1)
-        axis = torch.tensor(fspec.axis, dtype=torch.float64, device=device)
+        axis = _const64(fspec.axis, device)
         slide[:, :3, 3] = gripper_q[jn].unsqueeze(-1) * axis.unsqueeze(0)
         out[fspec.link] = t6 @ tf @ slide
     return out
@@ -150,7 +177,7 @@ def arm_occlusion_pixel_mask(
     """Torch twin of ``dynamic_mask.arm_occlusion_pixel_mask`` (same boolean result, leading env dims)."""
     import torch
 
-    config = _dm.load_config(config_path)
+    config = _cached_config(None if config_path is None else str(config_path))
     caps, max_range = _dm._capsule_list_and_range(capsules_cfg, max_range_m, config)
     if not isinstance(arm_joint_pos_by_name, Mapping):
         raise TypeError("arm_joint_pos_by_name must be a mapping keyed by arm joint name")
@@ -208,8 +235,8 @@ def arm_occlusion_pixel_mask(
     for cap in caps:
         t = transforms[cap["link"]]
         rot_t, pos_t = t[:, :3, :3], t[:, :3, 3]
-        p0 = torch.tensor(cap["p0"], dtype=torch.float64, device=q.device)
-        p1 = torch.tensor(cap["p1"], dtype=torch.float64, device=q.device)
+        p0 = _const64(cap["p0"], q.device)
+        p1 = _const64(cap["p1"], q.device)
         starts = torch.einsum("eij,j->ei", rot_t, p0) + pos_t
         ends = torch.einsum("eij,j->ei", rot_t, p1) + pos_t
         dist = _segment_segment_distance_torch(origin, ray_ends, starts, ends, torch)

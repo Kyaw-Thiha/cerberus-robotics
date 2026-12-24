@@ -294,3 +294,16 @@ Configs `joint_body_v2*.yaml` are overlays (`extends`) on `joint_body_v1`; same 
 - Low and high targets come from a pool made forwards from legal body and arm poses (`reachable_targets.py`), so every target can be reached. Ours. Before, only 26% of the low test targets could be reached with the right angle (MEASURED, n = 256, CPU kinematics).
 - MEASURED (S22 checkpoint to v2, 3 h 54 min of training): normal targets reached 15.5% to 89.0% (n = 1,024), low 0.8% to 28.1% (n = 256), mean roll while walking -15.4 to -8.2 degrees (n = 1,024).
 - Box lesson: Ubuntu's automatic updates restarted GPU services under running jobs; `provision.sh` now switches them off.
+
+### Joint body recipe v3 (S24)
+
+Config `joint_body_v3.yaml` is an overlay on v2; half of the robots train on stairs, boxes and obstacles. All numbers: simulation, one training seed.
+
+- Hard ground uses JEPLO's own goals, curriculum and commands (GPL-3.0 plugin); the arm stays stowed there. On hard ground the roll penalty is measured against the local slope and pitch is free. Ours.
+- Advantages are normalised separately for flat and hard robots, so neither half drowns the other. Ours.
+- Level body weight -2.5 to -25 on flat ground, hand position weight x1.5, new target families for floor picks and for walking in the camera look pose.
+- MEASURED (v2 to v3, 3 h 45 min of training): normal targets reached 89.0% to 96.5% (n = 1,024), low 28.1% to 93.4% (n = 256), walking roll -8.2 to -0.1 degrees (n = 1,024), 10 cm stairs up 0% to 96.1% (n = 256).
+- Open: v3 crosses steps at about half the asked speed, so 15 cm stairs up score 40.6% inside the time limit (96.5% with 2.5 times the limit). 15 cm down: 0% (34.8% with more time). It does not fall.
+- Arm camera: one RealSense D405 on link5, chosen by a geometry search and simulator pictures; the only camera any policy may use (`policy_camera.yaml`).
+- Speed lesson: constant rotation matrices and a YAML file were rebuilt on every step; caching them made updates about 28% faster with identical numbers.
+- Test lesson: a target inside the frame is not a visible target. In S23 the gripper hid the drawer handle; visibility is now decided by the depth image.

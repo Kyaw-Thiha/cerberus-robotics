@@ -75,7 +75,7 @@ MEASURED, one training seed, 95% intervals for v2. Source: S23 final report, 202
 | Walking, arm stowed | 1,024 | 98.9% (100) | 99.4, 98.9 (64.7) | 1.2, 2.3 cm (4.3) | 13.9, 1.5 deg (6.1) |
 | Walking while reaching | 256 | 98.8% (98.4) | 9.4, 79.3 [73.9 to 83.8] (18.8) | 2.5, 3.0 cm (6.0) | 36.7, 3.7 deg (10.2) |
 
-Checkpoint: `go2_arx5_joint_body_v2_partial` (3,494 updates in S22, 2,489 in S23, about 640 per hour on one L40S). Not good enough to freeze.
+Checkpoint before S24: `go2_arx5_joint_body_v2_partial` (3,494 updates in S22, 2,489 in S23, about 640 per hour on one L40S). Not good enough to freeze. After S24: `go2_arx5_joint_body_v3_partial` (1,748 more updates with stairs and boxes, about 465 per hour on one L40).
 
 **Still wrong:** average walking roll 8.2 degrees to the left (S22 15.4, v2.1 0.4), also with the arm stowed, so hard arm poses are not the cause; low targets end 4.4 cm short and 3.1 cm high; position got slightly worse while the angle was fixed. **Not trained or tested by the joint body:** stairs, boxes, rough ground.
 
@@ -190,7 +190,7 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
 | 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
-| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 with stairs and boxes (S24). Conversion NOT RUN |
+| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 partial (S24: beats v2.1 on every flat hand test and meets all flat goals; stairs up to 15 cm are too slow, going down 15 cm is often refused). Conversion NOT RUN |
 | 3 | Separate body: train, test alone | Section 6.4 no fall gates | NOT RUN |
 | 4 | Drawer skill, base free, arm camera | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
 | 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |

@@ -2042,6 +2042,66 @@ def test_compare_table_and_relative_terrain_goals(tmp_path, capsys):
     assert "rough_hard" not in rel_missing["missed"]
 
 
+def test_compare_table_main_auto_discovers_two_flat_and_two_terrain_files(tmp_path, capsys):
+    def flat_row(reached=0.9, roll=-7.5):
+        return {
+            "n": 256,
+            "reached_rate": reached,
+            "reached_wilson": common.wilson_report(int(round(reached * 256)), 256),
+            "no_fall_rate": 1.0,
+            "no_fall_wilson": common.wilson_report(256, 256),
+            "hand_position_error_m": {"median": 0.02},
+            "hand_orientation_error_deg": {"median": 5.0},
+            "tilt_deg": {"mean_roll": {"mean": roll}, "mean_abs_roll_deg": abs(roll)},
+        }
+
+    for body, reached in (
+        ("go2_arx5_joint_body_v2", 0.90),
+        ("go2_arx5_locomotion_v2_1", 0.80),
+    ):
+        scenarios = {
+            "standing_normal": flat_row(reached),
+            "walking_stowed": flat_row(reached - 0.05, -3.0),
+        }
+        (tmp_path / f"body_test_{body}.json").write_text(
+            json.dumps({"body": body, "bodies": {body: {"scenarios": scenarios}}})
+        )
+    cfg = terrain_test.load_config()
+    for body, rate in (
+        ("go2_arx5_joint_body_v3", 0.85),
+        ("go2_arx5_locomotion_v2_1", 0.90),
+    ):
+        cells = {}
+        for cell in cfg["cells"]:
+            name = str(cell["name"])
+            count = int(round(rate * 256))
+            cells[name] = {
+                "n": 256,
+                "success_rate": rate,
+                "success_wilson": common.wilson_report(count, 256),
+                "no_fall_rate": 0.99,
+                "no_fall_wilson": common.wilson_report(253, 256),
+                "median_crossing_time_s": 6.6,
+                "crossing_time_n": count,
+                "signed_mean_roll_deg": -2.0,
+                "tilt_samples": 128000,
+            }
+        (tmp_path / f"terrain_test_{body}.json").write_text(
+            json.dumps({"body": body, "bodies": {body: {"cells": cells}}})
+        )
+    rc = compare_table.main(["--dir", str(tmp_path)])
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "### Flat tests" in out and "### Terrain cells" in out
+    assert "| scenario / cell | v2 | v2.1 |" in out
+    assert "| scenario / cell | v3 | v2.1 |" in out
+    assert "standing_normal" in out and "stairs_05_up" in out
+    assert "crossing med 6.60 s" in out and "signed mean roll -2.00 deg" in out
+    assert "roll >5 deg share n/a (S23 JSON has no roll_report)" in out
+    assert "### Terrain goals: v3 success minus v2.1" in out
+    assert "| stairs_05_up | 0.850 n=256 | 0.900 n=256 | -0.050 | True |" in out
+
+
 def test_video_plan_terrain_priority_one_body_and_base_command_paths():  # noqa: PLR0915
     cfg = terrain_test.load_config()
     timeline = cfg["cells"]

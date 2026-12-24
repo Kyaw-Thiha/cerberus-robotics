@@ -268,7 +268,7 @@ def relative_terrain_goals(v3_json: str | Path, reference_json: str | Path, goal
     }
 
 
-def _load_named(items: list[str] | None, pattern: str, directory: Path, kind_key: str) -> dict[str, dict[str, Any]]:
+def _load_named(items: list[str] | None, pattern: str, directory: Path) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     if items:
         for item in items:
@@ -284,7 +284,6 @@ def _load_named(items: list[str] | None, pattern: str, directory: Path, kind_key
             continue
         label = body if not body else label_from_body(body)
         out[label] = rows
-        del kind_key
     return out
 
 
@@ -296,8 +295,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--reference-label", default="v2.1", help="column label of the terrain reference body")
     args = ap.parse_args(argv)
     directory = Path(args.dir)
-    flat = _load_named(args.flat, "body_test_*.json", directory, "flat")
-    terrain = _load_named(args.terrain, "terrain_test_*.json", directory, "terrain")
+    flat = _load_named(args.flat, "body_test_*.json", directory)
+    terrain = _load_named(args.terrain, "terrain_test_*.json", directory)
     if flat:
         print(flat_table(flat))
         print()

@@ -6,6 +6,7 @@ Samples body/arm poses within task limits and keeps those inside family, collisi
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import importlib.util
 import json
@@ -222,22 +223,23 @@ def _family_bounds_ok(
     task_cfg: Mapping,
 ) -> torch.Tensor:
     targets = task_cfg["targets"]
+    fam = targets[family]
     nominal = float(task_cfg["observation"]["nominal_base_height_m"])
-    h_lo, h_hi = (float(v) for v in targets[family]["height_m"])
+    h_lo, h_hi = (float(v) for v in fam["height_m"])
     height = pos[:, 2] + nominal
     ok = (height >= h_lo) & (height <= h_hi)
     radius = torch.linalg.norm(pos[:, :2], dim=-1)
-    r_lo, r_hi = (float(v) for v in targets["radius_m"])
+    r_lo, r_hi = (float(v) for v in fam.get("radius_m", targets["radius_m"]))
     ok &= (radius >= r_lo) & (radius <= r_hi)
     psi = torch.rad2deg(torch.atan2(pos[:, 1], pos[:, 0]))
-    psi_lo, psi_hi = (float(v) for v in targets["psi_deg"])
+    psi_lo, psi_hi = (float(v) for v in fam.get("psi_deg", targets["psi_deg"]))
     ok &= (psi >= psi_lo) & (psi <= psi_hi)
     rot = _quat_to_matrix(quat)
     pitch = torch.asin((-rot[..., 2, 0]).clamp(-1.0, 1.0))
     roll = torch.atan2(rot[..., 2, 1], rot[..., 2, 2])
     yaw = torch.atan2(rot[..., 1, 0], rot[..., 0, 0])
     orient = torch.rad2deg(torch.stack([roll, pitch, yaw], dim=-1))
-    o_lo, o_hi = (float(v) for v in targets["orientation_deg"])
+    o_lo, o_hi = (float(v) for v in fam.get("orientation_deg", targets["orientation_deg"]))
     ok &= ((orient >= o_lo) & (orient <= o_hi)).all(dim=-1)
     ok &= pos[:, 0] >= float(targets["x_min_m"])
     return ok
@@ -320,11 +322,12 @@ def _thin(pos, quat, body, arm, family, task_cfg, count, seed):
         order = torch.randperm(n, generator=gen)
         return pos[order], quat[order], body[order], arm[order]
     targets = task_cfg["targets"]
+    fam = targets[family]
     nominal = float(task_cfg["observation"]["nominal_base_height_m"])
     height = pos[:, 2] + nominal
-    h_lo, h_hi = (float(v) for v in targets[family]["height_m"])
-    r_lo, r_hi = (float(v) for v in targets["radius_m"])
-    psi_lo, psi_hi = (float(v) for v in targets["psi_deg"])
+    h_lo, h_hi = (float(v) for v in fam["height_m"])
+    r_lo, r_hi = (float(v) for v in fam.get("radius_m", targets["radius_m"]))
+    psi_lo, psi_hi = (float(v) for v in fam.get("psi_deg", targets["psi_deg"]))
     n_h, n_r, n_a = 12, 12, 12
     ih = torch.clamp(((height - h_lo) / (h_hi - h_lo) * n_h).long(), 0, n_h - 1)
     radius = torch.linalg.norm(pos[:, :2], dim=-1)
@@ -384,6 +387,339 @@ def _thin(pos, quat, body, arm, family, task_cfg, count, seed):
     return pos[selected], quat[selected], body[selected], arm[selected]
 
 
+def _load_static_hold():
+    return _load_module("_wb_reachable_static_hold", Path(__file__).with_name("static_hold.py"))
+
+
+def _hold_mask(hold_model, hold_cfg, body, arm, base_xy=None):
+    """Combined hold-rule mask over the configured payload masses."""
+    hold = _load_static_hold()
+    passed = None
+    for mass in [float(v) for v in hold_cfg["payload_masses_kg"]]:
+        res = hold_model.evaluate(body[:, 0], body[:, 1], body[:, 2], arm, mass, base_xy=base_xy)
+        p = hold.hold_pass(res, hold_cfg)
+        passed = p["pass"] if passed is None else passed & p["pass"]
+    return passed
+
+
+def _arm_soft_limits(task_cfg):
+    names = list(task_cfg["robot"]["arm_joint_names"])
+    soft = task_cfg["robot"]["arm_soft_limits"]
+    low = torch.tensor([float(soft[n][0]) for n in names], dtype=_DT)
+    high = torch.tensor([float(soft[n][1]) for n in names], dtype=_DT)
+    return low, high
+
+
+def _floor_target_rot(psi_deg, theta_deg):
+    """Gripper rotation with +x approach axis pointing down/outward at the given angle."""
+    psi = torch.deg2rad(torch.as_tensor(psi_deg, dtype=_DT))
+    theta = torch.deg2rad(torch.as_tensor(theta_deg, dtype=_DT))
+    c, s = torch.cos(psi), torch.sin(psi)
+    ct, st = torch.cos(theta), torch.sin(theta)
+    zero = torch.zeros_like(c)
+    x = torch.stack([ct * c, ct * s, -st], dim=-1)
+    y = torch.stack([-s, c, zero], dim=-1)
+    z = torch.linalg.cross(x, y, dim=-1)
+    return torch.stack([x, y, z], dim=-1)
+
+
+def _floor_arm_ik(torch_ops, target_pos, target_rot, body_h, body_roll, body_pitch, q_init, iters, base_xy=None):
+    """Batched damped-least-squares arm IK in the ground frame."""
+    n = target_pos.shape[0]
+    rot_body = _rpy_matrix(body_roll, body_pitch, torch.zeros_like(body_roll))
+    base = torch.zeros((n, 3), dtype=_DT)
+    if base_xy is not None:
+        base[:, :2] = base_xy
+    base[:, 2] = body_h
+    tp = torch.einsum("nji,nj->ni", rot_body, target_pos - base)
+    if target_rot.ndim == 2:
+        tr = (rot_body.transpose(-1, -2) @ target_rot.unsqueeze(0))
+    else:
+        tr = rot_body.transpose(-1, -2) @ target_rot
+    q = q_init.clone()
+    lam = 0.05
+    for _ in range(int(iters)):
+        pos, rot = torch_ops.forward_kinematics(q)
+        pos_err = tp - pos
+        a = tr @ rot.transpose(-1, -2)
+        e_rot = torch.stack(
+            [a[..., 2, 1] - a[..., 1, 2], a[..., 0, 2] - a[..., 2, 0], a[..., 1, 0] - a[..., 0, 1]], dim=-1
+        ) * 0.5
+        err = torch.cat([pos_err, e_rot], dim=-1)
+        if float(err.norm(dim=-1).max()) < 1e-6:
+            break
+        jac = torch_ops.geometric_jacobian(q)
+        jjt = jac @ jac.transpose(-1, -2) + lam * lam * torch.eye(6, dtype=_DT)
+        y = torch.linalg.solve(jjt, err.unsqueeze(-1)).squeeze(-1)
+        dq = torch.einsum("nji,nj->ni", jac, y)
+        norm = dq.norm(dim=-1, keepdim=True)
+        q = q + dq * torch.clamp(0.3 / (norm + 1e-9), max=1.0)
+    pos, rot = torch_ops.forward_kinematics(q)
+    pos_err = (tp - pos).norm(dim=-1)
+    a = tr @ rot.transpose(-1, -2)
+    ang_err = torch.acos(torch.clamp((a[..., 0, 0] + a[..., 1, 1] + a[..., 2, 2] - 1.0) / 2.0, -1.0, 1.0))
+    return q, pos_err, ang_err
+
+
+def _floor_body_grid(task_cfg, facts, hold_facts, torch_ops):
+    floor = hold_facts["floor"]
+    limits = facts["sampling"]
+    hs = torch.linspace(float(limits["height_m"][0]), float(limits["height_m"][1]), int(floor["body_grid"]["height"]), dtype=_DT)
+    tilt = math.radians(float(limits["max_tilt_deg"]))
+    rolls = torch.linspace(-tilt, tilt, int(floor["body_grid"]["tilt"]), dtype=_DT)
+    pitches = torch.linspace(-tilt, tilt, int(floor["body_grid"]["tilt"]), dtype=_DT)
+    grid = torch.cartesian_prod(hs, rolls, pitches)
+    legs = list(facts["legs"])
+    feet = torch.tensor([leg["planted_foot"] for leg in legs], dtype=_DT)
+    ok = legs_reachable(
+        grid[:, 0], grid[:, 1], grid[:, 2],
+        torch.zeros(grid.shape[0], dtype=_DT), torch.zeros(grid.shape[0], dtype=_DT), feet, legs,
+    )
+    return grid[ok]
+
+
+def _floor_path_offsets(hold_facts, key):
+    floor = hold_facts["floor"]
+    pts = int(floor[key])
+    return torch.linspace(float(floor["approach_height_m"]), 0.0, pts, dtype=_DT)
+
+
+def _floor_solve_combo(
+    task_cfg, facts, hold_facts, hold_model, hold_cfg, torch_ops,
+    distance, psi_deg, theta_deg, object_height,
+    body_grid=None, seeds=None, offsets=None, max_paths=None, max_grasps=None,
+):
+    """Find valid constant-body paths for one floor object and gripper pitch."""
+    floor = hold_facts["floor"]
+    if body_grid is None:
+        body_grid = _floor_body_grid(task_cfg, facts, hold_facts, torch_ops)
+    if seeds is None:
+        seeds = torch.tensor(floor["ik_seeds"], dtype=_DT)
+    if offsets is None:
+        offsets = _floor_path_offsets(hold_facts, "path_points")
+    psi = math.radians(float(psi_deg))
+    theta = math.radians(float(theta_deg))
+    obj = torch.tensor(
+        [float(distance) * math.cos(psi), float(distance) * math.sin(psi), float(object_height) / 2.0], dtype=_DT
+    )
+    rot = _floor_target_rot(psi_deg, theta_deg)
+    c = body_grid.shape[0]
+    pos = obj.unsqueeze(0).expand(c, 3)
+    qs, pes, aes = [], [], []
+    for seed in seeds:
+        q, pe, ae = _floor_arm_ik(
+            torch_ops, pos, rot, body_grid[:, 0], body_grid[:, 1], body_grid[:, 2],
+            seed.unsqueeze(0).expand(c, 6), int(floor["ik_iterations"]),
+        )
+        qs.append(q)
+        pes.append(pe)
+        aes.append(ae)
+    q = torch.cat(qs, dim=0)
+    pe = torch.cat(pes, dim=0)
+    ae = torch.cat(aes, dim=0)
+    body = body_grid.repeat(len(seeds), 1)
+    body = torch.cat([body, torch.zeros((body.shape[0], 2), dtype=_DT)], dim=1)
+    low, high = _arm_soft_limits(task_cfg)
+    ok = (pe < 1e-3) & (ae < 1e-2) & (q >= low - 1e-6).all(-1) & (q <= high + 1e-6).all(-1)
+    if not bool(ok.any()):
+        return None
+    body = body[ok]
+    qg = q[ok]
+    if max_grasps is not None and body.shape[0] > max_grasps:
+        order = torch.randperm(body.shape[0], generator=torch.Generator().manual_seed(7))[:max_grasps]
+        body = body[order]
+        qg = qg[order]
+    k = body.shape[0]
+    t = offsets.shape[0]
+    targets = (obj.unsqueeze(0).unsqueeze(0) + offsets[None, :, None] * torch.tensor([0.0, 0.0, 1.0], dtype=_DT)[None, None, :])
+    targets = targets.expand(k, t, 3).reshape(-1, 3)
+    body_all = body.repeat_interleave(t, 0)
+    q_init = qg.repeat_interleave(t, 0)
+    rot_all = rot.unsqueeze(0).expand(k * t, 3, 3)
+    qp, pep, aep = _floor_arm_ik(
+        torch_ops, targets, rot_all, body_all[:, 0], body_all[:, 1], body_all[:, 2], q_init, 30,
+    )
+    okp = (pep < 1e-3) & (aep < 1e-2) & (qp >= low - 1e-6).all(-1) & (qp <= high + 1e-6).all(-1)
+    okp = okp.reshape(k, t).all(dim=1)
+    if not bool(okp.any()):
+        return None
+    body = body[okp]
+    qpath = qp.reshape(k, t, 6)[okp]
+    k = body.shape[0]
+    body_rep = body.repeat_interleave(t, 0)
+    arm_rep = qpath.reshape(-1, 6)
+    passed = _hold_mask(hold_model, hold_cfg, body_rep, arm_rep, base_xy=body_rep[:, 3:5]).reshape(k, t).all(dim=1)
+    if not bool(passed.any()):
+        return None
+    body = body[passed]
+    qpath = qpath[passed]
+    k = body.shape[0]
+    if max_paths is not None and k > max_paths:
+        order = torch.randperm(k)[:max_paths]
+        body = body[order]
+        qpath = qpath[order]
+    k = body.shape[0]
+    body_rep = body.repeat_interleave(t, 0)
+    arm_rep = qpath.reshape(-1, 6)
+    payload = float(hold_cfg["payload_masses_kg"][-1])
+    res = hold_model.evaluate(body_rep[:, 0], body_rep[:, 1], body_rep[:, 2], arm_rep, payload, base_xy=body_rep[:, 3:5])
+    margin = res["com_margin_m"].reshape(k, t).min(dim=1).values
+    quat = _quat_from_matrix(rot)
+    return {
+        "body": body,
+        "arm": qpath,
+        "margin": margin,
+        "pos_ground": obj.unsqueeze(0).unsqueeze(0) + offsets[None, :, None] * torch.tensor([0.0, 0.0, 1.0], dtype=_DT)[None, None, :],
+        "quat": quat,
+        "object_pos": obj,
+        "object_size": torch.tensor([float(floor["object_width_m"]), float(floor["object_depth_m"]), float(object_height)], dtype=_DT),
+        "gripper_pitch_deg": float(theta_deg),
+        "offsets": offsets,
+    }
+
+
+def _floor_paths_from_grasps(task_cfg, facts, hold_facts, hold_model, hold_cfg, torch_ops, grasps):
+    """Verify straight-down paths from 10 cm above each sampled floor grasp."""
+    floor = hold_facts["floor"]
+    offsets = _floor_path_offsets(hold_facts, "pool_path_points")
+    t = offsets.shape[0]
+    low, high = _arm_soft_limits(task_cfg)
+    body = grasps["body"]
+    arm_g = grasps["arm"]
+    pos_g = grasps["pos_ground"]
+    quat = grasps["quat"]
+    k = body.shape[0]
+    rot = _quat_to_matrix(quat)
+    targets = pos_g.unsqueeze(1) + offsets[None, :, None] * torch.tensor([0.0, 0.0, 1.0], dtype=_DT)[None, None, :]
+    targets = targets.reshape(-1, 3)
+    body_rep = body.repeat_interleave(t, 0)
+    arm_rep = arm_g.repeat_interleave(t, 0)
+    rot_rep = rot.repeat_interleave(t, 0)
+    q, pe, ae = _floor_arm_ik(
+        torch_ops, targets, rot_rep, body_rep[:, 0], body_rep[:, 1], body_rep[:, 2], arm_rep, 30,
+        base_xy=body_rep[:, 3:5],
+    )
+    ok = (pe < 1e-3) & (ae < 1e-2) & (q >= low - 1e-6).all(-1) & (q <= high + 1e-6).all(-1)
+    ok = ok.reshape(k, t).all(dim=1)
+    if not bool(ok.any()):
+        return None
+    body = body[ok]
+    pos_g = pos_g[ok]
+    quat = quat[ok]
+    rot = rot[ok]
+    qpath = q.reshape(k, t, 6)[ok]
+    k = body.shape[0]
+    body_rep = body.repeat_interleave(t, 0)
+    arm_rep = qpath.reshape(-1, 6)
+    passed = _hold_mask(hold_model, hold_cfg, body_rep, arm_rep, base_xy=body_rep[:, 3:5]).reshape(k, t).all(dim=1)
+    if not bool(passed.any()):
+        return None
+    body = body[passed]
+    pos_g = pos_g[passed]
+    quat = quat[passed]
+    qpath = qpath[passed]
+    k = body.shape[0]
+    targets = (pos_g.unsqueeze(1) + offsets[None, :, None] * torch.tensor([0.0, 0.0, 1.0], dtype=_DT)[None, None, :])
+    nominal = float(task_cfg["observation"]["nominal_base_height_m"])
+    pos_heading = targets - torch.tensor([0.0, 0.0, nominal], dtype=_DT)
+    return {
+        "pos": pos_heading.reshape(-1, 3),
+        "quat": quat.unsqueeze(1).expand(k, t, 4).reshape(-1, 4),
+        "body": body.unsqueeze(1).expand(k, t, 5).reshape(-1, 5),
+        "arm": qpath.reshape(-1, 6),
+        "log": {"grasp_candidates": int(grasps["body"].shape[0]), "paths": int(k), "points": int(k * t)},
+    }
+
+
+def _generate_floor_family(task_cfg, facts, hold_model, hold_cfg, torch_ops, count, seed, verbose=False):
+    """Sample floor grasps, verify their vertical paths and thin to the requested count."""
+    hold_facts = hold_model.facts
+    floor = hold_facts["floor"]
+    nominal = float(task_cfg["observation"]["nominal_base_height_m"])
+    grasp_cfg = copy.deepcopy(task_cfg)
+    fam = dict(task_cfg["targets"]["floor"])
+    # Keep sampled poses strictly inside the pool bounds after float32 rounding.
+    fam["height_m"] = [
+        float(floor["object_height_m"][0]) / 2.0 + 1e-4,
+        float(floor["object_height_m"][1]) / 2.0 - 1e-4,
+    ]
+    if "radius_m" in fam:
+        fam["radius_m"] = [float(fam["radius_m"][0]) + 1e-4, float(fam["radius_m"][1]) - 1e-4]
+    if "psi_deg" in fam:
+        fam["psi_deg"] = [float(fam["psi_deg"][0]) + 0.01, float(fam["psi_deg"][1]) - 0.01]
+    if "orientation_deg" in fam:
+        fam["orientation_deg"] = [float(fam["orientation_deg"][0]) + 0.1, float(fam["orientation_deg"][1]) - 0.1]
+    grasp_cfg["targets"]["floor"] = fam
+    legs = list(facts["legs"])
+    feet = torch.tensor([leg["planted_foot"] for leg in legs], dtype=_DT)
+    arm_names = list(facts["arm_joint_names"])
+    soft = task_cfg["robot"]["arm_soft_limits"]
+    arm_low = torch.tensor([float(soft[n][0]) for n in arm_names], dtype=_DT) - 1e-6
+    arm_high = torch.tensor([float(soft[n][1]) for n in arm_names], dtype=_DT) + 1e-6
+    pitch_lo, pitch_hi = (float(v) for v in floor["gripper_pitch_deg"])
+    collected = {key: [] for key in ("body", "arm", "pos", "quat")}
+    total_points = 0
+    valid_grasps = 0
+    attempt = 0
+    max_attempts = 400
+    chunk = 50_000
+    gen = torch.Generator().manual_seed(seed + 5000)
+    while total_points < 2 * count and attempt < max_attempts:
+        attempt += 1
+        arm, h, roll, pitch, dx, dy = _sample_candidates(chunk, task_cfg, facts, seed + 2000 + attempt)
+        pos_arm, rot_arm = torch_ops.forward_kinematics(arm)
+        rot_body = _rpy_matrix(roll, pitch, torch.zeros_like(roll))
+        root = torch.stack([dx, dy, h - nominal], dim=-1)
+        pos = root + torch.einsum("nij,nj->ni", rot_body, pos_arm)
+        rot = rot_body @ rot_arm
+        quat = _quat_from_matrix(rot)
+        keep = _family_bounds_ok(pos, quat, "floor", grasp_cfg)
+        pitch_hand = torch.rad2deg(torch.asin((-rot[:, 2, 0]).clamp(-1.0, 1.0)))
+        keep &= (pitch_hand >= pitch_lo) & (pitch_hand <= pitch_hi)
+        if bool(keep.any()):
+            idx = keep.nonzero(as_tuple=False).squeeze(-1)
+            leg_ok = legs_reachable(h[idx], roll[idx], pitch[idx], dx[idx], dy[idx], feet, legs)
+            idx = idx[leg_ok]
+            keep = torch.zeros_like(keep)
+            keep[idx] = True
+        if bool(keep.any()):
+            idx = keep.nonzero(as_tuple=False).squeeze(-1)
+            body_idx = torch.stack([h[idx], roll[idx], pitch[idx], dx[idx], dy[idx]], dim=-1)
+            arm_idx = arm[idx]
+            hold_ok = _hold_mask(hold_model, hold_cfg, body_idx, arm_idx, base_xy=body_idx[:, 3:5])
+            idx = idx[hold_ok]
+            if bool(idx.any()):
+                body_idx = torch.stack([h[idx], roll[idx], pitch[idx], dx[idx], dy[idx]], dim=-1)
+                arm_idx = arm[idx]
+                pos_g = pos[idx] + torch.tensor([0.0, 0.0, nominal], dtype=_DT)
+                quat_idx = quat[idx]
+                grasps = {"body": body_idx, "arm": arm_idx, "pos_ground": pos_g, "quat": quat_idx}
+                paths = _floor_paths_from_grasps(task_cfg, facts, hold_facts, hold_model, hold_cfg, torch_ops, grasps)
+                valid_grasps += int(paths["log"]["paths"]) if paths is not None else 0
+                if paths is not None:
+                    for key_src, key_dst in (("body", "body"), ("arm", "arm"), ("pos", "pos"), ("quat", "quat")):
+                        collected[key_dst].append(paths[key_src])
+                    total_points += int(paths["log"]["points"])
+        if verbose and attempt % 20 == 0:
+            print(f"[floor] chunk {attempt}: points {total_points}, paths {valid_grasps}", flush=True)
+    if not collected["pos"]:
+        raise RuntimeError("no valid floor targets found")
+    cat = {key: torch.cat(values, dim=0) for key, values in collected.items()}
+    pos, quat, body, arm = _thin(
+        cat["pos"], cat["quat"], cat["body"], cat["arm"], "floor", task_cfg, count, seed + 9,
+    )
+    if pos.shape[0] < count:
+        raise RuntimeError(f"only {pos.shape[0]} valid floor targets (< {count})")
+    if verbose:
+        print(f"[floor] kept {pos.shape[0]} from {cat['pos'].shape[0]} path points", flush=True)
+    return {
+        "floor_pos": pos.numpy().astype(np.float32),
+        "floor_quat": quat.numpy().astype(np.float32),
+        "floor_body": body.numpy().astype(np.float32),
+        "floor_arm": arm.numpy().astype(np.float32),
+    }
+
+
 def generate_pool(
     task_cfg: Mapping,
     facts: Mapping,
@@ -410,6 +746,13 @@ def generate_pool(
     result: dict[str, torch.Tensor] = {"seed": seed, "config_hash": config.config_hash(task_cfg)}
     if robot_facts_sha256 is not None:
         result["robot_facts_sha256"] = robot_facts_sha256
+    enable_floor = "floor" in task_cfg["targets"]
+    hold_model = None
+    hold_cfg = None
+    if enable_floor:
+        hold = _load_static_hold()
+        hold_model = hold.load_model()
+        hold_cfg = hold_model.hold
     for family_index, family in enumerate(("low", "high")):
         kept = {key: [] for key in ("pos", "quat", "body", "arm")}
         total = 0
@@ -423,6 +766,9 @@ def generate_pool(
                 arm, h, roll, pitch, dx, dy, family, task_cfg, facts,
                 torch_ops, collision, legs, feet, nominal_h,
             )
+            if enable_floor and family == "low" and pos.shape[0]:
+                ok = _hold_mask(hold_model, hold_cfg, body, arm_kept, base_xy=body[:, 3:5])
+                pos, quat, body, arm_kept = pos[ok], quat[ok], body[ok], arm_kept[ok]
             total += chunk
             if pos.shape[0]:
                 kept["pos"].append(pos)
@@ -447,6 +793,11 @@ def generate_pool(
         result[f"{family}_quat"] = quat.numpy().astype(np.float32)
         result[f"{family}_body"] = body.numpy().astype(np.float32)
         result[f"{family}_arm"] = arm.numpy().astype(np.float32)
+    if enable_floor:
+        floor_arrays = _generate_floor_family(
+            task_cfg, facts, hold_model, hold_cfg, torch_ops, count, seed, verbose=verbose,
+        )
+        result.update(floor_arrays)
     return result
 
 
@@ -465,7 +816,8 @@ def validate_pool(pool: Mapping[str, np.ndarray], task_cfg: Mapping, sample: int
     gen = torch.Generator().manual_seed(seed)
     nominal_h = float(task_cfg["observation"]["nominal_base_height_m"])
     report = {}
-    for family in ("low", "high"):
+    families = ["low", "high"] + (["floor"] if "floor_pos" in pool else [])
+    for family in families:
         pos = torch.as_tensor(pool[f"{family}_pos"], dtype=_DT)
         # Normalise stored quaternions before comparing angles.
         quat = torch.as_tensor(pool[f"{family}_quat"], dtype=_DT)
@@ -489,10 +841,11 @@ def coverage(pool: Mapping[str, np.ndarray], task_cfg: Mapping, family: str, bin
     """Fraction of (height, radius, psi) cells occupied by the pool and by a uniform draw."""
     pos = torch.as_tensor(pool[f"{family}_pos"], dtype=_DT)
     targets = task_cfg["targets"]
+    fam = targets[family]
     nominal = float(task_cfg["observation"]["nominal_base_height_m"])
-    h_lo, h_hi = (float(v) for v in targets[family]["height_m"])
-    r_lo, r_hi = (float(v) for v in targets["radius_m"])
-    psi_lo, psi_hi = (float(v) for v in targets["psi_deg"])
+    h_lo, h_hi = (float(v) for v in fam["height_m"])
+    r_lo, r_hi = (float(v) for v in fam.get("radius_m", targets["radius_m"]))
+    psi_lo, psi_hi = (float(v) for v in fam.get("psi_deg", targets["psi_deg"]))
 
     def cell_count(points):
         height = points[:, 2] + nominal
@@ -557,7 +910,7 @@ def main(argv=None) -> int:
     np.savez_compressed(out, **pool)
     report = validate_pool(pool, task_cfg)
     print("[pool] validation:", json.dumps(report, indent=2))
-    for family in ("low", "high"):
+    for family in ("low", "high") + (("floor",) if "floor_pos" in pool else ()):
         print(f"[pool] coverage {family}:", json.dumps(coverage(pool, task_cfg, family)))
     print(f"[pool] wrote {out} ({out.stat().st_size} bytes), config_hash={pool['config_hash']}, seed={pool['seed']}")
     return 0

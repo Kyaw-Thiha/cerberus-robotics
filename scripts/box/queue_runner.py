@@ -50,8 +50,9 @@ ALLOWED_ON_FAIL = ("continue", "abort_lane")
 TERMINAL_STATES = ("done", "failed", "skipped", "aborted")
 DEFAULT_ALLOWED_FIELDS = {
     "id", "cmd", "needs", "needs_finished", "needs_finished_any", "when", "timeout_s", "retries",
-    "max_parallel_group", "gpu_mem_gb", "result", "on_fail", "optional", "smoke_cmd",
-    "smoke_timeout_s", "stop_by_box_hour", "min_minutes_left", "launch_margin_min",
+    "max_parallel_group", "gpu_mem_gb",     "result", "on_fail", "optional", "smoke_cmd",
+    "smoke_timeout_s", "stop_by_box_hour", "start_by_box_hour", "min_minutes_left",
+    "launch_margin_min",
 }
 SECRET_ENV_RE = re.compile(r"(^R2_|SECRET|TOKEN|PASSWORD|API_KEY)", re.IGNORECASE)
 CONDITION_RE = re.compile(
@@ -81,6 +82,7 @@ class Job:
     needs_finished: list[str] = field(default_factory=list)
     needs_finished_any: list[str] = field(default_factory=list)
     stop_by_box_hour: float | None = None
+    start_by_box_hour: float | None = None
     min_minutes_left: float = 0.0
     launch_margin_min: float = 0.0
 
@@ -228,6 +230,12 @@ def job_from_dict(raw: dict[str, Any], where: str = "job") -> Job:
         or stop_by_box_hour <= 0
     ):
         raise QueueError(f"{where}: stop_by_box_hour must be > 0")
+    start_by_box_hour = raw.get("start_by_box_hour")
+    if start_by_box_hour is not None and (
+        isinstance(start_by_box_hour, bool) or not isinstance(start_by_box_hour, (int, float))
+        or start_by_box_hour <= 0
+    ):
+        raise QueueError(f"{where}: start_by_box_hour must be > 0")
     min_minutes_left = raw.get("min_minutes_left", 0.0)
     if isinstance(min_minutes_left, bool) or not isinstance(min_minutes_left, (int, float)) or min_minutes_left < 0:
         raise QueueError(f"{where}: min_minutes_left must be >= 0")
@@ -252,6 +260,7 @@ def job_from_dict(raw: dict[str, Any], where: str = "job") -> Job:
         smoke_cmd=smoke_cmd.strip() if isinstance(smoke_cmd, str) else None,
         smoke_timeout_s=float(smoke_timeout_s),
         stop_by_box_hour=float(stop_by_box_hour) if stop_by_box_hour is not None else None,
+        start_by_box_hour=float(start_by_box_hour) if start_by_box_hour is not None else None,
         min_minutes_left=float(min_minutes_left),
         launch_margin_min=float(launch_margin_min),
     )
@@ -1280,6 +1289,8 @@ class QueueRunner:
 
     def _deadline_blocked(self, job: Job) -> str | None:
         hours = self.box_hours()
+        if job.start_by_box_hour is not None and hours >= job.start_by_box_hour:
+            return f"box_start_by_{job.start_by_box_hour:g}_hours"
         deadline = self._effective_deadline_hour(job)
         if hours >= deadline:
             return f"box_hours_limit_{hours:.2f}>={deadline:.1f}"
@@ -1292,8 +1303,11 @@ class QueueRunner:
         if job.stop_by_box_hour is None and hours + budget_left / 3600.0 > deadline + 1e-9:
             return (f"cannot_end_before_box_hour_{deadline:.1f} "
                     f"({hours + budget_left / 3600.0:.2f})")
-        if self._available_s(job) < min_launch:
-            return f"under_min_launch_min_{self._available_s(job) / 60.0:.0f}"
+        available = self._available_s(job)
+        if available < min_launch:
+            return f"under_min_launch_min_{available / 60.0:.0f}"
+        if job.launch_margin_min > 0 and available / 60.0 <= job.launch_margin_min:
+            return f"under_min_launch_min_{available / 60.0:.1f}_margin_{job.launch_margin_min:g}"
         return None
 
     def _can_launch(self, job: Job) -> tuple[bool, str]:

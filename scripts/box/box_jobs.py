@@ -13,6 +13,7 @@ import re
 import shlex
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,12 @@ JOINT_BODY_DEBUG = "go2_arx5_joint_body_debug"
 JOINT_BODY_V2 = "go2_arx5_joint_body_v2"
 V21_BODY = "go2_arx5_locomotion_v2_1"
 GO_RULE_PATH = _REPO_ROOT / "scripts" / "box" / "go_rule_s23.yaml"
+CHANGE_RULE_PATH = _REPO_ROOT / "scripts" / "box" / "change_rule_s24.yaml"
+# S24 package layout unpacked by provision.sh under $HOME/cerberus-data/s24/.
+S24_V2_CKPT_REL = "s24/checkpoints/model_5983.pt"
+S24_V21_CKPT_REL = "s24/checkpoints/v21_model_20513.pt"
+S24_REPLAY_ARM_REL = "s24/body/replay_arm.npz"
+JOINT_BODY_V3 = "go2_arx5_joint_body_v3"
 CRASH_EXIT_CODES = {75, 134, 137, 139, -6, -9, -11}
 CRASH_PATTERNS = (
     "libcarb.tasking", "make_fcontext", "A crash has occurred", "Segmentation fault",
@@ -171,6 +178,7 @@ def run_inner(
     retries: int = 1,
     container_prefix: str = "",
     dry_run: bool = False,
+    timeout_s: float | None = None,
 ) -> tuple[int, str]:
     """Run one container command, retrying crashes up to `retries` and cleaning leftovers between tries."""
     # kit_retry writes the simulator output here; one folder per launch label keeps it for the R2 sync.
@@ -193,19 +201,40 @@ def run_inner(
                      f"{label} attempt={attempt}/{retries}\n")
             fh.flush()
         # Stream line by line so a runner kill still leaves every line of the container output.
+        timed_out = threading.Event()
         with log_path.open("a", encoding="utf-8") as fh, subprocess.Popen(
             cmd, cwd=str(_REPO_ROOT), env=env, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, bufsize=1,
         ) as proc:
-            assert proc.stdout is not None
-            for line in proc.stdout:
-                fh.write(line)
-                fh.flush()
-            rc = proc.wait()
+            def _kill_on_timeout() -> None:
+                timed_out.set()
+                cleanup_containers(names)
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+            timer = (threading.Timer(float(timeout_s), _kill_on_timeout)
+                     if timeout_s is not None and timeout_s > 0 else None)
+            if timer is not None:
+                timer.daemon = True
+                timer.start()
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    fh.write(line)
+                    fh.flush()
+                rc = proc.wait()
+            finally:
+                if timer is not None:
+                    timer.cancel()
         with log_path.open("r", encoding="utf-8", errors="replace") as fh:
             fh.seek(start_offset)
             out = fh.read()
         last_out = out
+        if timed_out.is_set():
+            print(f"[box_jobs] {label} launch timeout after {timeout_s:g}s", flush=True)
+            return 124, out
         if rc == 0:
             return 0, out
         crash = rc in CRASH_EXIT_CODES or bool(_crash_signature(out))
@@ -362,6 +391,19 @@ def _videos_ok(doc: dict[str, Any] | None) -> bool:
     return bool(clip_ok and (top is True if top is not None else True))
 
 
+def _scenario_signed_roll(row: dict[str, Any] | None) -> float | None:
+    tilt = row.get("tilt_deg") if isinstance(row, dict) else None
+    if not isinstance(tilt, dict):
+        return None
+    report = tilt.get("roll_report")
+    if isinstance(report, dict):
+        value = _maybe_float(report.get("signed_mean_roll_deg"))
+        if value is not None:
+            return value
+    mean_roll = tilt.get("mean_roll")
+    return _maybe_float(mean_roll.get("mean") if isinstance(mean_roll, dict) else None)
+
+
 def _summarize_body_doc(doc: dict[str, Any] | None, body: str) -> dict[str, Any]:
     payload = ((doc or {}).get("bodies") or {}).get(body) if isinstance(doc, dict) else None
     scenarios = payload.get("scenarios") if isinstance(payload, dict) else None
@@ -382,6 +424,7 @@ def _summarize_body_doc(doc: dict[str, Any] | None, body: str) -> dict[str, Any]
             "reached_rate": _maybe_float(row.get("reached_rate")),
             "position_median_m": _maybe_float(pos.get("median") if isinstance(pos, dict) else None),
             "angle_median_deg": _maybe_float(ang.get("median") if isinstance(ang, dict) else None),
+            "signed_mean_roll_deg": _scenario_signed_roll(row),
         }
     return {
         "complete": complete,
@@ -478,6 +521,262 @@ def evaluate_go_rule(rule: dict[str, Any], baseline: dict[str, dict[str, Any]],
     }
 
 
+def _body_scenario_rows(doc: dict[str, Any] | None, body: str) -> dict[str, Any]:
+    payload = ((doc or {}).get("bodies") or {}).get(body) if isinstance(doc, dict) else None
+    rows = payload.get("scenarios") if isinstance(payload, dict) else None
+    return rows if isinstance(rows, dict) else {}
+
+
+def _body_complete(doc: dict[str, Any] | None, body: str,
+                   required: list[str] | tuple[str, ...] = ()) -> bool:
+    if not isinstance(doc, dict) or doc.get("status") != "MEASURED":
+        return False
+    rows = _body_scenario_rows(doc, body)
+    return bool(rows) and all(name in rows for name in required)
+
+
+def _terrain_cells(doc: dict[str, Any] | None, body: str) -> dict[str, dict[str, float | None]]:
+    payload = ((doc or {}).get("bodies") or {}).get(body) if isinstance(doc, dict) else None
+    cells = payload.get("cells") if isinstance(payload, dict) else None
+    out: dict[str, dict[str, float | None]] = {}
+    for name, row in sorted((cells or {}).items()) if isinstance(cells, dict) else []:
+        if not isinstance(row, dict):
+            continue
+        out[str(name)] = {
+            "success_rate": _maybe_float(row.get("success_rate")),
+            "no_fall_rate": _maybe_float(row.get("no_fall_rate")),
+            "reached_finish_rate": _maybe_float(row.get("reached_finish_rate")),
+            "signed_mean_roll_deg": _maybe_float(row.get("signed_mean_roll_deg")),
+        }
+    return out
+
+
+def _terrain_complete(doc: dict[str, Any] | None, body: str,
+                      required: list[str] | tuple[str, ...] = ()) -> bool:
+    if not isinstance(doc, dict) or doc.get("status") != "MEASURED":
+        return False
+    cells = _terrain_cells(doc, body)
+    return bool(cells) and all(name in cells for name in required)
+
+
+def throughput_from_metrics(path: Path, *, skip_updates: int = 10) -> dict[str, Any]:
+    """Updates per hour from metrics.jsonl wall times, ignoring the first skip_updates records."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return {"ok": False, "error": f"cannot read {path}: {exc}"}
+    rows: list[tuple[float, float]] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(record, dict):
+            continue
+        update = _maybe_float(record.get("update"))
+        wall = _maybe_float(record.get("wall_time_s"))
+        if update is not None and wall is not None:
+            rows.append((update, wall))
+    used = rows[skip_updates:]
+    if len(used) < 2:
+        return {"ok": False, "error": f"{len(rows)} timestamped updates; need more than {skip_updates}"}
+    dt = used[-1][1] - used[0][1]
+    du = used[-1][0] - used[0][0]
+    if dt <= 0.0 or du <= 0.0:
+        return {"ok": False, "error": f"non-positive wall time or update count (du={du}, dt={dt})"}
+    return {
+        "ok": True,
+        "updates_per_hour": du / dt * 3600.0,
+        "updates_used": int(du),
+        "wall_seconds_used": dt,
+        "records": len(rows),
+        "skipped_updates": int(skip_updates),
+    }
+
+
+def terrain_level_window(metrics_path: Path, key: str, window: int) -> dict[str, Any]:
+    """Mean of the first and last `window` values of one metrics.jsonl key."""
+    try:
+        lines = metrics_path.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        return {"ok": False, "error": f"cannot read {metrics_path}: {exc}"}
+    values: list[float] = []
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            record = json.loads(line)
+        except ValueError:
+            continue
+        value = _maybe_float(record.get(key)) if isinstance(record, dict) else None
+        if value is not None:
+            values.append(value)
+    if len(values) < int(window):
+        return {"ok": False, "error": f"{len(values)} values of {key}; need {int(window)}",
+                "records": len(values)}
+    first = sum(values[: int(window)]) / float(window)
+    last = sum(values[-int(window):]) / float(window)
+    return {
+        "ok": True,
+        "start_mean": first,
+        "end_mean": last,
+        "rise": last - first,
+        "records": len(values),
+        "window_updates": int(window),
+    }
+
+
+def load_change_rule(path: str | Path | None = None) -> dict[str, Any]:
+    import yaml
+
+    rule_path = Path(path) if path else CHANGE_RULE_PATH
+    try:
+        rule = yaml.safe_load(rule_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise JobError(f"cannot read change rule {rule_path}: {exc}") from exc
+    required = ("check", "rules", "order", "default_config")
+    if not isinstance(rule, dict) or any(key not in rule for key in required):
+        raise JobError(f"change rule {rule_path} missing one of {required}")
+    checks = rule["check"]
+    rules = rule["rules"]
+    if not isinstance(checks, dict) or not isinstance(rules, dict):
+        raise JobError(f"change rule {rule_path}: check and rules must be mappings")
+    if not isinstance(rule["order"], list) or set(rule["order"]) != set(rules):
+        raise JobError(f"change rule {rule_path}: order must list every rule exactly once")
+    for key in ("flat_scenarios", "reached_scenario", "low_position_scenario",
+                "roll_scenario", "terrain_scenario"):
+        if key not in checks:
+            raise JobError(f"change rule {rule_path}: check missing {key}")
+    return rule
+
+
+def evaluate_change_rule(rule: dict[str, Any], values: dict[str, dict[str, Any]], *,
+                         baseline_low_position_m: float | None,
+                         terrain_start_mean: float | None,
+                         terrain_end_mean: float | None) -> dict[str, Any]:
+    """Pure J4 decision: first applicable rule in config order, or the default config."""
+    check = rule["check"]
+    rules = rule["rules"]
+    flat_names = [str(name) for name in check["flat_scenarios"]]
+    flat = rules["flat70"]
+    no_fall_min = float(flat["no_fall_min"])
+    failing: list[str] = []
+    missing_flat: list[str] = []
+    flat_rows: dict[str, Any] = {}
+    for name in flat_names:
+        row = values.get(name) or {}
+        value = _maybe_float(row.get("no_fall_rate"))
+        measured = value is not None
+        ok = bool(measured and value >= no_fall_min)
+        flat_rows[name] = {"no_fall_rate": value, "min": no_fall_min, "ok": ok,
+                           "measured": measured}
+        if not measured:
+            missing_flat.append(f"no_fall_rate:{name}")
+        elif not ok:
+            failing.append(name)
+    reached_scenario = str(check["reached_scenario"])
+    reached_value = _maybe_float((values.get(reached_scenario) or {}).get("reached_rate"))
+    reached_measured = reached_value is not None
+    reached_min = float(flat["reached_min"])
+    reached_ok = bool(reached_measured and reached_value >= reached_min)
+    if not reached_measured:
+        missing_flat.append(f"reached_rate:{reached_scenario}")
+    flat_verdict = {
+        "config": flat["config"],
+        "measured": bool(not missing_flat),
+        "scenarios": flat_rows,
+        "failing_no_fall": failing,
+        "reached_scenario": reached_scenario,
+        "reached_rate": reached_value,
+        "reached_min": reached_min,
+        "reached_ok": reached_ok,
+        "missing": missing_flat,
+        # A known below-threshold value already triggers the rule even if another value is missing.
+        "applies": bool(failing or (reached_measured and not reached_ok)),
+    }
+    if not flat_verdict["measured"] and not flat_verdict["applies"]:
+        flat_verdict["note"] = "not measured"
+
+    level = rules["level3"]
+    roll_scenario = str(check["roll_scenario"])
+    roll_signed = _maybe_float((values.get(roll_scenario) or {}).get("signed_mean_roll_deg"))
+    roll_size = abs(roll_signed) if roll_signed is not None else None
+    roll_measured = roll_signed is not None
+    roll_baseline = float(level["baseline_roll_deg"])
+    roll_threshold = roll_baseline * (1.0 - float(level["min_roll_reduction"]))
+    level_verdict = {
+        "config": level["config"],
+        "measured": roll_measured,
+        "scenario": roll_scenario,
+        "signed_mean_roll_deg": roll_signed,
+        "abs_signed_mean_roll_deg": roll_size,
+        "baseline_roll_deg": roll_baseline,
+        "min_roll_reduction": float(level["min_roll_reduction"]),
+        "max_roll_deg": roll_threshold,
+        "applies": bool(roll_measured and roll_size > roll_threshold + 1e-9),
+    }
+    if not roll_measured:
+        level_verdict["note"] = "not measured"
+
+    pos_rule = rules["pos15"]
+    pos_scenario = str(check["low_position_scenario"])
+    pos_value = _maybe_float((values.get(pos_scenario) or {}).get("position_median_m"))
+    pos_measured = pos_value is not None
+    pos_threshold = (float(baseline_low_position_m) if baseline_low_position_m is not None
+                     else float(pos_rule["fallback_position_m"]))
+    pos_verdict = {
+        "config": pos_rule["config"],
+        "measured": pos_measured,
+        "scenario": pos_scenario,
+        "candidate_position_median_m": pos_value,
+        "v2_position_median_m": _maybe_float(baseline_low_position_m),
+        "fallback_position_m": float(pos_rule["fallback_position_m"]),
+        "threshold_m": pos_threshold,
+        "threshold_source": "J2" if baseline_low_position_m is not None else "fallback",
+        "applies": bool(pos_measured and pos_value >= pos_threshold - 1e-9),
+    }
+    if not pos_measured:
+        pos_verdict["note"] = "not measured"
+
+    hard = rules["hard70"]
+    max_rise = float(hard["max_rise"])
+    start = _maybe_float(terrain_start_mean)
+    end = _maybe_float(terrain_end_mean)
+    hard_measured = start is not None and end is not None
+    hard_verdict = {
+        "config": hard["config"],
+        "measured": hard_measured,
+        "status": "measured" if hard_measured else "not measured",
+        "metric": str(hard["metrics_key"]),
+        "start_mean": start,
+        "end_mean": end,
+        "rise": None if start is None or end is None else end - start,
+        "max_rise": max_rise,
+        "window_updates": int(hard["window_updates"]),
+        "applies": bool(hard_measured and end - start <= max_rise + 1e-9),
+    }
+    if not hard_measured:
+        hard_verdict["note"] = "not measured"
+
+    verdicts = {
+        "flat70": flat_verdict,
+        "level3": level_verdict,
+        "pos15": pos_verdict,
+        "hard70": hard_verdict,
+    }
+    chosen_rule = next((str(name) for name in rule["order"] if verdicts[str(name)]["applies"]), None)
+    config = str(rules[chosen_rule]["config"]) if chosen_rule else str(rule["default_config"])
+    return {
+        "config": config,
+        "changed": chosen_rule is not None,
+        "rule_applied": chosen_rule,
+        "verdicts": verdicts,
+        "values": values,
+    }
+
+
 def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
                    out_dir: Path, bodies: list[str], checkpoints: dict[str, str],
                    *, extra: list[str] | None = None, replay_raw: str | None = None,
@@ -504,7 +803,9 @@ def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path,
 def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
                      out_dir: Path, bodies: list[str], checkpoints: dict[str, str],
                      body_json_dir: Path, *, extra: list[str] | None = None,
-                     replay_raw: str | None = None, label: str | None = None) -> tuple[int, Path]:
+                     replay_raw: str | None = None, label: str | None = None,
+                     terrain_json_dir: Path | None = None,
+                     terrain: bool = False) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     # data:REL or host path, defaulting to the packaged replay arm.
     replay = resolve_data_path(replay_raw, data) if replay_raw else data_rel(REPLAY_ARM_REL, data)
@@ -512,6 +813,10 @@ def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Pat
             "--fall-json", to_container(body_json_dir, data),
             "--replay-arm", to_container(replay, data),
             "--out-dir", to_container(out_dir, data)]
+    if terrain_json_dir is not None:
+        argv += ["--terrain-json-dir", to_container(terrain_json_dir, data)]
+    if terrain:
+        argv.append("--terrain")
     for name in bodies:
         if checkpoints.get(name):
             argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
@@ -519,6 +824,29 @@ def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Pat
     argv.append("--resume")
     inner = container_inner("policy/locomotion/eval/body_videos.py", argv, data_dir=data,
                             marker="[body_videos] STARTED")
+    tag = label or job_id
+    rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    return rc, out_dir
+
+
+def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
+                      out_dir: Path, bodies: list[str], checkpoints: dict[str, str], *,
+                      cells: str | None = None, n_override: int | None = None,
+                      label: str | None = None) -> tuple[int, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = ["--body", *bodies, "--out-dir", to_container(out_dir, data)]
+    for name in bodies:
+        if checkpoints.get(name):
+            argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
+    if cells:
+        argv += ["--cells", str(cells)]
+    if n_override is not None:
+        argv += ["--n-override", str(int(n_override))]
+    argv.append("--resume")
+    inner = container_inner("policy/locomotion/eval/terrain_test.py", argv, data_dir=data,
+                            marker="[terrain_test] STARTED")
     tag = label or job_id
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
                       container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
@@ -1004,20 +1332,27 @@ def cmd_long_run(args: argparse.Namespace) -> int:
     return 0 if long_ok else 1
 
 
-def _resolve_config(config: str | None, config_from: str | None, work: Path) -> str:
-    if config:
-        return str(config)
-    if not config_from or ":" not in config_from:
-        raise JobError("train needs --config or --config-from PATH:JSONPATH")
-    rel, jsonpath = config_from.split(":", 1)
+def _resolve_path_value(path_from: str, work: Path) -> Any:
+    if ":" not in path_from:
+        raise JobError(f"expected PATH:JSONPATH, got {path_from!r}")
+    rel, jsonpath = path_from.split(":", 1)
     path = Path(rel) if Path(rel).is_absolute() else work / rel
     doc: Any = read_json(path)
     for part in [p for p in jsonpath.split(".") if p]:
         if not isinstance(doc, dict) or part not in doc:
             raise JobError(f"{path}: missing {jsonpath!r}")
         doc = doc[part]
+    return doc
+
+
+def _resolve_config(config: str | None, config_from: str | None, work: Path) -> str:
+    if config:
+        return str(config)
+    if not config_from:
+        raise JobError("train needs --config or --config-from PATH:JSONPATH")
+    doc = _resolve_path_value(config_from, work)
     if not isinstance(doc, str) or not doc:
-        raise JobError(f"{path}: {jsonpath!r} is not a config name")
+        raise JobError(f"{config_from!r} is not a config name")
     return doc
 
 
@@ -1029,6 +1364,12 @@ def cmd_train(args: argparse.Namespace) -> int:
     result = result_path_of(args, job_id)
     run_dir = work / "runs" / job_id / "train"
     config = _resolve_config(args.config, args.config_from, work)
+    envs = args.num_envs
+    if envs is None and getattr(args, "num_envs_from", None):
+        value = _resolve_path_value(args.num_envs_from, work)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise JobError(f"{args.num_envs_from!r} is not a positive num_envs: {value!r}")
+        envs = int(value)
     own = _latest_checkpoint(run_dir)
     fresh = own is None
     if own is not None:
@@ -1057,10 +1398,10 @@ def cmd_train(args: argparse.Namespace) -> int:
             raise JobError("train needs --seed or --from-job")
         resume_host = ckpt
     inner, run_dir, train_result = _train_cmd(
-        args, work, data, job_id, config=config, stage=args.stage, envs=args.num_envs,
+        args, work, data, job_id, config=config, stage=args.stage, envs=envs,
         max_minutes=float(args.max_minutes), resume_host=resume_host, init_host=None,
         iterations=None, quick_test_minutes=args.quick_test_minutes, fresh_clock=fresh,
-        out_dir=run_dir, save_interval=None, seed=None,
+        out_dir=run_dir, save_interval=getattr(args, "save_interval", None), seed=None,
     )
     rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
                       container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
@@ -1068,7 +1409,7 @@ def cmd_train(args: argparse.Namespace) -> int:
     if args.dry_run:
         write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, config=config,
                      stage=args.stage, fresh_clock=fresh, resumed_from=resumed_from,
-                     checkpoint_note=resume_note,
+                     checkpoint_note=resume_note, num_envs=envs,
                      max_minutes=float(args.max_minutes), has_checkpoint=None,
                      last_checkpoint=None)
         return 0
@@ -1307,24 +1648,40 @@ def cmd_body_videos(args: argparse.Namespace) -> int:
                 extra += [flag, str(value)]
         if getattr(args, "standing_only", False):
             extra.append("--standing-only")
-        rc, _ = _run_body_videos(
-            args, work, data, logs, job_id, out_dir, bodies, checkpoints, body_json_dir,
-            extra=extra, replay_raw=getattr(args, "replay_arm", None),
-        )
+        if getattr(args, "side_by_side", False):
+            extra.append("--side-by-side")
+        terrain_raw = getattr(args, "terrain_json_dir", None)
+        terrain_dir = None
+        if terrain_raw:
+            terrain_path = Path(terrain_raw)
+            terrain_dir = terrain_path if terrain_path.is_absolute() else work / "runs" / terrain_path
+        passes = [False, True] if getattr(args, "both_passes", False) else [
+            bool(getattr(args, "terrain", False))]
+        pass_rcs: list[int] = []
+        for terrain_pass in passes:
+            label = f"{job_id}_{'terrain' if terrain_pass else 'flat'}" if len(passes) > 1 else None
+            rc, _ = _run_body_videos(
+                args, work, data, logs, job_id, out_dir, bodies, checkpoints, body_json_dir,
+                extra=extra, replay_raw=getattr(args, "replay_arm", None), label=label,
+                terrain_json_dir=terrain_dir, terrain=terrain_pass,
+            )
+            pass_rcs.append(rc)
         if args.dry_run:
             write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
                          videos_ok=None, complete=None, checkpoints=notes)
             return 0
         doc = read_json(out_dir / "body_videos.json")
         clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
-        complete = bool(rc == 0 and isinstance(doc, dict) and isinstance(doc.get("clips"), list))
+        complete = bool(all(r == 0 for r in pass_rcs) and isinstance(doc, dict)
+                        and isinstance(doc.get("clips"), list))
         videos_ok = bool(complete and _videos_ok(doc))
         write_result(result, job_id, ok=complete, videos_ok=videos_ok, clips=clips,
                      replay_differs=(doc or {}).get("replay_differs"),
                      notes=(doc or {}).get("notes"), complete=complete, checkpoints=hosts,
-                     checkpoint_notes=notes, out_dir=str(out_dir))
+                     checkpoint_notes=notes, out_dir=str(out_dir), pass_rcs=pass_rcs,
+                     terrain_json_dir=str(terrain_dir) if terrain_dir else None)
         print(f"[box_jobs] {job_id} body_videos complete={complete} videos_ok={videos_ok} "
-              f"clips={len(clips)} rc={rc}", flush=True)
+              f"clips={len(clips)} pass_rcs={pass_rcs}", flush=True)
         return 0 if complete else 1
 
     job_id = "J7"
@@ -1408,14 +1765,20 @@ def cmd_camera_stills(args: argparse.Namespace) -> int:
     base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}{job_id.lower()}")
     out_root = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
     results: dict[str, Any] = {}
-    for setup in ("drawer", "pick_place"):
+    setups = [s.strip() for s in str(getattr(args, "setups", None) or "drawer,pick_place").split(",")
+              if s.strip()]
+    candidates = getattr(args, "candidates", None)
+    for setup in setups:
         out_dir = out_root / setup
         out_dir.mkdir(parents=True, exist_ok=True)
         argv = ["--render", "--setup", setup, "--out", to_container(out_dir, data), "--headless"]
+        if candidates:
+            argv += ["--candidates", str(candidates)]
         inner = container_inner("scripts/box/camera_stills.py", argv, data_dir=data,
                                 python_exe=ISAACLAB_SH)
         rc, _ = run_inner(f"{job_id}_{setup}", inner, logs / f"{job_id}_{setup}.log",
-                          container_prefix=base, dry_run=args.dry_run)
+                          container_prefix=base, dry_run=args.dry_run,
+                          timeout_s=getattr(args, "launch_timeout_s", None))
         if args.dry_run:
             results[setup] = {"rc": rc}
             continue
@@ -1435,6 +1798,563 @@ def cmd_camera_stills(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---- S24 queue jobs ------------------------------------------------------------------------------
+def _s24_replay(args: argparse.Namespace) -> str:
+    return getattr(args, "replay_arm", None) or f"data:{S24_REPLAY_ARM_REL}"
+
+
+def _s24_checkpoints(data: Path, bodies: list[str]) -> dict[str, str]:
+    v2 = to_container(data_rel(S24_V2_CKPT_REL, data), data)
+    v21 = to_container(data_rel(S24_V21_CKPT_REL, data), data)
+    mapping = {JOINT_BODY_V2: v2, JOINT_BODY_V3: v2, V21_BODY: v21}
+    return {name: mapping[name] for name in bodies}
+
+
+def _run_one_still(args: argparse.Namespace, data: Path, logs: Path, job_id: str,
+                   out_dir: Path, setup: str, label: str) -> tuple[int, bool]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = ["--render", "--setup", setup, "--out", to_container(out_dir, data), "--headless"]
+    inner = container_inner("scripts/box/camera_stills.py", argv, data_dir=data,
+                            python_exe=ISAACLAB_SH)
+    prefix = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}{job_id.lower()}")
+    rc, _ = run_inner(label, inner, logs / f"{label}.log",
+                      container_prefix=prefix, dry_run=args.dry_run)
+    if args.dry_run:
+        return rc, False
+    doc = read_json(out_dir / f"stills_{setup}.json")
+    return rc, bool(rc == 0 and isinstance(doc, dict) and doc.get("setup") == setup)
+
+
+def _j2_low_baseline(work: Path, scenario: str) -> float | None:
+    res = read_json(work / "results" / "J2.json") or {}
+    bodies = res.get("bodies") if isinstance(res.get("bodies"), dict) else {}
+    row = (((bodies.get(JOINT_BODY_V2) or {}).get("scenarios") or {}).get(scenario) or {})
+    value = _maybe_float(row.get("position_median_m"))
+    if value is not None:
+        return value
+    raw = read_json(work / "runs" / "J2" / "body_test" / f"body_test_{JOINT_BODY_V2}.json")
+    summary = _summarize_body_doc(raw, JOINT_BODY_V2)
+    return _maybe_float(((summary.get("scenarios") or {}).get(scenario) or {}).get("position_median_m"))
+
+
+def _write_halfway_default(result: Path, job_id: str, config: str, **extra: Any) -> None:
+    # Prewrite a no-change decision so a killed or timed-out check still lets J5 train.
+    write_result(result, job_id, ok=False, measured=False, note="J4 not measured",
+                 config=config, changed=False, rule_applied=None, verdicts={}, **extra)
+
+
+def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J0"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    runs = work / "runs" / job_id
+    runs.mkdir(parents=True, exist_ok=True)
+    base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}j0")
+    v2_host = data_rel(S24_V2_CKPT_REL, data)
+    v2 = to_container(v2_host, data)
+    parts_path = runs / "parts.json"
+    parts: dict[str, Any] = {}
+    if not args.dry_run:
+        loaded = read_json(parts_path) or {}
+        if isinstance(loaded.get("parts"), dict):
+            parts = dict(loaded["parts"])
+
+    def part_passed(name: str) -> bool:
+        entry = parts.get(name)
+        return bool(isinstance(entry, dict) and entry.get("ok") is True)
+
+    def store_part(name: str, entry: dict[str, Any]) -> None:
+        parts[name] = entry
+        if not args.dry_run:
+            tmp = parts_path.with_name(parts_path.name + ".tmp")
+            tmp.write_text(json.dumps({"schema": 1, "parts": parts}, indent=2,
+                                      sort_keys=True, default=str) + "\n", encoding="utf-8")
+            os.replace(tmp, parts_path)
+
+    smoke_dir = runs / "smoke"
+    smoke_dir.mkdir(parents=True, exist_ok=True)
+    smoke_result = smoke_dir / "smoke_result.json"
+
+    body_dir = runs / "body_test"
+    terrain_dir = runs / "terrain_test"
+    still_dir = runs / "still"
+    video_dir = runs / "video_clip"
+    speed_dir = runs / "speed"
+    speed_result = speed_dir / "training_result.json"
+    speed_dir.mkdir(parents=True, exist_ok=True)
+
+    if part_passed("smoke"):
+        smoke_ok = True
+    else:
+        smoke_inner = container_inner(
+            "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
+            ["--smoke", "--config", "joint_body_v3", "--num-envs", str(int(args.envs)),
+             "--init", v2, "--out", to_container(smoke_dir, data),
+             "--result", to_container(smoke_result, data), "--headless"],
+            data_dir=data, marker="[train_whole_body] STARTED",
+        )
+        rc_smoke, _ = run_inner(f"{job_id}_smoke", smoke_inner, logs / f"{job_id}_smoke.log",
+                                container_prefix=base, dry_run=args.dry_run)
+        if args.dry_run:
+            smoke_ok = False
+        else:
+            smoke_doc = read_json(smoke_result) or {}
+            smoke_ok = bool(rc_smoke == 0 and smoke_doc.get("smoke_ok") is True
+                            and smoke_doc.get("status", "OK") != "FAILED")
+            store_part("smoke", {"ok": smoke_ok, "rc": rc_smoke})
+
+    if part_passed("body_test"):
+        body_ok = True
+        body_summary = parts["body_test"].get("summary") or {}
+    else:
+        body_extra = ["--scenarios", args.body_scenarios, "--n-override", str(int(args.n))]
+        rc_body, _ = _run_body_test(
+            args, work, data, logs, job_id, body_dir, [JOINT_BODY_V3],
+            {JOINT_BODY_V3: v2}, extra=body_extra, replay_raw=_s24_replay(args),
+            label=f"{job_id}_body_test",
+        )
+        if args.dry_run:
+            body_ok, body_summary = False, {}
+        else:
+            body_doc = read_json(body_dir / f"body_test_{JOINT_BODY_V3}.json")
+            body_summary = _summarize_body_doc(body_doc, JOINT_BODY_V3)
+            body_ok = bool(rc_body == 0 and _body_complete(
+                body_doc, JOINT_BODY_V3, args.body_scenarios.split(",")))
+            store_part("body_test", {"ok": body_ok, "summary": body_summary})
+
+    if part_passed("terrain_test"):
+        terrain_ok = True
+        terrain_cells = parts["terrain_test"].get("cells") or args.terrain_cells.split(",")
+    else:
+        rc_terrain, _ = _run_terrain_test(
+            args, work, data, logs, job_id, terrain_dir, [JOINT_BODY_V3], {JOINT_BODY_V3: v2},
+            cells=args.terrain_cells, n_override=int(args.n), label=f"{job_id}_terrain_test",
+        )
+        if args.dry_run:
+            terrain_ok, terrain_cells = False, args.terrain_cells.split(",")
+        else:
+            terrain_doc = read_json(terrain_dir / f"terrain_test_{JOINT_BODY_V3}.json")
+            terrain_cells = args.terrain_cells.split(",")
+            terrain_ok = bool(rc_terrain == 0 and _terrain_complete(
+                terrain_doc, JOINT_BODY_V3, terrain_cells))
+            store_part("terrain_test", {"ok": terrain_ok, "cells": terrain_cells})
+
+    if part_passed("still"):
+        still_ok = True
+    else:
+        rc_still, still_setup_ok = _run_one_still(
+            args, data, logs, job_id, still_dir, args.still_setup, f"{job_id}_still")
+        still_ok = bool(rc_still == 0 and still_setup_ok)
+        if not args.dry_run:
+            store_part("still", {"ok": still_ok, "rc": rc_still})
+
+    if part_passed("video"):
+        video_ok = True
+    else:
+        video_extra = ["--scenarios", args.body_scenarios, "--max-clips", "1", "--stride", "4"]
+        rc_video, _ = _run_body_videos(
+            args, work, data, logs, job_id, video_dir, [JOINT_BODY_V3], {JOINT_BODY_V3: v2},
+            body_dir, extra=video_extra, replay_raw=_s24_replay(args), label=f"{job_id}_video",
+        )
+        if args.dry_run:
+            video_ok = False
+        else:
+            video_doc = read_json(video_dir / "body_videos.json")
+            video_ok = bool(rc_video == 0 and _videos_ok(video_doc))
+            store_part("video", {"ok": video_ok, "rc": rc_video})
+
+    min_uph = float(args.speed_min_updates_per_hour)
+    if part_passed("speed"):
+        speed_ok = True
+        cached_speed = parts["speed"]
+        updates_per_hour = _maybe_float(cached_speed.get("updates_per_hour"))
+        chosen_envs = int(cached_speed.get("num_envs") or args.speed_envs)
+        lowered = bool(cached_speed.get("lowered"))
+        speed_summary = cached_speed.get("speed") or {}
+    else:
+        speed_inner = container_inner(
+            "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
+            ["--config", "joint_body_v3", "--stage", "long",
+             "--num-envs", str(int(args.speed_envs)),
+             "--iterations", "100000000", "--max-minutes", f"{float(args.speed_minutes):g}",
+             "--quick-test-minutes", "99999", "--save-interval", "250",
+             "--resume", v2, "--fresh-clock", "--out", to_container(speed_dir, data),
+             "--result", to_container(speed_result, data), "--headless"],
+            data_dir=data, marker="[train_whole_body] STARTED",
+        )
+        rc_speed, _ = run_inner(f"{job_id}_speed", speed_inner, logs / f"{job_id}_speed.log",
+                                container_prefix=base, dry_run=args.dry_run)
+        if args.dry_run:
+            speed_ok, updates_per_hour, chosen_envs, lowered, speed_summary = (
+                False, None, None, False, {})
+        else:
+            speed_doc = read_json(speed_result) or {}
+            measured = throughput_from_metrics(speed_dir / "metrics.jsonl")
+            updates_per_hour = _maybe_float(measured.get("updates_per_hour"))
+            if updates_per_hour is not None and updates_per_hour >= min_uph:
+                chosen_envs = int(args.speed_envs)
+            else:
+                chosen_envs = int(args.speed_lowered_envs)
+            lowered = chosen_envs != int(args.speed_envs)
+            speed_ok = bool(rc_speed == 0 and speed_doc.get("status", "OK") != "FAILED"
+                            and measured.get("ok"))
+            speed_summary = {
+                **measured,
+                "updates_per_hour": updates_per_hour,
+                "num_envs_measured": int(args.speed_envs),
+                "min_updates_per_hour": min_uph,
+                "num_envs": chosen_envs,
+                "lowered": lowered,
+                "result_updates_per_hour": speed_doc.get("updates_per_hour"),
+                "minutes": float(args.speed_minutes),
+            }
+            store_part("speed", {"ok": speed_ok, "updates_per_hour": updates_per_hour,
+                                 "num_envs": chosen_envs, "lowered": lowered,
+                                 "speed": speed_summary})
+
+    if args.dry_run:
+        print("[dry-run] forced crash retry proof and upload check probe")
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     smoke_ok=None, body_test_ok=None, terrain_ok=None,
+                     forced_crash_retried=None, still_ok=None, video_ok=None,
+                     speed_ok=None, updates_per_hour=None, num_envs=None, queue_ok=None)
+        return 0
+
+    # The speed run's checkpoint is discarded; J3 starts from the packaged v2 checkpoint.
+    for path in speed_dir.glob("model_*.pt*"):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+    if part_passed("crash"):
+        crash_ok = True
+    else:
+        crash_ok = _forced_crash_retried(data, logs, base, job_id)
+        store_part("crash", {"ok": crash_ok})
+    probe = work / "results" / f"{job_id}_probe.txt"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text(f"job={job_id} run_id={os.environ.get('QUEUE_RUN_ID')} "
+                     f"box_created={os.environ.get('QUEUE_BOX_CREATED')}\n", encoding="utf-8")
+    core_ok = smoke_ok and body_ok and terrain_ok and crash_ok and speed_ok
+    write_result(result, job_id, ok=core_ok, smoke_ok=smoke_ok, body_test_ok=body_ok,
+                 body_test=body_summary, terrain_ok=terrain_ok, terrain=terrain_cells,
+                 forced_crash_retried=crash_ok, still_ok=still_ok, video_ok=video_ok,
+                 speed_ok=speed_ok, speed=speed_summary, updates_per_hour=updates_per_hour,
+                 num_envs=chosen_envs, num_envs_lowered=lowered,
+                 upload_check=f"results/{probe.name}", queue_ok=None)
+    print(f"[box_jobs] {job_id} setup_proof_s24 smoke_ok={smoke_ok} body_test_ok={body_ok} "
+          f"terrain_ok={terrain_ok} crash_retried={crash_ok} speed_ok={speed_ok} "
+          f"updates_per_hour={updates_per_hour} num_envs={chosen_envs} lowered={lowered} "
+          f"still_ok={still_ok} video_ok={video_ok} result={result}", flush=True)
+    return 0 if core_ok else 1
+
+
+def cmd_baseline_tests_s24(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J2"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    # v2.1 first so the v2 terrain JSON is compared against it in the same out dir.
+    bodies = [V21_BODY, JOINT_BODY_V2]
+    checkpoints = _s24_checkpoints(data, bodies)
+    scenarios = [s.strip() for s in str(args.scenarios).split(",") if s.strip()]
+
+    terrain_dir = work / "runs" / job_id / "terrain_test"
+    rc_terrain, _ = _run_terrain_test(
+        args, work, data, logs, job_id, terrain_dir, bodies, checkpoints,
+        label=f"{job_id}_terrain",
+    )
+    body_dir = work / "runs" / job_id / "body_test"
+    body_extra = ["--scenarios", ",".join(scenarios)]
+    rc_body, _ = _run_body_test(
+        args, work, data, logs, job_id, body_dir, bodies, checkpoints,
+        extra=body_extra, replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+    )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     test_ok=None, terrain_ok=None, flat_ok=None)
+        return 0
+
+    terrain: dict[str, Any] = {}
+    terrain_ok = rc_terrain == 0
+    for name in bodies:
+        doc = read_json(terrain_dir / f"terrain_test_{name}.json")
+        complete = _terrain_complete(doc, name)
+        terrain_ok = terrain_ok and complete
+        terrain[name] = {"complete": complete, "cells": _terrain_cells(doc, name)}
+    flat: dict[str, Any] = {}
+    flat_ok = rc_body == 0
+    for name in bodies:
+        doc = read_json(body_dir / f"body_test_{name}.json")
+        complete = _body_complete(doc, name, scenarios)
+        flat_ok = flat_ok and complete
+        flat[name] = _summarize_body_doc(doc, name)
+    ok = bool(terrain_ok and flat_ok)
+    host_checkpoints = {name: str(data_rel(S24_V2_CKPT_REL if name == JOINT_BODY_V2
+                                           else S24_V21_CKPT_REL, data))
+                        for name in bodies}
+    write_result(result, job_id, ok=ok, test_ok=ok, terrain_ok=terrain_ok, flat_ok=flat_ok,
+                 terrain=terrain, bodies=flat, out_dir=str(body_dir),
+                 terrain_out_dir=str(terrain_dir), scenarios=scenarios,
+                 checkpoints=host_checkpoints)
+    print(f"[box_jobs] {job_id} baseline_tests terrain_ok={terrain_ok} flat_ok={flat_ok} "
+          f"rc_terrain={rc_terrain} rc_body={rc_body}", flush=True)
+    return 0 if ok else 1
+
+
+def cmd_halfway_change_s24(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J4"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    try:
+        rule = load_change_rule(getattr(args, "rule", None))
+    except JobError as exc:
+        write_result(result, job_id, ok=False, measured=False, note="J4 not measured",
+                     config="joint_body_v3", changed=False, error=str(exc), verdicts={})
+        print(f"[box_jobs] {job_id} halfway_change rule error: {exc}", flush=True)
+        return 1
+    check = rule["check"]
+    default_config = str(rule["default_config"])
+    _write_halfway_default(result, job_id, default_config)
+    from_job = getattr(args, "from_job", None) or "J3"
+    ckpt_host, ckpt_note = _checkpoint_from_job(work, from_job)
+    if ckpt_host is None and not args.dry_run:
+        _write_halfway_default(result, job_id, default_config,
+                               error=f"no checkpoint for {from_job}", checkpoint_note=ckpt_note)
+        print(f"[box_jobs] {job_id} halfway_change: no checkpoint from {from_job}", flush=True)
+        return 1
+    ckpt_cont = to_container(ckpt_host or (work / "missing_j3.pt"), data)
+    flat_names = [str(name) for name in check["flat_scenarios"]]
+    n_override = int(check["n_override"])
+
+    body_dir = work / "runs" / job_id / "body_test"
+    rc_body, _ = _run_body_test(
+        args, work, data, logs, job_id, body_dir, [JOINT_BODY_V3],
+        {JOINT_BODY_V3: ckpt_cont},
+        extra=["--scenarios", ",".join(flat_names), "--n-override", str(n_override)],
+        replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+    )
+    terrain_name = str(check["terrain_scenario"])
+    terrain_dir = work / "runs" / job_id / "terrain_test"
+    rc_terrain, _ = _run_terrain_test(
+        args, work, data, logs, job_id, terrain_dir, [JOINT_BODY_V3],
+        {JOINT_BODY_V3: ckpt_cont}, cells=terrain_name, n_override=n_override,
+        label=f"{job_id}_terrain_test",
+    )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     measured=None, config=default_config, changed=None, verdicts={})
+        return 0
+
+    body_doc = read_json(body_dir / f"body_test_{JOINT_BODY_V3}.json")
+    terrain_doc = read_json(terrain_dir / f"terrain_test_{JOINT_BODY_V3}.json")
+    body_summary = _summarize_body_doc(body_doc, JOINT_BODY_V3)
+    flat_values = body_summary.get("scenarios") or {}
+    terrain_cells = _terrain_cells(terrain_doc, JOINT_BODY_V3)
+    baseline = _j2_low_baseline(work, str(check["low_position_scenario"]))
+    terrain_metrics_path = work / "runs" / from_job / "train" / "metrics.jsonl"
+    hard = rule["rules"]["hard70"]
+    terrain_window = terrain_level_window(terrain_metrics_path, str(hard["metrics_key"]),
+                                         int(hard["window_updates"]))
+
+    values = {name: flat_values.get(name, {}) for name in flat_names}
+    flat_ok = bool(
+        rc_body == 0 and isinstance(body_doc, dict) and body_doc.get("status") == "MEASURED"
+        and isinstance(flat_values, dict) and flat_values
+    )
+    terrain_ok = bool(
+        rc_terrain == 0 and _terrain_complete(terrain_doc, JOINT_BODY_V3, [terrain_name])
+    )
+    inputs = {
+        "checkpoint": str(ckpt_host),
+        "checkpoint_note": ckpt_note,
+        "flat": values,
+        "terrain": {terrain_name: terrain_cells.get(terrain_name, {})},
+        "terrain_ok": terrain_ok,
+        "terrain_rc": rc_terrain,
+        "terrain_error": None if terrain_ok else (
+            terrain_doc.get("status") if isinstance(terrain_doc, dict) else f"rc={rc_terrain}"
+        ),
+        "j3_terrain_level": terrain_window,
+        "j2_v2_low_position_m": baseline,
+        "metrics_path": str(terrain_metrics_path),
+    }
+    if not flat_ok:
+        # Only a missing flat test disables the whole check; terrain and single values are rule-level.
+        missing = ["body_test"]
+        _write_halfway_default(result, job_id, default_config, inputs=inputs,
+                               missing=missing, terrain_ok=terrain_ok,
+                               checkpoint_note=ckpt_note)
+        print(f"[box_jobs] {job_id} halfway_change not measured missing={missing}", flush=True)
+        return 1
+    decision = evaluate_change_rule(
+        rule, values,
+        baseline_low_position_m=baseline,
+        terrain_start_mean=_maybe_float(terrain_window.get("start_mean")),
+        terrain_end_mean=_maybe_float(terrain_window.get("end_mean")),
+    )
+    notes: list[str] = []
+    if not terrain_ok:
+        notes.append(f"terrain test {terrain_name} not measured")
+    if not terrain_window.get("ok"):
+        notes.append(f"rule hard70 not measured: {terrain_window.get('error')}")
+    write_result(result, job_id, ok=True, measured=True, note="; ".join(notes),
+                 config=decision["config"], chosen_config=decision["config"],
+                 changed=decision["changed"], rule_applied=decision["rule_applied"],
+                 verdicts=decision["verdicts"], values=decision["values"],
+                 inputs=inputs, terrain_ok=terrain_ok, terrain_rc=rc_terrain,
+                 checkpoint=str(ckpt_host), checkpoint_note=ckpt_note)
+    print(f"[box_jobs] {job_id} halfway_change config={decision['config']} "
+          f"rule={decision['rule_applied']} changed={decision['changed']}", flush=True)
+    return 0
+
+
+def cmd_final_tests_s24(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J6"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    bodies = list(args.body)
+    out_root = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+    body_dir = out_root
+    terrain_dir = out_root / "terrain_test"
+    checkpoints, hosts, notes, errors = _resolve_checkpoints(
+        list(args.checkpoint or []), work, data, dry_run=args.dry_run)
+    for name in bodies:
+        if name not in notes:
+            errors.append(f"{name}: no --checkpoint given")
+    last_checkpoint = hosts.get(JOINT_BODY_V3) or next(iter(hosts.values()), None)
+    if errors and not args.dry_run:
+        write_result(result, job_id, ok=False, complete=False, test_ok=False,
+                     errors=errors, checkpoints=hosts, checkpoint_notes=notes,
+                     last_checkpoint=last_checkpoint)
+        print(f"[box_jobs] {job_id} final_tests checkpoint errors={errors}", flush=True)
+        return 1
+    if args.dry_run and errors:
+        resolved: dict[str, str] = {}
+        for spec in args.checkpoint or []:
+            if "=" in spec:
+                name, value = spec.split("=", 1)
+                cpath, _host, _note = _resolve_checkpoint_spec(value, work, data, dry_run=True)
+                if cpath:
+                    resolved[name] = cpath
+        checkpoints = resolved
+
+    rc_body, _ = _run_body_test(
+        args, work, data, logs, job_id, body_dir, bodies, checkpoints,
+        replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+    )
+    terrain_dir.mkdir(parents=True, exist_ok=True)
+    ref_dir = work / "runs" / "J2" / "terrain_test"
+    for ref_path in sorted(ref_dir.glob("terrain_test_*_v2_1.json")):
+        target = terrain_dir / ref_path.name
+        if not target.exists() and ref_path.is_file():
+            target.write_bytes(ref_path.read_bytes())
+    rc_terrain, _ = _run_terrain_test(
+        args, work, data, logs, job_id, terrain_dir, bodies, checkpoints,
+        label=f"{job_id}_terrain_test",
+    )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     test_ok=None, complete=None, checkpoints=hosts)
+        return 0
+    body_summaries: dict[str, Any] = {}
+    terrain_summaries: dict[str, Any] = {}
+    complete = rc_body == 0 and rc_terrain == 0
+    for name in bodies:
+        body_doc = read_json(body_dir / f"body_test_{name}.json")
+        body_ok = _body_complete(body_doc, name)
+        complete = complete and body_ok
+        body_summaries[name] = _summarize_body_doc(body_doc, name)
+        terrain_doc = read_json(terrain_dir / f"terrain_test_{name}.json")
+        terrain_ok = _terrain_complete(terrain_doc, name)
+        complete = complete and terrain_ok
+        terrain_summaries[name] = {"complete": terrain_ok, "cells": _terrain_cells(terrain_doc, name)}
+    write_result(result, job_id, ok=complete, test_ok=complete, complete=complete,
+                 bodies=body_summaries, terrain=terrain_summaries,
+                 checkpoints=hosts, checkpoint_notes=notes, last_checkpoint=last_checkpoint,
+                 out_dir=str(out_root), terrain_out_dir=str(terrain_dir))
+    print(f"[box_jobs] {job_id} final_tests complete={complete} rc_body={rc_body} "
+          f"rc_terrain={rc_terrain}", flush=True)
+    return 0 if complete else 1
+
+
+_TRAIN_WHOLE_BODY = "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py"
+_TRAIN_PRECISE_BODY = "policy/locomotion/plugins/jeplo_lab3/rl/train_precise_body.py"
+
+
+def _slot_missing(label: str, script: str, config: str) -> str | None:
+    script_path = _REPO_ROOT / script
+    if not script_path.is_file():
+        return f"script file missing: {script}"
+    plugin = (_REPO_ROOT / "policy" / "locomotion" / "plugins" / "jeplo_lab3"
+              / "configs" / f"whole_body_{config}.yaml")
+    if label == "separate":
+        task = (_REPO_ROOT / "policy" / "locomotion" / "tasks" / "whole_body_v1"
+                / "configs" / f"{config}.yaml")
+        for path in (plugin, task):
+            if not path.is_file():
+                return f"config file missing: {path.relative_to(_REPO_ROOT).as_posix()}"
+        return None
+    precise_dir = _REPO_ROOT / "policy" / "locomotion" / "tasks" / "precise_body_v1" / "configs"
+    candidates = [precise_dir / f"{config}.yaml", precise_dir / f"whole_body_{config}.yaml",
+                  plugin]
+    if not any(path.is_file() for path in candidates):
+        return f"config file missing: {config}"
+    return None
+
+
+def cmd_next_smoke_s24(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J8"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    out_root = work / "runs" / job_id
+    out_root.mkdir(parents=True, exist_ok=True)
+    entries = [
+        ("separate", args.separate_config, _TRAIN_WHOLE_BODY, "[train_whole_body] STARTED"),
+        ("precise", args.precise_config, _TRAIN_PRECISE_BODY, "[train_precise_body] STARTED"),
+    ]
+    slots: dict[str, Any] = {}
+    any_ran = False
+    all_ok = True
+    for label, config, script, marker in entries:
+        out_dir = out_root / label
+        out_dir.mkdir(parents=True, exist_ok=True)
+        result_file = out_dir / "training_result.json"
+        argv = ["--smoke", "--config", str(config), "--num-envs", str(int(args.envs)),
+                "--out", to_container(out_dir, data),
+                "--result", to_container(result_file, data), "--headless"]
+        inner = container_inner(script, argv, data_dir=data, marker=marker)
+        missing = None if args.dry_run else _slot_missing(label, script, str(config))
+        if missing:
+            slots[label] = {"config": str(config), "script": script, "status": "skipped",
+                            "ok": False, "note": missing}
+            continue
+        any_ran = True
+        rc, _ = run_inner(f"{job_id}_{label}", inner, logs / f"{job_id}_{label}.log",
+                          container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                          dry_run=args.dry_run)
+        if args.dry_run:
+            slots[label] = {"config": str(config), "script": script, "rc": rc,
+                            "status": "dry_run"}
+            continue
+        doc = read_json(result_file) or {}
+        ok = bool(rc == 0 and doc.get("smoke_ok") is True
+                  and doc.get("status", "OK") != "FAILED")
+        slots[label] = {"config": str(config), "script": script,
+                        "status": "ok" if ok else "failed", "ok": ok, "rc": rc,
+                        "smoke_ok": doc.get("smoke_ok")}
+        all_ok = all_ok and ok
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, slots=slots)
+        return 0
+    ok = bool(all_ok and any_ran)
+    write_result(result, job_id, ok=ok, optional=True, slots=slots,
+                 separate_ok=(slots["separate"].get("ok") if slots["separate"].get("status") == "ok" else None),
+                 precise_status=slots["precise"].get("status"),
+                 precise_note=slots["precise"].get("note"))
+    print(f"[box_jobs] {job_id} next_smoke ok={ok} slots={slots}", flush=True)
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="job", required=True)
@@ -1452,6 +2372,11 @@ def build_parser() -> argparse.ArgumentParser:
         ("body_videos", cmd_body_videos, None),
         ("go_no_go", cmd_go_no_go, None),
         ("camera_stills", cmd_camera_stills, None),
+        ("setup_proof_s24", cmd_setup_proof_s24, None),
+        ("baseline_tests", cmd_baseline_tests_s24, None),
+        ("halfway_change", cmd_halfway_change_s24, None),
+        ("final_tests", cmd_final_tests_s24, None),
+        ("next_smoke", cmd_next_smoke_s24, None),
     ):
         sp = sub.add_parser(name)
         _add_common(sp)
@@ -1466,6 +2391,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--from-job", default=None)
     sp.add_argument("--seed", default=None)
     sp.add_argument("--num-envs", type=int, default=None)
+    sp.add_argument("--num-envs-from", default=None)
+    sp.add_argument("--save-interval", type=int, default=None)
     sp.add_argument("--quick-test-minutes", type=float, default=None)
     sp = sub.choices["body_test"]
     sp.add_argument("--job-id", default=None)
@@ -1487,6 +2414,10 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--fps", type=int, default=None)
     sp.add_argument("--standing-only", action="store_true")
     sp.add_argument("--replay-arm", default=None)
+    sp.add_argument("--terrain-json-dir", default=None)
+    sp.add_argument("--terrain", action="store_true")
+    sp.add_argument("--both-passes", action="store_true")
+    sp.add_argument("--side-by-side", action="store_true")
     sp = sub.choices["go_no_go"]
     sp.add_argument("--job-id", default="J3")
     sp.add_argument("--go-rule", default=None)
@@ -1497,6 +2428,41 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.choices["camera_stills"]
     sp.add_argument("--job-id", default="J7")
     sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--setups", default=None)
+    sp.add_argument("--candidates", default=None)
+    sp.add_argument("--launch-timeout-s", type=float, default=None)
+    sp = sub.choices["setup_proof_s24"]
+    sp.add_argument("--job-id", default="J0")
+    sp.add_argument("--envs", type=int, required=True)
+    sp.add_argument("--n", type=int, required=True)
+    sp.add_argument("--body-scenarios", required=True)
+    sp.add_argument("--terrain-cells", required=True)
+    sp.add_argument("--still-setup", required=True)
+    sp.add_argument("--speed-envs", type=int, required=True)
+    sp.add_argument("--speed-lowered-envs", type=int, required=True)
+    sp.add_argument("--speed-min-updates-per-hour", type=float, required=True)
+    sp.add_argument("--speed-minutes", type=float, required=True)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["baseline_tests"]
+    sp.add_argument("--job-id", default="J2")
+    sp.add_argument("--scenarios", required=True)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["halfway_change"]
+    sp.add_argument("--job-id", default="J4")
+    sp.add_argument("--from-job", default="J3")
+    sp.add_argument("--rule", default=None)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["final_tests"]
+    sp.add_argument("--job-id", default="J6")
+    sp.add_argument("--body", nargs="+", required=True)
+    sp.add_argument("--checkpoint", action="append", default=None)
+    sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["next_smoke"]
+    sp.add_argument("--job-id", default="J8")
+    sp.add_argument("--separate-config", required=True)
+    sp.add_argument("--precise-config", required=True)
+    sp.add_argument("--envs", type=int, required=True)
     return ap
 
 

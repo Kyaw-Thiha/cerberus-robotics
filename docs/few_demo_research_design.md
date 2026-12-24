@@ -1,11 +1,11 @@
 # Few demo skills: detailed research design (for agents)
 
-Version 3, 2026-12-23 (S22 results added; reasons for expecting a gain revised; level body and hand angle added to the recipe). Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
+Version 4, 2026-12-24 (S23 results; arm cameras only; stairs and boxes in the recipe). Version 3: S22 results, reasons for expecting a gain revised. Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
 Human summary: `claude/few_demo_research_plan.html`. If the two disagree, stop and ask the planner.
 
-**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session23_handoff.md`: recipe fixes for the joint body (part of 2).
+**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session24_handoff.md`: arm camera, free checks, and the joint body recipe with stairs and boxes (part of 2).
 
-**What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session23_handoff.md`.
+**What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session24_handoff.md`.
 
 **Labels.** MEASURED (we ran it), PAPER (reported by a cited paper), INFERRED (our estimate), NOT RUN. Design choices are DECIDED (Kevin agreed in discussion), PROPOSED (planner's choice, open to change) or OPEN.
 
@@ -64,19 +64,22 @@ Read level: F = we read methods and results, P = partly read (extracts of the re
 
 ## 4. Current state of Cerberus
 
-MEASURED, single training seed unless noted, 95% intervals. Source: S22 final report, 2026-12-23. Nearly flat ground.
+MEASURED, one training seed, 95% intervals for v2. Source: S23 final report, 2026-12-24. Nearly flat ground. `reached` = within 5 cm and 20 degrees for 1 second.
 
-| Test | n | Joint body v1: no fall | v2.1: no fall | Joint: hand error | v2.1: hand error |
+| Test | n | No fall: joint v2 (v2.1) | Reached: S22 body, joint v2 (v2.1) | Position error: S22 body, joint v2 (v2.1) | Angle error: S22 body, joint v2 (v2.1) |
 |---|---|---|---|---|---|
-| Standing, targets as in training | 1,024 | 100% (99.6 to 100) | 98.5% (97.6 to 99.1) | 1.3 cm | 5.7 cm |
-| Standing, old official test (487 of 1,024 targets outside the training range) | 1,024 | 95.8% (94.4 to 96.9) | 82.6% (80.2 to 84.8) | 3.7 cm | 7.6 cm |
-| Low targets | 256 | 100% (98.5 to 100) | 99.6% (97.8 to 99.9) | 13.1 cm | 38.7 cm |
-| Replayed demo path | 256 | 100% (98.5 to 100) | 100% (98.5 to 100) | 1.1 cm | 5.8 cm |
-| Walking 0.5 m/s, arm stowed | 1,024 | 99.7% (99.1 to 99.9) | 100% (99.6 to 100) | 1.2 cm | 4.3 cm |
+| Standing, normal targets | 1,024 | 99.9% (99.2) | 15.5, 89.0 [86.9 to 90.7] (31.4) | 1.3, 2.8 cm (6.0) | 35.4, 2.5 deg (10.3) |
+| Standing, low targets | 256 | 100% (99.6) | 0.8, 28.1 [23.0 to 33.9] (17.6) | 8.2, 6.2 cm (12.7) | 40.1, 3.8 deg (11.1) |
+| Standing, high targets | 256 | 100% (99.6) | 8.6, 84.4 [79.4 to 88.3] (0.4) | 2.2, 3.1 cm (12.6) | 37.7, 2.9 deg (15.6) |
+| Demo path, 2.5x speed | 256 | 100% (100) | use the errors | 0.8, 3.9 cm (6.5) | 50.2, 2.4 deg (11.2) |
+| Walking, arm stowed | 1,024 | 98.9% (100) | 99.4, 98.9 (64.7) | 1.2, 2.3 cm (4.3) | 13.9, 1.5 deg (6.1) |
+| Walking while reaching | 256 | 98.8% (98.4) | 9.4, 79.3 [73.9 to 83.8] (18.8) | 2.5, 3.0 cm (6.0) | 36.7, 3.7 deg (10.2) |
 
-The first row was added after the run. Joint body: `go2_arx5_joint_body_v1_undertrained`, 3,494 updates, about 625 updates per hour on one L40S.
+Checkpoint: `go2_arx5_joint_body_v2_partial` (3,494 updates in S22, 2,489 in S23, about 640 per hour on one L40S). Not good enough to freeze.
 
-**Known weaknesses of joint body v1:** hand angle 35 to 70 degrees off when reaching (v2.1: 10 to 30); low targets 13.1 cm off; leans while walking (seen in video, size not measured; no reward asked for a level body); can tip backwards on targets behind the robot (now out of scope); rough ground not trained or tested. Being fixed in S23.
+**Still wrong:** average walking roll 8.2 degrees to the left (S22 15.4, v2.1 0.4), also with the arm stowed, so hard arm poses are not the cause; low targets end 4.4 cm short and 3.1 cm high; position got slightly worse while the angle was fixed. **Not trained or tested by the joint body:** stairs, boxes, rough ground.
+
+**The low test changed.** Only 26% of the old low targets could be reached at the right angle. S23 builds targets from legal poses, so S22's 13.1 cm and S23's low numbers are not comparable. Whether the robot can hold these poses (balance, motor limits) is checked in S24.
 
 **What changed in our reasoning:**
 
@@ -85,14 +88,14 @@ The first row was added after the run. Joint body: `go2_arx5_joint_body_v1_under
 3. **Counter pick may show no gap at all** once both bodies use the same precise arm controller. That supports H2 and makes the floor pick the key test.
 4. **"Success" in S22 test and video names meant "did not fall".** From S23: `no_fall` and `reached` are separate. `reached` = within 5 cm and 20 degrees for 1 s.
 
-**Skills:** the drawer student (42/50) and pick and place (13/50) used a camera fixed in the room. They do not count for gate 4 and must be retrained with wrist + robot-mounted front camera. Also open: the drawer student scored 25/50 with the base pinned, unexplained; the drawer teacher's 256/256 is on selection seeds; how many steps ACT executes before predicting again.
+**Skills:** the drawer student (42/50) and pick and place (13/50) used a camera fixed in the room. They do not count for gate 4 and must be retrained with the arm camera. Also open: the drawer student scored 25/50 with the base pinned, unexplained; the drawer teacher's 256/256 is on selection seeds; how many steps ACT executes before predicting again.
 
 ## 5. System layers and interface
 
 | Layer | Input | Output | Status |
 |---|---|---|---|
 | Planner | instruction, scene state | skill order | exists, not part of this study |
-| Skill policy | wrist + robot-mounted front camera, proprioception (and language for a VLA) | interface commands, as chunks | ACT first, then VLA |
+| Skill policy | **arm-mounted camera only** (DECIDED, Kevin 2026-12-24), proprioception (and language for a VLA) | interface commands, as chunks | ACT first, then VLA |
 | Body controller | interface commands, LiDAR, proprioception | 12 leg targets + arm joint PD | this study |
 
 **Shared command interface (same for both bodies, non-negotiable):** 6 arm joint targets, gripper, base velocity (vx, vy, yaw rate), body roll and pitch, body height. Based on [1]; body height is our addition so that the skill policy can ask for a crouch. PROPOSED: exact ranges and rates, to be fixed in the handoff.
@@ -118,7 +121,9 @@ Start from the JEPLO training code. Change:
 | Target area | none | in front of the robot only; it can turn around | DECIDED, Kevin 2026-12-23 |
 | Hand targets | none | reachable poses from floor to high shelf, sampled together with velocity commands | DECIDED |
 | Disturbance | pushes, base mass | plus payload 0 to 0.6 kg and force pulses up to 30 N at the hand | PROPOSED, from S21 |
-| Terrain | full curriculum | flat first, then JEPLO's terrain. Skills are tested on flat floors | PROPOSED |
+| Terrain | full curriculum | half of the robots on JEPLO's terrain with the arm stowed, half on nearly flat ground using the arm, as in QLIMB [6]. On hard terrain only roll is penalised. Skills are tested on flat floors | DECIDED, Kevin 2026-12-24 |
+
+**Arm camera.** One camera on the wrist by default; mount, lens and a "look" pose per skill are chosen in S24 by visibility of target and fingertips. UMI on Legs [16] uses only a wrist camera on the same robot. SLIM [12] uses one wrist camera and rewards a pose with a good view; without that reward its full task success fell from 78 to 5%. Very wide wrist views may need more demos [17], so take the narrowest lens that sees enough. Same camera for both bodies. Risk: VLAs are often trained with more than one view.
 
 No cameras, demos or objects in this stage. Occlusion of the LiDAR by the arm must be simulated or masked; check it before training.
 
@@ -185,9 +190,9 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
 | 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
-| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 trained (S22), v2 partial with the fixed recipe (S23: hand angle solved; low reach, fast replay and walking lean miss their goals), conversion NOT RUN |
+| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 with stairs and boxes (S24). Conversion NOT RUN |
 | 3 | Separate body: train, test alone | Section 6.4 no fall gates | NOT RUN |
-| 4 | Drawer skill, base free, robot-mounted cameras | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
+| 4 | Drawer skill, base free, arm camera | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
 | 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |
 | 5b | Train bodies 2 and 3 of each condition with frozen settings | Each passes the section 6.4 no fall gates | NOT RUN |
 | 6a | Main test, first step: floor pick, 25 and 100 demos, cells A to D | 24 runs. **Decision point** below | NOT RUN |
@@ -275,12 +280,13 @@ Kevin approved the first step (6a) in outline on 2026-12-23. The account balance
 | 3 | Repeats of the bodies | 3 per condition. Kevin agreed 2026-12-23 | closed |
 | 4 | Success target for "demos needed" | 0.7, fixed after the pilot | planner |
 | 5 | VLA model | GR00T first, check memory | planner |
-| 6 | How much terrain in pretraining | Flat first, JEPLO terrain second | planner |
+| 6 | How much terrain in pretraining | Half of the robots. Kevin agreed 2026-12-24 to include it now | closed |
+| 7 | Schedule for the final bodies | One clean run from `joint_body_v1_init`; S24 proposes the length. If it needs the full 8,500 or so updates of v1 to v3, that is about 13 h and 14 USD per body, 86 USD for six | planner, then Kevin |
 
 ## 16. Rules for agents using this doc
 
-- Follow section 8 of `claude/session23_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
-- Bodies trained while the recipe is still changing (v1, v2) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
+- Follow section 8 of `claude/session24_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
+- Bodies trained while the recipe is still changing (v1, v2, v3) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
 - Do not start an experiment before its gate is passed, and do not add experiments.
 - Reuse published code and recipes first; record each in `docs/techniques.md` with its licence.
 - Report every number with n, seeds, interval and label. Report negative results.
@@ -303,3 +309,5 @@ Kevin approved the first step (6a) in outline on 2026-12-23. The account balance
 13. Wang et al. 2026. HumanoidArena: Benchmarking Egocentric Hierarchical Whole-body Learning. [2606.17833](https://www.alphaxiv.org/abs/2606.17833?utm_source=alphaxiv-mcp&utm_medium=mcp)
 14. Wang et al. 2026. Cross-Terrain VLA: Vision-Language-Action Learning for Coordinated Quadrupedal Mobile Manipulation across Terrains. [2612.21441](https://www.alphaxiv.org/abs/2612.21441?utm_source=alphaxiv-mcp&utm_medium=mcp)
 15. Chand, Villa Floran 2026. How Many Demonstrations Does a VLA Need? On the Sample Efficiency of VLA Finetuning. [2611.09964](https://www.alphaxiv.org/abs/2611.09964?utm_source=alphaxiv-mcp&utm_medium=mcp)
+16. Ha et al. 2024. UMI on Legs: Making Manipulation Policies Mobile with Manipulation-Centric Whole-body Controllers. [2407.10353](https://www.alphaxiv.org/abs/2407.10353?utm_source=alphaxiv-mcp&utm_medium=mcp)
+17. Duan et al. 2026. Assessing the Marginal Utility of Exocentric Head Views in UMI-Style Large-FoV Wrist-Camera Manipulation. [2610.14075](https://www.alphaxiv.org/abs/2610.14075?utm_source=alphaxiv-mcp&utm_medium=mcp)

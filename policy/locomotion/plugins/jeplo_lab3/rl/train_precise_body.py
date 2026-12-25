@@ -11,6 +11,7 @@ import argparse
 import importlib.util
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -36,16 +37,33 @@ def _twb():
     return module
 
 
+def _looks_like_training_config(path: Path) -> bool:
+    import yaml
+
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = yaml.safe_load(handle)
+    except (OSError, yaml.YAMLError):
+        return False
+    return isinstance(data, dict) and isinstance(data.get("training"), dict)
+
+
 def resolve_training_config(config_arg: str | None) -> Path:
     if config_arg is None:
         return PRECISE_CONFIG_DIR / "precise_controller_v1.yaml"
     path = Path(config_arg)
     if path.suffix in (".yaml", ".yml"):
         return path
-    candidate = PRECISE_CONFIG_DIR / f"{Path(config_arg).name}.yaml"
-    if candidate.is_file():
-        return candidate
-    return TRAIN_CONFIG_DIR / f"whole_body_{Path(config_arg).name}.yaml"
+    name = Path(config_arg).name
+    precise = PRECISE_CONFIG_DIR / f"{name}.yaml"
+    if precise.is_file() and _looks_like_training_config(precise):
+        return precise
+    plugin = TRAIN_CONFIG_DIR / f"whole_body_{name}.yaml"
+    if plugin.is_file():
+        return plugin
+    if precise.is_file():
+        return precise
+    return plugin
 
 
 def load_training_config(config_arg: str | None) -> dict[str, Any]:
@@ -57,6 +75,11 @@ def load_training_config(config_arg: str | None) -> dict[str, Any]:
         cfg = yaml.safe_load(handle)
     if not isinstance(cfg, dict):
         raise ValueError(f"training config {path} did not parse to a mapping")
+    if "extends" in cfg:
+        extends = cfg.pop("extends")
+        if not isinstance(extends, str) or not extends:
+            raise ValueError(f"training config {path} extends must be a config name")
+        cfg = twb._load_task_config_module().deep_merge(load_training_config(extends), cfg)
     twb._validate_training_config(cfg, path)
     return cfg
 
@@ -94,6 +117,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--quick-test-minutes", dest="quick_test_minutes", type=float, default=None)
     parser.add_argument("--result", type=str, default=None)
     parser.add_argument("--dataset", type=str, default=None, help="rollout shard dir(s) or npz files, comma separated")
+    parser.add_argument("--device", type=str, default=None)
+    parser.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true", default=False)
     parser.add_argument("--smoke", action="store_true", default=False)
     parser.add_argument("--probe", action="store_true", default=False)
     parser.add_argument("--headless", action="store_true", default=False)
@@ -121,6 +146,101 @@ def _reference_shards(dataset_arg: str | None, *, allow_missing: bool) -> tuple[
 
 def _print_started(num_envs: int, device: str, task_name: str) -> None:
     print(f"[train_precise_body] STARTED num_envs={num_envs} device={device} task={task_name}", flush=True)
+
+
+def _dry_run_plan(args: argparse.Namespace, train_cfg: dict, task_cfg: dict, task_name: str) -> dict[str, Any]:
+    shards = _reference_shards(args.dataset, allow_missing=True)
+    missing = [path for path in shards if not Path(path).is_file()]
+    init_exists = None if not args.init else Path(args.init).is_file()
+    resume_exists = None if not args.resume else Path(args.resume).is_file()
+    stages = task_cfg.get("stages") or {}
+    stage_name = "full" if args.stage == "long" else str(args.stage)
+    return {
+        "status": "DRY_RUN",
+        "task_config": task_name,
+        "task_config_name": task_cfg.get("name"),
+        "task_config_hash": _twb().task_config_hash(task_cfg),
+        "flat_ground": float((task_cfg.get("ground") or {}).get("hard_share", 0.0)) == 0.0,
+        "arm_driver": (task_cfg.get("switches") or {}).get("arm_driver"),
+        "stage": args.stage,
+        "env_stage": stage_name,
+        "num_envs": int(train_cfg["training"]["num_envs"]),
+        "iterations": int(train_cfg["training"]["iterations"]),
+        "save_interval": int(train_cfg["training"]["save_interval"]),
+        "time_save_interval_s": float((train_cfg.get("run") or {}).get("time_save_interval_s", 240.0)),
+        "max_gpu_memory_gb": float((train_cfg.get("run") or {}).get("max_gpu_memory_gb", 15.0)),
+        "critic_only_updates": int((train_cfg.get("algorithm") or {}).get("critic_only_updates", 0)),
+        "reference_shards": list(shards),
+        "reference_shards_missing": missing,
+        "reference_window_steps": int(task_cfg.get("reference_window_steps", 0)) or None,
+        "init": args.init,
+        "init_exists": init_exists,
+        "resume": args.resume,
+        "resume_exists": resume_exists,
+        "dataset_ok": bool(shards) and not missing,
+    }
+
+
+def run_training(
+    env,
+    task_cfg: dict,
+    train_cfg: dict,
+    log_dir: str,
+    device: str,
+    stage: str,
+    init_path: str | None = None,
+    resume_path: str | None = None,
+    result_path: str | Path | None = None,
+    fresh_clock: bool = False,
+):
+    """Like train_whole_body.run_training but uses PreciseRunner (time saves, SIGTERM, GPU cap)."""
+    from policy.locomotion.plugins.jeplo_lab3.rl.precise_runner import PreciseRunner
+
+    twb = _twb()
+    budget_minutes = train_cfg.get("run", {}).get("max_minutes")
+    runner = PreciseRunner(
+        env,
+        train_cfg,
+        task_cfg,
+        log_dir=log_dir,
+        device=device,
+        stage=stage,
+        time_budget_s=None if budget_minutes is None else float(budget_minutes) * 60.0,
+        max_minutes=budget_minutes,
+    )
+    if init_path:
+        # fresh_clock: keep the new run's time budget instead of the donor checkpoint's clock.
+        runner.load(init_path, load_optimizer=False, fresh_clock=True)
+        if int(runner.alg.critic_only_updates) > 0:
+            # Warm start: critic-only first, after the observation/reward change.
+            runner.alg.restart_critic_only()
+    if resume_path:
+        runner.load(resume_path, load_optimizer=True, fresh_clock=fresh_clock)
+    updates_before = int(runner.alg.updates_done)
+    started = time.monotonic()
+    try:
+        learn_result = runner.learn(int(train_cfg["training"]["iterations"]))
+    except BaseException:
+        if runner.last_checkpoint is not None:
+            payload = twb._runner_payload(
+                runner,
+                updates_this_run=int(runner.alg.updates_done) - updates_before,
+                minutes=(time.monotonic() - started) / 60.0,
+                smoke_ok=None,
+                status="FAILED",
+            )
+            twb.write_result(result_path, payload)
+        raise
+    minutes = (time.monotonic() - started) / 60.0
+    payload = twb._runner_payload(
+        runner, updates_this_run=int(learn_result["updates_run"]), minutes=minutes, smoke_ok=None
+    )
+    payload["stopped_by_time"] = bool(learn_result["stopped_by_time"])
+    payload["stopped_by_signal"] = bool(runner.stopped_by_signal)
+    payload["stopped_by_memory"] = bool(runner.stopped_by_memory)
+    payload["peak_gpu_memory_gb"] = float(runner.peak_gpu_gb())
+    payload["restart_events"] = runner.restart_events
+    return runner, payload
 
 
 def _run_after_launch(args, train_cfg: dict, task_cfg: dict, task_name: str, log_dir: str):
@@ -192,7 +312,7 @@ def _run_after_launch(args, train_cfg: dict, task_cfg: dict, task_name: str, log
         elif getattr(args, "probe", False):
             payload = twb.run_probe_on_env(env, task_cfg, train_cfg, log_dir, device, result_path=result_path)
         else:
-            _, payload = twb.run_training(
+            _, payload = run_training(
                 env,
                 task_cfg,
                 train_cfg,
@@ -214,17 +334,30 @@ def _run_after_launch(args, train_cfg: dict, task_cfg: dict, task_name: str, log
 
 
 def main(argv=None) -> int:
+    argv_list = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
-    from isaaclab.app import AppLauncher
+    cpu_only = any(a in ("--dry-run", "--dry_run", "-h", "--help") for a in argv_list)
+    if not cpu_only:
+        from common.cerberus_compat.launcher import add_launcher_args
 
-    from common.cerberus_compat.launcher import add_launcher_args
-
-    add_launcher_args(parser)
-    args = parser.parse_args(argv)
+        add_launcher_args(parser)
+    args = parser.parse_args(argv_list)
     twb = _twb()
     train_cfg = twb.apply_overrides(load_training_config(args.config), args)
     task_name = str(train_cfg["task_config"])
     task_cfg = load_task_config(task_name)
+    if getattr(args, "dry_run", False):
+        import yaml as _yaml
+
+        plan = _dry_run_plan(args, train_cfg, task_cfg, task_name)
+        plan["task_config_yaml"] = str(resolve_task_config_path(task_name))
+        with open(resolve_task_config_path(task_name), encoding="utf-8") as handle:
+            raw_task = _yaml.safe_load(handle)
+        plan["task_extends"] = raw_task.get("extends")
+        print(json.dumps(plan, indent=2, sort_keys=True, default=str))
+        return 0
+    from isaaclab.app import AppLauncher
+
     log_dir = twb.make_log_dir(train_cfg, args.out)
     twb.launch_and_run(
         args, task_cfg, train_cfg, task_name, log_dir, AppLauncher, _run_after_launch

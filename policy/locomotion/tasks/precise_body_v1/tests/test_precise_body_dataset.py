@@ -62,15 +62,16 @@ def _write(tmp_path: Path, stem: str, arrays: dict[str, np.ndarray], meta: dict 
     return npz
 
 
-def test_dataset_config_states_filter_and_paper_cutoffs():
+def test_dataset_config_states_filter_and_raised_cutoffs():
+    # Paper cutoffs x4 after the hand-path shift measurement (s25_status/next/next.md).
     cfg = dataset.load_dataset_config("dataset_v1")
     smoothing = cfg["smoothing"]
     assert smoothing["filter"] == "butterworth"
     assert smoothing["order"] == 2
     assert smoothing["zero_phase"] is True
-    assert smoothing["cutoffs_hz"]["body_roll"] == pytest.approx(0.17)
-    assert smoothing["cutoffs_hz"]["body_pitch"] == pytest.approx(0.11)
-    assert smoothing["cutoffs_hz"]["arm_joint_pos"]["joint1"] == pytest.approx(0.27)
+    assert smoothing["cutoffs_hz"]["body_roll"] == pytest.approx(0.68)
+    assert smoothing["cutoffs_hz"]["body_pitch"] == pytest.approx(0.44)
+    assert smoothing["cutoffs_hz"]["arm_joint_pos"]["joint1"] == pytest.approx(1.08)
     assert cfg["rate_hz"] == 50
     assert cfg["sampler"]["window_steps"] == 50
 

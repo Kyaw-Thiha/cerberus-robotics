@@ -1,0 +1,18 @@
+extends: precise_controller_v1
+
+meta:
+  schema: 1
+  name: whole_body_precise_practice_v1
+
+task_config: precise_practice_v1
+
+training:
+  num_envs: 2048
+
+algorithm:
+  critic_only_updates: 10
+
+run:
+  quick_test_minutes: 99999
+  time_save_interval_s: 240.0
+  max_gpu_memory_gb: 15.0

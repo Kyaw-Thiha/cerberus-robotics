@@ -142,6 +142,8 @@ def test_body_command_terms_flat_only_and_hard_keeps_jeplo_terms():
         "command_roll": torch.tensor([0.0, -0.1, 0.1, 0.2]),
         "command_pitch": torch.tensor([0.0, 0.2, -0.05, 0.0]),
         "command_height": torch.tensor([0.38, 0.32, 0.40, 0.28]),
+        "command_xy": torch.zeros((n, 2)),
+        "base_lin_vel_xy": torch.zeros((n, 2)),
         "joint_pos_penalty_l1": torch.ones(n),
         "hip_pos_penalty_l1": torch.ones(n),
         "target_family": torch.zeros(n, dtype=torch.long),

@@ -526,13 +526,20 @@ def validate_config(config: Mapping[str, Any]) -> None:
     )
 
 
+_PRECISE_CONFIG_DIR: Path = Path(__file__).resolve().parents[1] / "precise_body_v1" / "configs"
+
+
 def _resolve_path(name_or_path: str | Path) -> Path:
     path = Path(name_or_path)
-    if not path.suffix:
-        path = CONFIG_DIR / f"{name_or_path}.yaml"
-    if not path.is_file():
+    if path.suffix:
+        if path.is_file():
+            return path
         raise FileNotFoundError(f"whole-body config not found at {path}")
-    return path
+    candidates = [CONFIG_DIR / f"{name_or_path}.yaml", _PRECISE_CONFIG_DIR / f"{name_or_path}.yaml"]
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(f"whole-body config not found at {candidates[0]}")
 
 
 def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:

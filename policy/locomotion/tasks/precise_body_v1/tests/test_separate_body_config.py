@@ -24,7 +24,7 @@ def _load():
 
 config = _load()
 
-# Every difference allowed between joint_body_v3 and separate_body_v1 (after extends):
+# Every difference allowed between joint_body_v4 and separate_body_v1 (after extends):
 # hidden hand target, hand rewards off, random arm, sampled body commands with tracking rewards.
 ALLOWED_TASK_DIFFS: dict[str, object] = {
     "name": "separate_body_v1",
@@ -84,12 +84,12 @@ def _diff(left: dict, right: dict) -> dict[str, tuple[object, object]]:
 
 
 def test_separate_body_differs_from_joint_body_only_on_the_allowed_list():
-    joint = config.load_config("joint_body_v3")
+    joint = config.load_config("joint_body_v4")
     separate = config.load_config("separate_body_v1")
     diffs = _diff(_flatten(joint), _flatten(separate))
     for key, (old, new) in diffs.items():
         print(f"DIFF {key}: {old!r} -> {new!r}")
-    assert diffs, "separate_body_v1 must differ from joint_body_v3"
+    assert diffs, "separate_body_v1 must differ from joint_body_v4"
     unexpected = sorted(set(diffs) - set(ALLOWED_TASK_DIFFS))
     assert not unexpected, f"differences not on the allowed list: {unexpected}"
     for key, (old, new) in diffs.items():
@@ -103,6 +103,7 @@ def test_separate_body_differs_from_joint_body_only_on_the_allowed_list():
     for line in ALLOWED_BEHAVIOUR_DIFFS:
         print(f"ALLOWED BEHAVIOUR DIFF: {line}")
     assert separate["switches"]["hand_goal_seen"] is False
+    assert separate["ground"]["arm_mode"] == joint["ground"]["arm_mode"] == "lock"
     assert "body_commands" in separate and "body_commands" not in joint
     assert separate["switches"]["network"] == joint["switches"]["network"] == "jeplo_cts"
     assert separate["switches"]["terrain_sensor"] == joint["switches"]["terrain_sensor"] == "lidar"
@@ -120,7 +121,7 @@ def test_separate_training_config_differs_only_in_name_and_task_config():
             data = config.deep_merge(base, data)
         return data
 
-    joint = load_training("joint_body_v3")
+    joint = load_training("joint_body_v4")
     separate = load_training("separate_body_v1")
     diffs = _diff(_flatten(joint), _flatten(separate))
     for key, (old, new) in diffs.items():

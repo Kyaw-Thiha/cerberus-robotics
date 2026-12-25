@@ -196,7 +196,12 @@ def test_cards_do_not_copy_joint_names_or_action_and_mapping_reads_sources():
     assert names == [
         "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
         "go2_arx5_joint_body_v3", "go2_arx5_joint_body_v4", "go2_arx5_locomotion_v2_1",
+        "go2_arx5_precise_practice_v1",
     ]
+    precise = common.load_card("go2_arx5_precise_practice_v1")
+    assert precise["command"]["spec"] == "precise_body_command" and precise["command"]["dim"] == 13
+    assert precise["backend"].endswith("precise_body:PrecisePracticeBody")
+    assert precise["task_config"] == "precise_practice_v1"
     v1 = common.load_card("go2_arx5_joint_body_v1")
     v21 = common.load_card("go2_arx5_locomotion_v2_1")
     v2 = common.load_card("go2_arx5_joint_body_v2")
@@ -273,6 +278,7 @@ def test_register_bodies():
         expected = [
             "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
             "go2_arx5_joint_body_v3", "go2_arx5_joint_body_v4", "go2_arx5_locomotion_v2_1",
+            "go2_arx5_precise_practice_v1",
         ]
         assert bodies_pkg.register_bodies() == expected
         assert bodies_pkg.register_bodies() == expected
@@ -1085,3 +1091,23 @@ def test_videos_black_clip_writes_videos_not_ok(tmp_path, monkeypatch, capsys):
     assert payload["videos_ok"] is False and payload["status"] == "PARTIAL"
     assert payload["clips"][0]["status"] == "BLACK" and payload["clips"][0]["black"] is True
     assert "BLACK" in capsys.readouterr().out
+
+
+def test_card_command_spec_is_selected_by_name_and_precise_config_resolves():
+    import inspect
+
+    card = dict(common.load_card("go2_arx5_joint_body_v4"))
+    spec = common.command_specs_by_name()["precise_body_command"]
+    card["command"] = {
+        "spec": spec.name,
+        "dim": spec.dim,
+        "fields": common.command_spec_reference(spec.name),
+    }
+    common.validate_card(card)
+    bad = dict(card)
+    bad["command"] = {**card["command"], "spec": "not_a_spec"}
+    with pytest.raises(ValueError, match="CommandSpec"):
+        common.validate_card(bad)
+    precise = common.task_config("precise_body_v1")
+    assert precise["name"] == "precise_body_v1"
+    assert "task_id" in inspect.signature(common.setup_whole_body_play).parameters

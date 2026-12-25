@@ -15,20 +15,22 @@ units:
   command.base_yaw_rate: rad/s
 smoothing:
   # PAPER Appendix D.3 (QuadArm-VLA Table 9.3): 2nd-order zero-phase Butterworth low-pass.
+  # Cutoffs raised x4 from the paper values: the paper cutoffs moved the hand path >2 cm median
+  # on fake moves and up to 2.5 cm on real v3 logs (measured, see s25_status/next/next.md).
   filter: butterworth
   order: 2
   zero_phase: true
   cutoffs_hz:
-    body_roll: 0.17
-    body_pitch: 0.11
-    body_height: 0.17   # PROPOSED (the paper has no height command)
+    body_roll: 0.68
+    body_pitch: 0.44
+    body_height: 0.68   # PROPOSED (the paper has no height command)
     arm_joint_pos:
-      joint1: 0.27
-      joint2: 0.46
-      joint3: 0.42
-      joint4: 0.75
-      joint5: 0.40
-      joint6: 0.40
+      joint1: 1.08
+      joint2: 1.84
+      joint3: 1.68
+      joint4: 3.00
+      joint5: 1.60
+      joint6: 1.60
 sampler:
   window_steps: 50      # PROPOSED 1.0 s at 50 Hz
   val_fraction: 0.1     # PROPOSED

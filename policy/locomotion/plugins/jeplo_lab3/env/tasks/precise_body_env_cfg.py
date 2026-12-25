@@ -15,7 +15,15 @@ class PreciseBodyEnvCfg(WholeBodyEnvCfg):
     config_name: str = "precise_body_v1"
     reference_shards: tuple[str, ...] = ()
     reference_config: str = "dataset_v1"
-    reference_window_steps: int = 250   # PROPOSED 5 s at 50 Hz
+    reference_window_steps: int = 1250   # 25 s episode at 50 Hz (episode_length_s / control dt)
+    reference_ramp_s: float = 0.5        # body command ramps neutral -> reference over this time
 
 
-__all__ = ["PreciseBodyEnvCfg"]
+@configclass
+class PreciseBodyEnvCfg_PLAY(PreciseBodyEnvCfg):
+    """Play/test variant for body_test: deterministic flat env, no reference dataset required."""
+
+    play: bool = True
+
+
+__all__ = ["PreciseBodyEnvCfg", "PreciseBodyEnvCfg_PLAY"]

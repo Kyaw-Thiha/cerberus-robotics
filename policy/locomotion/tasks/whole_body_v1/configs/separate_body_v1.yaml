@@ -1,4 +1,4 @@
-extends: joint_body_v3
+extends: joint_body_v4
 
 # Separate-body control condition (design doc 6.3): the same whole-body task with the hand goal
 # hidden, hand rewards off, an independently moving arm and independently sampled body commands.
@@ -21,8 +21,8 @@ rewards:
     roll_pitch_std_rad: 0.5            # PROPOSED (paper gives no scale for this term)
   tables:
     jeplo_plus_hand:
-      # Walking terms (velocity tracking, base_height_l2, level_roll_hard) are inherited from
-      # joint_body_v3 unchanged. Hand terms drop out because hand_rewards is false.
+      # Walking terms (velocity tracking, narrow speed, base_height_l2, level_roll_hard) and the
+      # hard-ground arm lock are inherited from joint_body_v4 unchanged. Hand terms drop out.
       body_roll_pitch_tracking: 1.5    # PAPER base roll/pitch tracking (flat robots only)
       body_height_tracking: -5.0       # PAPER base height error (flat robots only)
       level_body: 0.0                  # off on flat: the roll/pitch command replaces the flat-body penalty

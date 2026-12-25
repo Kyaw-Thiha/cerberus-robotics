@@ -1,0 +1,7 @@
+extends: precise_body_v1
+
+# Practice-run precise controller task: same replay/env as precise_body_v1 on flat ground only.
+name: precise_practice_v1
+
+ground:
+  hard_share: 0.0

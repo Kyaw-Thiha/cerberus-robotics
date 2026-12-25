@@ -190,6 +190,7 @@ def _narrow_speed_rate(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any
     narrow = cfg.get("rewards", {}).get("track_lin_vel_xy_narrow")
     if narrow is None:
         return None
+    # A configured narrow-speed term needs its inputs: a missing command must raise, not silently zero.
     err = torch.sum(torch.square(inputs["command_xy"] - inputs["base_lin_vel_xy"]), dim=-1)
     rate = float(narrow["amplitude"]) * torch.exp(-err / float(narrow["width_mps"]) ** 2)
     return torch.where(_hard_ground(inputs, rate), rate, torch.zeros_like(rate))

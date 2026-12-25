@@ -230,3 +230,16 @@ def test_hard_lock_zeroes_hand_rewards_and_moves_arm_contact_to_loco():
     )
     assert torch.allclose(raw_heads[:, 0], expected_loco)
     assert torch.allclose(raw_total, raw_heads.sum(dim=-1), atol=1e-7, rtol=0.0)
+
+
+def test_narrow_speed_missing_inputs_raise():
+    n = 4
+    cfg = config.load_config("joint_body_v4")
+    cfg["targets"]["pool_npz"] = "x.npz"
+    cfg["targets"]["look_pose_file"] = "x.yaml"
+    base = _inputs(n, hard=[True] * n)
+    for missing in ("command_xy", "base_lin_vel_xy"):
+        inputs = dict(base)
+        del inputs[missing]
+        with pytest.raises(KeyError):
+            rw.compute_reward_rates("jeplo_plus_hand", inputs, cfg, jeplo_rates=_jeplo(n))

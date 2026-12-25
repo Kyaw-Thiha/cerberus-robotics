@@ -459,6 +459,14 @@ class WholeBodyRunner:
         return dict(getter())
 
     # ------------------------------------------------------------------ learn loop
+    def _should_stop(self) -> bool:
+        """Hook checked at the top of each update; subclasses may stop cleanly (default: run on)."""
+        return False
+
+    def _after_update(self) -> bool:
+        """Hook called once per completed update; return True to stop (default: continue)."""
+        return False
+
     def learn(self, num_updates: int):
         start_wall = time.monotonic()
         obs, depth = self._obs_depth()
@@ -495,6 +503,8 @@ class WholeBodyRunner:
             self._save_checkpoint(f"model_{self.current_learning_iteration}.pt", export_onnx=False)
 
         for _ in range(int(num_updates)):
+            if self._should_stop():
+                break
             now = time.monotonic()
             if (
                 self.max_minutes is not None
@@ -702,6 +712,9 @@ class WholeBodyRunner:
 
             if self.current_learning_iteration % self.save_interval == 0:
                 self._save_checkpoint(f"model_{self.current_learning_iteration}.pt")
+
+            if self._after_update():
+                break
 
         if (
             self.run_stage == "short"

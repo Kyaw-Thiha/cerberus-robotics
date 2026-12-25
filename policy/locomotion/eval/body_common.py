@@ -439,13 +439,30 @@ CARD_REQUIRED = (
 )
 
 
-def command_spec_reference() -> list[dict[str, Any]]:
-    """Command fields/ranges straight from policy/interfaces/body_command.py (by file path)."""
+def _body_command_module():
     path = REPO_ROOT / "policy/interfaces/body_command.py"
-    spec = importlib.util.spec_from_file_location("_body_eval_body_command", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    name = "_body_eval_body_command"
+    module = sys.modules.get(name)
+    if module is None:
+        spec = importlib.util.spec_from_file_location(name, path)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
+def command_specs_by_name() -> dict[str, Any]:
+    """All CommandSpec objects declared in policy/interfaces/body_command.py, keyed by spec name."""
+    module = _body_command_module()
+    spec_type = module.CommandSpec
+    return {
+        value.name: value
+        for value in vars(module).values()
+        if isinstance(value, spec_type)
+    }
+
+
+def _command_fields(spec: Any) -> list[dict[str, Any]]:
     return [
         {
             "name": f.name,
@@ -455,8 +472,16 @@ def command_spec_reference() -> list[dict[str, Any]]:
             "low": f.low,
             "high": f.high,
         }
-        for f in module.HAND_POSE_BASE_VEL.fields
+        for f in spec.fields
     ]
+
+
+def command_spec_reference(spec_name: str = "hand_pose_base_vel") -> list[dict[str, Any]]:
+    """Command fields/ranges straight from policy/interfaces/body_command.py (by file path)."""
+    specs = command_specs_by_name()
+    if spec_name not in specs:
+        raise ValueError(f"unknown command spec {spec_name!r}; known: {sorted(specs)}")
+    return _command_fields(specs[spec_name])
 
 
 def expected_joint_names() -> list[str]:
@@ -478,13 +503,18 @@ def validate_card(card: Mapping[str, Any]) -> None:
     if not isinstance(card["sensors"], list) or not all(isinstance(s, str) for s in card["sensors"]):
         raise ValueError("card sensors must be a list of sensor ids")
     cmd = card["command"]
-    if not isinstance(cmd, Mapping) or cmd.get("spec") != "hand_pose_base_vel":
-        raise ValueError("card command must name spec hand_pose_base_vel")
-    expected_fields = command_spec_reference()
+    specs = command_specs_by_name()
+    spec_name = cmd.get("spec") if isinstance(cmd, Mapping) else None
+    if not isinstance(cmd, Mapping) or spec_name not in specs:
+        raise ValueError(
+            f"card command must name a CommandSpec from policy/interfaces/body_command.py: known {sorted(specs)}"
+        )
+    spec = specs[str(spec_name)]
+    expected_fields = _command_fields(spec)
     if list(cmd.get("fields", [])) != expected_fields:
-        raise ValueError("card command.fields do not match HAND_POSE_BASE_VEL")
-    if int(cmd.get("dim", -1)) != sum(f["dim"] for f in expected_fields):
-        raise ValueError("card command.dim does not match the command spec")
+        raise ValueError(f"card command.fields do not match {spec.name}")
+    if int(cmd.get("dim", -1)) != int(spec.dim):
+        raise ValueError(f"card command.dim does not match {spec.name}")
     if float(card["rate_hz"]) != 50.0:
         raise ValueError(f"card rate_hz must be 50, got {card['rate_hz']!r}")
     if "arm_mode" in card:
@@ -1134,8 +1164,14 @@ def launch_app(args: Any, *, enable_cameras: bool | None = None):
     return launcher.app
 
 
-def setup_whole_body_play(args: Any, num_envs: int, capture: bool = False, configure_cfg: Any = None):
-    """Create the registered WholeBodyEnv Play env in ONE launch; UNTESTED IN SIMULATOR."""
+def setup_whole_body_play(
+    args: Any,
+    num_envs: int,
+    capture: bool = False,
+    configure_cfg: Any = None,
+    task_id: str | None = None,
+):
+    """Create a registered play env task in ONE launch; UNTESTED IN SIMULATOR."""
     import gymnasium as gym
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 
@@ -1147,7 +1183,7 @@ def setup_whole_body_play(args: Any, num_envs: int, capture: bool = False, confi
     )
 
     register_whole_body()
-    task_id = WHOLE_BODY_PLAY_TASK_ID
+    task_id = WHOLE_BODY_PLAY_TASK_ID if task_id is None else str(task_id)
     env_cfg = load_env_cfg(task_id)
     if hasattr(env_cfg, "scene") and hasattr(env_cfg.scene, "num_envs"):
         env_cfg.scene.num_envs = int(num_envs)
@@ -1586,6 +1622,12 @@ def run_eval_loop(
         _require_method(raw_env, "set_arm_joint_targets")(arm_targets[0], env_ids=None)
     elif initial_arm_stowed:
         _require_method(raw_env, "set_arm_joint_targets")(torch.zeros(num_envs, 6, device=device), env_ids=None)
+    precise_cmd = command.get("precise_body_commands")
+    if precise_cmd is not None and arm_targets is not None:
+        _require_method(raw_env, "set_precise_command")(
+            arm_targets[0], precise_cmd["roll"][0], precise_cmd["pitch"][0], precise_cmd["height"][0],
+            env_ids=None,
+        )
 
     out = env.reset()
     obs_container, extra = unpack_observations(out)
@@ -1618,6 +1660,11 @@ def run_eval_loop(
         )
         if arm_targets is not None:
             _require_method(raw_env, "set_arm_joint_targets")(arm_targets[0], env_ids=None)
+            if precise_cmd is not None:
+                _require_method(raw_env, "set_precise_command")(
+                    arm_targets[0], precise_cmd["roll"][0], precise_cmd["pitch"][0],
+                    precise_cmd["height"][0], env_ids=None,
+                )
         elif bool(cmd_rec.get("initial_arm_stowed", initial_arm_stowed)):
             _require_method(raw_env, "set_arm_joint_targets")(torch.zeros(num_envs, 6, device=device), env_ids=None)
         if hasattr(env, "get_observations"):
@@ -1744,6 +1791,11 @@ def run_eval_loop(
                 _require_method(raw_env, "set_command")(hp_t, hq_t, base_lin_t, base_yaw_t, env_ids=None)
                 if arm_targets is not None:
                     _require_method(raw_env, "set_arm_joint_targets")(arm_targets[step], env_ids=None)
+                    if precise_cmd is not None:
+                        _require_method(raw_env, "set_precise_command")(
+                            arm_targets[step], precise_cmd["roll"][step], precise_cmd["pitch"][step],
+                            precise_cmd["height"][step], env_ids=None,
+                        )
                 command_tensor = torch.cat([hp_t, hq_t, base_lin_t, base_yaw_t], dim=-1)
 
                 targets = disk_tensor(torch, body.act(body_obs, command_tensor), device)

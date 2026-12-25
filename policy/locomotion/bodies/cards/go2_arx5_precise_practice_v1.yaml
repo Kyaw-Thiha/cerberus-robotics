@@ -1,0 +1,65 @@
+schema: 1
+robot: go2_arx5
+sensors:
+- mid360_lidar
+- height_scan
+command:
+  spec: precise_body_command
+  dim: 13
+  fields:
+  - name: arm_joint_pos
+    dim: 6
+    unit: rad
+    frame: joint
+    low: -1.6
+    high: 3.0
+  - name: gripper
+    dim: 1
+    unit: '-'
+    frame: hand
+    low: -1.0
+    high: 1.0
+  - name: base_lin_vel
+    dim: 2
+    unit: m/s
+    frame: base
+    low: -1.5
+    high: 1.5
+  - name: base_yaw_rate
+    dim: 1
+    unit: rad/s
+    frame: base
+    low: -3.0
+    high: 3.0
+  - name: body_roll
+    dim: 1
+    unit: rad
+    frame: world
+    low: -0.436332
+    high: 0.436332
+  - name: body_pitch
+    dim: 1
+    unit: rad
+    frame: world
+    low: -0.436332
+    high: 0.436332
+  - name: body_height
+    dim: 1
+    unit: m
+    frame: world
+    low: 0.2
+    high: 0.42
+rate_hz: 50
+name: go2_arx5_precise_practice_v1
+backend: policy.locomotion.bodies.precise_body:PrecisePracticeBody
+checkpoint_path: s25/checkpoints/go2_arx5_precise_practice_v1/checkpoint/model_practice.pt
+checkpoint_available: false
+licence: GPL-3.0
+native_task_id: Isaac-PreciseBody-JeploLab3-Play-v1
+task_config: precise_practice_v1
+reference_no_fall: null
+reference_no_fall_n: 256
+trained_leg_gains:
+  stiffness: 25.0
+  damping: 0.5
+  relative_range: 0.1

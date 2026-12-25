@@ -32,6 +32,31 @@ def _load(name: str, path: Path):
 
 
 common = _load("_body_test_common", Path(__file__).with_name("body_common.py"))
+_IK_CACHE: dict[str, Any] = {}
+
+
+def _whole_body_ik_module():
+    return _load(
+        "_body_test_precise_ik",
+        _REPO_ROOT / "policy/locomotion/tasks/precise_body_v1/whole_body_ik.py",
+    )
+
+
+def _ik_for(task_config: str, cfg: dict[str, Any], hand_pos: Any):
+    key = (str(task_config), str(getattr(hand_pos, "device", "cpu")), "cpu")
+    ik = _IK_CACHE.get(key)
+    if ik is None:
+        module = _whole_body_ik_module()
+        ik = module.WholeBodyIK(
+            str(task_config), device="cpu", extra_pose_q=[cfg.get("stretched_arm_q")]
+        )
+        _IK_CACHE[key] = ik
+    return ik
+
+
+def _is_precise_card(card: dict[str, Any]) -> bool:
+    command = card.get("command") or {}
+    return command.get("spec") == "precise_body_command"
 
 SENSOR_SCRIPT = "body_test"
 SKIP_FIRST_S = 2.0
@@ -320,7 +345,7 @@ def _scenario_command(
         lin_vel = np.zeros((num_envs, 2), dtype=np.float32)
     yaw_rate = np.zeros((num_envs, 1), dtype=np.float32)
     move_duration = float(common.task_config(target_task)["targets"]["move_duration_s"])
-    return {
+    out = {
         "hand_pos": hand_pos,
         "hand_quat": hand_quat,
         "base_lin_vel": lin_vel,
@@ -332,6 +357,76 @@ def _scenario_command(
         "initial_arm_stowed": bool(scenario["name"] == "walking_stowed"),
         "payload_kg": float(scenario["payload_kg"]),
     }
+    if _is_precise_card(card):
+        import torch
+
+        ik = _ik_for(str(card["task_config"]), cfg, hand_pos)
+        is_path = hand_pos.ndim == 3
+        if is_path:
+            # Replay envs share a few demo trajectories; convert each unique trajectory once.
+            unique_pos, unique_quat, inverse = _unique_trajectories(hand_pos, hand_quat)
+            converted = ik.convert_sequence(unique_pos, unique_quat, iterations=12)
+            arm = converted["arm_joint_pos"].numpy()[:, inverse, :].astype(np.float32)
+            roll = converted["body_roll"].numpy()[:, inverse].astype(np.float32)
+            pitch = converted["body_pitch"].numpy()[:, inverse].astype(np.float32)
+            height = converted["body_height"].numpy()[:, inverse].astype(np.float32)
+            ik_pos = converted["ik_pos_error"].numpy()[:, inverse]
+            ik_ori = converted["ik_ori_error"].numpy()[:, inverse]
+            matched_pool = float(0.0)
+            matched_known = float(0.0)
+            free_body = float(0.0)
+        else:
+            converted = ik.convert(hand_pos, hand_quat, family=str(scenario["family"]))
+            arm_static = converted["arm_joint_pos"].numpy().astype(np.float32)
+            arm = np.broadcast_to(arm_static[None], (int(scenario["steps"]),) + arm_static.shape).copy()
+            roll = np.broadcast_to(converted["body_roll"].numpy()[None], (int(scenario["steps"]), num_envs)).copy()
+            pitch = np.broadcast_to(converted["body_pitch"].numpy()[None], (int(scenario["steps"]), num_envs)).copy()
+            height = np.broadcast_to(converted["body_height"].numpy()[None], (int(scenario["steps"]), num_envs)).copy()
+            ik_pos = np.broadcast_to(converted["ik_pos_error"].numpy()[None], (int(scenario["steps"]), num_envs)).copy()
+            ik_ori = np.broadcast_to(converted["ik_ori_error"].numpy()[None], (int(scenario["steps"]), num_envs)).copy()
+            matched_pool = float(np.asarray(converted["matched_pool"]).mean())
+            matched_known = float(np.asarray(converted["matched_known"]).mean())
+            free_body = float(np.asarray(converted["free_body"]).mean())
+        out["arm_targets"] = arm.astype(np.float32)
+        out["body_roll_cmd"] = roll.astype(np.float32)
+        out["body_pitch_cmd"] = pitch.astype(np.float32)
+        out["body_height_cmd"] = height.astype(np.float32)
+        out["precise_body_commands"] = {
+            "roll": out["body_roll_cmd"],
+            "pitch": out["body_pitch_cmd"],
+            "height": out["body_height_cmd"],
+        }
+        out["precise_ik"] = {
+            "matched_pool_share": matched_pool,
+            "matched_known_share": matched_known,
+            "free_body_share": free_body,
+            "ik_pos_error_m": {"median": float(np.median(ik_pos)), "p90": float(np.percentile(ik_pos, 90))},
+            "ik_ori_error_rad": {"median": float(np.median(ik_ori)), "p90": float(np.percentile(ik_ori, 90))},
+        }
+        # Precise commands are constant per static scenario (body_test drives the exact 13-D command).
+        out["static_smooth"] = False
+    return out
+
+
+def _unique_trajectories(hand_pos: np.ndarray, hand_quat: np.ndarray):
+    steps, n = hand_pos.shape[:2]
+    keys: dict[bytes, int] = {}
+    unique_envs: list[int] = []
+    inverse = np.zeros(n, dtype=np.int64)
+    for env_id in range(n):
+        key = (
+            np.ascontiguousarray(hand_pos[:, env_id, :], dtype=np.float32).tobytes()
+            + np.ascontiguousarray(hand_quat[:, env_id, :], dtype=np.float32).tobytes()
+        )
+        idx = keys.get(key)
+        if idx is None:
+            idx = len(unique_envs)
+            keys[key] = idx
+            unique_envs.append(env_id)
+        inverse[env_id] = idx
+    pos = hand_pos[:, unique_envs, :].astype(np.float32)
+    quat = hand_quat[:, unique_envs, :].astype(np.float32)
+    return pos, quat, inverse
 
 
 def _metric(active: np.ndarray, values: np.ndarray, fn: str) -> float | None:
@@ -733,6 +828,33 @@ def run_scenario(
         "body_height_m": body_height,
         "log": run["log"],
     }
+    if "body_roll_cmd" in command:
+        cmd_roll = np.asarray(command["body_roll_cmd"], dtype=np.float64)[:, :n]
+        cmd_pitch = np.asarray(command["body_pitch_cmd"], dtype=np.float64)[:, :n]
+        cmd_height = np.asarray(command["body_height_cmd"], dtype=np.float64)[:, :n]
+        active_cmd = active
+
+        def _cmd_err(measured: np.ndarray, cmd: np.ndarray) -> dict[str, Any] | None:
+            if not bool(active_cmd.any()):
+                return None
+            vals = np.abs(np.asarray(measured, dtype=np.float64) - cmd)[active_cmd]
+            return {"median": float(np.median(vals)), "p90": float(np.percentile(vals, 90))}
+
+        result["body_command_errors"] = {
+            "body_roll_error_rad": _cmd_err(rolls, cmd_roll),
+            "body_pitch_error_rad": _cmd_err(pitches, cmd_pitch),
+            "body_height_error_m": _cmd_err(heights, cmd_height),
+            "n_samples": n_samples,
+            "command_source": "hand target -> whole-body IK (precise_body_command)",
+            "definitions": {
+                "body_roll_error_rad": "|measured root roll - commanded body_roll|, rad, active samples",
+                "body_pitch_error_rad": "|measured root pitch - commanded body_pitch|, rad, active samples",
+                "body_height_error_m": "|measured base height (root z on flat) - commanded body_height|, m",
+            },
+        }
+        results_precise = command.get("precise_ik")
+        if results_precise:
+            result["precise_ik"] = results_precise
     if record_video and run.get("record_context") is not None:
         context = run["record_context"]
         if prechosen_episode_ids is not None:
@@ -986,9 +1108,37 @@ def main(argv: list[str] | None = None) -> int:
                 if existing is not None:
                     prior_wall = existing.get("wall_clock_s")
             if pending:
+                card_body = card_by_body[body_name]
+                precise_env = _is_precise_card(card_body)
+                env_kind = "precise" if precise_env else "joint"
+                if env is not None and env_kind != getattr(args, "_env_kind", None):
+                    env.close()
+                    env = None
+                    raw_env = None
                 if env is None:
-                    app = common.launch_app(args, enable_cameras=False)
-                    env, _raw_env = common.setup_whole_body_play(args, env_count)
+                    if app is None:
+                        app = common.launch_app(args, enable_cameras=False)
+                    if precise_env:
+                        from policy.locomotion.plugins.jeplo_lab3.env.tasks.precise_body_env import (
+                            PRECISE_PLAY_TASK_ID,
+                            register_precise_play_task,
+                        )
+
+                        register_precise_play_task()
+
+                        def _configure_precise(env_cfg, task_config=str(card_body["task_config"])):
+                            env_cfg.config_name = task_config
+                            env_cfg.reference_shards = ()
+
+                        env, _raw_env = common.setup_whole_body_play(
+                            args,
+                            env_count,
+                            configure_cfg=_configure_precise,
+                            task_id=PRECISE_PLAY_TASK_ID,
+                        )
+                    else:
+                        env, _raw_env = common.setup_whole_body_play(args, env_count)
+                    args._env_kind = env_kind
                 device = str(env.device)
                 body = common.load_body_backend(
                     body_name,

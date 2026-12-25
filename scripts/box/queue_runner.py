@@ -38,6 +38,7 @@ START_DEADLINE_BOX_HOUR = 10.6
 STOP_ALL_BOX_HOUR = 10.7
 STARTUP_WINDOW_S = 1500
 CONTAINER_PREFIX = "cerberus_q_"
+SECOND_LANE_PREFIX = "cerberus_lane2_"
 MIN_LAUNCH_TRAINING_S = 600.0
 MIN_LAUNCH_OTHER_S = 300.0
 STATUS_SCHEMA = "cerberus.box.queue_status/1"
@@ -583,6 +584,7 @@ def preflight_kit(
     }
     active = set(active_containers or set())
     names = list_running_containers(docker_bin)
+    lane2_containers = [n for n in names if n.startswith(SECOND_LANE_PREFIX)]
     stale_containers = [n for n in names if n.startswith(CONTAINER_PREFIX) and n not in active]
     checks["no_stale_containers"] = {
         "ok": not stale_containers,
@@ -593,6 +595,9 @@ def preflight_kit(
     exclude = set(active_pids or set())
     if active_containers:
         exclude |= active_container_pids(docker_bin, sorted(active_containers))
+    if lane2_containers:
+        # Live second-lane J3b container and its process tree are not stale litter.
+        exclude |= active_container_pids(docker_bin, sorted(lane2_containers))
     stale = find_stale_kit_processes(ps_bin, exclude_pids=exclude)
     checks["no_stale_kit"] = {
         "ok": not stale,
@@ -625,7 +630,8 @@ def preflight_kit(
         "permanent": bool(require_smoke and not has_smoke),
     }
     ok = all(item["ok"] for item in checks.values())
-    return {"ok": ok, "checks": checks, "gpu": gpu}
+    return {"ok": ok, "checks": checks, "gpu": gpu,
+            "second_lane_containers": lane2_containers}
 
 
 class QueueRunner:
@@ -830,6 +836,21 @@ class QueueRunner:
 
     def _active_pids(self) -> set[int]:
         return {item.pid for item in self.running.values()} | {item.pid for item in self.smokes.values()}
+
+    def _second_lane_state_pids(self) -> set[int]:
+        """Helper/J3b process roots recorded by the live second lane (never stale litter)."""
+        path = self.work_dir / "runs" / "J3a" / "second_lane_state.json"
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return set()
+        pids: set[int] = set()
+        if isinstance(doc, dict):
+            for key in ("helper_pid", "j3b_pid"):
+                val = doc.get(key)
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                    pids.add(val)
+        return pids
 
     def _active_containers(self) -> set[str]:
         return {
@@ -1222,7 +1243,9 @@ class QueueRunner:
 
     def _cleanup_leftovers(self) -> None:
         active = self._active_containers()
-        for name in list_running_containers(self.docker_bin):
+        running = list_running_containers(self.docker_bin)
+        lane2 = [n for n in running if n.startswith(SECOND_LANE_PREFIX)]
+        for name in running:
             if name.startswith(CONTAINER_PREFIX) and name not in active:
                 self._kill_container(name)
                 try:
@@ -1230,9 +1253,12 @@ class QueueRunner:
                                    text=True, timeout=30, check=False)
                 except (OSError, subprocess.SubprocessError):
                     pass
-        exclude = self._active_pids() | {os.getpid(), os.getppid()}
+        exclude = self._active_pids() | self._second_lane_state_pids() | {os.getpid(), os.getppid()}
         if self._active_containers():
             exclude |= active_container_pids(self.docker_bin, sorted(active))
+        if lane2:
+            # Never clean the live second-lane J3b container or its process tree.
+            exclude |= active_container_pids(self.docker_bin, sorted(lane2))
         for row in find_stale_kit_processes(self.ps_bin, exclude_pids=exclude):
             try:
                 os.kill(int(row["pid"]), signal.SIGKILL)
@@ -1324,7 +1350,7 @@ class QueueRunner:
         if not self._gpu_allows(job):
             return False, "gpu_busy"
         if job.heavy:
-            active = self._active_pids() | {os.getpid(), os.getppid()}
+            active = self._active_pids() | self._second_lane_state_pids() | {os.getpid(), os.getppid()}
             pf = preflight_kit(
                 nvidia_smi=self.nvidia_smi,
                 ps_bin=self.ps_bin,
@@ -1690,7 +1716,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{job.id:8s} needs={','.join(job.needs) or '-'} "
                   f"finished={','.join(job.needs_finished + job.needs_finished_any) or '-'} "
                   f"heavy={int(job.heavy)} group={job.max_parallel_group or '-'} "
-                  f"timeout_h={job.timeout_s / 3600.0:.2f} when={job.when or '-'}")
+                  f"timeout_h={job.timeout_s / 3600.0:.2f} when={job.when or '-'} "
+                  f"cmd={job.cmd}")
         return 0
     return runner.run(max_seconds=args.max_seconds)
 

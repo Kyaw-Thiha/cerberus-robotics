@@ -1161,9 +1161,9 @@ def test_j8_next_smoke_skips_missing_precise_config_with_note(tmp_path, monkeypa
 # ---- package and provision ----------------------------------------------------------------------
 def test_s24_provision_defaults_auto_update_order_and_package_manifest(tmp_path):
     provision = (_BOX / "provision.sh").read_text(encoding="utf-8")
-    assert "outputs/s24_status/queue" in provision
-    assert "queue_s24.yaml" in provision and "s24/box_a" in provision
-    assert "s24/code/" in provision and "cerberus_s24" in provision
+    assert "outputs/s25_status/queue" in provision
+    assert "queue_s25.yaml" in provision and "s25/box_a" in provision
+    assert "s25/code/" in provision and "cerberus_s25" in provision
     assert "s23_status" not in provision and "queue_s23.yaml" not in provision
     assert provision.index("systemctl disable") < provision.index("apt-get update")
     assert "apt.systemd.daily" in provision and "sleep 3" in provision
@@ -1188,7 +1188,7 @@ def test_s24_provision_defaults_auto_update_order_and_package_manifest(tmp_path)
     out = proc.stdout + proc.stderr
     assert secret not in out
     assert str(tmp_path / "workdir") in out
-    assert "s24/box_a" in out and "s24/code/" in out
+    assert "s25/box_a" in out and "s25/code/" in out
 
     pkg = (_BOX / "package.sh").read_text(encoding="utf-8")
     for needle in ("--v2-ckpt", "--v21-ckpt", "--replay-arm", "--reachable",

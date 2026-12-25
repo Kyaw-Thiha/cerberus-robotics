@@ -616,7 +616,7 @@ def test_s24_provision_and_package_paths_are_s24(tmp_path):
     script = (_BOX / "provision.sh").read_text(encoding="utf-8")
     assert "s22_status" not in script and "s23_status" not in script
     assert "queue_s22.yaml" not in script and "queue_s23.yaml" not in script
-    assert "queue_s24.yaml" in script
+    assert "queue_s25.yaml" in script
     env = {**os.environ, "R2_ACCOUNT_ID": "acct", "R2_ACCESS_KEY_ID": "key",
            "R2_SECRET_ACCESS_KEY": "SECRETVALUE1234567890", "R2_BUCKET": "bucket"}
     proc = subprocess.run(
@@ -627,8 +627,8 @@ def test_s24_provision_and_package_paths_are_s24(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert "SECRETVALUE1234567890" not in proc.stdout + proc.stderr
     assert str(tmp_path / "workdir") in proc.stdout
-    assert "s24/box_a" in proc.stdout
-    assert "s24/code/" in proc.stdout
+    assert "s25/box_a" in proc.stdout
+    assert "s25/code/" in proc.stdout
     pkg = (_BOX / "package.sh").read_text(encoding="utf-8")
     assert "--v2-ckpt" in pkg and "--target-pool-v3" in pkg
     assert "model_5983.pt" in pkg and "target_pool.npz" in pkg

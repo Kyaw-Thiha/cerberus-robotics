@@ -259,7 +259,7 @@ def test_provision_dry_run_no_secret_and_clean_rclone_handling(tmp_path):
     assert proc.returncode == 0, proc.stderr
     blob = proc.stdout + proc.stderr
     assert secret not in blob and agent not in blob
-    assert "outputs/s24_status/queue" in blob
+    assert "outputs/s25_status/queue" in blob
 
 
 def test_package_refusals_and_check_tree(tmp_path):

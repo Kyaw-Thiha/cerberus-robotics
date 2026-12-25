@@ -1,0 +1,20 @@
+# S25 halfway change rule: first applicable rule in `order`, or `default_config`.
+# Missing numbers disable only the rule that needs them.
+schema: 2
+check:
+  normal_scenario: standing_normal
+  floor_scenario: standing_floor
+  speed_cells: [stairs_10_up, stairs_10_down]
+  terrain_cells: [stairs_10_up, stairs_10_down, stairs_15_down]
+  n_override: 256
+order: [hard40, speed15]
+rules:
+  hard40:
+    config: joint_body_v4_hard40
+    normal_reached_min: 0.90
+    floor_reached_min: 0.75
+  speed15:
+    config: joint_body_v4_speed15
+    speed_min_mps: 0.35
+    speed_command_mps: 0.5
+default_config: joint_body_v4

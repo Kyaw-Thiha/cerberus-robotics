@@ -4,7 +4,7 @@
 # never uploads and takes all inputs from arguments or environment variables.
 #
 # Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL]
-#                   [--v2-ckpt PATH] [--v21-ckpt PATH] [--replay-arm PATH]
+#                   [--v2-ckpt PATH] [--v21-ckpt PATH] [--v3-ckpt PATH] [--init-ckpt PATH] [--replay-arm PATH]
 #                   [--reachable PATH] [--target-pool-v2 PATH] [--target-pool-v3 PATH]
 #                   [--usd-dir DIR] [--dry-run]
 #                   package.sh --check-tree DIR
@@ -18,6 +18,8 @@ OUT_DIR=""
 CHECK_TREE=""
 V21="${S24_V21_CKPT:-}"
 V2="${S24_V2_CKPT:-}"
+V3="${S25_V3_CKPT:-${S24_V3_CKPT:-}}"
+INIT_CKPT="${S25_INIT_CKPT:-${S24_INIT_CKPT:-}}"
 REACHABLE="${S24_REACHABLE:-$REPO/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz}"
 TARGET_POOL_V2="${S24_TARGET_POOL_V2:-$REPO/outputs/whole_body_v2/target_pool.npz}"
 TARGET_POOL_V3="${S24_TARGET_POOL_V3:-$REPO/outputs/whole_body_v3/target_pool.npz}"
@@ -33,6 +35,8 @@ while [[ $# -gt 0 ]]; do
         --out) OUT_TARBALL="$2"; shift 2 ;;
         --v21|--v21-ckpt) V21="$2"; shift 2 ;;
         --v2|--v2-ckpt) V2="$2"; shift 2 ;;
+        --v3|--v3-ckpt) V3="$2"; shift 2 ;;
+        --init-ckpt|--v1-init) INIT_CKPT="$2"; shift 2 ;;
         --reachable) REACHABLE="$2"; shift 2 ;;
         --target-pool-v2) TARGET_POOL_V2="$2"; shift 2 ;;
         --target-pool-v3) TARGET_POOL_V3="$2"; shift 2 ;;
@@ -108,6 +112,23 @@ if [[ -n "$SCRATCH_ROOT" ]]; then
     V2="${V2:-$SCRATCH_ROOT/r2/v2/checkpoint/model_5983.pt}"
     V21="${V21:-$SCRATCH_ROOT/r2/s22/checkpoints/v21_model_20513.pt}"
     REPLAY_ARM="${REPLAY_ARM:-$SCRATCH_ROOT/r2/s22/body/replay_arm.npz}"
+    if [[ -z "$V3" ]]; then
+        for cand in \
+            "$SCRATCH_ROOT/r2/s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt" \
+            "$SCRATCH_ROOT/data/v3_partial/checkpoint/model_7731.pt"; do
+            [[ -f "$cand" ]] && { V3="$cand"; break; }
+        done
+    fi
+    if [[ -z "$INIT_CKPT" ]]; then
+        for cand in \
+            "$SCRATCH_ROOT/r2/s25/checkpoints/go2_arx5_joint_body_v1_init.pt" \
+            "$SCRATCH_ROOT/data/init/go2_arx5_joint_body_v1_init.pt" \
+            "$SCRATCH_ROOT/r2/s22/init/go2_arx5_joint_body_v1_init/go2_arx5_joint_body_v1_init.pt" \
+            "$SCRATCH_ROOT/data/go2_arx5_joint_body_v1_init.pt" \
+            "$SCRATCH_ROOT/data/s25/checkpoints/go2_arx5_joint_body_v1_init.pt"; do
+            [[ -f "$cand" ]] && { INIT_CKPT="$cand"; break; }
+        done
+    fi
 fi
 if [[ -z "$OUT_DIR" && -n "$OUT_TARBALL" ]]; then OUT_DIR="$(dirname "$OUT_TARBALL")"; fi
 [[ -n "$OUT_DIR" ]] || {
@@ -127,12 +148,14 @@ for f in "$V21" "$V2" "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_
          "$GO2_PARKOUR/go2_parkour" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
     [[ -e "$f" ]] || { echo "package: missing asset: $f" >&2; missing=1; }
 done
+[[ -z "$V3" || -e "$V3" ]] || { echo "package: missing asset: $V3" >&2; missing=1; }
+[[ -z "$INIT_CKPT" || -e "$INIT_CKPT" ]] || { echo "package: missing asset: $INIT_CKPT" >&2; missing=1; }
 [[ $missing -eq 0 ]] || exit 3
 
 if [[ $DRY -eq 1 ]]; then
     echo "[package] dry-run: commit $SHA ($COMMIT) -> $TARBALL"
     echo "[package] code: git archive (committed files only, no .git)"
-    for f in "$V21" "$V2" "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
+    for f in "$V21" "$V2" ${V3:+"$V3"} ${INIT_CKPT:+"$INIT_CKPT"} "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
              "$USD_DIR" "$LEJEPA" "$GO2_PARKOUR/go2_parkour" \
              "$GO2_PARKOUR/pyproject.toml" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
         if [[ -d "$f" ]]; then
@@ -152,6 +175,8 @@ trap 'rm -rf "$STAGE"' EXIT
 PKG="$STAGE/pkg"
 JEPLO_OUT="$PKG/repo/third_party/jeplo"
 mkdir -p "$PKG/repo" "$PKG/box_data/s24/checkpoints" "$PKG/box_data/s24/body" \
+    "$PKG/box_data/s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint" \
+    "$PKG/box_data/s25/checkpoints" \
     "$JEPLO_OUT/training/lejepa" "$JEPLO_OUT/training/go2_parkour/go2_parkour" \
     "$JEPLO_OUT/training/rsl_rl" "$PKG/repo/data/assets/go2_arx5" \
     "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set" \
@@ -175,6 +200,12 @@ cp -f "$TARGET_POOL_V2" "$PKG/repo/outputs/whole_body_v2/target_pool.npz"
 cp -f "$TARGET_POOL_V3" "$PKG/repo/outputs/whole_body_v3/target_pool.npz"
 cp -f "$V21" "$PKG/box_data/s24/checkpoints/v21_model_20513.pt"
 cp -f "$V2" "$PKG/box_data/s24/checkpoints/model_5983.pt"
+if [[ -n "$V3" ]]; then
+    cp -f "$V3" "$PKG/box_data/s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt"
+fi
+if [[ -n "$INIT_CKPT" ]]; then
+    cp -f "$INIT_CKPT" "$PKG/box_data/s25/checkpoints/go2_arx5_joint_body_v1_init.pt"
+fi
 cp -f "$REPLAY_ARM" "$PKG/box_data/s24/body/replay_arm.npz"
 
 refuse_check "$PKG" || exit $?
@@ -203,8 +234,9 @@ manifest = {
     "box_unpack": "scripts/box/provision.sh --commit <sha>",
     "layout": {
         "repo/": "git archive of the commit (no .git, no uncommitted files; includes policy_camera.yaml)",
-        "box_data/s24/checkpoints/": "v2 model_5983.pt and v2.1 checkpoints",
+        "box_data/s24/checkpoints/": "v2 model_5983.pt, v2.1 and v3 checkpoint (go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt)",
         "box_data/s24/body/": "replay_arm.npz",
+        "box_data/s25/checkpoints/": "go2_arx5_joint_body_v1_init.pt (J8 separate-body init when provided)",
         "repo/third_party/jeplo/": "lejepa, go2_parkour + mid360.npy, rsl_rl, JEPLO LICENSE/README/DISCLAIMER",
         "repo/data/assets/go2_arx5/": "go2_arx5 USD/URDF assets",
         "repo/outputs/arm_aware_v2/reachable_pose_set/": "reachable_pose_set.npz",

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,12 @@ S24_V2_CKPT_REL = "s24/checkpoints/model_5983.pt"
 S24_V21_CKPT_REL = "s24/checkpoints/v21_model_20513.pt"
 S24_REPLAY_ARM_REL = "s24/body/replay_arm.npz"
 JOINT_BODY_V3 = "go2_arx5_joint_body_v3"
+JOINT_BODY_V4 = "go2_arx5_joint_body_v4"
+S25_V3_CKPT_REL = "s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt"
+S25_CHANGE_RULE_PATH = _REPO_ROOT / "scripts" / "box" / "change_rule_s25.yaml"
+S25_PRECISE_ROLLOUT_REL = "s25/precise/rollouts"
+S25_PRACTICE_SCENARIOS = ("standing_normal", "standing_low_holdable", "standing_floor",
+                          "walking_stowed", "walking_reach", "replay_path_old")
 CRASH_EXIT_CODES = {75, 134, 137, 139, -6, -9, -11}
 CRASH_PATTERNS = (
     "libcarb.tasking", "make_fcontext", "A crash has occurred", "Segmentation fault",
@@ -153,7 +160,8 @@ def cleanup_containers(prefix: str) -> None:
                               text=True, timeout=15, check=False)
         for line in proc.stdout.splitlines():
             name = line.strip()
-            if name.startswith(CONTAINER_PREFIX) and (not prefix or name.startswith(prefix)):
+            prefix_match = bool(prefix and name.startswith(prefix))
+            if prefix_match or (name.startswith(CONTAINER_PREFIX) and not prefix):
                 names.add(name)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -352,6 +360,100 @@ def _latest_checkpoint(root: Path) -> Path | None:
     return max(ckpts, key=version) if ckpts else None
 
 
+def _checkpoint_update(path: Path) -> int | None:
+    m = re.search(r"model_(\d+)\.pt$", path.name)
+    return int(m.group(1)) if m else None
+
+
+def _checkpoint_readable(path: Path, peers: list[Path] | None = None) -> bool:
+    """Complete torch checkpoint: valid zip (CRC check) or same non-zero size as a peer file."""
+    try:
+        if not path.is_file() or path.stat().st_size <= 0:
+            return False
+        size = path.stat().st_size
+    except OSError:
+        return False
+    if zipfile.is_zipfile(path):
+        try:
+            with zipfile.ZipFile(path) as zf:
+                if zf.testzip() is None and zf.namelist():
+                    return True
+        except (OSError, zipfile.BadZipFile, RuntimeError):
+            pass
+    for other in peers or []:
+        try:
+            if other != path and other.is_file() and other.stat().st_size == size:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _newest_readable_checkpoint(run_dir: Path) -> tuple[Path, int] | None:
+    try:
+        files = [p for p in run_dir.glob("model_*.pt") if p.is_file() and not p.name.endswith(".tmp")]
+    except OSError:
+        return None
+    ranked = sorted(files, key=lambda p: (_checkpoint_update(p) or -1, p.stat().st_mtime), reverse=True)
+    for path in ranked:
+        peers = [p for p in files if p != path]
+        if _checkpoint_readable(path, peers):
+            update = _checkpoint_update(path)
+            return path, int(update if update is not None else -1)
+    return None
+
+
+def _j3b_checkpoint_info(work: Path, data: Path, *, dry_run: bool = False) -> dict[str, Any] | None:
+    """J3b checkpoint from results/J3b.json, else newest readable runs/J3b/train/model_*.pt."""
+    run_dir = work / "runs" / "J3b" / "train"
+    peers = [p for p in run_dir.glob("model_*.pt") if p.is_file() and not p.name.endswith(".tmp")]         if run_dir.is_dir() else []
+    doc = read_json(work / "results" / "J3b.json") or {}
+    for key in ("last_checkpoint", "last_checkpoint_host"):
+        raw = doc.get(key)
+        if not isinstance(raw, str) or not raw:
+            continue
+        if raw.startswith("data:"):
+            host = data_rel(raw[len("data:"):], data)
+        elif raw.startswith("/workspace/"):
+            host = to_host(raw, data)
+        else:
+            host = Path(raw)
+        if host is not None and host.is_file() and _checkpoint_readable(host, peers):
+            update = _checkpoint_update(host)
+            if update is None:
+                for key in ("last_checkpoint_update", "updates_done"):
+                    val = doc.get(key)
+                    if isinstance(val, (int, float)) and not isinstance(val, bool):
+                        update = int(val)
+                        break
+            if update is None and _checkpoint_update(Path(raw)) is not None:
+                update = _checkpoint_update(Path(raw))
+            return {
+                "host": host,
+                "container": to_container(host, data) if not raw.startswith("/workspace/") else raw,
+                "updates": update,
+                "source": f"j3b_json:{key}",
+                "note": f"J3b.json {key} ({update if update is not None else 'unknown'} updates)",
+            }
+    found = _newest_readable_checkpoint(run_dir)
+    if found is not None:
+        path, update = found
+        return {
+            "host": path,
+            "container": to_container(path, data),
+            "updates": update if update >= 0 else None,
+            "source": f"fallback_model_{update}",
+            "note": (f"J3b.json has no readable checkpoint; using newest readable "
+                     f"runs/J3b/train/{path.name} ({update} updates)"),
+        }
+    if dry_run and peers:
+        first = peers[0]
+        return {"host": first, "container": to_container(first, data),
+                "updates": _checkpoint_update(first), "source": "dry_run_peer",
+                "note": "dry run: no readable J3b checkpoint yet"}
+    return None
+
+
 def _maybe_float(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -542,11 +644,18 @@ def _terrain_cells(doc: dict[str, Any] | None, body: str) -> dict[str, dict[str,
     for name, row in sorted((cells or {}).items()) if isinstance(cells, dict) else []:
         if not isinstance(row, dict):
             continue
+        nested_speed = row.get("speed_on_steps") if isinstance(row.get("speed_on_steps"), dict) else None
+        speed_all = _maybe_float(nested_speed.get("median_all_mps")) if nested_speed else None
+        speed_old = _maybe_float(nested_speed.get("median_mps")) if nested_speed else None
         out[str(name)] = {
             "success_rate": _maybe_float(row.get("success_rate")),
             "no_fall_rate": _maybe_float(row.get("no_fall_rate")),
             "reached_finish_rate": _maybe_float(row.get("reached_finish_rate")),
             "signed_mean_roll_deg": _maybe_float(row.get("signed_mean_roll_deg")),
+            "speed_on_steps_median_all_mps": speed_all,
+            "speed_on_steps_median_mps": speed_old,
+            "speed_on_steps": {"median_all_mps": speed_all, "median_mps": speed_old}
+            if nested_speed is not None else None,
         }
     return out
 
@@ -645,6 +754,11 @@ def load_change_rule(path: str | Path | None = None) -> dict[str, Any]:
         raise JobError(f"change rule {rule_path}: check and rules must be mappings")
     if not isinstance(rule["order"], list) or set(rule["order"]) != set(rules):
         raise JobError(f"change rule {rule_path}: order must list every rule exactly once")
+    if rule.get("schema") == 2:
+        for key in ("normal_scenario", "floor_scenario", "speed_cells"):
+            if key not in checks:
+                raise JobError(f"change rule {rule_path}: check missing {key}")
+        return rule
     for key in ("flat_scenarios", "reached_scenario", "low_position_scenario",
                 "roll_scenario", "terrain_scenario"):
         if key not in checks:
@@ -652,11 +766,82 @@ def load_change_rule(path: str | Path | None = None) -> dict[str, Any]:
     return rule
 
 
+def _evaluate_change_rule_s25(rule: dict[str, Any], values: dict[str, dict[str, Any]], *,
+                              step_speeds_mps: dict[str, float] | None = None) -> dict[str, Any]:
+    """S25 halfway decision: hard40 (normal/floor) then speed15 (10 cm steps), else v4."""
+    check = rule["check"]
+    rules = rule["rules"]
+    hard = rules["hard40"]
+    normal_name = str(check["normal_scenario"])
+    floor_name = str(check["floor_scenario"])
+    normal = _maybe_float((values.get(normal_name) or {}).get("reached_rate"))
+    floor = _maybe_float((values.get(floor_name) or {}).get("reached_rate"))
+    normal_min = float(hard["normal_reached_min"])
+    floor_min = float(hard["floor_reached_min"])
+    missing_hard: list[str] = []
+    if normal is None:
+        missing_hard.append(f"reached_rate:{normal_name}")
+    if floor is None:
+        missing_hard.append(f"reached_rate:{floor_name}")
+    hard_applies = bool(
+        (normal is not None and normal < normal_min - 1e-12)
+        or (floor is not None and floor < floor_min - 1e-12)
+    )
+    hard_verdict = {
+        "config": hard["config"], "measured": bool(not missing_hard),
+        "normal_scenario": normal_name, "normal_reached_rate": normal,
+        "normal_reached_min": normal_min, "floor_scenario": floor_name,
+        "floor_reached_rate": floor, "floor_reached_min": floor_min,
+        "missing": missing_hard, "applies": hard_applies,
+    }
+    if missing_hard and not hard_applies:
+        hard_verdict["note"] = "missing numbers disable this rule"
+
+    speed_rule = rules["speed15"]
+    speed_cells = [str(c) for c in check["speed_cells"]]
+    speeds: dict[str, float | None] = {}
+    for cell in speed_cells:
+        raw = None
+        if isinstance(step_speeds_mps, dict):
+            raw = _maybe_float(step_speeds_mps.get(cell))
+        if raw is None:
+            row = values.get(cell) or {}
+            nested = row.get("speed_on_steps")
+            if isinstance(nested, dict):
+                raw = _maybe_float(nested.get("median_all_mps"))
+            if raw is None:
+                raw = _maybe_float(row.get("speed_on_steps_median_all_mps"))
+        speeds[cell] = raw
+    missing_speed = [f"speed_on_steps.median_all_mps:{c}" for c, v in speeds.items() if v is None]
+    speed_min = float(speed_rule["speed_min_mps"])
+    average = None if missing_speed else sum(float(v) for v in speeds.values()) / len(speeds)
+    speed_applies = bool(average is not None and average < speed_min - 1e-12)
+    speed_verdict = {
+        "config": speed_rule["config"], "measured": bool(not missing_speed),
+        "speed_cells": speed_cells, "speeds_mps": speeds,
+        "average_speed_mps": average, "speed_min_mps": speed_min,
+        "speed_command_mps": _maybe_float(speed_rule.get("speed_command_mps")),
+        "missing": missing_speed, "applies": speed_applies,
+    }
+    if missing_speed and not speed_applies:
+        speed_verdict["note"] = "missing numbers disable this rule"
+    verdicts = {"hard40": hard_verdict, "speed15": speed_verdict}
+    chosen = next((str(name) for name in rule["order"] if verdicts[str(name)]["applies"]), None)
+    config = str(rules[chosen]["config"]) if chosen else str(rule["default_config"])
+    return {
+        "config": config, "changed": chosen is not None, "rule_applied": chosen,
+        "verdicts": verdicts, "values": values,
+    }
+
+
 def evaluate_change_rule(rule: dict[str, Any], values: dict[str, dict[str, Any]], *,
                          baseline_low_position_m: float | None,
                          terrain_start_mean: float | None,
-                         terrain_end_mean: float | None) -> dict[str, Any]:
-    """Pure J4 decision: first applicable rule in config order, or the default config."""
+                         terrain_end_mean: float | None,
+                         step_speeds_mps: dict[str, float] | None = None) -> dict[str, Any]:
+    """Pure halfway decision: first applicable rule in config order, or the default config."""
+    if rule.get("schema") == 2:
+        return _evaluate_change_rule_s25(rule, values, step_speeds_mps=step_speeds_mps)
     check = rule["check"]
     rules = rule["rules"]
     flat_names = [str(name) for name in check["flat_scenarios"]]
@@ -837,6 +1022,9 @@ def _run_body_videos(args: argparse.Namespace, work: Path, data: Path, logs: Pat
 def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
                       out_dir: Path, bodies: list[str], checkpoints: dict[str, str], *,
                       cells: str | None = None, n_override: int | None = None,
+                      policy_path: str | None = None,
+                      time_multiplier: float | None = None,
+                      extra: list[str] | None = None,
                       label: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     argv = ["--body", *bodies, "--out-dir", to_container(out_dir, data)]
@@ -847,6 +1035,11 @@ def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Pa
         argv += ["--cells", str(cells)]
     if n_override is not None:
         argv += ["--n-override", str(int(n_override))]
+    if policy_path:
+        argv += ["--policy-path", str(policy_path)]
+    if time_multiplier is not None:
+        argv += ["--time-multiplier", format(float(time_multiplier), "g")]
+    argv += list(extra or [])
     argv.append("--resume")
     inner = container_inner("policy/locomotion/eval/terrain_test.py", argv, data_dir=data,
                             marker="[terrain_test] STARTED")
@@ -1359,6 +1552,79 @@ def _resolve_config(config: str | None, config_from: str | None, work: Path) -> 
     return doc
 
 
+def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0) -> dict[str, Any]:
+    """Pause/resume/stop the J3b child via second_lane state (never signals J3)."""
+    try:
+        from scripts.box import second_lane
+    except Exception as exc:  # noqa: BLE001 - second lane must never break J3/J4
+        return {"ok": False, "error": str(exc)}
+    try:
+        return {"ok": True, **second_lane.control(work, action, grace_s=grace_s)}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+
+
+def _prewrite_second_lane_result(work: Path) -> None:
+    path = work / "results" / "second_lane.json"
+    if path.is_file():
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps({"schema": 1, "job": "second_lane", "status": "pending",
+                               "deferred": False, "reason": None}, indent=2,
+                              sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _spawn_second_lane(args: argparse.Namespace, work: Path, data: Path) -> dict[str, Any]:
+    """Start the detached J3b helper before J3a training; never waits for it."""
+    result_path = work / "results" / "second_lane.json"
+    existing = read_json(result_path) or {}
+    if existing.get("status") not in (None, "pending"):
+        return {"started": False, "reason": f"second_lane already finished: {existing.get('status')}"}
+    _prewrite_second_lane_result(work)
+    helper = _REPO_ROOT / "scripts" / "box" / "second_lane.py"
+    if not helper.is_file():
+        return {"started": False, "reason": "second_lane.py missing"}
+    j3b_argv = [sys.executable, str(_REPO_ROOT / "scripts" / "box" / "box_jobs.py"),
+                "practice_train_s25", "--work-dir", str(work), "--data-dir", str(data),
+                "--result", str(work / "results" / "J3b.json"), "--job-id", "J3b",
+                "--max-minutes", format(float(getattr(args, "practice_max_minutes", None) or 50.0), "g")]
+    if getattr(args, "practice_script", None):
+        j3b_argv += ["--script", str(args.practice_script)]
+    if getattr(args, "practice_config", None):
+        j3b_argv += ["--config", str(args.practice_config)]
+    if getattr(args, "practice_init", None):
+        j3b_argv += ["--init", str(args.practice_init)]
+    if getattr(args, "practice_dataset", None):
+        j3b_argv += ["--dataset", str(args.practice_dataset)]
+    if getattr(args, "practice_args", None):
+        j3b_argv += ["--extra-args", str(args.practice_args)]
+    helper_argv = [
+        sys.executable, str(helper), "--work-dir", str(work), "--data-dir", str(data),
+        "--j3b-cmd", shlex.join(j3b_argv), "--j3b-container", "cerberus_lane2_j3b",
+        "--j3a-job", "J3a", "--j3h-job", "J3h", "--j3c-job", "J3c", "--j4-job", "J4",
+        "--phase-seconds", format(float(getattr(args, "second_lane_phase_seconds", None) or 600.0), "g"),
+        "--gpu-sample-seconds", "5",
+        "--loss-limit", format(float(getattr(args, "second_lane_loss_limit", None) or 0.20), "g"),
+        "--max-j3b-tries", "3", "--stop-grace-s", "60",
+    ]
+    helper_log = work / "logs" / "second_lane.log"
+    helper_log.parent.mkdir(parents=True, exist_ok=True)
+    with helper_log.open("a", encoding="utf-8") as fh:
+        proc = subprocess.Popen(helper_argv, cwd=str(_REPO_ROOT), stdin=subprocess.DEVNULL,
+                                stdout=fh, stderr=subprocess.STDOUT, start_new_session=True)
+    state = work / "runs" / "J3a" / "second_lane_state.json"
+    state.parent.mkdir(parents=True, exist_ok=True)
+    tmp = state.with_name(state.name + ".tmp")
+    tmp.write_text(json.dumps({"schema": 1, "helper_pid": int(proc.pid),
+                               "phase": "starting", "paused": False, "stopped": False},
+                              indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, state)
+    return {"started": True, "helper_pid": int(proc.pid), "helper_log": str(helper_log),
+            "j3b_cmd": shlex.join(j3b_argv)}
+
+
 def cmd_train(args: argparse.Namespace) -> int:
     job_id = getattr(args, "job_id", None)
     if not job_id:
@@ -1392,6 +1658,10 @@ def cmd_train(args: argparse.Namespace) -> int:
             if not path.is_file():
                 if args.dry_run:
                     ckpt = path
+                elif job_id == "J8":
+                    return _skip_job(result, job_id,
+                                     f"J8 init checkpoint missing: {path} "
+                                     "(package box_data/s25/checkpoints/go2_arx5_joint_body_v1_init.pt)")
                 else:
                     raise JobError(f"seed checkpoint missing: {path}")
             else:
@@ -1406,6 +1676,17 @@ def cmd_train(args: argparse.Namespace) -> int:
         iterations=None, quick_test_minutes=args.quick_test_minutes, fresh_clock=fresh,
         out_dir=run_dir, save_interval=getattr(args, "save_interval", None), seed=None,
     )
+    second_lane: dict[str, Any] | None = None
+    if args.dry_run:
+        if getattr(args, "second_lane", False):
+            print("[dry-run] second_lane helper detached before J3a train", flush=True)
+    else:
+        if job_id == "J3c":
+            second_lane = _second_lane_control(work, "resume")
+            print(f"[box_jobs] J3c second_lane resume={second_lane}", flush=True)
+        elif getattr(args, "second_lane", False):
+            second_lane = _spawn_second_lane(args, work, data)
+            print(f"[box_jobs] {job_id} second_lane spawn={second_lane}", flush=True)
     rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
                       container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
                       dry_run=args.dry_run)
@@ -1416,6 +1697,10 @@ def cmd_train(args: argparse.Namespace) -> int:
                      max_minutes=float(args.max_minutes), has_checkpoint=None,
                      last_checkpoint=None)
         return 0
+    if job_id == "J3c":
+        stop_info = _second_lane_control(work, "stop")
+        print(f"[box_jobs] J3c second_lane stop={stop_info}", flush=True)
+        second_lane = {"resume": second_lane, "stop": stop_info}
     doc = read_json(train_result) or {}
     # A failed ONNX export is reported in export_ok but never fails the job.
     ok = bool(rc == 0 and doc and doc.get("status", "OK") != "FAILED")
@@ -1430,7 +1715,8 @@ def cmd_train(args: argparse.Namespace) -> int:
                  short_ok=doc.get("short_ok"), updates_per_hour=doc.get("updates_per_hour"),
                  num_envs=doc.get("num_envs"), minutes=doc.get("minutes"),
                  updates_done=doc.get("updates_done"),
-                 stopped_by_time=doc.get("stopped_by_time"), stage_log=doc.get("stage_log"))
+                 stopped_by_time=doc.get("stopped_by_time"), stage_log=doc.get("stage_log"),
+                 second_lane=second_lane)
     print(f"[box_jobs] {job_id} train rc={rc} ok={ok} config={config} stage={args.stage} "
           f"fresh_clock={fresh} has_checkpoint={has_checkpoint} max_minutes={args.max_minutes:g}",
           flush=True)
@@ -1880,7 +2166,11 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
     runs = work / "runs" / job_id
     runs.mkdir(parents=True, exist_ok=True)
     base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}j0")
-    v2_host = data_rel(S24_V2_CKPT_REL, data)
+    config = str(getattr(args, "config", None) or "joint_body_v3")
+    body_card = str(getattr(args, "body_card", None) or (
+        "go2_arx5_joint_body_v3" if config == "joint_body_v3" else f"go2_arx5_{config}"))
+    checkpoint_rel = str(getattr(args, "checkpoint_rel", None) or S24_V2_CKPT_REL)
+    v2_host = data_rel(checkpoint_rel, data)
     v2 = to_container(v2_host, data)
     parts_path = runs / "parts.json"
     parts: dict[str, Any] = {}
@@ -1918,7 +2208,7 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
     else:
         smoke_inner = container_inner(
             "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
-            ["--smoke", "--config", "joint_body_v3", "--num-envs", str(int(args.envs)),
+            ["--smoke", "--config", config, "--num-envs", str(int(args.envs)),
              "--init", v2, "--out", to_container(smoke_dir, data),
              "--result", to_container(smoke_result, data), "--headless"],
             data_dir=data, marker="[train_whole_body] STARTED",
@@ -1939,17 +2229,17 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
     else:
         body_extra = ["--scenarios", args.body_scenarios, "--n-override", str(int(args.n))]
         rc_body, _ = _run_body_test(
-            args, work, data, logs, job_id, body_dir, [JOINT_BODY_V3],
-            {JOINT_BODY_V3: v2}, extra=body_extra, replay_raw=_s24_replay(args),
+            args, work, data, logs, job_id, body_dir, [body_card],
+            {body_card: v2}, extra=body_extra, replay_raw=_s24_replay(args),
             label=f"{job_id}_body_test",
         )
         if args.dry_run:
             body_ok, body_summary = False, {}
         else:
-            body_doc = read_json(body_dir / f"body_test_{JOINT_BODY_V3}.json")
-            body_summary = _summarize_body_doc(body_doc, JOINT_BODY_V3)
+            body_doc = read_json(body_dir / f"body_test_{body_card}.json")
+            body_summary = _summarize_body_doc(body_doc, body_card)
             body_ok = bool(rc_body == 0 and _body_complete(
-                body_doc, JOINT_BODY_V3, args.body_scenarios.split(",")))
+                body_doc, body_card, args.body_scenarios.split(",")))
             store_part("body_test", {"ok": body_ok, "summary": body_summary})
 
     if part_passed("terrain_test"):
@@ -1957,16 +2247,16 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
         terrain_cells = parts["terrain_test"].get("cells") or args.terrain_cells.split(",")
     else:
         rc_terrain, _ = _run_terrain_test(
-            args, work, data, logs, job_id, terrain_dir, [JOINT_BODY_V3], {JOINT_BODY_V3: v2},
+            args, work, data, logs, job_id, terrain_dir, [body_card], {body_card: v2},
             cells=args.terrain_cells, n_override=int(args.n), label=f"{job_id}_terrain_test",
         )
         if args.dry_run:
             terrain_ok, terrain_cells = False, args.terrain_cells.split(",")
         else:
-            terrain_doc = read_json(terrain_dir / f"terrain_test_{JOINT_BODY_V3}.json")
+            terrain_doc = read_json(terrain_dir / f"terrain_test_{body_card}.json")
             terrain_cells = args.terrain_cells.split(",")
             terrain_ok = bool(rc_terrain == 0 and _terrain_complete(
-                terrain_doc, JOINT_BODY_V3, terrain_cells))
+                terrain_doc, body_card, terrain_cells))
             store_part("terrain_test", {"ok": terrain_ok, "cells": terrain_cells})
 
     if part_passed("still"):
@@ -1983,7 +2273,7 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
     else:
         video_extra = ["--scenarios", args.body_scenarios, "--max-clips", "1", "--stride", "4"]
         rc_video, _ = _run_body_videos(
-            args, work, data, logs, job_id, video_dir, [JOINT_BODY_V3], {JOINT_BODY_V3: v2},
+            args, work, data, logs, job_id, video_dir, [body_card], {body_card: v2},
             body_dir, extra=video_extra, replay_raw=_s24_replay(args), label=f"{job_id}_video",
         )
         if args.dry_run:
@@ -2004,7 +2294,7 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
     else:
         speed_inner = container_inner(
             "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
-            ["--config", "joint_body_v3", "--stage", "long",
+            ["--config", config, "--stage", "long",
              "--num-envs", str(int(args.speed_envs)),
              "--iterations", "100000000", "--max-minutes", f"{float(args.speed_minutes):g}",
              "--quick-test-minutes", "99999", "--save-interval", "250",
@@ -2078,6 +2368,15 @@ def cmd_setup_proof_s24(args: argparse.Namespace) -> int:
           f"still_ok={still_ok} video_ok={video_ok} result={result}", flush=True)
     return 0 if core_ok else 1
 
+
+
+
+def cmd_setup_proof_s25(args: argparse.Namespace) -> int:
+    """J0: same proof as S24 against the packaged v3 checkpoint and joint_body_v4."""
+    args.config = "joint_body_v4"
+    args.body_card = JOINT_BODY_V4
+    args.checkpoint_rel = S25_V3_CKPT_REL
+    return cmd_setup_proof_s24(args)
 
 def cmd_baseline_tests_s24(args: argparse.Namespace) -> int:
     job_id = getattr(args, "job_id", None) or "J2"
@@ -2458,6 +2757,999 @@ def cmd_next_smoke_s24(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+
+# ---- S25 J1 -------------------------------------------------------------------------------------
+def _skip_job(result: Path, job_id: str, reason: str, **extra: Any) -> int:
+    write_result(result, job_id, ok=False, status="skipped", skipped=True, reason=reason, **extra)
+    print(f"[box_jobs] {job_id} skipped: {reason}", flush=True)
+    return 0
+
+
+def cmd_j1_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J1"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    runs = work / "runs" / job_id
+    runs.mkdir(parents=True, exist_ok=True)
+    base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}{job_id.lower()}")
+    body = JOINT_BODY_V3
+    ckpt_host = data_rel(S25_V3_CKPT_REL, data)
+    ckpt = to_container(ckpt_host, data)
+    cells = str(getattr(args, "cells", None) or "stairs_15_down,stairs_15_up,box_20")
+    cell_names = [c.strip() for c in cells.split(",") if c.strip()]
+    raw_paths = [p.strip() for p in str(getattr(args, "policy_paths", "student,teacher")).split(",")
+                 if p.strip()]
+    policy_paths = ([p for p in ("student", "teacher") if p in raw_paths]
+                    + [p for p in raw_paths if p not in ("student", "teacher")])
+    terrain: dict[str, Any] = {}
+    for policy_path in policy_paths:
+        out_dir = runs / "terrain_test" / policy_path
+        doc_path = out_dir / f"terrain_test_{body}.json"
+        existing = read_json(doc_path)
+        if not args.dry_run and _terrain_complete(existing, body, cell_names):
+            terrain[policy_path] = {"rc": 0, "complete": True, "reused": True,
+                                    "cells": _terrain_cells(existing, body),
+                                    "json": str(doc_path)}
+            continue
+        rc, _ = _run_terrain_test(
+            args, work, data, logs, job_id, out_dir, [body], {body: ckpt},
+            cells=cells, n_override=getattr(args, "n_override", None),
+            policy_path=policy_path, label=f"{job_id}_terrain_{policy_path}",
+        )
+        if args.dry_run:
+            terrain[policy_path] = {"rc": rc, "status": "dry_run", "reused": False}
+            continue
+        doc = read_json(doc_path)
+        complete = bool(rc == 0 and _terrain_complete(doc, body, cell_names))
+        terrain[policy_path] = {"rc": rc, "complete": complete, "reused": False,
+                                "cells": _terrain_cells(doc, body), "json": str(doc_path)}
+
+    arm_out = runs / "arm_sag" / "arm_sag.json"
+    arm_out.parent.mkdir(parents=True, exist_ok=True)
+    arm_doc = None if args.dry_run else read_json(arm_out)
+    arm_valid = bool(isinstance(arm_doc, dict) and isinstance(arm_doc.get("goal"), dict)
+                     and isinstance(arm_doc.get("results"), dict))
+    arm_reused = bool(not args.dry_run and arm_valid)
+    if arm_reused:
+        rc_arm = 0
+    else:
+        arm_inner = container_inner(
+            "scripts/box/arm_sag_test.py",
+            ["--out", to_container(arm_out, data), "--headless"],
+            data_dir=data, python_exe=ISAACLAB_SH,
+        )
+        rc_arm, _ = run_inner(f"{job_id}_arm_sag", arm_inner, logs / f"{job_id}_arm_sag.log",
+                              container_prefix=base, dry_run=args.dry_run)
+        arm_doc = None if args.dry_run else read_json(arm_out)
+        arm_valid = bool(isinstance(arm_doc, dict) and isinstance(arm_doc.get("goal"), dict)
+                         and isinstance(arm_doc.get("results"), dict))
+    arm_goal = (arm_doc or {}).get("goal") if isinstance(arm_doc, dict) else None
+    arm_goal_pass = bool(isinstance(arm_goal, dict) and arm_goal.get("pass") is True)
+
+    setups = [s.strip() for s in str(
+        getattr(args, "camera_setups", None) or "drawer,pick_place,floor_pick"
+    ).split(",") if s.strip()]
+    candidates = getattr(args, "camera_candidates", None) or "all"
+    cam_root = runs / "camera"
+    camera: dict[str, Any] = {}
+    for setup in setups:
+        out_dir = cam_root / setup
+        out_dir.mkdir(parents=True, exist_ok=True)
+        doc_path = out_dir / f"stills_{setup}.json"
+        existing = read_json(doc_path)
+        if not args.dry_run and isinstance(existing, dict) and existing.get("setup") == setup:
+            camera[setup] = {"rc": 0, "ok": True, "reused": True, "json": str(doc_path),
+                             "images": existing.get("images")}
+            continue
+        argv = ["--render", "--setup", setup, "--out", to_container(out_dir, data), "--headless"]
+        if candidates:
+            argv += ["--candidates", str(candidates)]
+        inner = container_inner("scripts/box/camera_stills.py", argv, data_dir=data,
+                                python_exe=ISAACLAB_SH)
+        rc, _ = run_inner(f"{job_id}_still_{setup}", inner, logs / f"{job_id}_still_{setup}.log",
+                          container_prefix=base, dry_run=args.dry_run,
+                          timeout_s=getattr(args, "launch_timeout_s", None))
+        if args.dry_run:
+            camera[setup] = {"rc": rc, "status": "dry_run", "reused": False}
+            continue
+        doc = read_json(doc_path)
+        camera[setup] = {"rc": rc,
+                         "ok": bool(rc == 0 and isinstance(doc, dict) and doc.get("setup") == setup),
+                         "reused": False, "json": str(doc_path),
+                         "images": (doc or {}).get("images") if isinstance(doc, dict) else None}
+
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     terrain=terrain, arm_sag={"rc": rc_arm},
+                     camera=camera, j1_ok=None)
+        return 0
+    terrain_ok = bool(all(item.get("complete") for item in terrain.values()))
+    camera_ok = bool(all(item.get("ok") for item in camera.values()))
+    arm_ran = bool(arm_valid)
+    all_parts_ran = bool(terrain_ok and arm_ran and camera_ok)
+    write_result(result, job_id, ok=all_parts_ran, j1_ok=all_parts_ran,
+                 all_parts_ran=all_parts_ran, terrain=terrain, terrain_ok=terrain_ok,
+                 arm_sag={"rc": rc_arm, "ok": arm_goal_pass, "ran": arm_ran,
+                          "reused": arm_reused, "goal": arm_goal, "out": str(arm_out)},
+                 arm_goal_pass=arm_goal_pass, arm_ok=arm_goal_pass,
+                 camera=camera, camera_ok=camera_ok,
+                 body=body, checkpoint=str(ckpt_host),
+                 policy_paths=policy_paths, cells=cells)
+    print(f"[box_jobs] {job_id} j1 parts_ran={all_parts_ran} terrain_ok={terrain_ok} "
+          f"arm_ran={arm_ran} arm_goal_pass={arm_goal_pass} camera_ok={camera_ok}", flush=True)
+    return 0 if all_parts_ran else 1
+
+
+# ---- S25 J3h halfway check ----------------------------------------------------------------------
+def cmd_halfway_change_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J3h"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    try:
+        rule = load_change_rule(getattr(args, "rule", None) or str(S25_CHANGE_RULE_PATH))
+    except JobError as exc:
+        write_result(result, job_id, ok=False, measured=False, note="halfway test not measured",
+                     config="joint_body_v4", changed=False, error=str(exc), verdicts={})
+        print(f"[box_jobs] {job_id} halfway_change rule error: {exc}", flush=True)
+        return 1
+    check = rule["check"]
+    default_config = str(rule["default_config"])
+    _write_halfway_default(result, job_id, default_config)
+    from_job = getattr(args, "from_job", None) or "J3a"
+    ckpt_host, ckpt_note = _checkpoint_from_job(work, from_job)
+    if ckpt_host is None and not args.dry_run:
+        write_result(result, job_id, ok=False, measured=False,
+                     note=f"no checkpoint for {from_job}", config=default_config,
+                     changed=False, rule_applied=None, verdicts={},
+                     checkpoint_note=ckpt_note)
+        print(f"[box_jobs] {job_id} halfway_change: no checkpoint from {from_job}", flush=True)
+        return 1
+    ckpt_cont = to_container(ckpt_host or (work / "missing_j3.pt"), data)
+    body = JOINT_BODY_V4
+    if not args.dry_run:
+        pause_info = _second_lane_control(work, "pause")
+        print(f"[box_jobs] {job_id} second_lane pause={pause_info}", flush=True)
+    n_override = int(check.get("n_override", 256))
+    flat_names = [str(check["normal_scenario"]), str(check["floor_scenario"])]
+    terrain_names = [str(c) for c in check.get("terrain_cells", [])]
+    body_dir = work / "runs" / job_id / "body_test"
+    body_doc_path = body_dir / f"body_test_{body}.json"
+    body_doc = read_json(body_doc_path)
+    body_rows = ((body_doc or {}).get("bodies") or {}).get(body, {}).get("scenarios") if isinstance(body_doc, dict) else None
+    body_reused = bool(not args.dry_run and isinstance(body_rows, dict)
+                       and all(name in body_rows for name in flat_names))
+    if body_reused:
+        rc_body = 0
+    else:
+        rc_body, _ = _run_body_test(
+            args, work, data, logs, job_id, body_dir, [body], {body: ckpt_cont},
+            extra=["--scenarios", ",".join(flat_names), "--n-override", str(n_override)],
+            replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+        )
+    terrain_dir = work / "runs" / job_id / "terrain_test"
+    terrain_doc_path = terrain_dir / f"terrain_test_{body}.json"
+    terrain_doc = read_json(terrain_doc_path)
+    terrain_reused = bool(not args.dry_run and _terrain_complete(terrain_doc, body, terrain_names))
+    if terrain_reused:
+        rc_terrain = 0
+    else:
+        rc_terrain, _ = _run_terrain_test(
+            args, work, data, logs, job_id, terrain_dir, [body], {body: ckpt_cont},
+            cells=",".join(terrain_names), n_override=n_override,
+            label=f"{job_id}_terrain_test",
+        )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     measured=None, config=default_config, changed=None, verdicts={})
+        return 0
+    body_doc = read_json(body_doc_path)
+    terrain_doc = read_json(terrain_doc_path)
+    body_summary = _summarize_body_doc(body_doc, body)
+    flat_values = body_summary.get("scenarios") or {}
+    terrain_cells = _terrain_cells(terrain_doc, body)
+    values: dict[str, Any] = {name: flat_values.get(name, {}) for name in flat_names}
+    values.update(terrain_cells)
+    step_speeds: dict[str, float] = {}
+    for cell in check.get("speed_cells", []):
+        row = terrain_cells.get(str(cell)) or {}
+        nested = row.get("speed_on_steps") if isinstance(row, dict) else None
+        speed = nested.get("median_all_mps") if isinstance(nested, dict) else None
+        value = _maybe_float(speed)
+        if value is not None:
+            step_speeds[str(cell)] = value
+    inputs = {
+        "checkpoint": str(ckpt_host),
+        "checkpoint_note": ckpt_note,
+        "flat": {name: values.get(name, {}) for name in flat_names},
+        "terrain": {name: terrain_cells.get(name, {}) for name in terrain_names},
+        "step_speeds_mps": step_speeds,
+        "body_reused": body_reused,
+        "terrain_reused": terrain_reused,
+        "body_rc": rc_body,
+        "terrain_rc": rc_terrain,
+    }
+    flat_ok = bool(rc_body == 0 and isinstance(body_doc, dict)
+                   and body_doc.get("status") == "MEASURED"
+                   and all(name in flat_values for name in flat_names))
+    terrain_ok = bool(rc_terrain == 0 and _terrain_complete(terrain_doc, body, terrain_names))
+    if not (flat_ok and terrain_ok):
+        missing = []
+        if not flat_ok:
+            missing.append("body_test")
+        if not terrain_ok:
+            missing.append("terrain_test")
+        write_result(result, job_id, ok=False, measured=False,
+                     note=f"not measured: {','.join(missing)}",
+                     config=default_config, chosen_config=default_config,
+                     changed=False, rule_applied=None, verdicts={},
+                     inputs=inputs, flat_ok=flat_ok, terrain_ok=terrain_ok,
+                     body_rc=rc_body, terrain_rc=rc_terrain,
+                     checkpoint=str(ckpt_host), checkpoint_note=ckpt_note)
+        print(f"[box_jobs] {job_id} halfway_change parts did not run: {missing}", flush=True)
+        return 1
+    decision = evaluate_change_rule(
+        rule, values, baseline_low_position_m=None,
+        terrain_start_mean=None, terrain_end_mean=None,
+        step_speeds_mps=step_speeds or None,
+    )
+    write_result(result, job_id, ok=True, measured=True, note="",
+                 config=decision["config"], chosen_config=decision["config"],
+                 changed=decision["changed"], rule_applied=decision["rule_applied"],
+                 verdicts=decision["verdicts"], values=decision["values"],
+                 inputs=inputs, flat_ok=flat_ok, terrain_ok=terrain_ok,
+                 terrain_rc=rc_terrain, checkpoint=str(ckpt_host),
+                 checkpoint_note=ckpt_note)
+    print(f"[box_jobs] {job_id} halfway_change config={decision['config']} "
+          f"rule={decision['rule_applied']} changed={decision['changed']}", flush=True)
+    return 0
+
+
+# ---- S25 J4 final tests -------------------------------------------------------------------------
+def cmd_final_tests_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J4"
+    started_mono = time.monotonic()
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    body = str(getattr(args, "body", None) or JOINT_BODY_V4)
+    stop_info: dict[str, Any] = {}
+    if not args.dry_run:
+        stop_info = _second_lane_control(work, "stop")
+        print(f"[box_jobs] {job_id} second_lane stop={stop_info}", flush=True)
+    out_root = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+    body_dir = out_root
+    terrain_dir = out_root / "terrain_test"
+    terrain_2p5 = out_root / "terrain_test_2p5x"
+    specs = list(getattr(args, "checkpoint", None) or [])
+    if not specs:
+        specs = ["from_jobs:J3c,J3a"]
+    checkpoints: dict[str, str] = {}
+    hosts: dict[str, str] = {}
+    notes: dict[str, str] = {}
+    errors: list[str] = []
+    for spec in specs:
+        value = spec if "=" in spec else f"{body}={spec}"
+        name, raw = value.split("=", 1)
+        cpath, host, note = _resolve_checkpoint_spec(raw, work, data, dry_run=args.dry_run)
+        if cpath is None:
+            errors.append(f"{name}:{note}")
+            continue
+        checkpoints[name] = cpath
+        notes[name] = note
+        if host:
+            hosts[name] = host
+    fallback_v3 = False
+    if not checkpoints:
+        # Last-resort v3 fallback: test the v3 card and write v3-named JSONs, never v4 names.
+        body = JOINT_BODY_V3
+        fallback_v3 = True
+        cpath, host, note = _resolve_checkpoint_spec(
+            f"data:{S25_V3_CKPT_REL}", work, data, dry_run=args.dry_run)
+        if cpath:
+            checkpoints[body] = cpath
+            notes[body] = note
+            if host:
+                hosts[body] = host
+    if not checkpoints and not args.dry_run:
+        write_result(result, job_id, ok=False, complete=False, test_ok=False,
+                     errors=errors or ["no checkpoint"], checkpoints=hosts,
+                     checkpoint_notes=notes, body=body, fallback_v3=fallback_v3,
+                     second_lane_cleanup=stop_info)
+        print(f"[box_jobs] {job_id} final_tests no checkpoint: {errors}", flush=True)
+        return 1
+    if args.dry_run and not checkpoints:
+        checkpoints[body] = to_container(work / "missing.pt", data)
+
+    body_doc_path = body_dir / f"body_test_{body}.json"
+    existing_body = None if args.dry_run else read_json(body_doc_path)
+    body_reused = bool(not args.dry_run and _body_complete(existing_body, body))
+    if body_reused:
+        rc_body = 0
+    else:
+        rc_body, _ = _run_body_test(
+            args, work, data, logs, job_id, body_dir, [body], checkpoints,
+            replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+        )
+    terrain_dir.mkdir(parents=True, exist_ok=True)
+    terrain_doc_path = terrain_dir / f"terrain_test_{body}.json"
+    existing_terrain = None if args.dry_run else read_json(terrain_doc_path)
+    terrain_reused = bool(not args.dry_run and _terrain_complete(existing_terrain, body))
+    if terrain_reused:
+        rc_terrain = 0
+    else:
+        rc_terrain, _ = _run_terrain_test(
+            args, work, data, logs, job_id, terrain_dir, [body], checkpoints,
+            label=f"{job_id}_terrain_test",
+        )
+    extra_cells = getattr(args, "time2p5_cells", None) or (
+        "stairs_15_up,stairs_15_down,stairs_15_diag,stairs_20_up,stairs_20_down,"
+        "stairs_20_diag,box_20,box_30,box_40"
+    )
+    extra_list = [c.strip() for c in str(extra_cells).split(",") if c.strip()]
+    multiplier = float(getattr(args, "time_multiplier", None) or 2.5)
+    terrain_2p5.mkdir(parents=True, exist_ok=True)
+    terrain_2p5_doc_path = terrain_2p5 / f"terrain_test_{body}.json"
+    existing_2p5 = None if args.dry_run else read_json(terrain_2p5_doc_path)
+    terrain_2p5_reused = bool(not args.dry_run and _terrain_complete(existing_2p5, body, extra_list))
+    if terrain_2p5_reused:
+        rc_2p5 = 0
+    else:
+        rc_2p5, _ = _run_terrain_test(
+            args, work, data, logs, job_id, terrain_2p5, [body], checkpoints,
+            cells=str(extra_cells), time_multiplier=multiplier,
+            label=f"{job_id}_terrain_2p5x",
+        )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     test_ok=None, complete=None, checkpoints=hosts,
+                     checkpoint_notes=notes, body=body, fallback_v3=fallback_v3,
+                     second_lane_cleanup=stop_info)
+        return 0
+    body_doc = read_json(body_doc_path)
+    terrain_doc = read_json(terrain_doc_path)
+    terrain_2p5_doc = read_json(terrain_2p5_doc_path)
+    body_ran = bool(rc_body == 0 and _body_complete(body_doc, body))
+    terrain_ran = bool(rc_terrain == 0 and _terrain_complete(terrain_doc, body))
+    terrain_2p5_ran = bool(rc_2p5 == 0 and _terrain_complete(terrain_2p5_doc, body, extra_list))
+    body_summary = _summarize_body_doc(body_doc, body)
+    terrain_cells = _terrain_cells(terrain_doc, body)
+    terrain_2p5_cells = _terrain_cells(terrain_2p5_doc, body)
+    core_complete = bool(body_ran and terrain_ran and terrain_2p5_ran)
+
+    # Practice controller test: after all v4 tests, only if at least 12 minutes remain.
+    practice_body = "go2_arx5_precise_practice_v1"
+    practice_dir = out_root / "body_test_precise"
+    practice_doc_path = practice_dir / f"body_test_{practice_body}.json"
+    practice: dict[str, Any] = {"status": "skipped", "body": practice_body,
+                                "note": "", "complete": False,
+                                "body_test": str(practice_doc_path)}
+    max_minutes = _maybe_float(os.environ.get("QUEUE_MAX_MINUTES")) or float(
+        getattr(args, "max_minutes", None) or 60.0)
+    elapsed_min = (time.monotonic() - started_mono) / 60.0
+    minutes_left = max_minutes - elapsed_min
+    practice["minutes_left"] = round(minutes_left, 2)
+    j3b_ckpt = _j3b_checkpoint_info(work, data, dry_run=args.dry_run)
+    practice_ckpt_host = j3b_ckpt["host"] if isinstance(j3b_ckpt, dict) else None
+    if isinstance(j3b_ckpt, dict):
+        practice.update({"updates": j3b_ckpt.get("updates"),
+                         "checkpoint_source": j3b_ckpt.get("source"),
+                         "checkpoint_note": j3b_ckpt.get("note")})
+    card_ok = (_REPO_ROOT / "policy/locomotion/bodies/cards" /
+               f"{practice_body}.yaml").is_file()
+    if not core_complete:
+        practice["note"] = "v4 tests did not all run yet"
+    elif minutes_left < 12.0:
+        practice["note"] = f"only {minutes_left:.1f} min left (<12 min)"
+    elif practice_ckpt_host is None:
+        practice["note"] = "J3b checkpoint missing"
+    elif not card_ok:
+        practice["note"] = f"practice body card missing: {practice_body}"
+    else:
+        updates_text = f"{practice.get('updates')} updates"
+        existing_practice = read_json(practice_doc_path)
+        if (isinstance(existing_practice, dict)
+                and _body_complete(existing_practice, practice_body, S25_PRACTICE_SCENARIOS)):
+            practice.update({"status": "ok", "complete": True, "reused": True,
+                             "note": f"reused measured JSON ({updates_text}; "
+                                     f"{practice.get('checkpoint_source')})"})
+        else:
+            practice_ckpt_cont = to_container(practice_ckpt_host, data)
+            rc_practice, _ = _run_body_test(
+                args, work, data, logs, job_id, practice_dir, [practice_body],
+                {practice_body: practice_ckpt_cont},
+                extra=["--scenarios", ",".join(S25_PRACTICE_SCENARIOS),
+                       "--n-override", "256"],
+                replay_raw=getattr(args, "replay_arm", None) or "data:s24/body/replay_arm.npz",
+                label=f"{job_id}_practice_test",
+            )
+            doc = read_json(practice_doc_path)
+            ran = bool(isinstance(doc, dict)
+                       and _body_complete(doc, practice_body, S25_PRACTICE_SCENARIOS))
+            practice.update({"status": "ok" if ran else "failed",
+                             "complete": ran, "reused": False,
+                             "rc": rc_practice, "checkpoint": str(practice_ckpt_host),
+                             "note": (f"measured ({updates_text}; {practice.get('checkpoint_source')}; "
+                                      f"{practice.get('checkpoint_note')})" if ran else
+                                      f"practice test did not run rc={rc_practice}")})
+            if ran:
+                practice["summary"] = _summarize_body_doc(doc, practice_body)
+    practice_required = bool(core_complete and minutes_left >= 12.0
+                             and practice_ckpt_host is not None and card_ok)
+    practice_ran = bool(practice.get("complete"))
+    complete = bool(core_complete and (practice_ran if practice_required else True))
+    write_result(result, job_id, ok=complete, test_ok=complete, complete=complete,
+                 body=body, bodies={body: body_summary},
+                 terrain={body: {"complete": terrain_ran, "cells": terrain_cells}},
+                 terrain_2p5x={body: {"complete": terrain_2p5_ran,
+                                       "cells": terrain_2p5_cells,
+                                       "time_multiplier": multiplier,
+                                       "cells_requested": extra_list}},
+                 terrain_2p5x_ok=terrain_2p5_ran, body_ok=body_ran, terrain_ok=terrain_ran,
+                 parts_reused={"body": body_reused, "terrain": terrain_reused,
+                               "terrain_2p5x": terrain_2p5_reused},
+                 checkpoints=hosts, checkpoint_notes=notes, last_checkpoint=hosts.get(body),
+                 out_dir=str(out_root), terrain_out_dir=str(terrain_dir),
+                 terrain_2p5x_out_dir=str(terrain_2p5),
+                 practice_status=practice.get("status"), practice_note=practice.get("note"),
+                 practice=practice, practice_required=practice_required,
+                 practice_ran=practice_ran, practice_updates=practice.get("updates"),
+                 practice_checkpoint_source=practice.get("checkpoint_source"),
+                 practice_checkpoint_note=practice.get("checkpoint_note"),
+                 fallback_v3=fallback_v3,
+                 second_lane_cleanup=stop_info)
+    print(f"[box_jobs] {job_id} final_tests_s25 complete={complete} body={body} "
+          f"body_ok={body_ran} terrain_ok={terrain_ran} terrain_2p5x_ok={terrain_2p5_ran} "
+          f"practice={practice.get('status')} ({practice.get('note')})", flush=True)
+    return 0 if complete else 1
+
+
+# ---- S25 J5 replay-labelled video names ---------------------------------------------------------
+def _rename_clips_by_replay(out_dir: Path, clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rename recorded clips after the replay's own label; mark differing test label."""
+    changes: list[dict[str, Any]] = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            continue
+        status = str(clip.get("status", "")).upper()
+        if not status.startswith("RECORDED"):
+            continue
+        bodies = [b for b in (clip.get("bodies") or []) if isinstance(b, dict)]
+        replay_labels = [str(b.get("replay_label")) for b in bodies if b.get("replay_label")]
+        expected_labels = [str(b.get("expected_label")) for b in bodies if b.get("expected_label")]
+        if not replay_labels:
+            replay_labels = [str(b.get("replay_label")) for b in (clip.get("bodies") or [])
+                             if isinstance(b, dict) and b.get("replay_label")]
+        if not replay_labels:
+            continue
+        replay = replay_labels[0] if len(set(replay_labels)) == 1 else "-".join(dict.fromkeys(replay_labels))
+        expected = expected_labels[0] if expected_labels else str(clip.get("label") or "")
+        old_name = str(clip.get("name") or "")
+        base = old_name
+        if expected and base.endswith(f"__{expected}"):
+            base = base[: -(len(expected) + 2)]
+        new_name = f"{base}__{replay}" if base else replay
+        if expected and replay != expected:
+            new_name += f"__test_said_{expected}"
+        if new_name == old_name and clip.get("test_said_label") == (expected if replay != expected else None):
+            continue
+        old_out = Path(str(clip.get("out") or (out_dir / f"{old_name}.mp4")))
+        suffix = old_out.suffix or ".mp4"
+        new_out = old_out.with_name(f"{new_name}{suffix}")
+        if old_out != new_out and old_out.is_file():
+            old_out.replace(new_out)
+        clip["name"] = new_name
+        clip["out"] = str(new_out)
+        clip["label"] = replay
+        clip["replay_label"] = replay
+        if expected:
+            clip["test_said_label"] = expected if replay != expected else None
+        changes.append({"old": old_name, "new": new_name,
+                        "replay_label": replay, "test_said": expected if replay != expected else None})
+    return changes
+
+
+def cmd_body_videos_s25(args: argparse.Namespace) -> int:
+    """J5: body_videos terrain+flat, practice-controller floor clip, replay-labelled names."""
+    job_id = getattr(args, "job_id", None) or "J5"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    bodies = list(getattr(args, "body", None) or [JOINT_BODY_V4])
+    out_dir = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+    body_json_dir = work / "runs" / (getattr(args, "body_json_subdir", None) or "J4")
+    checkpoints, hosts, notes, errors = _resolve_checkpoints(
+        list(getattr(args, "checkpoint", None) or []), work, data, dry_run=args.dry_run)
+    fallback_v3 = False
+    if not checkpoints and not args.dry_run:
+        spec = f"{bodies[0]}=from_jobs:J3c,J3a"
+        checkpoints, hosts, notes, errors = _resolve_checkpoints(
+            [spec], work, data, dry_run=False)
+    if not checkpoints and not args.dry_run:
+        bodies = [JOINT_BODY_V3]
+        fallback_v3 = True
+        checkpoints, hosts, notes, errors = _resolve_checkpoints(
+            [f"{JOINT_BODY_V3}=data:{S25_V3_CKPT_REL}"], work, data, dry_run=False)
+    if not checkpoints and args.dry_run:
+        checkpoints[bodies[0]] = to_container(work / "missing.pt", data)
+    extra: list[str] = []
+    for attr, flag in (("clips", "--clips"), ("max_clips", "--max-clips")):
+        value = getattr(args, attr, None)
+        if value is not None:
+            extra += [flag, str(value)]
+    terrain_raw = getattr(args, "terrain_json_dir", None)
+    terrain_dir = None
+    if terrain_raw:
+        tp = Path(str(terrain_raw))
+        terrain_dir = tp if tp.is_absolute() else work / "runs" / tp
+    main_json = out_dir / "body_videos.json"
+    existing_main = None if args.dry_run else read_json(main_json)
+    main_reused = bool(not args.dry_run and isinstance(existing_main, dict)
+                       and isinstance(existing_main.get("clips"), list))
+    pass_rcs: list[int] = []
+    if main_reused:
+        pass_rcs = [0, 0]
+    else:
+        passes = [True, False] if getattr(args, "both_passes", True) else [True]
+        for terrain_pass in passes:
+            label = f"{job_id}_{'terrain' if terrain_pass else 'flat'}"
+            rc, _ = _run_body_videos(
+                args, work, data, logs, job_id, out_dir, bodies, checkpoints, body_json_dir,
+                extra=extra, replay_raw=getattr(args, "replay_arm", None), label=label,
+                terrain_json_dir=terrain_dir, terrain=terrain_pass,
+                time_limit_s=(getattr(args, "terrain_time_limit_s", None) if terrain_pass
+                              else getattr(args, "flat_time_limit_s", None)),
+            )
+            pass_rcs.append(rc)
+
+    # Practice-controller floor pose clip (J3b checkpoint + J4 practice body_test JSON).
+    practice_body = str(getattr(args, "practice_body", None) or "go2_arx5_precise_practice_v1")
+    practice_out = out_dir / "practice"
+    practice_json_dir = work / "runs" / (getattr(args, "practice_json_subdir", None)
+                                          or "J4/body_test_precise")
+    practice_dir_doc = practice_json_dir / f"body_test_{practice_body}.json"
+    practice_checkpoint_host = None
+    j3b_ckpt = _j3b_checkpoint_info(work, data, dry_run=args.dry_run)
+    if isinstance(j3b_ckpt, dict):
+        practice_checkpoint_host = j3b_ckpt["host"]
+    practice: dict[str, Any] = {
+        "body": practice_body, "status": "skipped", "note": "", "clips": [],
+        "checkpoint": str(practice_checkpoint_host) if practice_checkpoint_host else None,
+        "body_json_dir": str(practice_json_dir),
+        "updates": j3b_ckpt.get("updates") if isinstance(j3b_ckpt, dict) else None,
+        "checkpoint_source": j3b_ckpt.get("source") if isinstance(j3b_ckpt, dict) else None,
+        "checkpoint_note": j3b_ckpt.get("note") if isinstance(j3b_ckpt, dict) else None,
+    }
+    practice_required = False
+    if args.dry_run:
+        practice["note"] = "dry_run"
+        if practice_dir_doc.is_file() and practice_checkpoint_host is not None:
+            practice_ckpt_cont = to_container(practice_checkpoint_host, data)
+        else:
+            practice_ckpt_cont = to_container(work / "missing.pt", data)
+        rc_practice, _ = _run_body_videos(
+            args, work, data, logs, job_id, practice_out, [practice_body],
+            {practice_body: practice_ckpt_cont}, practice_json_dir,
+            extra=["--clips", str(getattr(args, "practice_clips", None) or "standing_floor:pass")],
+            replay_raw=getattr(args, "replay_arm", None) or "data:s24/body/replay_arm.npz",
+            label=f"{job_id}_practice",
+        )
+        practice["rc"] = rc_practice
+        practice["status"] = "dry_run"
+    else:
+        practice_doc_path = practice_out / "body_videos.json"
+        existing_practice = read_json(practice_doc_path)
+        practice_reused = bool(isinstance(existing_practice, dict)
+                               and isinstance(existing_practice.get("clips"), list))
+        if not practice_dir_doc.is_file():
+            practice["note"] = "practice body_test JSON missing"
+        elif practice_checkpoint_host is None:
+            practice["note"] = "J3b checkpoint missing"
+        else:
+            practice_required = True
+            if practice_reused:
+                practice.update({"status": "ok", "reused": True, "rc": 0,
+                                 "json": str(practice_doc_path),
+                                 "note": (f"reused practice video JSON "
+                                          f"({practice.get('updates')} updates; "
+                                          f"{practice.get('checkpoint_source')})")})
+            else:
+                practice_ckpt_cont = to_container(practice_checkpoint_host, data)
+                rc_practice, _ = _run_body_videos(
+                    args, work, data, logs, job_id, practice_out, [practice_body],
+                    {practice_body: practice_ckpt_cont}, practice_json_dir,
+                    extra=["--clips", str(getattr(args, "practice_clips", None)
+                                          or "standing_floor:pass")],
+                    replay_raw=getattr(args, "replay_arm", None) or "data:s24/body/replay_arm.npz",
+                    label=f"{job_id}_practice",
+                )
+                doc_p = read_json(practice_doc_path)
+                readable_p = isinstance(doc_p, dict) and isinstance(doc_p.get("clips"), list)
+                practice.update({"status": "ok" if readable_p else "failed",
+                                 "reused": False, "rc": rc_practice,
+                                 "json": str(practice_doc_path),
+                                 "note": (f"recorded ({practice.get('updates')} updates; "
+                                          f"{practice.get('checkpoint_source')}; "
+                                          f"{practice.get('checkpoint_note')})"
+                                          if readable_p else
+                                          f"practice video JSON missing/readable false rc={rc_practice}")})
+                if not readable_p:
+                    practice["note"] = f"practice video JSON missing/readable false rc={rc_practice}"
+        if practice.get("json") and Path(practice["json"]).is_file():
+            doc_p = read_json(Path(practice["json"])) or {}
+            p_clips = doc_p.get("clips") if isinstance(doc_p.get("clips"), list) else []
+            _rename_clips_by_replay(practice_out, p_clips)
+            practice["clips"] = p_clips
+            practice["replay_differs"] = doc_p.get("replay_differs")
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     videos_ok=None, complete=None, checkpoints=hosts,
+                     checkpoint_notes=notes, practice=practice)
+        return 0
+    doc = read_json(main_json)
+    clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
+    renames = _rename_clips_by_replay(out_dir, clips)
+    recorded = [c for c in clips if isinstance(c, dict)
+                and str(c.get("status", "")).upper().startswith("RECORDED")]
+    skipped = [c.get("name") for c in clips if isinstance(c, dict)
+               and str(c.get("status", "")).upper().startswith("SKIPPED")]
+    readable = isinstance(doc, dict) and isinstance(doc.get("clips"), list)
+    videos_ok = bool(readable and recorded)
+    practice_ok = bool(not practice_required or practice.get("status") == "ok")
+    all_parts_ran = bool(readable and practice_ok)
+    write_result(result, job_id, ok=all_parts_ran, videos_ok=videos_ok,
+                 complete=all_parts_ran, all_parts_ran=all_parts_ran,
+                 clips=clips, recorded_clips=[c.get("name") for c in recorded],
+                 skipped_clips=skipped, readable_json=readable,
+                 replay_differs=(doc or {}).get("replay_differs"),
+                 renames=renames, notes=(doc or {}).get("notes"),
+                 pass_rcs=pass_rcs, checkpoints=hosts, checkpoint_notes=notes,
+                 out_dir=str(out_dir), body_json_dir=str(body_json_dir),
+                 terrain_json_dir=str(terrain_dir) if terrain_dir else None,
+                 body=bodies[0], fallback_v3=fallback_v3,
+                 main_reused=main_reused, practice=practice,
+                 practice_clips=[c.get("name") for c in practice.get("clips", [])
+                                 if isinstance(c, dict)],
+                 practice_required=practice_required,
+                 practice_status=practice.get("status"),
+                 practice_note=practice.get("note"),
+                 practice_updates=practice.get("updates"),
+                 practice_checkpoint_source=practice.get("checkpoint_source"),
+                 practice_checkpoint_note=practice.get("checkpoint_note"))
+    print(f"[box_jobs] {job_id} body_videos_s25 all_parts_ran={all_parts_ran} "
+          f"main_reused={main_reused} recorded={len(recorded)} renamed={len(renames)} "
+          f"practice={practice.get('status')} ({practice.get('note')}) pass_rcs={pass_rcs}",
+          flush=True)
+    return 0 if all_parts_ran else 1
+
+
+# ---- S25 J6 skill demos -------------------------------------------------------------------------
+def _skill_failure_tags(episodes: Any) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if not isinstance(episodes, list):
+        return counts
+    for ep in episodes:
+        if not isinstance(ep, dict):
+            continue
+        tag = ep.get("failure_tag") or ep.get("failure") or ep.get("failure_tag_name")
+        if tag:
+            counts[str(tag)] = counts.get(str(tag), 0) + 1
+    return counts
+
+
+def cmd_skill_demos_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J6"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    out_root = work / "runs" / (getattr(args, "out_subdir", None) or job_id)
+    out_root.mkdir(parents=True, exist_ok=True)
+    script = _REPO_ROOT / "scripts" / "box_g" / "run_skill_demos.py"
+    if not script.is_file():
+        return _skip_job(result, job_id, "scripts/box_g/run_skill_demos.py missing")
+    config_ok = (_REPO_ROOT / "policy/locomotion/tasks/whole_body_v1/configs/joint_body_v4.yaml").is_file()
+    if not config_ok:
+        return _skip_job(result, job_id, "joint_body_v4 config missing")
+    body = str(getattr(args, "body", None) or JOINT_BODY_V4)
+    specs = list(getattr(args, "checkpoint", None) or ["from_jobs:J3c"])
+    ckpt = None
+    ckpt_host = None
+    ckpt_note = "missing"
+    for spec in specs:
+        raw = spec.split("=", 1)[1] if "=" in spec else spec
+        candidate_ckpt, candidate_host, candidate_note = _resolve_checkpoint_spec(
+            raw, work, data, dry_run=args.dry_run)
+        ckpt_note = candidate_note
+        if args.dry_run:
+            if candidate_ckpt is not None:
+                ckpt, ckpt_host = candidate_ckpt, candidate_host
+                break
+        elif candidate_ckpt is not None and candidate_host is not None:
+            ckpt, ckpt_host = candidate_ckpt, candidate_host
+            break
+    fallback_used = False
+    if ckpt is None or (not args.dry_run and ckpt_host is None):
+        fallback_used = True
+        body = JOINT_BODY_V3
+        ckpt, ckpt_host, ckpt_note = _resolve_checkpoint_spec(
+            f"data:{S25_V3_CKPT_REL}", work, data, dry_run=args.dry_run)
+        if ckpt is None or (not args.dry_run and ckpt_host is None):
+            return _skip_job(result, job_id, f"no v4 or v3 checkpoint ({ckpt_note})")
+    skills = [s.strip() for s in str(getattr(args, "skills", None) or "floor_pick,counter_pick").split(",")
+              if s.strip()]
+    episodes = int(getattr(args, "episodes", None) or 50)
+    seed_list = str(getattr(args, "seed_list", None) or "demos_smoke")
+    device = str(getattr(args, "device", None) or "cuda:0")
+    seed = int(getattr(args, "seed", None) or 42)
+    base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}{job_id.lower()}")
+    results: dict[str, Any] = {}
+    for skill in skills:
+        out_host = out_root / f"{skill}.hdf5"
+        abs_out = out_host if out_host.is_absolute() else (_REPO_ROOT / out_host)
+        summary_path = abs_out.with_suffix(".summary.json")
+        existing = None if args.dry_run else read_json(summary_path)
+        existing_eps = existing.get("episodes") if isinstance(existing, dict) else None
+        if isinstance(existing_eps, list) and len(existing_eps) >= episodes:
+            eps = existing_eps
+            successes = sum(1 for e in eps if isinstance(e, dict) and e.get("success"))
+            results[skill] = {
+                "rc": 0, "ok": True, "ran": True, "reused": True,
+                "summary": str(summary_path), "hdf5": str(abs_out),
+                "episodes": len(eps), "successes": successes,
+                "success_rate": (successes / len(eps)) if eps else None,
+                "setup_failures": len(existing.get("setup_failures") or []),
+                "failure_tags": _skill_failure_tags(eps),
+                "videos": existing.get("videos") or [],
+                "video_errors": existing.get("video_errors") or [],
+                "summary_found": True,
+            }
+            continue
+        argv = ["--run-inside", "--skill", skill, "--body", body,
+                "--checkpoint", str(ckpt), "--episodes", str(episodes),
+                "--seed-list", seed_list, "--out", to_container(abs_out, data),
+                "--device", device, "--seed", str(seed)]
+        inner = container_inner("scripts/box_g/run_skill_demos.py", argv,
+                                data_dir=data, python_exe=ISAACLAB_SH)
+        rc, _ = run_inner(f"{job_id}_{skill}", inner, logs / f"{job_id}_{skill}.log",
+                          container_prefix=base, dry_run=args.dry_run)
+        if args.dry_run:
+            results[skill] = {"rc": rc, "status": "dry_run", "reused": False}
+            continue
+        summary = read_json(summary_path)
+        episodes_list = (summary or {}).get("episodes")
+        if isinstance(episodes_list, list) and len(episodes_list) >= episodes:
+            eps = episodes_list
+            ran = True
+        else:
+            eps = episodes_list if isinstance(episodes_list, list) else []
+            ran = False
+        successes = int((summary or {}).get("successes") or 0) if isinstance(summary, dict) else 0
+        if not successes and eps:
+            successes = sum(1 for e in eps if isinstance(e, dict) and e.get("success"))
+        total = len(eps)
+        failures = _skill_failure_tags(eps)
+        results[skill] = {
+            "rc": rc,
+            "ok": ran,
+            "ran": ran,
+            "reused": False,
+            "summary": str(summary_path),
+            "hdf5": str(abs_out),
+            "episodes": total,
+            "successes": successes,
+            "success_rate": (successes / total) if total else None,
+            "setup_failures": len((summary or {}).get("setup_failures") or [])
+            if isinstance(summary, dict) else None,
+            "failure_tags": failures,
+            "videos": (summary or {}).get("videos") if isinstance(summary, dict) else [],
+            "video_errors": (summary or {}).get("video_errors") if isinstance(summary, dict) else [],
+            "summary_found": isinstance(summary, dict),
+        }
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     body=body, checkpoint=ckpt_host, skills=results)
+        return 0
+    all_ran = bool(results and all(item.get("ran") for item in results.values()))
+    demo_videos = [v for item in results.values() for v in (item.get("videos") or [])]
+    floor_videos = [v for v in (results.get("floor_pick") or {}).get("videos") or []]
+    write_result(result, job_id, ok=all_ran, all_parts_ran=all_ran,
+                 skills=results, body=body, checkpoint=ckpt_host,
+                 checkpoint_note=ckpt_note, fallback_v3=fallback_used,
+                 demo_videos=demo_videos, floor_pick_videos=floor_videos,
+                 floor_pick_success_rate=(results.get("floor_pick") or {}).get("success_rate"),
+                 counter_pick_success_rate=(results.get("counter_pick") or {}).get("success_rate"),
+                 label="smoke test only, not study data")
+    print(f"[box_jobs] {job_id} skill_demos all_ran={all_ran} body={body} "
+          f"{ {k: (v.get('successes'), v.get('episodes'), v.get('reused')) for k, v in results.items()} }",
+          flush=True)
+    return 0 if all_ran else 1
+
+
+# ---- S25 J2/J3b/J7/J8 placeholders (skip cleanly until worker scripts land) ---------------------
+def _script_present(path_raw: str | None, default: str) -> Path | None:
+    raw = (path_raw or default)
+    path = Path(raw)
+    if not path.is_absolute():
+        path = _REPO_ROOT / path
+    return path if path.is_file() else None
+
+
+def cmd_record_rollouts_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J2"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    default_script = "policy/locomotion/tasks/precise_body_v1/record_rollouts.py"
+    script = _script_present(getattr(args, "script", None), default_script)
+    if script is None:
+        return _skip_job(result, job_id, f"record rollouts script missing: {default_script}")
+    body = str(getattr(args, "body", None) or JOINT_BODY_V3)
+    ckpt, ckpt_host, ckpt_note = _resolve_checkpoint_spec(
+        getattr(args, "checkpoint", None) or f"data:{S25_V3_CKPT_REL}",
+        work, data, dry_run=args.dry_run)
+    if ckpt is None:
+        return _skip_job(result, job_id, f"rollout checkpoint missing: {ckpt_note}")
+    out_dir = work / "runs" / job_id / "rollouts"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = ["--body", body, "--checkpoint", str(ckpt),
+            "--config", str(getattr(args, "config", None) or "joint_body_v3"),
+            "--stage", str(getattr(args, "stage", None) or "full"),
+            "--dataset-config", str(getattr(args, "dataset_config", None) or "dataset_v1"),
+            "--out", to_container(out_dir, data),
+            "--num-envs-per-shard", str(int(getattr(args, "num_envs_per_shard", None) or 512)),
+            "--shards", str(int(getattr(args, "shards", None) or 4)),
+            "--seconds", format(float(getattr(args, "seconds", None) or 60.0), "g"),
+            "--seed", str(int(getattr(args, "record_seed", None) or 20261225)),
+            "--resume"]
+    if getattr(args, "extra_args", None):
+        argv += shlex.split(str(args.extra_args))
+    argv.append("--headless")
+    inner = container_inner(str(script.relative_to(_REPO_ROOT)), argv, data_dir=data,
+                            python_exe=ISAACLAB_SH)
+    rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     checkpoint=ckpt_host)
+        return 0
+    ok = bool(rc == 0 and out_dir.is_dir() and any(out_dir.iterdir()))
+    write_result(result, job_id, ok=ok, rollouts_dir=str(out_dir), checkpoint=ckpt_host,
+                 checkpoint_note=ckpt_note, rc=rc)
+    print(f"[box_jobs] {job_id} record_rollouts_s25 ok={ok} rc={rc}", flush=True)
+    return 0 if ok else 1
+
+
+def cmd_practice_train_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J3b"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    script = _script_present(getattr(args, "script", None),
+                             "policy/locomotion/plugins/jeplo_lab3/rl/train_precise_body.py")
+    if script is None:
+        return _skip_job(result, job_id, "train_precise_body.py missing")
+    config = str(getattr(args, "config", None) or "precise_practice_v1")
+    config_files = [
+        _REPO_ROOT / "policy/locomotion/tasks/precise_body_v1/configs" / f"{config}.yaml",
+        _REPO_ROOT / "policy/locomotion/plugins/jeplo_lab3/configs" / f"whole_body_{config}.yaml",
+    ]
+    if not any(path.is_file() for path in config_files):
+        return _skip_job(result, job_id, f"practice config missing: {config}")
+    dataset_raw = getattr(args, "dataset", None)
+    if not dataset_raw:
+        j2 = read_json(work / "results" / "J2.json") or {}
+        raw_dir = j2.get("rollouts_dir")
+        if isinstance(raw_dir, str) and raw_dir:
+            dataset_raw = raw_dir
+        else:
+            dataset_raw = f"data:{S25_PRECISE_ROLLOUT_REL}"
+    if dataset_raw.startswith("data:"):
+        dataset_host = data_rel(dataset_raw[len("data:"):], data)
+    else:
+        dataset_host = Path(dataset_raw)
+    if not args.dry_run and not dataset_host.exists():
+        return _skip_job(result, job_id, f"rollout dataset missing: {dataset_host}")
+    out_dir = work / "runs" / job_id / "train"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    result_file = out_dir / "training_result.json"
+    init_raw = getattr(args, "init", None) or f"data:{S25_V3_CKPT_REL}"
+    if str(init_raw).startswith("data:"):
+        init_host = data_rel(str(init_raw)[len("data:"):], data)
+    else:
+        init_host = Path(str(init_raw))
+    if not args.dry_run and not init_host.is_file():
+        return _skip_job(result, job_id, f"practice init checkpoint missing: {init_host}")
+    max_minutes = float(getattr(args, "max_minutes", None) or 50)
+    argv = ["--config", config, "--stage", str(getattr(args, "stage", None) or "long"),
+            "--dataset", to_container(dataset_host, data),
+            "--init", to_container(init_host, data),
+            "--num-envs", str(int(getattr(args, "num_envs", None) or 2048)),
+            "--iterations", "100000000", "--max-minutes", format(max_minutes, "g"),
+            "--quick-test-minutes", "99999", "--save-interval", "250",
+            "--out", to_container(out_dir, data),
+            "--result", to_container(result_file, data), "--headless"]
+    if getattr(args, "extra_args", None):
+        argv += shlex.split(str(args.extra_args))
+    inner = container_inner(str(script.relative_to(_REPO_ROOT)), argv, data_dir=data,
+                            marker="[train_precise_body] STARTED")
+    rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     dataset=str(dataset_host))
+        return 0
+    doc = read_json(result_file) or {}
+    last_raw = doc.get("last_checkpoint")
+    last_host, last_note = _resolve_checkpoint(last_raw, out_dir, data)
+    ok = bool(rc == 0 and doc.get("status", "OK") != "FAILED")
+    write_result(result, job_id, ok=ok, skipped=False, practice_ok=ok, rc=rc,
+                 config=config, dataset=str(dataset_host), out_dir=str(out_dir),
+                 init=str(init_host), last_checkpoint=last_raw if isinstance(last_raw, str) else None,
+                 last_checkpoint_host=last_host, last_checkpoint_note=last_note,
+                 updates_done=doc.get("updates_done"), minutes=doc.get("minutes"),
+                 last_checkpoint_update=(_checkpoint_update(Path(last_raw))
+                                         if isinstance(last_raw, str) else None))
+    print(f"[box_jobs] {job_id} practice_train ok={ok} rc={rc} config={config}", flush=True)
+    return 0 if ok else 1
+
+
+def cmd_act_timing_s25(args: argparse.Namespace) -> int:
+    job_id = getattr(args, "job_id", None) or "J7"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    script_rel = str(getattr(args, "script", None) or "scripts/box/act_timing_s25.py")
+    script = _script_present(script_rel, "scripts/box/act_timing_s25.py")
+    if script is None:
+        return _skip_job(result, job_id, f"ACT timing script missing: {script_rel}")
+    policy_cfg = _REPO_ROOT / "policy/manipulation/algorithms/act/skill_vision.yaml"
+    if not policy_cfg.is_file():
+        return _skip_job(result, job_id,
+                         "ACT timing policy config missing: policy/manipulation/algorithms/act/skill_vision.yaml")
+    out_dir = work / "runs" / job_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    timing_json = out_dir / "act_timing.json"
+    # Host command (not a container): the script bootstraps ~/venv_act and falls back to synthetic demos.
+    script_argv = [
+        "--work-dir", str(work), "--out", str(timing_json),
+        "--venv", str(getattr(args, "venv", None) or "~/venv_act"),
+        "--steps", str(int(getattr(args, "steps", None) or 2000)),
+        "--fast-steps", str(int(getattr(args, "fast_steps", None) or 300)),
+        "--batch-size", str(int(getattr(args, "batch_size", None) or 8)),
+        "--num-workers", str(int(getattr(args, "num_workers", None) or 4)),
+        "--device", str(getattr(args, "device", None) or "cuda:0"),
+        "--repeat-to", str(int(getattr(args, "repeat_to", None) or 10)),
+        "--fast-resolution", str(int(getattr(args, "fast_resolution", None) or 224)),
+        "--synthetic-episodes", str(int(getattr(args, "synthetic_episodes", None) or 10)),
+        "--synthetic-frames", str(int(getattr(args, "synthetic_frames", None) or 300)),
+    ]
+    if getattr(args, "extra_args", None):
+        script_argv += shlex.split(str(args.extra_args))
+    cmd = ["python3", str(script), *script_argv]
+    if args.dry_run:
+        print(f"[dry-run] {job_id}: {shlex.join(cmd)}", flush=True)
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     command=cmd, timing_json=str(timing_json))
+        return 0
+    log_path = logs / f"{job_id}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with log_path.open("a", encoding="utf-8") as log_fh:
+        log_fh.write(f"[box_jobs] {job_id} host cmd={shlex.join(cmd)}\n")
+        log_fh.flush()
+        proc = subprocess.run(cmd, cwd=str(_REPO_ROOT), stdout=log_fh,
+                              stderr=subprocess.STDOUT, check=False)
+    rc = int(proc.returncode)
+    doc = read_json(timing_json)
+    ran = bool(rc == 0 and isinstance(doc, dict)
+               and doc.get("status", "OK") != "ERROR"
+               and (doc.get("seconds_per_step_median") is not None
+                    or doc.get("wall_seconds_per_step") is not None))
+    fields: dict[str, Any] = {}
+    if isinstance(doc, dict):
+        fields = {k: v for k, v in doc.items()
+                  if k not in ("schema", "job", "run_id", "status", "label")}
+    write_result(result, job_id, ok=ran, timing_ok=ran, rc=rc,
+                 timing=doc, timing_json=str(timing_json), **fields)
+    print(f"[box_jobs] {job_id} act_timing ran={ran} rc={rc} out={timing_json}", flush=True)
+    return 0 if ran else 1
+
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="job", required=True)
@@ -2480,6 +3772,15 @@ def build_parser() -> argparse.ArgumentParser:
         ("halfway_change", cmd_halfway_change_s24, None),
         ("final_tests", cmd_final_tests_s24, None),
         ("next_smoke", cmd_next_smoke_s24, None),
+        ("setup_proof_s25", cmd_setup_proof_s25, None),
+        ("j1_s25", cmd_j1_s25, None),
+        ("halfway_change_s25", cmd_halfway_change_s25, None),
+        ("final_tests_s25", cmd_final_tests_s25, None),
+        ("body_videos_s25", cmd_body_videos_s25, None),
+        ("skill_demos_s25", cmd_skill_demos_s25, None),
+        ("record_rollouts_s25", cmd_record_rollouts_s25, None),
+        ("practice_train_s25", cmd_practice_train_s25, None),
+        ("act_timing_s25", cmd_act_timing_s25, None),
     ):
         sp = sub.add_parser(name)
         _add_common(sp)
@@ -2497,6 +3798,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--num-envs-from", default=None)
     sp.add_argument("--save-interval", type=int, default=None)
     sp.add_argument("--quick-test-minutes", type=float, default=None)
+    sp.add_argument("--second-lane", action="store_true")
+    sp.add_argument("--second-lane-phase-seconds", type=float, default=600.0)
+    sp.add_argument("--second-lane-loss-limit", type=float, default=0.20)
+    sp.add_argument("--practice-script", default=None)
+    sp.add_argument("--practice-config", default=None)
+    sp.add_argument("--practice-init", default=None)
+    sp.add_argument("--practice-dataset", default=None)
+    sp.add_argument("--practice-args", default=None)
+    sp.add_argument("--practice-max-minutes", type=float, default=50.0)
     sp = sub.choices["body_test"]
     sp.add_argument("--job-id", default=None)
     sp.add_argument("--body", nargs="+", default=None)
@@ -2537,18 +3847,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--setups", default=None)
     sp.add_argument("--candidates", default=None)
     sp.add_argument("--launch-timeout-s", type=float, default=None)
-    sp = sub.choices["setup_proof_s24"]
-    sp.add_argument("--job-id", default="J0")
-    sp.add_argument("--envs", type=int, required=True)
-    sp.add_argument("--n", type=int, required=True)
-    sp.add_argument("--body-scenarios", required=True)
-    sp.add_argument("--terrain-cells", required=True)
-    sp.add_argument("--still-setup", required=True)
-    sp.add_argument("--speed-envs", type=int, required=True)
-    sp.add_argument("--speed-lowered-envs", type=int, required=True)
-    sp.add_argument("--speed-min-updates-per-hour", type=float, required=True)
-    sp.add_argument("--speed-minutes", type=float, required=True)
-    sp.add_argument("--replay-arm", default=None)
+    for setup_name in ("setup_proof_s24", "setup_proof_s25"):
+        sp = sub.choices[setup_name]
+        sp.add_argument("--job-id", default="J0")
+        sp.add_argument("--envs", type=int, required=True)
+        sp.add_argument("--n", type=int, required=True)
+        sp.add_argument("--body-scenarios", required=True)
+        sp.add_argument("--terrain-cells", required=True)
+        sp.add_argument("--still-setup", required=True)
+        sp.add_argument("--speed-envs", type=int, required=True)
+        sp.add_argument("--speed-lowered-envs", type=int, required=True)
+        sp.add_argument("--speed-min-updates-per-hour", type=float, required=True)
+        sp.add_argument("--speed-minutes", type=float, required=True)
+        sp.add_argument("--replay-arm", default=None)
+        sp.add_argument("--config", default=None)
+        sp.add_argument("--body-card", default=None)
+        sp.add_argument("--checkpoint-rel", default=None)
     sp = sub.choices["baseline_tests"]
     sp.add_argument("--job-id", default="J2")
     sp.add_argument("--scenarios", required=True)
@@ -2569,6 +3883,94 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--separate-config", required=True)
     sp.add_argument("--precise-config", required=True)
     sp.add_argument("--envs", type=int, required=True)
+    sp = sub.choices["j1_s25"]
+    sp.add_argument("--job-id", default="J1")
+    sp.add_argument("--cells", default="stairs_15_down,stairs_15_up,box_20")
+    sp.add_argument("--policy-paths", default="student,teacher")
+    sp.add_argument("--n-override", type=int, default=None)
+    sp.add_argument("--camera-setups", default="drawer,pick_place,floor_pick")
+    sp.add_argument("--camera-candidates", default="all")
+    sp.add_argument("--launch-timeout-s", type=float, default=None)
+    sp = sub.choices["halfway_change_s25"]
+    sp.add_argument("--job-id", default="J3h")
+    sp.add_argument("--from-job", default="J3a")
+    sp.add_argument("--rule", default=str(S25_CHANGE_RULE_PATH))
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["final_tests_s25"]
+    sp.add_argument("--job-id", default="J4")
+    sp.add_argument("--body", default=JOINT_BODY_V4)
+    sp.add_argument("--checkpoint", action="append", default=None)
+    sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--replay-arm", default=None)
+    sp.add_argument("--time2p5-cells", default=None)
+    sp.add_argument("--time-multiplier", type=float, default=2.5)
+    sp.add_argument("--practice-script", default=None)
+    sp.add_argument("--practice-args", default=None)
+    sp = sub.choices["body_videos_s25"]
+    sp.add_argument("--job-id", default="J5")
+    sp.add_argument("--body", nargs="+", default=None)
+    sp.add_argument("--checkpoint", action="append", default=None)
+    sp.add_argument("--out-subdir", default=None)
+    sp.add_argument("--body-json-subdir", default=None)
+    sp.add_argument("--clips", default=None)
+    sp.add_argument("--max-clips", type=int, default=None)
+    sp.add_argument("--terrain-time-limit-s", type=float, default=None)
+    sp.add_argument("--flat-time-limit-s", type=float, default=None)
+    sp.add_argument("--terrain-json-dir", default=None)
+    sp.add_argument("--both-passes", action="store_true", default=True)
+    sp.add_argument("--replay-arm", default=None)
+    sp.add_argument("--practice-body", default="go2_arx5_precise_practice_v1")
+    sp.add_argument("--practice-json-subdir", default=None)
+    sp.add_argument("--practice-clips", default="standing_floor:pass")
+    sp = sub.choices["skill_demos_s25"]
+    sp.add_argument("--job-id", default="J6")
+    sp.add_argument("--body", default=JOINT_BODY_V4)
+    sp.add_argument("--checkpoint", action="append", default=None)
+    sp.add_argument("--skills", default="floor_pick,counter_pick")
+    sp.add_argument("--episodes", type=int, default=50)
+    sp.add_argument("--seed-list", default="demos_smoke")
+    sp.add_argument("--device", default="cuda:0")
+    sp.add_argument("--seed", type=int, default=42)
+    sp.add_argument("--out-subdir", default=None)
+    sp = sub.choices["record_rollouts_s25"]
+    sp.add_argument("--job-id", default="J2")
+    sp.add_argument("--script", default=None)
+    sp.add_argument("--body", default=JOINT_BODY_V3)
+    sp.add_argument("--checkpoint", default=None)
+    sp.add_argument("--config", default="joint_body_v3")
+    sp.add_argument("--stage", default="full")
+    sp.add_argument("--dataset-config", default="dataset_v1")
+    sp.add_argument("--num-envs-per-shard", type=int, default=512)
+    sp.add_argument("--shards", type=int, default=4)
+    sp.add_argument("--seconds", type=float, default=60.0)
+    sp.add_argument("--record-seed", type=int, default=20261225)
+    sp.add_argument("--extra-args", default=None)
+    sp = sub.choices["practice_train_s25"]
+    sp.add_argument("--job-id", default="J3b")
+    sp.add_argument("--script", default=None)
+    sp.add_argument("--config", default="precise_practice_v1")
+    sp.add_argument("--init", default=None)
+    sp.add_argument("--dataset", default=None)
+    sp.add_argument("--stage", default="long")
+    sp.add_argument("--num-envs", type=int, default=2048)
+    sp.add_argument("--max-minutes", type=float, default=50.0)
+    sp.add_argument("--extra-args", default=None)
+    sp = sub.choices["act_timing_s25"]
+    sp.add_argument("--job-id", default="J7")
+    sp.add_argument("--script", default=None)
+    sp.add_argument("--skill", default="floor_pick")
+    sp.add_argument("--steps", type=int, default=2000)
+    sp.add_argument("--fast-steps", type=int, default=300)
+    sp.add_argument("--batch-size", type=int, default=8)
+    sp.add_argument("--num-workers", type=int, default=4)
+    sp.add_argument("--device", default="cuda:0")
+    sp.add_argument("--repeat-to", type=int, default=10)
+    sp.add_argument("--fast-resolution", type=int, default=224)
+    sp.add_argument("--synthetic-episodes", type=int, default=10)
+    sp.add_argument("--synthetic-frames", type=int, default=300)
+    sp.add_argument("--venv", default="~/venv_act")
+    sp.add_argument("--hdf5-dir-subdir", default="J6")
+    sp.add_argument("--extra-args", default=None)
     return ap
 
 

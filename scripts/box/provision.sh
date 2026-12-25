@@ -3,8 +3,10 @@
 # NVIDIA 580 driver, rclone, ffmpeg, docker image, rclone config and the checked package, then the queue.
 # Exit 0 = ready and queue started (or already running), 42 = reboot required, 1 = failed check.
 #
+# S24 legacy: pass --queue scripts/box/queue_s24.yaml --r2-prefix s24/box_a for the old S24 queue
+# (S24 uses s24/code/<commit>/code.tar.gz and outputs/s24_status/queue).
 # Usage: provision.sh --commit <full-sha> [--box-created ISO] [--work-dir DIR] [--data-dir DIR]
-#                     [--repo-dir DIR] [--r2-prefix s24/box_a] [--queue FILE] [--dry-run] [--no-start]
+#                     [--repo-dir DIR] [--r2-prefix s25/box_a] [--queue FILE] [--dry-run] [--no-start]
 set -uo pipefail
 
 COMMIT=""
@@ -12,7 +14,7 @@ BOX_CREATED="${BOX_CREATED:-}"
 HOST_DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 REPO_DIR="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
 WORK_DIR=""
-R2_PREFIX="s24/box_a"
+R2_PREFIX="s25/box_a"
 QUEUE_FILE=""
 DRY=0
 NO_START=0
@@ -33,17 +35,17 @@ while [[ $# -gt 0 ]]; do
 done
 [[ -n "$COMMIT" ]] || { echo "provision: --commit <full-sha> is required" >&2; exit 2; }
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "provision: --commit must be a full 40-char sha" >&2; exit 2; }
-WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s24_status/queue}"
-QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s24.yaml}"
+WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s25_status/queue}"
+QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s25.yaml}"
 STATE_DIR="$WORK_DIR/state"
 REBOOT_MARKER="$STATE_DIR/reboot_required"
-R2_CONFIG="${S24_R2_CONFIG:-$HOME/.config/cerberus/rclone.conf}"
+R2_CONFIG="${S25_R2_CONFIG:-${S24_R2_CONFIG:-$HOME/.config/cerberus/rclone.conf}}"
 IMAGE="${CERBERUS_IMAGE:-kevinkyawthiha/cerberus-remote-v6:v6-ga}"
 R2_BUCKET_ENV="${R2_BUCKET:-}"
-REMOTE_NAME="cerberus_s24"
-PACKAGE_REMOTE="s24/code/$COMMIT/code.tar.gz"
+REMOTE_NAME="cerberus_s25"
+PACKAGE_REMOTE="s25/code/$COMMIT/code.tar.gz"
 
-say() { echo "[s24-prov $(date -u +%H:%M:%S)] $*"; }
+say() { echo "[s25-prov $(date -u +%H:%M:%S)] $*"; }
 FAILS=0
 record() { echo "$1 $2 $3"; [[ "$2" == PASS || "$2" == SKIP ]] || FAILS=$((FAILS + 1)); }
 as_root() { if [[ "$(id -u)" == "0" ]]; then "$@"; else sudo -n "$@"; fi; }
@@ -58,7 +60,7 @@ if [[ $DRY -eq 1 ]]; then
     echo "[provision] dry-run commit=$COMMIT box_created=${BOX_CREATED:-<now>} repo=$REPO_DIR data=$HOST_DATA work=$WORK_DIR"
     echo "[provision] driver 580 packages, reboot marker $REBOOT_MARKER, rclone, ffmpeg, docker pull $IMAGE"
     echo "[provision] R2 config $R2_CONFIG mode 600 outside repo, package rclone copyto $PACKAGE_REMOTE (sha256 checked)"
-    echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/s24/{checkpoints,body}"
+    echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/s24/{checkpoints,body} (v3 checkpoint included)"
     echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue $QUEUE_FILE --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
     exit 0
 fi
@@ -139,7 +141,7 @@ from pathlib import Path
 path = Path(sys.argv[1])
 path.parent.mkdir(parents=True, exist_ok=True)
 content = (
-    "[cerberus_s24]\n"
+    "[cerberus_s25]\n"
     "type = s3\n"
     "provider = Cloudflare\n"
     f"access_key_id = {os.environ['R2_ACCESS_KEY_ID']}\n"
@@ -163,7 +165,7 @@ else
 fi
 
 # ---- package download + sha256/manifest check --------------------------------------------------
-TMP="$(mktemp -d "${TMPDIR:-/tmp}/s23-package.XXXXXX")"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/s25-package.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 REMOTE="${REMOTE_NAME}:${R2_BUCKET_ENV}"
 say "downloading $PACKAGE_REMOTE"
@@ -222,6 +224,11 @@ if [[ -d "$TMP/unpack/box_data/s24" ]]; then
     mkdir -p "$HOST_DATA/s24"
     cp -a "$TMP/unpack/box_data/s24/." "$HOST_DATA/s24/"
     say "assets unpacked -> $HOST_DATA/s24"
+fi
+if [[ -d "$TMP/unpack/box_data/s25" ]]; then
+    mkdir -p "$HOST_DATA/s25"
+    cp -a "$TMP/unpack/box_data/s25/." "$HOST_DATA/s25/"
+    say "assets unpacked -> $HOST_DATA/s25"
 fi
 if [[ -d "$HOST_DATA/s24/assets/go2_arx5" ]]; then
     mkdir -p "$REPO_DIR/data/assets/go2_arx5"

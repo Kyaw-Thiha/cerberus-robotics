@@ -518,6 +518,8 @@ def find_stale_kit_processes(
             continue
         if "queue_runner.py" in row["cmd"] or row["cmd"].startswith("ps -eo"):
             continue
+        if SECOND_LANE_PREFIX in row["cmd"]:  # the docker client of a live side lane
+            continue
         if STALE_KIT_RE.search(row["cmd"]):
             stale.append(row)
     return stale

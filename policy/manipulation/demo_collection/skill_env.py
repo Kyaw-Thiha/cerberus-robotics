@@ -245,6 +245,9 @@ class RealSkillEnv:
 
         def configure(cfg: Any) -> None:
             configure_scene_cfg(cfg, self.skill, self.layouts)
+            # The locomotion "flat" ground has 2-6 cm bumps; objects need an even floor.
+            for terrain in cfg.scene.terrain.terrain_generator.sub_terrains.values():
+                terrain.apply_roughness = False
 
         self.env, self.raw_env = common.setup_whole_body_play(
             args, len(self.layouts), configure_cfg=configure
@@ -424,7 +427,7 @@ class RealSkillEnv:
             position=torch.as_tensor(joint_pos, dtype=torch.float32, device=self.device), env_ids=ids
         )
         robot.write_joint_velocity_to_sim_index(
-            velocity=torch.zeros_like(torch.as_tensor(joint_pos)), env_ids=ids
+            velocity=torch.zeros(joint_pos.shape, dtype=torch.float32, device=self.device), env_ids=ids
         )
         robot.set_joint_position_target_index(
             target=torch.as_tensor(joint_pos, dtype=torch.float32, device=self.device), env_ids=ids
@@ -433,7 +436,7 @@ class RealSkillEnv:
         for i, lay in enumerate(self.layouts):
             obj_local = np.asarray(lay["object_pos_env"] + np.array([0.0, 0.0, 0.001]), dtype=np.float32)
             obj_pose[i, :3] = env_origins[i] + obj_local
-            obj_pose[i, 3:7] = _quat_from_yaw(float(lay["object_yaw"]))
+            obj_pose[i, 3:7] = scenes.object_quat_xyzw(scenes.SKILL_OBJECTS[self.skill], float(lay["object_yaw"]))
         self.object_asset.write_root_pose_to_sim_index(
             root_pose=torch.as_tensor(obj_pose, dtype=torch.float32, device=self.device), env_ids=ids
         )
@@ -470,11 +473,12 @@ class RealSkillEnv:
         setup_ok = np.ones(self.num_envs, dtype=bool)
         tol = float(self.env_cfg["object_rest_tolerance_m"])
         origins = _proxy_numpy(self.raw_env.scene.env_origins).astype(float)
-        for i, lay in enumerate(self.layouts):
-            expected = np.asarray(lay["object_pos_env"], dtype=float)
-            actual = state["object_pos_world"][i] - origins[i]
-            if float(np.linalg.norm(actual - expected)) > tol:
-                setup_ok[i] = False
+        expected = np.stack([np.asarray(lay["object_pos_env"], dtype=float) for lay in self.layouts])
+        shift = state["object_pos_world"] - origins - expected
+        setup_ok[np.linalg.norm(shift, axis=1) > tol] = False
+        print(f"[skill-env] object shift after settling (cm): median {np.round(100 * np.median(shift, axis=0), 2)}, "
+              f"largest {np.round(100 * np.abs(shift).max(axis=0), 2)}; {int(setup_ok.sum())}/{len(setup_ok)} in place",
+              flush=True)
         if not np.all(np.isfinite(state["wrist_cam_rgb"].astype(float))):
             raise RuntimeError("camera frame contains non-finite values")
         if not any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]):

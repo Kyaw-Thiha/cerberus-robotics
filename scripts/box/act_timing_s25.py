@@ -433,7 +433,11 @@ def ensure_host_venv(venv: Path, *, log=print) -> Path:
         req.write_text(ACT_REQS)
     log(f"[j7] installing pinned requirements into {venv} (may take a few minutes)")
     subprocess.run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
-    subprocess.run([str(py), "-m", "pip", "install", "-r", str(req)], check=True)
+    # The list is a complete working set, but two of its packages declare clashing versions:
+    # install torch with its CUDA parts, then the rest exactly as listed without resolving.
+    torch_pins = [line for line in ACT_REQS.splitlines() if line.startswith(("torch==", "torchvision=="))]
+    subprocess.run([str(py), "-m", "pip", "install", *torch_pins], check=True)
+    subprocess.run([str(py), "-m", "pip", "install", "--no-deps", "-r", str(req)], check=True)
     stamp.write_text(digest + "\n")
     log(f"[j7] requirements installed (sha256 {digest[:12]})")
     return py

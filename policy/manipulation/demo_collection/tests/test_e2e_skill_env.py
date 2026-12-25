@@ -158,6 +158,9 @@ class FakeScene:
         self.num_envs = num_envs
         self._entities = {}
         self.write_data_to_sim_calls = 0
+        ground = types.SimpleNamespace(apply_roughness=True)
+        self.terrain = types.SimpleNamespace(
+            terrain_generator=types.SimpleNamespace(sub_terrains={"parkour_flat": ground}))
         self.update_calls = 0
         origins = np.zeros((num_envs, 3), dtype=np.float32)
         for i in range(num_envs):
@@ -494,6 +497,8 @@ def test_e2e_floor_pick_50_smoke_seeds_and_placement(monkeypatch):
         # Scene cfg was populated with all skill entities.
         for field in ("skill_object", "wrist_cam", "finger_left_sensor", "finger_right_sensor"):
             assert hasattr(fake_common.last_cfg.scene, field)
+        ground = fake_common.last_cfg.scene.terrain.terrain_generator.sub_terrains["parkour_flat"]
+        assert ground.apply_roughness is False
         # Objects are placed at the asked distance and angle (env offset unrotated; heading = R(-yaw)).
         for i, lay in enumerate(layouts):
             local = raw.object.writes[i][1] - raw.origins[i]

@@ -16,6 +16,7 @@ from policy.manipulation.go2_arx5_stack import layout
 
 SKILLS: tuple[str, ...] = ("floor_pick", "counter_pick")
 
+# YCB files lie down (height along y, thickness along z): upright_quat_xyzw stands them up.
 # Pick objects not used by drawer, pick_place or place. Both come from Arena's YCB library
 # (third_party/IsaacLab-Arena/isaaclab_arena/assets/object_library.py, ISAAC_NUCLEUS_DIR paths)
 # and fit the 0.088 m gripper opening across their narrow side.
@@ -24,6 +25,7 @@ OBJECT_SPECS: dict[str, dict[str, Any]] = {
         "usd_path": "{ISAAC_NUCLEUS_DIR}/Props/YCB/Axis_Aligned_Physics/005_tomato_soup_can.usd",
         "height_m": 0.101,
         "grasp_width_m": 0.068,  # can diameter
+        "upright_quat_xyzw": (-0.70710678, 0.0, 0.0, 0.70710678),
         "mass_kg": 0.35,
         "grasp_yaw_mode": "radial",  # symmetric round object: hand yaw points along base->object
     },
@@ -31,6 +33,7 @@ OBJECT_SPECS: dict[str, dict[str, Any]] = {
         "usd_path": "{ISAAC_NUCLEUS_DIR}/Props/YCB/Axis_Aligned_Physics/004_sugar_box.usd",
         "height_m": 0.176,
         "grasp_width_m": 0.038,  # thickness, grasped upright across the narrow side
+        "upright_quat_xyzw": (-0.5, -0.5, 0.5, 0.5),  # narrow side along x, as the expert expects
         "mass_kg": 0.51,
         "grasp_yaw_mode": "narrow_side",  # align finger closing axis (TCP y) with the narrow box side
     },
@@ -68,6 +71,13 @@ FLOOR_ROBOT_YAW_JITTER_RAD = 0.25
 COUNTER_SCENE_ID = "lightwheel:1:1"
 COUNTER_ROBOT_XY = (1.5, -2.6)  # kitchen floor position used by the pick_place env
 COUNTER_ROBOT_XY_JITTER_M = 0.05
+
+
+def object_quat_xyzw(object_name: str, yaw: float) -> tuple[float, float, float, float]:
+    """World orientation of an upright object turned by ``yaw`` about the vertical."""
+    x, y, z, w = OBJECT_SPECS[object_name]["upright_quat_xyzw"]
+    s, c = math.sin(0.5 * yaw), math.cos(0.5 * yaw)
+    return (c * x - s * y, c * y + s * x, c * z + s * w, c * w - s * z)
 
 
 def _rng(skill: str, seed: int) -> np.random.Generator:

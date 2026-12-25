@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -238,7 +239,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                             "root_pose": np.asarray(
                                 np.concatenate([
                                     setup_snapshot[i]["object_pos_world"],
-                                    [0.0, 0.0, 0.0, 1.0],
+                                    scenes.object_quat_xyzw(layouts[i]["object"], float(layouts[i]["object_yaw"])),
                                 ]), dtype=np.float32
                             )[None, :],
                         }
@@ -355,6 +356,11 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 _write_json_atomic(summary_path, summary)
         finally:
             h5_file.flush()
+    except BaseException:
+        # Closing the simulator ends the process before Python would print this.
+        traceback.print_exc()
+        sys.stderr.flush()
+        raise
     finally:
         try:
             h5_file.close()

@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from policy.manipulation.demo_collection import scenes
@@ -79,3 +80,18 @@ def test_seed_list_lookup():
     assert scenes.seed_list("demos_smoke") == scenes.SMOKE_SEEDS
     with pytest.raises(ValueError, match="unknown seed list"):
         scenes.seed_list("nope")
+
+
+def test_objects_stand_upright_with_the_narrow_side_the_expert_grasps():
+    # YCB files: height along y; the sugar box is thin along z (4.5 x 9.3 x 17.6 cm).
+    def axis(quat, vec):
+        x, y, z, w = quat
+        t = 2.0 * np.cross([x, y, z], vec)
+        return np.asarray(vec) + w * t + np.cross([x, y, z], t)
+
+    for name in scenes.OBJECT_SPECS:
+        for yaw in (0.0, 0.3):
+            quat = scenes.object_quat_xyzw(name, yaw)
+            assert abs(axis(quat, [0.0, 1.0, 0.0])[2]) > 0.999
+    narrow = axis(scenes.object_quat_xyzw("sugar_box", 0.3), [0.0, 0.0, 1.0])
+    assert abs(narrow @ [np.cos(0.3), np.sin(0.3), 0.0]) > 0.999

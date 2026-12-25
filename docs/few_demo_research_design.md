@@ -264,7 +264,7 @@ At 1.087 USD per hour for one L40S (`n3-L40x1-bigroot`).
 | 6a, 24 ACT runs | S25 timing: 50 h at 100,000 steps, 15 h at 30,000 | about 62 or 24, with demos and tests |
 | 6 in full, 96 ACT runs | about 70 to 230 | about 75 to 250 |
 | Body training, one run | S22: about 3,500 updates at 625 per hour, so 5.6 h. JEPLO reports 12 h on a faster card | see next row |
-| Final bodies, one clean run each (S24 estimate) | 6,500 updates at 465 per hour, about 14 h per body | about 15 per body, 91 for six. S25: 494 updates per hour alone, 339 next to a second training, so about 63 for six with two per GPU (INFERRED) |
+| Final bodies, one clean run each (S24 estimate) | 6,500 updates at 465 per hour, about 14 h per body | about 15 per body, 91 for six. S25: joint 494 and separate 420 updates per hour alone, so 94 for six; about 68 with two per GPU (INFERRED) |
 | Evaluation, demo recording, midtraining, VLA | not estimated | not estimated |
 
 Kevin approved the first step (6a) in outline on 2026-12-23. Kevin topped up on 2026-12-24; the amount is unknown to the planner. Measure one ACT run in the pilot and update this table before 6a. Agents never extend caps.

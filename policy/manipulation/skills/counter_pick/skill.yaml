@@ -1,0 +1,30 @@
+# Pre-registered counter_pick skill (written before any data collection).
+#
+# Predicate in words: the object is grasped by both fingers within max_grasp_distance_m of the grasp
+# centre, held at or above lift_height_m above its start height for hold_time_s without a break at
+# any time, not let go from then until the end, and the robot has not fallen.
+name: counter_pick
+family: manipulation
+description: >-
+  Pick the new object from the counter and hold it at least 15 cm above its start height for 1 s.
+success_predicate_ref: policy.manipulation.skills.counter_pick.success:counter_pick_success
+strict_success:
+  predicate: >-
+    Grasped (both fingers in contact and object centre within max_grasp_distance_m of the grasp
+    centre; contact flickers up to contact_gap_s are not a release), held at or above
+    lift_height_m above its start height for hold_time_s without a break at any time, not let go
+    from then until the end of the episode, and the robot has not fallen at any sample.
+  lift_height_m: 0.15          # brief: object at least 15 cm above its start height
+  hold_time_s: 1.0             # brief: held for 1 second without a break
+  max_grasp_distance_m: 0.09   # covers half the longest side of the largest chosen object (sugar box, 0.176 m)
+  contact_gap_s: 0.06          # brief: a contact flicker of at most 0.06 s while in distance is not a release
+  require_not_fallen: true     # brief: robot has not fallen (at any sample)
+  require_not_dropped_before_end: true  # brief: object not let go from the hold until the end
+randomization_profile_ref: randomization.yaml
+experts:
+  - scripted
+env_task_id: counter_pick
+observation_modes:
+  - proprio
+  - wrist_rgbd
+version: "0.1.0"

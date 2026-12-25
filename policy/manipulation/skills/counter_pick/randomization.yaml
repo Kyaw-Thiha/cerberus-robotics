@@ -1,0 +1,17 @@
+# Skill-local randomization profile references for counter_pick.
+profiles:
+  "off":
+    config_ref: common/cerberus_worlds/randomization/off.yaml
+    parameters: []
+  "light":
+    config_ref: common/cerberus_worlds/randomization/light.yaml
+    parameters:
+      - object_xy
+      - object_yaw
+  "full":
+    config_ref: common/cerberus_worlds/randomization/full.yaml
+    parameters:
+      - object_xy
+      - object_yaw
+      - object_mass
+      - object_friction

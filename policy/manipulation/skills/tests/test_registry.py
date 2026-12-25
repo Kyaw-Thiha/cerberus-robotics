@@ -21,7 +21,7 @@ def _clean_registry():
 def test_discover_loads_pick_place_and_articulated_open():
     specs = registry.discover_skills(SKILLS_ROOT)
     names = [s.name for s in specs]
-    assert names == ["articulated_open", "pick_place"]
+    assert names == ["articulated_open", "counter_pick", "floor_pick", "pick_place"]
     pick = next(s for s in specs if s.name == "pick_place")
     assert pick.family == "manipulation"
     assert ":" in pick.success_predicate_ref
@@ -110,7 +110,7 @@ def test_register_get_no_silent_default_and_duplicate():
     specs = registry.discover_skills(SKILLS_ROOT)
     for spec in specs:
         registry.register_skill(spec)
-    assert registry.available_skills() == ["articulated_open", "pick_place"]
+    assert registry.available_skills() == ["articulated_open", "counter_pick", "floor_pick", "pick_place"]
     assert registry.get_skill("pick_place").name == "pick_place"
     with pytest.raises(ValueError, match="No skill selected"):
         registry.get_skill("")

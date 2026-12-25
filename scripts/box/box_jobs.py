@@ -3074,6 +3074,31 @@ def _practice_test(args: argparse.Namespace, work: Path, data: Path, logs: Path,
     return practice
 
 
+def cmd_climb_check_s25(args: argparse.Namespace) -> int:
+    """Diagnosis: the same terrain cells for several checkpoints and policy paths."""
+    job_id = args.job_id
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    names = [c.strip() for c in args.cells.split(",") if c.strip()]
+    runs: dict[str, Any] = {}
+    for spec in args.run:
+        label, policy_path, raw = spec.split(":", 2)
+        out_dir = work / "runs" / job_id / label
+        doc_path = out_dir / f"terrain_test_{args.body}.json"
+        rc = 0
+        if args.dry_run or not _terrain_complete(read_json(doc_path), args.body, names):
+            rc, _ = _run_terrain_test(args, work, data, logs, job_id, out_dir, [args.body],
+                                      {args.body: to_container(Path(raw), data)}, cells=args.cells,
+                                      policy_path=policy_path, label=f"{job_id}_{label}")
+        doc = read_json(doc_path)
+        runs[label] = {"rc": rc, "policy_path": policy_path, "checkpoint": raw,
+                       "complete": _terrain_complete(doc, args.body, names),
+                       "cells": _terrain_cells(doc, args.body)}
+    ok = all(run["complete"] for run in runs.values())
+    write_result(result, job_id, ok=ok, runs=runs, dry_run=bool(args.dry_run))
+    return 0 if ok or args.dry_run else 1
+
+
 def cmd_practice_test_s25(args: argparse.Namespace) -> int:
     """Test the practice controller after its training, then film one floor pose."""
     job_id = args.job_id
@@ -3825,6 +3850,7 @@ def build_parser() -> argparse.ArgumentParser:
         ("halfway_change_s25", cmd_halfway_change_s25, None),
         ("final_tests_s25", cmd_final_tests_s25, None),
         ("practice_test_s25", cmd_practice_test_s25, None),
+        ("climb_check_s25", cmd_climb_check_s25, None),
         ("body_videos_s25", cmd_body_videos_s25, None),
         ("skill_demos_s25", cmd_skill_demos_s25, None),
         ("record_rollouts_s25", cmd_record_rollouts_s25, None),
@@ -3956,6 +3982,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--practice-script", default=None)
     sp.add_argument("--practice-args", default=None)
     sub.choices["practice_test_s25"].add_argument("--job-id", default="J4b")
+    sp = sub.choices["climb_check_s25"]
+    sp.add_argument("--job-id", default="J4c")
+    sp.add_argument("--body", default=JOINT_BODY_V4)
+    sp.add_argument("--cells", required=True)
+    sp.add_argument("--run", action="append", required=True,
+                    help="LABEL:student|teacher:CHECKPOINT (host path), repeatable")
     sp = sub.choices["body_videos_s25"]
     sp.add_argument("--job-id", default="J5")
     sp.add_argument("--body", nargs="+", default=None)

@@ -1,4 +1,5 @@
 # S25 follow-up queue, started by hand after queue_s25.yaml wrote QUEUE_DONE and J3b ran late:
+# checks why v4 climbs 15 cm steps slowly (J4c: teacher against student, halfway checkpoint),
 # tests the finished practice controller (J4b), then the short separate-body run (J8).
 # Run: python3 scripts/box/queue_runner.py --queue scripts/box/queue_s25_b.yaml \
 #        --work-dir ~/cerberus-robotics/outputs/s25_status/queue_b \
@@ -12,11 +13,28 @@ sync:
   checkpoint_dirs:
     - ~/cerberus-robotics/outputs/s25_status/queue_b/runs
 jobs:
+  - id: J4c
+    cmd: >-
+      python3 scripts/box/box_jobs.py climb_check_s25 --job-id J4c
+      --work-dir {work_dir} --result {result}
+      --cells stairs_15_up,stairs_20_up,box_30
+      --run teacher:teacher:/home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J3c/train/model_8554.pt
+      --run halfway:student:/home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J3a/train/model_8162.pt
+    needs: []
+    timeout_s: 900
+    retries: 3
+    launch_margin_min: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J4c.json
+    on_fail: continue
+    optional: true
+
   - id: J4b
     cmd: >-
       python3 scripts/box/box_jobs.py practice_test_s25 --job-id J4b
       --work-dir /home/ubuntu/cerberus-robotics/outputs/s25_status/queue --result {result}
-    needs: []
+    needs_finished: [J4c]
     timeout_s: 1800
     retries: 3
     launch_margin_min: 1

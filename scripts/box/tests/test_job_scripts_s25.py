@@ -1029,3 +1029,38 @@ def test_j7_host_command_runs_without_hdf5_and_merges_timing_json(tmp_path, monk
     assert doc["seconds_per_step_median"] == 0.25
     assert doc["wall_seconds_per_step"] == 0.30
     assert doc["timing_json"].endswith("/act_timing.json")
+
+
+def test_practice_controller_waits_for_its_training_then_gets_its_own_test(tmp_path, monkeypatch):
+    """While J3b is deferred J4 must not test a half-trained checkpoint; J4b tests the final one."""
+    import argparse
+    import zipfile
+
+    work, data = tmp_path / "work", tmp_path / "data"
+    train = work / "runs" / "J3b" / "train"
+    train.mkdir(parents=True)
+    data.mkdir()
+    with zipfile.ZipFile(train / "model_7900.pt", "w") as archive:
+        archive.writestr("x", "x")
+    calls = []
+
+    def fake_body_test(args, w, d, logs, job, out_dir, bodies, checkpoints, **kwargs):
+        calls.append(checkpoints)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / f"body_test_{bodies[0]}.json").write_text("{}", encoding="utf-8")
+        return 0, out_dir
+
+    monkeypatch.setattr(box_jobs, "_run_body_test", fake_body_test)
+    monkeypatch.setattr(box_jobs, "_run_body_videos", lambda *a, **k: (0, tmp_path))
+    monkeypatch.setattr(box_jobs, "_body_complete", lambda doc, *a, **k: doc is not None)
+    monkeypatch.setattr(box_jobs, "_summarize_body_doc", lambda *a, **k: {})
+    base = argparse.Namespace(dry_run=False, replay_arm=None)
+    held = box_jobs._practice_test(base, work, data, work, "J4", work / "runs" / "J4",
+                                   minutes_left=30.0, blocked="deferred")
+    assert held["status"] == "skipped" and not held["required"] and not calls
+    result = work / "results" / "J4b.json"
+    args = box_jobs.build_parser().parse_args(
+        ["practice_test_s25", "--work-dir", str(work), "--data-dir", str(data), "--result", str(result)])
+    assert box_jobs.cmd_practice_test_s25(args) == 0
+    assert "model_7900.pt" in next(iter(calls[0].values()))
+    assert json.loads(result.read_text(encoding="utf-8"))["practice"]["complete"] is True

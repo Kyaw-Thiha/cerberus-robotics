@@ -1,0 +1,197 @@
+diff --git a/scripts/box/box_jobs.py b/scripts/box/box_jobs.py
+index cdac38b..a336ebc 100755
+--- a/scripts/box/box_jobs.py
++++ b/scripts/box/box_jobs.py
+@@ -3012,6 +3012,91 @@ def cmd_halfway_change_s25(args: argparse.Namespace) -> int:
+ 
+ 
+ # ---- S25 J4 final tests -------------------------------------------------------------------------
++def _practice_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
++                   out_root: Path, *, minutes_left: float, blocked: str = "") -> dict[str, Any]:
++    """Body test of the precise practice controller (newest J3b checkpoint)."""
++    practice_body = "go2_arx5_precise_practice_v1"
++    practice_dir = out_root / "body_test_precise"
++    practice_doc_path = practice_dir / f"body_test_{practice_body}.json"
++    practice: dict[str, Any] = {"status": "skipped", "body": practice_body,
++                                "note": "", "complete": False,
++                                "body_test": str(practice_doc_path)}
++    practice["minutes_left"] = round(minutes_left, 2)
++    j3b_ckpt = _j3b_checkpoint_info(work, data, dry_run=args.dry_run)
++    practice_ckpt_host = j3b_ckpt["host"] if isinstance(j3b_ckpt, dict) else None
++    if isinstance(j3b_ckpt, dict):
++        practice.update({"updates": j3b_ckpt.get("updates"),
++                         "checkpoint_source": j3b_ckpt.get("source"),
++                         "checkpoint_note": j3b_ckpt.get("note")})
++    card_ok = (_REPO_ROOT / "policy/locomotion/bodies/cards" /
++               f"{practice_body}.yaml").is_file()
++    if blocked:
++        practice["note"] = blocked
++    elif minutes_left < 12.0:
++        practice["note"] = f"only {minutes_left:.1f} min left (<12 min)"
++    elif practice_ckpt_host is None:
++        practice["note"] = "J3b checkpoint missing"
++    elif not card_ok:
++        practice["note"] = f"practice body card missing: {practice_body}"
++    else:
++        updates_text = f"{practice.get('updates')} updates"
++        existing_practice = read_json(practice_doc_path)
++        if (isinstance(existing_practice, dict)
++                and _body_complete(existing_practice, practice_body, S25_PRACTICE_SCENARIOS)):
++            practice.update({"status": "ok", "complete": True, "reused": True,
++                             "note": f"reused measured JSON ({updates_text}; "
++                                     f"{practice.get('checkpoint_source')})"})
++        else:
++            practice_ckpt_cont = to_container(practice_ckpt_host, data)
++            rc_practice, _ = _run_body_test(
++                args, work, data, logs, job_id, practice_dir, [practice_body],
++                {practice_body: practice_ckpt_cont},
++                extra=["--scenarios", ",".join(S25_PRACTICE_SCENARIOS),
++                       "--n-override", "256"],
++                replay_raw=getattr(args, "replay_arm", None) or "data:s24/body/replay_arm.npz",
++                label=f"{job_id}_practice_test",
++            )
++            doc = read_json(practice_doc_path)
++            ran = bool(isinstance(doc, dict)
++                       and _body_complete(doc, practice_body, S25_PRACTICE_SCENARIOS))
++            practice.update({"status": "ok" if ran else "failed",
++                             "complete": ran, "reused": False,
++                             "rc": rc_practice, "checkpoint": str(practice_ckpt_host),
++                             "note": (f"measured ({updates_text}; {practice.get('checkpoint_source')}; "
++                                      f"{practice.get('checkpoint_note')})" if ran else
++                                      f"practice test did not run rc={rc_practice}")})
++            if ran:
++                practice["summary"] = _summarize_body_doc(doc, practice_body)
++    practice["required"] = bool(not blocked and minutes_left >= 12.0
++                                and practice_ckpt_host is not None and card_ok)
++    return practice
++
++
++def cmd_practice_test_s25(args: argparse.Namespace) -> int:
++    """Test the practice controller after its training, then film one floor pose."""
++    job_id = args.job_id
++    work, data, logs = _paths(args)
++    result = result_path_of(args, job_id)
++    out_root = work / "runs" / job_id
++    minutes = _maybe_float(os.environ.get("QUEUE_MAX_MINUTES")) or 30.0
++    practice = _practice_test(args, work, data, logs, job_id, out_root, minutes_left=minutes)
++    ran = bool(practice["complete"])
++    clips = None
++    if ran:
++        body = practice["body"]
++        checkpoint = to_container(_j3b_checkpoint_info(work, data)["host"], data)
++        rc, _ = _run_body_videos(args, work, data, logs, job_id, out_root / "video", [body],
++                                 {body: checkpoint}, out_root / "body_test_precise",
++                                 extra=["--clips", "standing_floor:pass"],
++                                 replay_raw="data:s24/body/replay_arm.npz", label=f"{job_id}_video")
++        clips = (read_json(out_root / "video" / "body_videos.json") or {}).get("clips")
++        practice["video_rc"] = rc
++    write_result(result, job_id, ok=ran, practice=practice, clips=clips,
++                 dry_run=bool(args.dry_run))
++    print(f"[box_jobs] {job_id} practice={practice['status']} ({practice['note']})", flush=True)
++    return 0 if ran or args.dry_run else 1
++
++
+ def cmd_final_tests_s25(args: argparse.Namespace) -> int:
+     job_id = getattr(args, "job_id", None) or "J4"
+     started_mono = time.monotonic()
+@@ -3122,65 +3207,16 @@ def cmd_final_tests_s25(args: argparse.Namespace) -> int:
+     terrain_2p5_cells = _terrain_cells(terrain_2p5_doc, body)
+     core_complete = bool(body_ran and terrain_ran and terrain_2p5_ran)
+ 
+-    # Practice controller test: after all v4 tests, only if at least 12 minutes remain.
+-    practice_body = "go2_arx5_precise_practice_v1"
+-    practice_dir = out_root / "body_test_precise"
+-    practice_doc_path = practice_dir / f"body_test_{practice_body}.json"
+-    practice: dict[str, Any] = {"status": "skipped", "body": practice_body,
+-                                "note": "", "complete": False,
+-                                "body_test": str(practice_doc_path)}
++    # Practice controller: after all v4 tests, if 12 minutes remain and its training is over.
+     max_minutes = _maybe_float(os.environ.get("QUEUE_MAX_MINUTES")) or float(
+         getattr(args, "max_minutes", None) or 60.0)
+-    elapsed_min = (time.monotonic() - started_mono) / 60.0
+-    minutes_left = max_minutes - elapsed_min
+-    practice["minutes_left"] = round(minutes_left, 2)
+-    j3b_ckpt = _j3b_checkpoint_info(work, data, dry_run=args.dry_run)
+-    practice_ckpt_host = j3b_ckpt["host"] if isinstance(j3b_ckpt, dict) else None
+-    if isinstance(j3b_ckpt, dict):
+-        practice.update({"updates": j3b_ckpt.get("updates"),
+-                         "checkpoint_source": j3b_ckpt.get("source"),
+-                         "checkpoint_note": j3b_ckpt.get("note")})
+-    card_ok = (_REPO_ROOT / "policy/locomotion/bodies/cards" /
+-               f"{practice_body}.yaml").is_file()
+-    if not core_complete:
+-        practice["note"] = "v4 tests did not all run yet"
+-    elif minutes_left < 12.0:
+-        practice["note"] = f"only {minutes_left:.1f} min left (<12 min)"
+-    elif practice_ckpt_host is None:
+-        practice["note"] = "J3b checkpoint missing"
+-    elif not card_ok:
+-        practice["note"] = f"practice body card missing: {practice_body}"
+-    else:
+-        updates_text = f"{practice.get('updates')} updates"
+-        existing_practice = read_json(practice_doc_path)
+-        if (isinstance(existing_practice, dict)
+-                and _body_complete(existing_practice, practice_body, S25_PRACTICE_SCENARIOS)):
+-            practice.update({"status": "ok", "complete": True, "reused": True,
+-                             "note": f"reused measured JSON ({updates_text}; "
+-                                     f"{practice.get('checkpoint_source')})"})
+-        else:
+-            practice_ckpt_cont = to_container(practice_ckpt_host, data)
+-            rc_practice, _ = _run_body_test(
+-                args, work, data, logs, job_id, practice_dir, [practice_body],
+-                {practice_body: practice_ckpt_cont},
+-                extra=["--scenarios", ",".join(S25_PRACTICE_SCENARIOS),
+-                       "--n-override", "256"],
+-                replay_raw=getattr(args, "replay_arm", None) or "data:s24/body/replay_arm.npz",
+-                label=f"{job_id}_practice_test",
+-            )
+-            doc = read_json(practice_doc_path)
+-            ran = bool(isinstance(doc, dict)
+-                       and _body_complete(doc, practice_body, S25_PRACTICE_SCENARIOS))
+-            practice.update({"status": "ok" if ran else "failed",
+-                             "complete": ran, "reused": False,
+-                             "rc": rc_practice, "checkpoint": str(practice_ckpt_host),
+-                             "note": (f"measured ({updates_text}; {practice.get('checkpoint_source')}; "
+-                                      f"{practice.get('checkpoint_note')})" if ran else
+-                                      f"practice test did not run rc={rc_practice}")})
+-            if ran:
+-                practice["summary"] = _summarize_body_doc(doc, practice_body)
+-    practice_required = bool(core_complete and minutes_left >= 12.0
+-                             and practice_ckpt_host is not None and card_ok)
++    minutes_left = max_minutes - (time.monotonic() - started_mono) / 60.0
++    lane = read_json(work / "results" / "second_lane.json") or {}
++    blocked = ("v4 tests did not all run yet" if not core_complete else
++               "practice training continues after J5; tested later" if lane.get("deferred") is True else "")
++    practice = _practice_test(args, work, data, logs, job_id, out_root,
++                              minutes_left=minutes_left, blocked=blocked)
++    practice_required = practice["required"]
+     practice_ran = bool(practice.get("complete"))
+     complete = bool(core_complete and (practice_ran if practice_required else True))
+     write_result(result, job_id, ok=complete, test_ok=complete, complete=complete,
+@@ -3641,7 +3677,9 @@ def cmd_practice_train_s25(args: argparse.Namespace) -> int:
+     dataset_raw = getattr(args, "dataset", None)
+     if not dataset_raw:
+         j2 = read_json(work / "results" / "J2.json") or {}
+-        raw_dir = j2.get("rollouts_dir")
++        # A J2 that hit its time limit writes no result, but its finished shards are usable.
++        recorded = work / "runs" / "J2" / "rollouts"
++        raw_dir = j2.get("rollouts_dir") or (str(recorded) if any(recorded.glob("*.npz")) else None)
+         if isinstance(raw_dir, str) and raw_dir:
+             dataset_raw = raw_dir
+         else:
+@@ -3784,6 +3822,7 @@ def build_parser() -> argparse.ArgumentParser:
+         ("j1_s25", cmd_j1_s25, None),
+         ("halfway_change_s25", cmd_halfway_change_s25, None),
+         ("final_tests_s25", cmd_final_tests_s25, None),
++        ("practice_test_s25", cmd_practice_test_s25, None),
+         ("body_videos_s25", cmd_body_videos_s25, None),
+         ("skill_demos_s25", cmd_skill_demos_s25, None),
+         ("record_rollouts_s25", cmd_record_rollouts_s25, None),
+@@ -3914,6 +3953,7 @@ def build_parser() -> argparse.ArgumentParser:
+     sp.add_argument("--time-multiplier", type=float, default=2.5)
+     sp.add_argument("--practice-script", default=None)
+     sp.add_argument("--practice-args", default=None)
++    sub.choices["practice_test_s25"].add_argument("--job-id", default="J4b")
+     sp = sub.choices["body_videos_s25"]
+     sp.add_argument("--job-id", default="J5")
+     sp.add_argument("--body", nargs="+", default=None)

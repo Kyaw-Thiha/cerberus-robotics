@@ -1,0 +1,43 @@
+# S25 follow-up queue, started by hand after queue_s25.yaml wrote QUEUE_DONE and J3b ran late:
+# tests the finished practice controller (J4b), then the short separate-body run (J8).
+# Run: python3 scripts/box/queue_runner.py --queue scripts/box/queue_s25_b.yaml \
+#        --work-dir ~/cerberus-robotics/outputs/s25_status/queue_b \
+#        --box-created <VM creation ISO time> --r2-prefix s25/box_a_b
+queue: s25-box-queue-b
+version: 1
+start_deadline_box_hour: 8.1
+stop_all_box_hour: 8.2
+sync:
+  r2_prefix: s25/box_a_b
+  checkpoint_dirs:
+    - ~/cerberus-robotics/outputs/s25_status/queue_b/runs
+jobs:
+  - id: J4b
+    cmd: >-
+      python3 scripts/box/box_jobs.py practice_test_s25 --job-id J4b
+      --work-dir /home/ubuntu/cerberus-robotics/outputs/s25_status/queue --result {result}
+    needs: []
+    timeout_s: 1800
+    retries: 3
+    launch_margin_min: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J4b.json
+    on_fail: continue
+    optional: false
+
+  - id: J8
+    cmd: >-
+      python3 scripts/box/box_jobs.py train --work-dir {work_dir} --result {result}
+      --job-id J8 --config separate_body_v1 --stage long
+      --seed data:s25/checkpoints/go2_arx5_joint_body_v1_init.pt
+      --num-envs 4096 --max-minutes {max_minutes} --quick-test-minutes 99999 --save-interval 250
+    needs_finished: [J4b]
+    timeout_s: 3300
+    launch_margin_min: 9
+    retries: 3
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/J8.json
+    on_fail: continue
+    optional: true

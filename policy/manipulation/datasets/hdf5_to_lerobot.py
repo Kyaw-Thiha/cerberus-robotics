@@ -24,9 +24,12 @@ import os
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import yaml
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _CONFIG_PATH = Path(__file__).with_name("arena_converter.yaml")
 
@@ -183,15 +186,6 @@ def run_conversion(
     return run(argv, check=check)
 
 
-# --- skill demo HDF5 (skill_runner.write_episode_group layout) -> LeRobot v3 dataset ("timing only") ---
-
-
-def _skill_contract_spec(skill: str, image_resolution: list[int] | None = None):
-    from policy.manipulation.datasets.obs_spec import load_observation_spec
-
-    return load_observation_spec(skill=skill, image_resolution=image_resolution)
-
-
 def _roll_pitch_from_quat_xyzw(quat) -> tuple[np.ndarray, np.ndarray]:
     import numpy as np
 
@@ -227,11 +221,7 @@ def _read_series(episode, path: str, n: int):
 
 
 def _recorded_body_state(episode, n: int) -> tuple[dict[str, "np.ndarray"], str]:
-    """Body roll/pitch/height and base velocity from the HDF5; missing J6 root pose falls back honestly.
-
-    J6 smoke demos record joint_pos/joint_vel/eef/gripper and one initial_state root_pose per episode;
-    per-step root pose/velocity are absent, so height/roll/pitch use the initial pose and velocity is 0.
-    """
+    """Body roll/pitch/height and base velocity; missing per-step pose falls back to initial."""
     import numpy as np
 
     root_pose = _read_series(episode, "states/articulation/robot/root_pose", n)
@@ -241,7 +231,6 @@ def _recorded_body_state(episode, n: int) -> tuple[dict[str, "np.ndarray"], str]
         source = "initial_state_constant"
     if root_pose is None or root_pose.shape[1] < 7:
         raise ValueError("episode records no robot root_pose (states or initial_state)")
-    pos = root_pose[:, :3]
     roll, pitch = _roll_pitch_from_quat_xyzw(root_pose[:, 3:7])
     height = root_pose[:, 2]
     lin = _read_series(episode, "states/articulation/robot/root_lin_vel_b", n)
@@ -269,7 +258,7 @@ def _precise_command_rows(spec, obs, body, n: int):
     command_spec = command_spec_for(spec)
     if command_spec is None:
         raise ValueError(f"skill spec {spec.get('skill')!r} has no command_spec")
-    # gripper scalar: +1 fully open (0.044 m per finger), -1 closed.
+    # Gripper scalar: +1 fully open, -1 closed.
     gripper = 2.0 * np.mean(obs["gripper_pos"], axis=1) / float(GRIPPER_OPEN_M) - 1.0
     gripper = np.clip(gripper, -1.0, 1.0)
     state = build_precise_state(
@@ -296,11 +285,7 @@ def convert_skill_hdf5_to_lerobot(
     robot_type: str = "go2_arx5",
     video_backend: str = "pyav",
 ) -> dict[str, Any]:
-    """Convert skill_runner HDF5 demos into a LeRobot v3 dataset labelled 'timing only'.
-
-    The J6 smoke demos carry hand-pose commands, not precise body commands; actions are therefore
-    the realised PRECISE_BODY_COMMAND built from recorded state and the label says timing only.
-    """
+    """Convert skill_runner HDF5 demos into a timing-only LeRobot v3 dataset."""
     import h5py
     import numpy as np
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
@@ -337,7 +322,7 @@ def convert_skill_hdf5_to_lerobot(
                 if frames.shape[1] != frames.shape[2]:
                     raise ValueError(f"{path}:{name} wrist_cam_rgb must be square, got {frames.shape[1:3]}")
                 recorded_res = int(frames.shape[1])
-                # Take the control rate from the file (J6 records at 25 Hz, dt 0.04 s).
+                # Control rate comes from the file.
                 if "control_dt_s" not in ep.attrs and "control_rate_hz" not in ep.attrs:
                     raise ValueError(f"{path}:{name} records neither control_dt_s nor control_rate_hz")
                 dt = float(ep.attrs["control_dt_s"]) if "control_dt_s" in ep.attrs else 1.0 / float(ep.attrs["control_rate_hz"])
@@ -371,8 +356,9 @@ def convert_skill_hdf5_to_lerobot(
         elif int(repeat_to) > len(episodes):
             base = list(episodes)
             episodes = [base[i % len(base)] for i in range(int(repeat_to))]
-    # Build the precise-body-command dataset for the chosen skill/size.
-    spec = _skill_contract_spec(skill, [res, res])
+    from policy.manipulation.datasets.obs_spec import load_observation_spec
+
+    spec = load_observation_spec(skill=skill, image_resolution=[res, res])
     spec_rate = float(spec["env"]["control_rate_hz"])
     spec_dt = float(spec["env"]["control_dt_s"])
     rates = {round(float(ep["fps"]), 6) for ep in episodes}

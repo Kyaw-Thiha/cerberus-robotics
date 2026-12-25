@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Detached S25 J3b second-lane helper: measure J3 speed alone/together, stop J3b on loss.
-
-Started detached by the J3a training command. It never signals the J3 process or its container;
-it only controls its own J3b child process group (SIGTERM 60 s then SIGKILL; pause via docker
-pause via docker pause; pause failure stops the lane). Results go to <work>/results/second_lane.json.
-"""
+"""Detached second-lane helper for J3b; results go to <work>/results/second_lane.json."""
 
 from __future__ import annotations
 
@@ -27,7 +22,7 @@ SECOND_LANE_PREFIX = "cerberus_lane2_"
 DEFAULT_LANE_PREFIX = "cerberus_lane2_j3b"
 GPU_SAMPLE_INTERVAL_S = 5.0
 LANE_CACHE_SUFFIX = "-lane2"
-# J3h and the helper may both pause or resume the lane; the second request is not a failure.
+# A repeat pause/unpause request is not a failure.
 _ALREADY_DONE = {"pause": "already paused", "unpause": "is not paused"}
 
 
@@ -86,22 +81,17 @@ def _signal_group(pid: int | None, sig: int) -> bool:
             return False
 
 
-def _docker_bin() -> str:
-    return os.environ.get("DOCKER_BIN", "docker")
-
-
 def _docker_run(args: list[str], *, timeout: float = 90.0,
                 docker_bin: str | None = None) -> subprocess.CompletedProcess[str] | None:
     try:
-        return subprocess.run([docker_bin or _docker_bin(), *args], capture_output=True,
-                              text=True, timeout=timeout, check=False)
+        return subprocess.run([docker_bin or os.environ.get("DOCKER_BIN", "docker"), *args],
+                              capture_output=True, text=True, timeout=timeout, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
 
 
 def list_lane_containers(prefix: str = SECOND_LANE_PREFIX, *,
                          docker_bin: str | None = None) -> list[str]:
-    """Live containers whose names start with the second-lane prefix (docker ps)."""
     proc = _docker_run(["ps", "--format", "{{.Names}}"], docker_bin=docker_bin)
     if proc is None or proc.returncode != 0:
         return []
@@ -138,8 +128,7 @@ def stop_lane(pid: int | None, *, lane_prefix: str = DEFAULT_LANE_PREFIX,
               grace_s: float = 60.0,
               sleep: Callable[[float], None] = time.sleep,
               docker_bin: str | None = None) -> dict[str, Any]:
-    """Stop the lane without leaving its GPU container: SIGTERM client, docker stop -t 60,
-    docker kill, then check docker ps for any leftover second-lane container."""
+    """Stop the lane client and containers, then return cleanup details."""
     prefix = lane_prefix or DEFAULT_LANE_PREFIX
     client_sigterm = _signal_group(pid, signal.SIGTERM) if pid else False
     before = list_lane_containers(prefix, docker_bin=docker_bin)
@@ -213,7 +202,7 @@ def _record_cleanup(work: Path, info: dict[str, Any]) -> None:
 
 
 def stop_helper(pid: Any) -> bool:
-    """Stop an earlier helper process. True when one was still running."""
+    """Stop an earlier helper process; true if one was running."""
     if not isinstance(pid, int) or not _pid_alive(pid):
         return False
     cmdline = Path(f"/proc/{pid}/cmdline")
@@ -223,7 +212,7 @@ def stop_helper(pid: Any) -> bool:
 
 
 def pause_running(work: Path, *, docker_bin: str | None = None) -> dict[str, Any]:
-    """Pause the live J3b container by prefix; if docker pause fails, stop the lane."""
+    """Pause the live lane container, or stop the lane if pausing fails."""
     st = _read_json(state_path(work)) or {}
     prefix = str(st.get("lane_prefix") or DEFAULT_LANE_PREFIX)
     containers = list_lane_containers(prefix, docker_bin=docker_bin)
@@ -259,7 +248,7 @@ def resume_running(work: Path, *, docker_bin: str | None = None) -> dict[str, An
 def stop_running(work: Path, *, grace_s: float = 60.0,
                  docker_bin: str | None = None,
                  lane_prefix: str | None = None) -> dict[str, Any]:
-    """Stop all leftover J3b containers (used by J3c/J4 if the helper died); J3 is never touched."""
+    """Stop all leftover lane containers without touching J3."""
     st = _read_json(state_path(work)) or {}
     pid = st.get("j3b_pid")
     prefix = lane_prefix or str(st.get("lane_prefix") or DEFAULT_LANE_PREFIX)
@@ -306,17 +295,6 @@ def _snapshot(path: Path) -> tuple[float, float, int] | None:
     return rows[-1][0], rows[-1][1], len(rows)
 
 
-def _speed_between(start: tuple[float, float, int] | None,
-                    end: tuple[float, float, int] | None) -> float | None:
-    if start is None or end is None:
-        return None
-    du = end[0] - start[0]
-    dw = end[1] - start[1]
-    if du <= 0 or dw <= 0:
-        return None
-    return du / dw * 3600.0
-
-
 def gpu_stats() -> dict[str, Any]:
     try:
         proc = subprocess.run(
@@ -341,7 +319,7 @@ def gpu_stats() -> dict[str, Any]:
 def j3b_progress(work: Path, metrics_path: Path | None = None, *,
                  started_mono: float | None = None,
                  now_mono: float | None = None) -> dict[str, Any]:
-    """Updates and minutes trained by J3b from its metrics and checkpoint names."""
+    """J3b progress from metrics, checkpoints, or elapsed time."""
     path = metrics_path or (work / "runs" / "J3b" / "train" / "metrics.jsonl")
     rows = _metric_rows(path)
     updates: float | None = None
@@ -393,7 +371,7 @@ def _aggregate_gpu(samples: list[dict[str, Any]], interval_s: float) -> dict[str
         "avg_memory_used_mb": sum(mems) / len(mems),
         "peak_memory_used_mb": peak_mem,
         "memory_total_mb": max(totals) if totals else None,
-        "utilization_gpu_pct": avg_util,   # compact aliases
+        "utilization_gpu_pct": avg_util,
         "memory_used_mb": peak_mem,
         "samples": samples,
     }
@@ -401,7 +379,7 @@ def _aggregate_gpu(samples: list[dict[str, Any]], interval_s: float) -> dict[str
 
 def _phase_speed_from_rows(rows: list[tuple[float, float]], start_wall: float,
                            end_wall: float) -> dict[str, Any]:
-    """Updates/h over consecutive metrics rows in the phase, excluding long pause gaps."""
+    """Updates/h across phase metrics rows, excluding long pause gaps."""
     selected = [r for r in rows if start_wall - 1e-9 <= r[1] <= end_wall + 1e-9]
     intervals: list[tuple[float, float]] = []
     for (u0, w0), (u1, w1) in zip(selected, selected[1:]):
@@ -444,7 +422,7 @@ def _phase_speed_from_rows(rows: list[tuple[float, float]], start_wall: float,
 
 
 class SecondLaneRunner:
-    """State machine: 10 min alone, start J3b, wait ready, 10 min both, then monitor."""
+    """Runs the alone, together, and monitor phases."""
 
     def __init__(self, work: Path, data: Path, *, j3b_cmd: str | list[str],
                  phase_s: float = 600.0, poll_s: float = 5.0,
@@ -494,7 +472,8 @@ class SecondLaneRunner:
         self.pid: int | None = None
         self.tries = 0
         self.paused = False
-        self.initial_attempts = self._job_attempts(j3a_job)
+        attempts = self._queue_job(j3a_job).get("attempts")
+        self.initial_attempts = int(attempts) if isinstance(attempts, int) and attempts > 0 else 1
         self.j3b_log = work / "logs" / "J3b_second_lane.log"
         self.cleanup_check: dict[str, Any] | None = None
         self.j3b_started_mono: float | None = None
@@ -545,21 +524,11 @@ class SecondLaneRunner:
     def _update_state(self, **updates: Any) -> dict[str, Any]:
         return _update_state(self.work, **updates)
 
-    def _read_json(self, path: Path) -> dict[str, Any] | None:
-        return _read_json(path)
-
-    def _snapshot(self, path: Path) -> tuple[float, float, int] | None:
-        return _snapshot(path)
-
     def _queue_job(self, job_id: str) -> dict[str, Any]:
         doc = _read_json(self.work / "queue_status.json") or {}
         jobs = doc.get("jobs") if isinstance(doc.get("jobs"), dict) else {}
         row = jobs.get(job_id) if isinstance(jobs, dict) else None
         return row if isinstance(row, dict) else {}
-
-    def _job_attempts(self, job_id: str) -> int:
-        value = self._queue_job(job_id).get("attempts")
-        return int(value) if isinstance(value, int) and value > 0 else 1
 
     def _job_running(self, job_id: str) -> bool:
         return str(self._queue_job(job_id).get("state") or "") == "running"
@@ -581,11 +550,6 @@ class SecondLaneRunner:
                 return True
         return False
 
-    def _j3_done_ok(self) -> bool:
-        res = self._result(self.j3a_job)
-        return bool(isinstance(res, dict)
-                    and (res.get("ok") is True or res.get("status") == "OK"))
-
     def _j3_finished_target(self) -> bool:
         if self._result(self.j3c_job) is not None:
             return True
@@ -596,7 +560,9 @@ class SecondLaneRunner:
     def _j3h_stage(self) -> bool:
         if self._job_running(self.j3h_job):
             return True
-        if self._j3_done_ok() and self._result(self.j3h_job) is None and not self._job_running(self.j3c_job):
+        res = self._result(self.j3a_job)
+        j3_done_ok = isinstance(res, dict) and (res.get("ok") is True or res.get("status") == "OK")
+        if j3_done_ok and self._result(self.j3h_job) is None and not self._job_running(self.j3c_job):
             return True
         return False
 
@@ -608,7 +574,7 @@ class SecondLaneRunner:
     def _spawn_j3b(self) -> None:
         env = os.environ.copy()
         env["QUEUE_CONTAINER_NAME"] = self.lane_prefix
-        # Two live containers must not share the Kit/shader caches (see scripts/host/vm_container.sh).
+        # Avoid sharing Kit/shader caches between live containers.
         env["CERBERUS_CACHE_SUFFIX"] = LANE_CACHE_SUFFIX
         self.j3b_log.parent.mkdir(parents=True, exist_ok=True)
         with self.j3b_log.open("a", encoding="utf-8") as fh:
@@ -630,7 +596,7 @@ class SecondLaneRunner:
         self.log(f"started J3b pid={self.pid} prefix={self.lane_prefix} try={self.tries}")
 
     def _j3b_skipped(self) -> bool:
-        doc = self._read_json(self.j3b_result)
+        doc = _read_json(self.j3b_result)
         return bool(isinstance(doc, dict) and (doc.get("skipped") is True
                                                or str(doc.get("status") or "") == "skipped"))
 
@@ -651,7 +617,7 @@ class SecondLaneRunner:
         if self.proc is not None:
             try:
                 self.proc.wait(timeout=1.0)
-            except Exception:  # noqa: BLE001 - process may already be gone
+            except Exception:  # noqa: BLE001
                 pass
         self.proc = None
         self.pid = None
@@ -732,7 +698,7 @@ class SecondLaneRunner:
                 return "j3_crashed"
             if self._j3_finished_target():
                 return "j3_finished"
-            if self._snapshot(self.j3b_metrics) is not None:
+            if _snapshot(self.j3b_metrics) is not None:
                 return "ready"
             rc = self._reap()
             if rc is not None:
@@ -777,7 +743,6 @@ class SecondLaneRunner:
                            lane_prefix=self.lane_prefix)
         if not result_path(self.work).exists():
             self._write_result()
-        # 1) 10 min J3 alone
         start = self._wait_snapshot(self.metrics_path)
         if start is None:
             self._write_result(status="j3_unavailable", reason="j3_metrics_unavailable",
@@ -810,7 +775,6 @@ class SecondLaneRunner:
                            gpu={"alone": gpu_alone, "both": None})
         self.log(f"alone speed={speed_a.get('speed')} gpu_avg={gpu_alone.get('avg_utilization_gpu_pct')}")
 
-        # 2) start J3b and wait until it really trains
         self._spawn_j3b()
         while True:
             state = self._wait_j3b_ready()
@@ -856,7 +820,6 @@ class SecondLaneRunner:
             if action == "retry":
                 continue
 
-        # 3) 10 min both together
         self._update_state(phase="both")
         b_start = _snapshot(self.metrics_path)
         status_b, samples_b = self._measure_phase(self.phase_s, check_j3b=True)
@@ -901,7 +864,6 @@ class SecondLaneRunner:
                 self._natural_cleanup_check("j3b_skipped")
                 self._write_result(status="j3b_skipped", deferred=False, reason="j3b_skipped")
                 return 0
-            # wait ready then measure both again
             b_start = _snapshot(self.metrics_path)
             status_b, samples_b = self._measure_phase(self.phase_s, check_j3b=True)
             if status_b != "ok":
@@ -949,7 +911,6 @@ class SecondLaneRunner:
                                 "tries": self.tries}, **base_update)
         self.log(f"both speed={speed_both_val} loss={loss}; keeping J3b")
 
-        # 4) keep J3b alongside J3; pause in halfway, resume in J3c, stop before J4
         while True:
             ctl = _read_json(state_path(self.work)) or {}
             if ctl.get("stopped") and ctl.get("j3b_pid") is None:

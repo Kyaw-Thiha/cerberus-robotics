@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
-"""Record flat-ground joint-body v3 rollouts as precise-controller reference shards.
-
-Uses the env's own training HandTargetSampler (stage ``full``: standing reachable/low/floor/high,
-walking stowed/look/reachable, smooth moving targets) on flat terrain. Shards are written per
-robot-shard and skipped on ``--resume``; ``--dry-run`` is pure CPU.
-"""
+"""Record flat-ground rollout shards as precise-controller references; --dry-run is CPU only."""
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 import sys
@@ -37,7 +33,7 @@ OTHER_BYTES = {"fall": 1, "episode_id": 4, "done": 1}
 
 def _expose_cpu_packages() -> None:
     """Keep CPU dry runs importable without executing policy/locomotion/__init__.py."""
-    if importlib_available("isaaclab_tasks"):
+    if importlib.util.find_spec("isaaclab_tasks") is not None:
         return
     for name, rel in (
         ("policy", "policy"),
@@ -49,12 +45,6 @@ def _expose_cpu_packages() -> None:
             module = types.ModuleType(name)
             module.__path__ = [str(REPO_ROOT / rel)]
             sys.modules[name] = module
-
-
-def importlib_available(module: str) -> bool:
-    import importlib.util
-
-    return importlib.util.find_spec(module) is not None
 
 
 _expose_cpu_packages()
@@ -71,12 +61,8 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _bytes_per_robot_step() -> int:
-    return sum(dim * 4 for dim in FLOAT_FIELDS.values()) + sum(OTHER_BYTES.values())
-
-
 def shard_plan(args: argparse.Namespace) -> dict[str, Any]:
-    """Everything the run will record, including the proof that no test scenario seed is used."""
+    """Plan the run and verify recording seeds do not overlap test scenario seeds."""
     import yaml
 
     envs = int(args.num_envs_per_shard)
@@ -113,7 +99,8 @@ def shard_plan(args: argparse.Namespace) -> dict[str, Any]:
             raise FileNotFoundError(f"training target file not found: {path}")
     stage = body_cfg["stages"][args.stage]
     shard_robot_steps = envs * steps
-    raw_bytes = shard_robot_steps * _bytes_per_robot_step()
+    bytes_per_step = sum(dim * 4 for dim in FLOAT_FIELDS.values()) + sum(OTHER_BYTES.values())
+    raw_bytes = shard_robot_steps * bytes_per_step
     return {
         "schema": 1,
         "body": args.body,
@@ -174,7 +161,7 @@ def _shard_complete(out_dir: Path, index: int, steps: int, envs: int) -> bool:
             if "arm_joint_pos" not in data.files:
                 return False
             return tuple(data["arm_joint_pos"].shape[:2]) == (int(steps), int(envs))
-    except Exception:  # noqa: BLE001 - a truncated shard is rewritten
+    except Exception:  # noqa: BLE001
         return False
 
 
@@ -212,16 +199,6 @@ def _write_manifest(out_dir: Path, plan: dict[str, Any], completed: list[int]) -
     tmp.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(tmp, out_dir / "manifest.json")
     return manifest
-
-
-def _config_hash(plan: dict[str, Any], body_cfg_hash: str) -> str:
-    payload = {key: plan[key] for key in (
-        "body", "config", "stage", "flat_ground", "families", "steps_per_shard", "envs_per_shard",
-        "shards", "seeds", "target_pool_sha256", "rate_hz",
-    )}
-    payload["body_config_hash"] = body_cfg_hash
-    text = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
 
 
 def _run(args: argparse.Namespace, plan: dict[str, Any]) -> int:

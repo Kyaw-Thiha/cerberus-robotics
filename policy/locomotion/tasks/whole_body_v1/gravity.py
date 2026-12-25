@@ -1,10 +1,4 @@
-"""Arm gravity feed-forward from joint angles and base orientation.
-
-Pure torch. The robot-config switch lives in ``common.cerberus_description.go2_arx5_spec``;
-this module holds the model (URDF arm link masses/CoM, gripper included) and the apply helper.
-Payload mass is not known here and is never compensated by the env feed-forward.
-All per-step constants are cached once per (urdf, device, dtype).
-"""
+"""Pure-torch arm gravity feed-forward from joint angles and base orientation."""
 
 from __future__ import annotations
 
@@ -48,10 +42,6 @@ def _matmul3(a, b):
 
 def _matvec3(a, v):
     return tuple(sum(a[i][k] * v[k] for k in range(3)) for i in range(3))
-
-
-def _mat_add3(a, b):
-    return tuple(tuple(a[i][j] + b[i][j] for j in range(3)) for i in range(3))
 
 
 @lru_cache(maxsize=8)
@@ -98,7 +88,7 @@ def _parse_arm(urdf_path: str) -> dict:
 
 
 def _fixed_merge(parsed: dict, link_name: str) -> tuple[float, tuple[float, float, float], list[tuple[str, tuple]]]:
-    """Merge fixed descendants into ``link_name``: total mass, weighted CoM, and fixed link frames."""
+    """Merge fixed descendants into a link: total mass, weighted CoM, and fixed frames."""
     links = parsed["links"]
     children = parsed["children"]
     mass = float(links[link_name]["mass"])
@@ -131,7 +121,7 @@ def _fixed_merge(parsed: dict, link_name: str) -> tuple[float, tuple[float, floa
 
 
 def _compose_fixed_chain(parsed: dict, start_link: str, target_link: str):
-    """Frame (R, t) of ``target_link`` in ``start_link`` frame along fixed joints."""
+    """Frame of target_link in start_link along fixed joints."""
     children = parsed["children"]
     stack = [(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)), (0.0, 0.0, 0.0), start_link)]
     while stack:
@@ -183,18 +173,12 @@ def _to_tensor(values, dtype, device):
     return torch.tensor(values, dtype=dtype, device=device)
 
 
-def _skew(axis, dtype, device):
-    x, y, z = axis
-    return _to_tensor(((0.0, -z, y), (z, 0.0, -x), (-y, x, 0.0)), dtype, device)
-
-
 @lru_cache(maxsize=16)
 def _compiled_model(urdf_path: str, device_str: str, dtype_str: str) -> _CompiledArm:
     dtype = getattr(torch, dtype_str.split(".")[-1])
     device = torch.device(device_str)
     parsed = _parse_arm(urdf_path)
     joints = parsed["joints"]
-    links = parsed["links"]
     mount = parsed["mount"]
 
     moving = [joints[name] for name in ARX5_ARM_JOINTS] + [joints[name] for name in GRIPPER_JOINT_NAMES]
@@ -221,7 +205,8 @@ def _compiled_model(urdf_path: str, device_str: str, dtype_str: str) -> _Compile
         axis = joint["axis"]
         norm = sum(v * v for v in axis) ** 0.5
         axis = tuple(v / norm for v in axis)
-        k = _skew(axis, dtype, device) if revolute else None
+        k = _to_tensor(((0.0, -axis[2], axis[1]), (axis[2], 0.0, -axis[0]),
+                        (-axis[1], axis[0], 0.0)), dtype, device) if revolute else None
         k2 = (k @ k) if k is not None else None
         origin_r_t = _to_tensor(origin_r, dtype, device)
         origin_t_t = _to_tensor(origin_t, dtype, device)
@@ -249,7 +234,6 @@ def _compiled_model(urdf_path: str, device_str: str, dtype_str: str) -> _Compile
                 desc_indices=desc_indices,
             )
         )
-    # tcp fixed offset from the moving link it is attached to
     link6_name = moving[len(ARX5_ARM_JOINTS) - 1]["child"]
     _, tcp_t = _compose_fixed_chain(parsed, link6_name, "eef_link")
     tcp_link_index = link_to_step[link6_name] + 1  # link frame list has base at 0
@@ -376,10 +360,6 @@ def _kinematics_and_torques(
     return tau_all
 
 
-def _hand_position_from_links(model: _CompiledArm, link_rot, link_pos) -> torch.Tensor:
-    return link_pos[model.tcp_link_index] + (link_rot[model.tcp_link_index] @ model.tcp_offset)
-
-
 def _fk_positions(model: _CompiledArm, arm_q: torch.Tensor, finger_q: torch.Tensor | None):
     n = arm_q.shape[0]
     fingers = model.zero_finger.expand(n, len(GRIPPER_JOINT_NAMES)) if finger_q is None else finger_q
@@ -412,7 +392,7 @@ def arm_gravity_torques(
     cfg: ArmGravityCompensationCfg | None = None,
     urdf_path: str | Path = DEFAULT_URDF,
 ) -> torch.Tensor:
-    """Feed-forward arm joint torques (N, 6) in ARX5_ARM_JOINTS order, xyzw base quaternion, no payload."""
+    """Feed-forward arm torques (N, 6) in ARX5_ARM_JOINTS order, xyzw base quaternion."""
     active = robot_spec.ARM_GRAVITY_COMPENSATION if cfg is None else cfg
     arm_gravity_compensation_enabled(active)
     quat, fingers = _prepare_inputs(arm_q, finger_q, base_quat)
@@ -428,7 +408,7 @@ def arm_hand_position(
     *,
     urdf_path: str | Path = DEFAULT_URDF,
 ) -> torch.Tensor:
-    """TCP position (N, 3) in the Go2 base frame for FK checks; no gravity or clipping."""
+    """TCP position (N, 3) in the Go2 base frame."""
     if arm_q.ndim != 2 or arm_q.shape[1] != len(ARX5_ARM_JOINTS):
         raise ValueError(f"arm_q must be (N,{len(ARX5_ARM_JOINTS)}), got {tuple(arm_q.shape)}")
     model = _compiled_model(str(Path(urdf_path).resolve()), str(arm_q.device), str(arm_q.dtype))
@@ -440,7 +420,7 @@ def arm_hand_position(
         if fingers.shape[0] == 1 and arm_q.shape[0] > 1:
             fingers = fingers.expand(arm_q.shape[0], -1)
     link_rot, link_pos = _fk_positions(model, arm_q, fingers)
-    return _hand_position_from_links(model, link_rot, link_pos)
+    return link_pos[model.tcp_link_index] + (link_rot[model.tcp_link_index] @ model.tcp_offset)
 
 
 def arm_point_load_torques(
@@ -451,7 +431,7 @@ def arm_point_load_torques(
     *,
     urdf_path: str | Path = DEFAULT_URDF,
 ) -> torch.Tensor:
-    """Unclipped holding torque for arm links plus a point payload at the TCP (checks/analysis only)."""
+    """Unclipped holding torque for arm links plus a point payload at the TCP."""
     quat, fingers = _prepare_inputs(arm_q, finger_q, base_quat)
     model = _compiled_model(str(Path(urdf_path).resolve()), str(arm_q.device), str(arm_q.dtype))
     return _kinematics_and_torques(
@@ -505,11 +485,7 @@ def apply_arm_gravity_compensation(
     cfg: ArmGravityCompensationCfg | None = None,
     urdf_path: str | Path = DEFAULT_URDF,
 ) -> None:
-    """Write the arm gravity feed-forward efforts after joint position targets are set.
-
-    Call once per physics step after the arm position targets are written and before
-    ``write_data_to_sim``. No-op when the robot-config switch is off.
-    """
+    """Write arm gravity efforts after position targets and before write_data_to_sim."""
     active = robot_spec.ARM_GRAVITY_COMPENSATION if cfg is None else cfg
     if not arm_gravity_compensation_enabled(active):
         return
@@ -536,7 +512,7 @@ def clear_arm_gravity_compensation(
     *,
     env_ids: torch.Tensor | None = None,
 ) -> None:
-    """Zero the arm effort targets for ``env_ids`` (all envs when None)."""
+    """Zero arm effort targets for env_ids (all envs when None)."""
     joint_pos = _as_tensor(robot.data.joint_pos)
     if torch.is_tensor(arm_joint_ids):
         ids = arm_joint_ids.to(device=joint_pos.device, dtype=torch.long)
@@ -553,7 +529,7 @@ def effort_target_values(
     *,
     env_ids: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Current arm effort command buffer for checks (Lab 3.0 target_command.effort)."""
+    """Current arm effort command buffer."""
     target_command = getattr(getattr(robot, "actuators", None), "target_command", None)
     if target_command is None or not hasattr(target_command, "effort"):
         raise AttributeError("robot has no actuators.target_command.effort buffer")

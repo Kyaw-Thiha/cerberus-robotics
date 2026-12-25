@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Arm sag check for the pinned Go2 + ARX5 base: gravity compensation switch off vs on.
-
-Simulator path steps fixed-base robots at two base tilts (level, 25 deg pitch) by spawn
-orientation, 64 arm poses (normal, low, floor pick), 0 and 0.3 kg hand payload, switch off
-and on. `--dry-run` runs the same metrics with a static CPU fake that uses the real Isaac Lab
-3.0 signatures. Simulator path is UNTESTED IN SIMULATOR (no Isaac Sim on the laptop).
-"""
+"""Arm sag check with gravity compensation off vs on; --dry-run uses a CPU fake."""
 
 from __future__ import annotations
 
@@ -33,7 +27,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def _expose_cpu_packages() -> None:
-    """Keep CPU dry runs importable without executing policy/locomotion/__init__.py (Isaac registration)."""
+    """Stub CPU-importable package namespaces without Isaac task registration."""
     if importlib.util.find_spec("isaaclab_tasks") is not None:
         return
     for name, rel in (
@@ -83,22 +77,8 @@ def _quat_from_rpy(roll: float, pitch: float, yaw: float) -> torch.Tensor:
     )
 
 
-def _hold_torque(q: torch.Tensor, quat_xyzw: torch.Tensor, payload_kg: float = 0.0) -> torch.Tensor:
-    """Holding torque for the arm links and a point payload at eef_link (matches static_hold)."""
-    fingers = torch.zeros((q.shape[0], len(FINGER_JOINTS)), dtype=q.dtype, device=q.device)
-    return gravity.arm_point_load_torques(
-        q.to(torch.float64), fingers, quat_xyzw.to(torch.float64), float(payload_kg)
-    )
-
-
-def _hand_offset_cm(q_target: torch.Tensor, q_real: torch.Tensor) -> torch.Tensor:
-    pt = gravity.arm_hand_position(q_target.to(torch.float64))
-    pr = gravity.arm_hand_position(q_real.to(torch.float64))
-    return torch.linalg.norm(pt - pr, dim=-1) * 100.0
-
-
 def load_poses(normal_path: str | Path, pool_path: str | Path) -> tuple[torch.Tensor, list[str]]:
-    """64 arm-joint targets: normal (reachable set), low and floor pick (v3 pool), deterministic rows."""
+    """Return deterministic arm targets and family names for normal, low, and floor-pick poses."""
     normal = np.load(normal_path)["poses"]
     pool = np.load(pool_path)
     low = pool["low_arm"]
@@ -155,7 +135,7 @@ def _as_tensor(value):
 
 def _record_case(hist_pos: torch.Tensor, hist_vel: torch.Tensor, hist_effort: torch.Tensor,
                  q_target: torch.Tensor, names: list[str]) -> dict[str, Any]:
-    """Metrics over the sample window. Shapes: (steps, envs, 6)."""
+    """Metrics over the sample window, shaped (steps, envs, 6)."""
     gap_deg = torch.rad2deg(q_target.unsqueeze(0) - hist_pos)
     per_joint = []
     for i, joint in enumerate(ARM_JOINTS):
@@ -169,9 +149,9 @@ def _record_case(hist_pos: torch.Tensor, hist_vel: torch.Tensor, hist_effort: to
                 "speed_rms_rad_s_max": float(speed.max()),
             }
         )
-    hand = _hand_offset_cm(
-        q_target.repeat(hist_pos.shape[0], 1), hist_pos.reshape(-1, len(ARM_JOINTS))
-    ).reshape(hist_pos.shape[:2])
+    pt = gravity.arm_hand_position(q_target.repeat(hist_pos.shape[0], 1).to(torch.float64))
+    pr = gravity.arm_hand_position(hist_pos.reshape(-1, len(ARM_JOINTS)).to(torch.float64))
+    hand = (torch.linalg.norm(pt - pr, dim=-1) * 100.0).reshape(hist_pos.shape[:2])
     share = hist_effort.abs() / LIMIT.unsqueeze(0).unsqueeze(0)
     pose_speed = torch.sqrt((hist_vel ** 2).mean(dim=-1))
     pose_speed_rms = torch.sqrt((pose_speed ** 2).mean(dim=0))
@@ -208,7 +188,7 @@ def _record_case(hist_pos: torch.Tensor, hist_vel: torch.Tensor, hist_effort: to
 
 
 def evaluate_goal(results: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """Goal: <=1 cm hand without load on low targets, no shaking, torque <80% (all switch-on cases)."""
+    """Pass when switch-on cases meet hand, torque, and shaking limits."""
     on = {k: v for k, v in results.items() if k.endswith("_on")}
     low_no_load = {
         k: v["hand_offset_cm"]["by_family"]["low"]["hand_cm_max"]
@@ -250,7 +230,7 @@ def _run_case(engine, pose_q: torch.Tensor, names: list[str], tilt_deg: float, p
         pos_hist, vel_hist, effort_hist = [], [], []
         for _ in range(sample_steps):
             engine.step(pose_q, switch_on=(switch == "on"))
-            # Metrics run on the CPU in the pose table's precision; the simulator tensors live on the GPU.
+            # Metrics run on CPU at pose-table precision.
             pos_hist.append(engine.arm_joint_pos().detach().cpu().double())
             vel_hist.append(engine.arm_joint_vel().detach().cpu().double())
             effort_hist.append(engine.arm_effort().detach().cpu().double())
@@ -268,11 +248,7 @@ def _run_case(engine, pose_q: torch.Tensor, names: list[str], tilt_deg: float, p
 
 
 class DryRunEngine:
-    """Static CPU fake with the real Isaac Lab 3.0 target/effort writer signatures.
-
-    Never clears the effort target itself: the script must do it per case, so a missing zero
-    write leaves stale feed-forward and trips the off-case assertion.
-    """
+    """Static CPU fake with real Isaac Lab 3.0 writer signatures; never clears effort itself."""
 
     def __init__(self, num_envs: int, arm_joint_ids: list[int]):
         n = int(num_envs)
@@ -289,7 +265,6 @@ class DryRunEngine:
         self.actuators.applied_effort.torch = self.data.applied_torque
 
     def select(self, tilt_deg: float) -> None:
-        """Pick the robot for this case; effort calls before this fail, as in the simulator."""
         self.selected_tilt = float(tilt_deg)
 
     def zero_effort_targets(self) -> None:
@@ -324,7 +299,11 @@ class DryRunEngine:
         quat = self.data.root_quat_w.double()
         q_eq = self._q_eq if self._q_eq is not None else pose_q
         for _ in range(4):
-            hold = _hold_torque(q_eq, quat, self._payload)
+            fingers = torch.zeros((q_eq.shape[0], len(FINGER_JOINTS)),
+                                  dtype=q_eq.dtype, device=q_eq.device)
+            hold = gravity.arm_point_load_torques(
+                q_eq.to(torch.float64), fingers, quat.to(torch.float64), float(self._payload)
+            )
             q_eq = pose_q + (ff - hold) / KP
         self._q_eq = q_eq
         self.data.joint_pos[:, self.arm_ids] = q_eq.to(torch.float32)
@@ -351,7 +330,7 @@ class _DryData:
 
 
 class _DryTargetCommand:
-    """Real Lab 3.0 keyword-only targets on a plain CPU tensor stand-in."""
+    """Keyword-only Lab 3.0 target stand-in."""
 
     def __init__(self, n: int):
         self.position = torch.zeros(n, len(ARM_JOINTS), dtype=torch.float32)
@@ -384,9 +363,8 @@ class _DryValue:
         self.torch = torch.zeros(n, joints, dtype=torch.float32)
 
 
-# ---------------------------------------------------------------- simulator path
 class _IsaacEngine:
-    """Two fixed-base robot groups (spawned level and pitched) on Isaac Lab 3.0; UNTESTED IN SIMULATOR."""
+    """Isaac Lab 3.0 engine with level and pitched fixed-base robots."""
 
     def __init__(self, num_envs: int, device: str | None = None):
         import isaaclab.sim as sim_utils

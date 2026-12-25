@@ -1,9 +1,4 @@
-"""Episode runner and HDF5 writer for scripted floor_pick / counter_pick demos (CPU-testable).
-
-The runner starts recording after the object has settled, so the success predicate's start height
-is the first recorded sample. Every episode reports success and a failure tag in
-{FALL_TAGS}; only successful episodes are written as demos.
-"""
+"""Episode runner and HDF5 writer for scripted skill demos; only successful episodes are written."""
 
 from __future__ import annotations
 
@@ -23,6 +18,8 @@ FAILURE_TAGS: tuple[str, ...] = ("reach", "grasp", "lift", "drop", "fall")
 ACTION_DIM = 7
 ACTION_FULL_DIM = 10
 OBS_KEYS: tuple[str, ...] = ("joint_pos", "joint_vel", "eef_pos", "eef_quat", "gripper_pos")
+
+
 def selected_camera_resolution() -> int:
     _name, entry = policy_camera_entry(config=load_policy_camera_config())
     return int(entry["resolution"])
@@ -50,12 +47,6 @@ def _to_np(value: Any, dtype: Any = None) -> np.ndarray:
     return np.asarray(value, dtype=dtype)
 
 
-def _get_or_create_group(parent: Any, name: str) -> Any:
-    if name in parent:
-        return parent[name]
-    return parent.create_group(name)
-
-
 def run_episode(
     expert_factory: Callable[[int, Mapping[str, Any]], Any],
     env: Any,
@@ -71,10 +62,10 @@ def run_episode(
     predicate_version: str = "object_lift_v1",
     skill: str = "",
 ) -> EpisodeResult:
-    """Run one episode against ``env`` and score it with the frozen success predicate."""
+    """Run one episode and score it with the frozen success predicate."""
     state = env.reset(layout, int(seed))
     for _ in range(int(settle_steps)):
-        state = env.step(command_adapter(_settle_command(state), state))
+        state = env.step(command_adapter(None, state))
     expert = expert_factory(int(seed), state)
     object_traj: list[np.ndarray] = []
     ee_traj: list[np.ndarray] = []
@@ -122,11 +113,6 @@ def run_episode(
         }
         result.payload = payload
     return result
-
-
-def _settle_command(state: Mapping[str, Any]) -> Any:
-    del state
-    return None
 
 
 def _record(state, action, last_cmd, object_traj, ee_traj, contact_traj, fallen_traj, obs_rows, actions_full, cameras):
@@ -197,8 +183,8 @@ def write_episode_group(
     env_id: str,
     control_dt_s: float = 0.05,
 ) -> dict[str, Any]:
-    """Write one episode in the pick_place HDF5 layout, labelled smoke test only, not study data."""
-    data = _get_or_create_group(file_obj, "data")
+    """Write one episode in the pick_place HDF5 layout."""
+    data = file_obj["data"] if "data" in file_obj else file_obj.create_group("data")
     if episode_key in data:
         del data[episode_key]
     ep = data.create_group(episode_key)

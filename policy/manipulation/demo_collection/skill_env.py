@@ -1,9 +1,4 @@
-"""Real simulator environment adapter for floor_pick / counter_pick demos (whole-body play env).
-
-Heavy modules (torch, isaaclab, h5py) are imported inside functions/methods so this module stays
-importable on a CPU-only host. Simulator paths are UNTESTED IN SIMULATOR; the CPU tests cover the
-pure helpers and use fakes that mimic the Lab 3.0 ProxyArray/tensor return types.
-"""
+"""Simulator environment adapter for skill demos; heavy imports stay inside functions."""
 
 from __future__ import annotations
 
@@ -41,7 +36,7 @@ def load_env_config() -> dict[str, Any]:
 
 
 def load_tilt_threshold_deg() -> float:
-    """The fall tilt threshold used by body_test (tilt above this counts as fallen)."""
+    """Fall tilt threshold from body_test."""
     data = yaml.safe_load(BODY_TEST_CONFIG.read_text(encoding="utf-8")) or {}
     return float(data["fall_thresholds"]["tilt_deg"])
 
@@ -69,11 +64,7 @@ def look_pose_key(skill: str) -> str:
 
 
 def env_local_layout(skill: str, layout_in: Mapping[str, Any]) -> dict[str, Any]:
-    """Layout in the env-local frame: robot at (0, 0) with its yaw, object offset unrotated.
-
-    The env frame is axis-aligned with the world; the robot gets its own yaw. The heading frame is
-    R(-robot_yaw) * object_pos_env.
-    """
+    """Layout in env-local frame: robot at origin with yaw, heading frame R(-yaw)*object."""
     robot_yaw = float(layout_in["robot_yaw"]) if skill == "floor_pick" else 0.0
     base = np.asarray(layout_in["robot_pos"], dtype=float)
     obj = np.asarray(layout_in["object_pos"], dtype=float)
@@ -94,13 +85,12 @@ def env_local_layout(skill: str, layout_in: Mapping[str, Any]) -> dict[str, Any]
 def object_heading_from_world(
     obj_pos_w: np.ndarray, root_pos_w: np.ndarray, root_quat_w: np.ndarray, nominal_height: float
 ) -> np.ndarray:
-    """Object position in the heading frame (heading origin = base xy, nominal height above ground)."""
+    """Object position in the heading frame."""
     x, y, z, w = (float(v) for v in root_quat_w)
     yaw = math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
     c, s = math.cos(-yaw), math.sin(-yaw)
     dx = float(obj_pos_w[0] - root_pos_w[0])
     dy = float(obj_pos_w[1] - root_pos_w[1])
-    # The heading frame's z zero sits at the nominal base height above the ground.
     heading_z = float(obj_pos_w[2]) - float(nominal_height)
     return np.array([c * dx - s * dy, s * dx + c * dy, heading_z], dtype=float)
 
@@ -123,7 +113,7 @@ def _load_body_common():
 
 
 def _proxy_numpy(value: Any) -> np.ndarray:
-    """Lab 3.0 ProxyArray -> numpy through its .torch tensor view (same as camera_stills)."""
+    """Convert a Lab 3.0 ProxyArray to numpy via its .torch view."""
     torch_value = value.torch if hasattr(value, "torch") else value
     if hasattr(torch_value, "detach"):
         torch_value = torch_value.detach().cpu().numpy()
@@ -133,10 +123,10 @@ def _proxy_numpy(value: Any) -> np.ndarray:
 def configure_scene_cfg(
     env_cfg: Any, skill: str, layouts: Sequence[Mapping[str, Any]], camera_resolution: int | None = None
 ) -> None:
-    """Add the skill object, counter box, D405 wrist camera and two finger contact sensors to the scene cfg."""
+    """Add the skill object, counter, wrist camera, and finger sensors to the scene cfg."""
     import isaaclab.sim as sim_utils
     from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
-    from isaaclab.sensors import ContactSensorCfg, TiledCamera, TiledCameraCfg, CameraCfg
+    from isaaclab.sensors import ContactSensorCfg, TiledCameraCfg, CameraCfg
     from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 
     from common.cerberus_description.sensors.arm_camera_config import (
@@ -231,13 +221,12 @@ def configure_scene_cfg(
                 pos=eye, rot=look_at_quat_xyzw(eye, target), convention="ros"
             ),
         )
-    # LiDAR and both height scanners stay on the body's own mesh list (/World/ground only), so the
-    # skill object and counter never appear in the scan, identically for both bodies.
+    # LiDAR/scanners stay on the body mesh, so skill objects never appear in scans.
     cfg.scene.num_envs = len(layouts)
 
 
 class RealSkillEnv:
-    """Adapter around the whole-body play env; one layout and one expert object per env."""
+    """Adapter around the whole-body play env; one layout per env."""
 
     def __init__(self, args: Any, skill: str, layouts: Sequence[Mapping[str, Any]], expert_cfg: Mapping[str, Any]):
         import torch
@@ -253,7 +242,6 @@ class RealSkillEnv:
         self.expert_cfg = dict(expert_cfg)
         self.tilt_deg = load_tilt_threshold_deg()
         self.contact_threshold = float(self.env_cfg["finger_contact_force_n"])
-        self.expert_mod = expert_mod
 
         def configure(cfg: Any) -> None:
             configure_scene_cfg(cfg, self.skill, self.layouts)
@@ -317,7 +305,6 @@ class RealSkillEnv:
         if list(arm_names) != list(ARX5_ARM_JOINTS):
             raise RuntimeError(f"arm joint order {arm_names} != {ARX5_ARM_JOINTS}")
         self.arm_ids_t = torch.tensor(list(self.arm_ids), dtype=torch.long, device=self.device)
-        self.joint_names = _proxy_numpy(self.robot.data.joint_names)
         self.look_key = look_pose_key(self.skill)
         self.look_joints = look_pose_joints(self.skill)
         self.look_pos, self.look_quat = expert_mod.look_pose_target(self.look_key)
@@ -327,7 +314,6 @@ class RealSkillEnv:
         self.body_obs: Any = None
         self.ids = torch.arange(self.num_envs, dtype=torch.long, device=self.device)
 
-    # ---- low-level state reads -------------------------------------------------------------------------
     def _obs_to_body_obs(self, obs: Any) -> Any:
         policy_obs, depth = self.common.split_observation(obs, {})
         out = {"policy": self.torch.as_tensor(policy_obs, dtype=self.torch.float32, device=self.device)}
@@ -335,13 +321,7 @@ class RealSkillEnv:
             out["depth"] = self.torch.as_tensor(depth, dtype=self.torch.float32, device=self.device)
         return out
 
-    def _refresh_obs(self) -> Any:
-        obs_raw = self.raw_env._get_observations()
-        self.body_obs = self._obs_to_body_obs(obs_raw)
-        return self.body_obs
-
     def _read_state(self) -> dict[str, Any]:
-        torch = self.torch
         raw_state = self.raw_env.body_state()
         root_pos = _proxy_numpy(raw_state["root_pos_w"]).astype(float)
         root_quat = _proxy_numpy(raw_state["root_quat_w"]).astype(float)
@@ -412,7 +392,6 @@ class RealSkillEnv:
             arr = np.clip(arr, 0, 255).astype(np.uint8)
         return np.ascontiguousarray(arr)
 
-    # ---- reset / settle --------------------------------------------------------------------------------
     def reset_and_settle(self) -> tuple[list[dict[str, Any]], np.ndarray]:
         torch = self.torch
         out = self.raw_env.reset()
@@ -465,9 +444,8 @@ class RealSkillEnv:
         self.raw_env.scene.write_data_to_sim()
         self.raw_env.sim.forward()
         self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))
-        self._refresh_obs()
+        self.body_obs = self._obs_to_body_obs(self.raw_env._get_observations())
 
-        # Settle for settle_time_s with the look pose as command.
         look_pos = torch.as_tensor(self.look_pos, dtype=torch.float32, device=self.device).expand(self.num_envs, 3)
         look_quat = torch.as_tensor(self.look_quat, dtype=torch.float32, device=self.device).expand(self.num_envs, 4)
         base_lin = torch.zeros((self.num_envs, 2), dtype=torch.float32, device=self.device)
@@ -527,7 +505,6 @@ class RealSkillEnv:
         effective[:, 12:] = torch.minimum(torch.maximum(effective[:, 12:], self.arm_low), self.arm_high)
         return (effective - self.offset) / self.scale
 
-    # ---- one policy step -------------------------------------------------------------------------------
     def step(self, commands: Sequence[Any]) -> tuple[list[dict[str, Any]], np.ndarray]:
         torch = self.torch
         n = self.num_envs
@@ -559,7 +536,7 @@ class RealSkillEnv:
             target=grip_targets, joint_ids=self.gripper_ids_t, env_ids=None
         )
         obs, _rew, terminated, _truncated, _extras = self.raw_env.step(actions)
-        # Read the fall state BEFORE the env's own reset (which teleports terminated envs) can hide it.
+        # Read fall state before env reset can hide it.
         env_fall = _proxy_numpy(self.raw_env.fall_mask()).astype(bool).reshape(-1)
         terminated_np = _proxy_numpy(terminated).astype(bool).reshape(-1)
         tilt_pre = np.array([tilt_deg_from_quat(q) for q in pre_root_quat])
@@ -575,10 +552,7 @@ class RealSkillEnv:
         try:
             self.raw_env.release_command()
         finally:
-            try:
-                self.env.close()
-            finally:
-                pass
+            self.env.close()
 
 
 def make_experts(

@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
-"""Run scripted floor_pick / counter_pick demos on a body in the whole-body play env.
-
-Host wrapper (prints one JSON summary, runs the inner command inside the container):
-
-  python scripts/box_g/run_skill_demos.py --skill floor_pick --body go2_arx5_joint_body_v3 \
-      --checkpoint <ckpt.pt> --episodes 50 --seed-list demos_smoke --out outputs/.../floor_pick.hdf5
-
-`--dry-run` prints the plan + container command and exits 0. `--run-inside` is the container-side
-entry point: it launches Isaac Lab, builds the real skill environment, runs all episodes in parallel
-and writes labelled smoke-test-only HDF5 + an atomic summary every 5 s of simulated time.
-"""
+"""Run scripted skill demos, either as a host wrapper or in-container (--run-inside)."""
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -95,14 +84,6 @@ def _state_obs(state: dict[str, Any]) -> dict[str, np.ndarray]:
     }
 
 
-def _predicate_tag(pred: Any) -> str:
-    if bool(getattr(pred, "not_dropped", True)) is False:
-        return "drop"
-    if bool(getattr(pred, "not_fallen", True)) is False:
-        return "fall"
-    return "lift"
-
-
 def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -111,7 +92,7 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
 
 
 def _encode_mp4(path: Path, frames: list[np.ndarray], fps: int, ffmpeg_bin: str) -> None:
-    """Encode RGB uint8 frames to H.264 mp4 through ffmpeg (raises on any ffmpeg failure)."""
+    """Encode RGB frames to H.264 mp4; raise on ffmpeg failure."""
     if not frames:
         raise ValueError("no video frames")
     h, w = frames[0].shape[:2]
@@ -136,7 +117,7 @@ def _encode_mp4(path: Path, frames: list[np.ndarray], fps: int, ffmpeg_bin: str)
 
 
 def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: list[dict[str, Any]]) -> dict[str, Any]:
-    """Run the real episode loop for an already-built RealSkillEnv and write HDF5 + summary."""
+    """Run episodes for a built RealSkillEnv and write HDF5 plus summary."""
     import h5py
 
     predicate, load_params = SKILL_PREDICATES[str(args.skill)]
@@ -213,7 +194,12 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 elif pred is not None and bool(np.any(traj["fallen"])):
                     failure_tag = "fall"
                 elif pred is not None:
-                    failure_tag = _predicate_tag(pred)
+                    if bool(getattr(pred, "not_dropped", True)) is False:
+                        failure_tag = "drop"
+                    elif bool(getattr(pred, "not_fallen", True)) is False:
+                        failure_tag = "fall"
+                    else:
+                        failure_tag = "lift"
                 else:
                     failure_tag = "reach"
                 if failure_tag == "setup":
@@ -280,7 +266,6 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 h5_file.flush()
                 written += 1
                 _log(f"[skill-demos] wrote demo_{written - 1} seed={seeds[i]} T={t}")
-            # Free this episode's images as soon as it failed or was written.
             cameras[i].clear()
             obs_rows[i].clear()
             actions_full[i].clear()
@@ -321,8 +306,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 step += 1
                 for i in range(len(layouts)):
                     if active[i] and bool(fallen[i]):
-                        # The mid-step state may already be the env's auto-reset; mark the last
-                        # recorded sample as fallen and score the episode before it is overwritten.
+                        # Mark the last sample fallen before env auto-reset can overwrite it.
                         if trajectories[i]["fallen"]:
                             trajectories[i]["fallen"][-1] = True
                         finalize(i, None, len(trajectories[i]["object_pos"]), post_fallen=True)
@@ -348,7 +332,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
             summary["record_every_k"] = int(env.record_every_k)
             _write_json_atomic(summary_path, summary)
             h5_file.flush()
-            # Results (HDF5 + summary) are on disk first; video errors go in the summary only.
+            # Keep video errors out of the already-written HDF5/summary results.
             summary["videos"] = []
             summary["video_errors"] = []
             if bool(video_cfg.get("enabled", False)):
@@ -364,7 +348,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                     try:
                         _encode_mp4(path, frames, fps, ffmpeg_bin)
                         summary["videos"].append(str(path))
-                    except Exception as exc:  # noqa: BLE001 - a video error must not lose results
+                    except Exception as exc:  # noqa: BLE001
                         summary["video_errors"].append(
                             {"role": role, "seed": int(seed), "label": label, "error": f"{type(exc).__name__}: {exc}"}
                         )
@@ -422,7 +406,7 @@ def run_inside(args: argparse.Namespace) -> int:
     finally:
         try:
             app.close()
-        except Exception:  # noqa: BLE001 - Kit close may exit; summary is already on disk
+        except Exception:  # noqa: BLE001
             pass
     return 0
 

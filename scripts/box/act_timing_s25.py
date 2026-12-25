@@ -1,16 +1,5 @@
 #!/usr/bin/env python3
-"""J7 ACT timing on the box HOST in its own venv (~/venv_act): timing only, no simulator.
-
-Bootstrap (unless --dry-run): create ~/venv_act if missing, install the pinned laptop test
-environment (torch/torchvision without +cpu so the host gets the CUDA wheel), import check
-(torch.cuda.is_available()), then timing.
-
-Data: J6 skill HDF5s if any successful episode exists; otherwise synthetic episodes
-(10 episodes x 300 frames at 384 px, random textured images) with demo_source="synthetic".
-Training step: same forward/backward/clip/optimizer/scheduler/autocast path as LeRobot's
-update_policy; measures `seconds_per_step` (compute only) and `wall_seconds_per_step` (total after
-warm-up / steps, including data loading).
-"""
+"""J7 ACT host timing in its own venv; timing only, no simulator."""
 from __future__ import annotations
 
 import argparse
@@ -27,9 +16,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-# Pinned to the laptop test environment that passed the S25 ACT CPU tests (scratch/act_reqs.txt).
-# torch/torchvision drop the local "+cpu" suffix so the box host installs the CUDA build of the
-# same version; the import check must report torch.cuda.is_available() == True before timing.
+# Drop the local "+cpu" suffix so torch/torchvision install CUDA builds on the host.
 ACT_REQS = """accelerate==1.16.0
 anyio==4.16.0
 attrs==26.1.0
@@ -101,7 +88,7 @@ zipp==4.1.2
 
 
 def _write_fake_hdf5(path: Path, skill: str, resolution: int, frames: int = 4) -> None:
-    """Fake HDF5 written by the real skill_runner writer (for CPU dry-run)."""
+    """Write a fake HDF5 with the real skill_runner writer."""
     import h5py
     import numpy as np
 
@@ -146,7 +133,7 @@ def _write_fake_hdf5(path: Path, skill: str, resolution: int, frames: int = 4) -
 
 
 def _textured_frame(rng, resolution: int, shift: int, blocks: int = 24):
-    """Random textured image (blocky texture + pixel noise) so video coding is not trivial."""
+    """Random blocky textured image."""
     import numpy as np
 
     grid = (np.arange(resolution) * blocks // resolution).astype(np.int32)
@@ -159,7 +146,7 @@ def _textured_frame(rng, resolution: int, shift: int, blocks: int = 24):
 
 def _write_synthetic_hdf5(path: Path, skill: str, resolution: int, *, episodes: int = 10,
                           frames: int = 300, seed: int = 20261225) -> dict:
-    """Realistic-size synthetic skill episodes: 10 x 300 frames at 384 px, random texture."""
+    """Write synthetic skill episodes for timing."""
     import h5py
     import numpy as np
 
@@ -306,7 +293,7 @@ def _run_training(dataset_root: Path, *, resolution: int, steps: int, warmup: in
     policy_cfg = make_lerobot_policy_config(cfg)
     policy_cfg.device = device
     policy = ACTPolicy(policy_cfg).to(device)
-    # Same optimizer/scheduler construction as lerobot's train loop (policy training presets).
+    # Match LeRobot's optimizer/scheduler presets.
     opt_preset = policy_cfg.get_optimizer_preset()
     optimizer = opt_preset.build(policy.get_optim_params())
     grad_clip_norm = float(opt_preset.grad_clip_norm)
@@ -349,7 +336,7 @@ def _run_training(dataset_root: Path, *, resolution: int, steps: int, warmup: in
             images = raw["observation.images.wrist"].to(device=device, dtype=torch.float32)
             state = raw["observation.state"].to(device=device, dtype=torch.float32)
             action = raw["action"].to(device=device, dtype=torch.float32)
-            # Shape only (timing job): tile the recorded action to the policy's action chunk.
+            # Tile the recorded action to the policy's action chunk.
             action_chunk = action.unsqueeze(1).expand(-1, chunk, -1).contiguous()
             batch = {
                 "observation.images.wrist": images,
@@ -420,16 +407,8 @@ def _run_training(dataset_root: Path, *, resolution: int, steps: int, warmup: in
     }
 
 
-def _requirements_file(venv: Path) -> Path:
-    path = venv / "act_reqs.txt"
-    if not path.exists() or path.read_text() != ACT_REQS:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(ACT_REQS)
-    return path
-
-
 def ensure_host_venv(venv: Path, *, log=print) -> Path:
-    """Create the host venv if missing and install the pinned requirements; return its python."""
+    """Ensure the host venv has pinned requirements; return its python."""
     venv = venv.expanduser()
     py = venv / "bin" / "python"
     digest = hashlib.sha256(ACT_REQS.encode()).hexdigest()
@@ -448,7 +427,10 @@ def ensure_host_venv(venv: Path, *, log=print) -> Path:
             for cmd in (["apt-get", "update"] if os.geteuid() == 0 else ["sudo", "-n", "apt-get", "update"], apt):
                 subprocess.run(cmd, check=True)
             subprocess.run(["python3.12", "-m", "venv", str(venv)], check=True)
-    req = _requirements_file(venv)
+    req = venv / "act_reqs.txt"
+    if not req.exists() or req.read_text() != ACT_REQS:
+        req.parent.mkdir(parents=True, exist_ok=True)
+        req.write_text(ACT_REQS)
     log(f"[j7] installing pinned requirements into {venv} (may take a few minutes)")
     subprocess.run([str(py), "-m", "pip", "install", "--upgrade", "pip"], check=False)
     subprocess.run([str(py), "-m", "pip", "install", "-r", str(req)], check=True)

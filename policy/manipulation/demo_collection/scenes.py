@@ -121,6 +121,8 @@ def sample_layout(skill: str, seed: int) -> dict[str, Any]:
         }
     robot_x = COUNTER_ROBOT_XY[0] + float(rng.uniform(-COUNTER_ROBOT_XY_JITTER_M, COUNTER_ROBOT_XY_JITTER_M))
     robot_y = COUNTER_ROBOT_XY[1] + float(rng.uniform(-COUNTER_ROBOT_XY_JITTER_M, COUNTER_ROBOT_XY_JITTER_M))
+    # Wide side towards the robot, so that the hand reaches forward and closes on the narrow side.
+    object_yaw += math.pi / 2.0
     local_x = float(rng.uniform(*layout.CUBE_X_RANGE))
     local_y = float(rng.uniform(*layout.CUBE_Y_RANGE))
     object_pos = [

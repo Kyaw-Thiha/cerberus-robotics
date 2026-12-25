@@ -1,8 +1,17 @@
 diff --git a/scripts/box/box_jobs.py b/scripts/box/box_jobs.py
-index cdac38b..a336ebc 100755
+index cdac38b..10d8aec 100755
 --- a/scripts/box/box_jobs.py
 +++ b/scripts/box/box_jobs.py
-@@ -3012,6 +3012,91 @@ def cmd_halfway_change_s25(args: argparse.Namespace) -> int:
+@@ -1556,6 +1556,8 @@ def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0,
+                          helper_pid: Any = None) -> dict[str, Any]:
+     """Pause/resume/stop the J3b child via second_lane state (never signals J3)."""
+     try:
++        if str(_REPO_ROOT) not in sys.path:  # run as a plain script on the box
++            sys.path.insert(0, str(_REPO_ROOT))
+         from scripts.box import second_lane
+     except Exception as exc:  # noqa: BLE001 - second lane must never break J3/J4
+         return {"ok": False, "error": str(exc)}
+@@ -3012,6 +3014,91 @@ def cmd_halfway_change_s25(args: argparse.Namespace) -> int:
  
  
  # ---- S25 J4 final tests -------------------------------------------------------------------------
@@ -94,7 +103,7 @@ index cdac38b..a336ebc 100755
  def cmd_final_tests_s25(args: argparse.Namespace) -> int:
      job_id = getattr(args, "job_id", None) or "J4"
      started_mono = time.monotonic()
-@@ -3122,65 +3207,16 @@ def cmd_final_tests_s25(args: argparse.Namespace) -> int:
+@@ -3122,65 +3209,16 @@ def cmd_final_tests_s25(args: argparse.Namespace) -> int:
      terrain_2p5_cells = _terrain_cells(terrain_2p5_doc, body)
      core_complete = bool(body_ran and terrain_ran and terrain_2p5_ran)
  
@@ -168,7 +177,7 @@ index cdac38b..a336ebc 100755
      practice_ran = bool(practice.get("complete"))
      complete = bool(core_complete and (practice_ran if practice_required else True))
      write_result(result, job_id, ok=complete, test_ok=complete, complete=complete,
-@@ -3641,7 +3677,9 @@ def cmd_practice_train_s25(args: argparse.Namespace) -> int:
+@@ -3641,7 +3679,9 @@ def cmd_practice_train_s25(args: argparse.Namespace) -> int:
      dataset_raw = getattr(args, "dataset", None)
      if not dataset_raw:
          j2 = read_json(work / "results" / "J2.json") or {}
@@ -179,7 +188,7 @@ index cdac38b..a336ebc 100755
          if isinstance(raw_dir, str) and raw_dir:
              dataset_raw = raw_dir
          else:
-@@ -3784,6 +3822,7 @@ def build_parser() -> argparse.ArgumentParser:
+@@ -3784,6 +3824,7 @@ def build_parser() -> argparse.ArgumentParser:
          ("j1_s25", cmd_j1_s25, None),
          ("halfway_change_s25", cmd_halfway_change_s25, None),
          ("final_tests_s25", cmd_final_tests_s25, None),
@@ -187,7 +196,7 @@ index cdac38b..a336ebc 100755
          ("body_videos_s25", cmd_body_videos_s25, None),
          ("skill_demos_s25", cmd_skill_demos_s25, None),
          ("record_rollouts_s25", cmd_record_rollouts_s25, None),
-@@ -3914,6 +3953,7 @@ def build_parser() -> argparse.ArgumentParser:
+@@ -3914,6 +3955,7 @@ def build_parser() -> argparse.ArgumentParser:
      sp.add_argument("--time-multiplier", type=float, default=2.5)
      sp.add_argument("--practice-script", default=None)
      sp.add_argument("--practice-args", default=None)

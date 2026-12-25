@@ -1064,3 +1064,14 @@ def test_practice_controller_waits_for_its_training_then_gets_its_own_test(tmp_p
     assert box_jobs.cmd_practice_test_s25(args) == 0
     assert "model_7900.pt" in next(iter(calls[0].values()))
     assert json.loads(result.read_text(encoding="utf-8"))["practice"]["complete"] is True
+
+
+def test_second_lane_control_works_when_run_as_a_plain_script(tmp_path):
+    code = ("import runpy, sys, pathlib; sys.path = [p for p in sys.path if p not in ('', %r)]; "
+            "m = runpy.run_path(%r); "
+            "print(m['_second_lane_control'](pathlib.Path(%r), 'stop_helper'))")
+    repo = Path(box_jobs.__file__).resolve().parents[2]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    proc = subprocess.run([sys.executable, "-c", code % (str(repo), box_jobs.__file__, str(tmp_path))],
+                          cwd=str(tmp_path), env=env, capture_output=True, text=True, timeout=60)
+    assert "'ok': True" in proc.stdout, proc.stdout + proc.stderr

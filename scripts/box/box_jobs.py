@@ -1556,6 +1556,8 @@ def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0,
                          helper_pid: Any = None) -> dict[str, Any]:
     """Pause/resume/stop the J3b child via second_lane state (never signals J3)."""
     try:
+        if str(_REPO_ROOT) not in sys.path:  # run as a plain script on the box
+            sys.path.insert(0, str(_REPO_ROOT))
         from scripts.box import second_lane
     except Exception as exc:  # noqa: BLE001 - second lane must never break J3/J4
         return {"ok": False, "error": str(exc)}

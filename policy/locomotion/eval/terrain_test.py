@@ -13,6 +13,7 @@ import math
 import os
 import sys
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -182,6 +183,16 @@ def _load_scene_module(
         sim_dt = float(getattr(getattr(env_cfg, "sim", None), "dt", 0.005))
         decimation = int(getattr(env_cfg, "decimation", 4))
         env_cfg.max_episode_length = int(round(env_cfg.episode_length_s / (sim_dt * decimation)))
+
+
+def scene_configurer(cards: Sequence[dict[str, Any]]) -> Any:
+    """Env config hook for the 18-cell scene with the arm mode these bodies were trained with."""
+    wanted = {(body_arm_mode(card), str(card.get("task_config") or "") or None) for card in cards}
+    if len({mode for mode, _task in wanted}) != 1:
+        raise ValueError("bodies with different arm modes need separate runs")
+    mode, task = sorted(wanted, key=str)[0]
+    return lambda env_cfg: _load_scene_module(
+        env_cfg, arm_mode=mode, body_task_config=task if mode == "lock" else None)
 
 
 def body_arm_mode(card: dict[str, Any]) -> str:

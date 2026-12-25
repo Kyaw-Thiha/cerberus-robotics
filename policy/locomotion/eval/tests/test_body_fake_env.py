@@ -2637,6 +2637,18 @@ def test_terrain_time_multiplier_option_and_plan_fields():
     assert terrain_test.build_parser().parse_args(["--body", "x", "--time-multiplier", "2.5"]).time_multiplier == 2.5
 
 
+def test_scene_configurer_passes_the_arm_mode_of_the_body(monkeypatch):
+    seen = []
+    monkeypatch.setattr(terrain_test, "_load_scene_module",
+                        lambda env_cfg, arm_mode="reach", body_task_config=None: seen.append((arm_mode, body_task_config)))
+    v3, v4 = (common.load_card(f"go2_arx5_joint_body_{v}") for v in ("v3", "v4"))
+    terrain_test.scene_configurer([v4])(None)
+    terrain_test.scene_configurer([v3])(None)
+    assert seen == [("lock", "joint_body_v4"), ("reach", None)]
+    with pytest.raises(ValueError, match="different arm modes"):
+        terrain_test.scene_configurer([v3, v4])
+
+
 def test_card_arm_mode_and_policy_path_are_declared_not_inferred_from_name():
     v4 = _card("go2_arx5_joint_body_v4")
     v3 = _card("go2_arx5_joint_body_v3")

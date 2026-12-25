@@ -1150,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
             configure = None
             if any(bool(c.get("terrain", False)) for c in pending):
                 terrain_test_mod = _load("_body_videos_terrain_test", Path(__file__).with_name("terrain_test.py"))
-                configure = terrain_test_mod._load_scene_module
+                configure = terrain_test_mod.scene_configurer([common.load_card(name) for name in args.body])
             if configure is None:
                 env, _raw_env = common.setup_whole_body_play(args, int(cfg["max_envs"]), capture=True)
             else:

@@ -1785,6 +1785,22 @@ def test_v4_lock_holds_hard_arm_target_and_leaves_flat_reachable(env_ctx):
     assert torch.allclose(env._arm_override_q[:2], env._arm_reset_q[:2], atol=1e-7, rtol=0.0)
 
 
+def test_v4_lock_survives_release_command(env_ctx):
+    """The test loops call release_command() before every run; the arm must stay held (S25 bug)."""
+    env = _make_env(env_ctx, n=4, config_name="joint_body_v4",
+                    terrain_names=["parkour_box", "parkour_pyramid_stairs", "parkour_flat", "parkour_flat"])
+    env.reset()
+    held = env._arm_reset_q[:2].clone()
+    env.set_arm_joint_targets(env._default_arm_q.expand(4, -1) + 0.3)
+    env.release_command()
+    assert env._arm_override_mask.tolist() == [True, True, False, False]
+    actions = torch.zeros(4, 18)
+    actions[:, 12:] = 1.0
+    env._pre_physics_step(actions)
+    assert torch.allclose(env._arm_action.processed[:2], held, atol=1e-7, rtol=0.0)
+    assert not torch.allclose(env._arm_action.processed[2:], env._arm_reset_q[2:], atol=1e-3)
+
+
 def test_v4_reach_keeps_policy_arm_control(env_ctx):
     env = _make_env(
         env_ctx,

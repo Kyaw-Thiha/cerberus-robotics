@@ -1,0 +1,121 @@
+diff --git a/policy/locomotion/eval/body_videos.py b/policy/locomotion/eval/body_videos.py
+index 631fefa..32a2a52 100755
+--- a/policy/locomotion/eval/body_videos.py
++++ b/policy/locomotion/eval/body_videos.py
+@@ -1150,7 +1150,7 @@ def main(argv: list[str] | None = None) -> int:
+             configure = None
+             if any(bool(c.get("terrain", False)) for c in pending):
+                 terrain_test_mod = _load("_body_videos_terrain_test", Path(__file__).with_name("terrain_test.py"))
+-                configure = terrain_test_mod._load_scene_module
++                configure = terrain_test_mod.scene_configurer([common.load_card(name) for name in args.body])
+             if configure is None:
+                 env, _raw_env = common.setup_whole_body_play(args, int(cfg["max_envs"]), capture=True)
+             else:
+diff --git a/policy/locomotion/eval/terrain_test.py b/policy/locomotion/eval/terrain_test.py
+index 5a6ca57..7aabe96 100755
+--- a/policy/locomotion/eval/terrain_test.py
++++ b/policy/locomotion/eval/terrain_test.py
+@@ -13,6 +13,7 @@ import math
+ import os
+ import sys
+ import time
++from collections.abc import Sequence
+ from pathlib import Path
+ from typing import Any
+ 
+@@ -184,6 +185,16 @@ def _load_scene_module(
+         env_cfg.max_episode_length = int(round(env_cfg.episode_length_s / (sim_dt * decimation)))
+ 
+ 
++def scene_configurer(cards: Sequence[dict[str, Any]]) -> Any:
++    """Env config hook for the 18-cell scene with the arm mode these bodies were trained with."""
++    wanted = {(body_arm_mode(card), str(card.get("task_config") or "") or None) for card in cards}
++    if len({mode for mode, _task in wanted}) != 1:
++        raise ValueError("bodies with different arm modes need separate runs")
++    mode, task = sorted(wanted, key=str)[0]
++    return lambda env_cfg: _load_scene_module(
++        env_cfg, arm_mode=mode, body_task_config=task if mode == "lock" else None)
++
++
+ def body_arm_mode(card: dict[str, Any]) -> str:
+     """Arm mode declared by the body card, falling back to its task config's ground.arm_mode."""
+     from policy.interfaces.body_command import DEFAULT_ARM_MODE, arm_mode
+@@ -704,9 +715,12 @@ def _run_batch(
+     n_per = int(group[0]["n"])
+     if any(int(c["n"]) != n_per for c in group):
+         raise ValueError("cells in one batch must have the same n")
+-    num_envs = n_per * len(group)
++    n_scored = n_per * len(group)
++    # The env is sized for the largest batch; spare robots repeat scored ones and are not counted.
++    num_envs = int(env.num_envs)
++    if n_scored > num_envs:
++        raise ValueError(f"batch needs {n_scored} robots, env has {num_envs}")
+     steps = max(int(c["steps"]) for c in group)
+-    cell_index = np.repeat(np.arange(len(group)), n_per)
+     torch_device = torch.device(env.device)
+     origins = _cell_origins(env.unwrapped, cfg["cells"])
+     poses = [start_poses(cell, cfg) for cell in group]
+@@ -718,9 +732,8 @@ def _run_batch(
+     finish_dir = np.zeros((num_envs, 2), dtype=np.float64)
+     beyond = float(cfg["steer"]["waypoint_beyond_finish_m"])
+     for e in range(num_envs):
+-        gi = int(cell_index[e])
++        gi, k = divmod(e % n_scored, n_per)
+         cell = group[gi]
+-        k = e - gi * n_per
+         origin = origins[cell["name"]]
+         world_xy[e] = (origin[0] + poses[gi]["x"][k], origin[1] + poses[gi]["y"][k])
+         world_yaw[e] = poses[gi]["yaw"][k]
+@@ -780,13 +793,13 @@ def _run_batch(
+     }
+     raw = env.unwrapped
+     trunk_fn = (lambda raw_env: raw_env._trunk_contact_ground()) if hasattr(raw, "_trunk_contact_ground") else None
+-    timeout_hits = np.zeros(num_envs, dtype=np.int64)
++    timeout_hits = np.zeros(n_scored, dtype=np.int64)
+ 
+     def on_step(step: int, raw_env: Any) -> None:
+         del step
+         timeouts = getattr(raw_env, "reset_time_outs", None)
+         if timeouts is not None:
+-            mask = torch.as_tensor(timeouts, dtype=torch.bool, device=torch_device).reshape(-1)[:num_envs]
++            mask = torch.as_tensor(timeouts, dtype=torch.bool, device=torch_device).reshape(-1)[:n_scored]
+             timeout_hits[:] += mask.detach().cpu().numpy().astype(np.int64)
+     log_path = out_dir / "logs" / f"{body_name}_{group[0]['name']}_batch.npz" if write_logs else None
+     run = common.run_eval_loop(
+@@ -796,7 +809,7 @@ def _run_batch(
+         node_kind="terrain_cell",
+         node_id="+".join(c["name"] for c in group),
+         steps=steps,
+-        n_score=num_envs,
++        n_score=n_scored,
+         dt=float(cfg["step_dt_s"]),
+         gains_spec=card["trained_leg_gains"],
+         command=command,
+@@ -834,7 +847,7 @@ def _run_batch(
+         "timeout_resets": int(timeout_hits.sum()),
+         "log": run.get("log"),
+         "steps": steps,
+-        "envs": num_envs,
++        "envs": n_scored,
+         "batch": [c["name"] for c in group],
+         "wall_clock_s": None,
+     }
+diff --git a/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py b/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py
+index 30367bb..486ddd5 100644
+--- a/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py
++++ b/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py
+@@ -1872,10 +1872,12 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
+         self._arm_override_mask[ids] = True
+ 
+     def release_command(self) -> None:
+-        """Drop external commands and arm joint-target overrides."""
++        """Drop external commands and arm joint-target overrides; locked arms stay locked."""
+         hard = self.hard_ground_mask
+         self._external_mask.fill_(False)
+-        self._arm_override_mask.fill_(False)
++        locked = self._arm_lock_owned
++        self._arm_override_mask.copy_(locked)
++        self._arm_override_q[locked] = self._arm_reset_q[locked]
+         lin, yaw = self._cmd_sampler.current()
+         pos_h, quat_h = self._hand_target_sampler.current()
+         keep_sampler = self.quick_test_groups < 0

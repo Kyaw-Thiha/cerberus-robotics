@@ -1872,10 +1872,12 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._arm_override_mask[ids] = True
 
     def release_command(self) -> None:
-        """Drop external commands and arm joint-target overrides."""
+        """Drop external commands and arm joint-target overrides; locked arms stay locked."""
         hard = self.hard_ground_mask
         self._external_mask.fill_(False)
-        self._arm_override_mask.fill_(False)
+        locked = self._arm_lock_owned
+        self._arm_override_mask.copy_(locked)
+        self._arm_override_q[locked] = self._arm_reset_q[locked]
         lin, yaw = self._cmd_sampler.current()
         pos_h, quat_h = self._hand_target_sampler.current()
         keep_sampler = self.quick_test_groups < 0

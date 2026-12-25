@@ -1,5 +1,6 @@
 # S25 follow-up queue, started by hand after queue_s25.yaml wrote QUEUE_DONE and J3b ran late:
-# checks why v4 climbs 15 cm steps slowly (J4c: teacher against student, halfway checkpoint),
+# films (J5b) and tests v4 on stairs with the arm really locked (J4x: 2.5 times the time,
+# J4c: teacher; J4r, the normal test, was started by hand; J4's stairs runs had a free arm),
 # tests the finished practice controller (J4b), then the short separate-body run (J8).
 # Run: python3 scripts/box/queue_runner.py --queue scripts/box/queue_s25_b.yaml \
 #        --work-dir ~/cerberus-robotics/outputs/s25_status/queue_b \
@@ -13,15 +14,51 @@ sync:
   checkpoint_dirs:
     - ~/cerberus-robotics/outputs/s25_status/queue_b/runs
 jobs:
+  - id: J5b
+    cmd: >-
+      python3 scripts/box/box_jobs.py body_videos_s25 --job-id J5b
+      --work-dir {work_dir} --result {result} --out-subdir J5b
+      --body-json-subdir /home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J4 --terrain-json-dir J4r/final
+      --clips stairs_15_up:any,stairs_15_down:any,box_20:any
+      --terrain-time-limit-s 800
+      --body go2_arx5_joint_body_v4
+      --checkpoint go2_arx5_joint_body_v4=/home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J3c/train/model_8554.pt
+      --replay-arm data:s24/body/replay_arm.npz
+    needs: []
+    timeout_s: 1200
+    retries: 3
+    launch_margin_min: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J5b.json
+    on_fail: continue
+    optional: true
+
+  - id: J4x
+    cmd: >-
+      python3 scripts/box/box_jobs.py climb_check_s25 --job-id J4x
+      --work-dir {work_dir} --result {result}
+      --time-multiplier 2.5
+      --cells stairs_15_up,stairs_15_down,stairs_15_diag,stairs_20_up,stairs_20_down,stairs_20_diag,box_20,box_30,box_40
+      --run final:student:/home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J3c/train/model_8554.pt
+    needs_finished: [J5b]
+    timeout_s: 1500
+    retries: 3
+    launch_margin_min: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 8
+    result: results/J4x.json
+    on_fail: continue
+    optional: true
+
   - id: J4c
     cmd: >-
       python3 scripts/box/box_jobs.py climb_check_s25 --job-id J4c
       --work-dir {work_dir} --result {result}
       --cells stairs_15_up,stairs_20_up,box_30
       --run teacher:teacher:/home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J3c/train/model_8554.pt
-      --run halfway:student:/home/ubuntu/cerberus-robotics/outputs/s25_status/queue/runs/J3a/train/model_8162.pt
-    needs: []
-    timeout_s: 900
+    needs_finished: [J4x]
+    timeout_s: 600
     retries: 3
     launch_margin_min: 1
     max_parallel_group: gpu

@@ -3089,7 +3089,8 @@ def cmd_climb_check_s25(args: argparse.Namespace) -> int:
         if args.dry_run or not _terrain_complete(read_json(doc_path), args.body, names):
             rc, _ = _run_terrain_test(args, work, data, logs, job_id, out_dir, [args.body],
                                       {args.body: to_container(Path(raw), data)}, cells=args.cells,
-                                      policy_path=policy_path, label=f"{job_id}_{label}")
+                                      policy_path=policy_path, label=f"{job_id}_{label}",
+                                      time_multiplier=args.time_multiplier)
         doc = read_json(doc_path)
         runs[label] = {"rc": rc, "policy_path": policy_path, "checkpoint": raw,
                        "complete": _terrain_complete(doc, args.body, names),
@@ -3986,6 +3987,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--job-id", default="J4c")
     sp.add_argument("--body", default=JOINT_BODY_V4)
     sp.add_argument("--cells", required=True)
+    sp.add_argument("--time-multiplier", type=float, default=None)
     sp.add_argument("--run", action="append", required=True,
                     help="LABEL:student|teacher:CHECKPOINT (host path), repeatable")
     sp = sub.choices["body_videos_s25"]

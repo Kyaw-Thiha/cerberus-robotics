@@ -233,6 +233,6 @@ def test_trajectory_validation_errors():
 def test_contact_flicker_in_the_last_samples_is_not_a_release():
     for mod in SKILLS:
         for gap, expected in ((2, True), (10, False)):
-            traj = _make_traj(hold_samples=70)
+            traj = _success_traj(hold_samples=70)
             traj["finger_contact"][-gap:] = False
             assert _call(mod, traj).strict_success is expected

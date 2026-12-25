@@ -12,7 +12,9 @@ from policy.manipulation.datasets.obs_spec import (
     IMAGE_KEYS,
     STATE_KEY,
     build_environment_state,
+    build_precise_state,
     build_state,
+    command_spec_for,
     load_observation_spec,
     resolve_variant,
 )
@@ -51,16 +53,30 @@ def build_eval_observation_batch(
     spec = spec or load_observation_spec(skill=skill or "pick_place")
     variant = resolve_variant(spec, obs_variant)
     joint_pos = _batch(raw_obs["joint_pos"], (len(spec["runtime_joint_order"]),), "joint_pos")
-    gripper_pos = _batch(raw_obs["gripper_pos"], (2,), "gripper_pos")
-    eef_pos = _batch(raw_obs["eef_pos"], (3,), "eef_pos")
-    eef_quat = _batch(raw_obs["eef_quat"], (4,), "eef_quat")
     b = joint_pos.shape[0]
-    for name, arr in (("gripper_pos", gripper_pos), ("eef_pos", eef_pos), ("eef_quat", eef_quat)):
-        if arr.shape[0] != b:
-            raise ObservationBuilderError(f"{name} batch {arr.shape[0]} != joint_pos batch {b}")
-    out: dict[str, np.ndarray] = {
-        STATE_KEY: build_state(spec, joint_pos, gripper_pos, eef_pos, eef_quat).astype(np.float32)
-    }
+    out: dict[str, np.ndarray] = {}
+    if command_spec_for(spec) is not None:
+        gripper = _batch(raw_obs["gripper"], (1,), "gripper")
+        roll = _batch(raw_obs["body_roll"], (1,), "body_roll")
+        pitch = _batch(raw_obs["body_pitch"], (1,), "body_pitch")
+        height = _batch(raw_obs["body_height"], (1,), "body_height")
+        lin = _batch(raw_obs["base_lin_vel"], (2,), "base_lin_vel")
+        yaw = _batch(raw_obs["base_yaw_rate"], (1,), "base_yaw_rate")
+        for name, arr in (("gripper", gripper), ("body_roll", roll), ("body_pitch", pitch),
+                          ("body_height", height), ("base_lin_vel", lin), ("base_yaw_rate", yaw)):
+            if arr.shape[0] != b:
+                raise ObservationBuilderError(f"{name} batch {arr.shape[0]} != joint_pos batch {b}")
+        out[STATE_KEY] = build_precise_state(
+            spec, joint_pos, gripper[:, 0], roll[:, 0], pitch[:, 0], height[:, 0], lin, yaw[:, 0]
+        )
+    else:
+        gripper_pos = _batch(raw_obs["gripper_pos"], (2,), "gripper_pos")
+        eef_pos = _batch(raw_obs["eef_pos"], (3,), "eef_pos")
+        eef_quat = _batch(raw_obs["eef_quat"], (4,), "eef_quat")
+        for name, arr in (("gripper_pos", gripper_pos), ("eef_pos", eef_pos), ("eef_quat", eef_quat)):
+            if arr.shape[0] != b:
+                raise ObservationBuilderError(f"{name} batch {arr.shape[0]} != joint_pos batch {b}")
+        out[STATE_KEY] = build_state(spec, joint_pos, gripper_pos, eef_pos, eef_quat).astype(np.float32)
     for image_key in IMAGE_KEYS.values():
         if image_key not in variant["features"]:
             continue
@@ -148,7 +164,9 @@ def assert_eval_observation(
         else:
             problems.append(f"unexpected keys {sorted(extra)}")
     state = np.asarray(obs.get(STATE_KEY, []))
-    if state.ndim != 2 or state.shape[1] != 15 or state.dtype != np.float32:
+    command_spec = command_spec_for(spec)
+    want_state = command_spec.dim if command_spec is not None else 15
+    if state.ndim != 2 or state.shape[1] != want_state or state.dtype != np.float32:
         problems.append(f"observation.state shape/dtype {state.shape}/{state.dtype}")
     for image_key in IMAGE_KEYS.values():
         if image_key not in variant["features"] or image_key not in obs:

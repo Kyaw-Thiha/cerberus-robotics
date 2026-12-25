@@ -18,11 +18,15 @@ from pathlib import Path
 
 import numpy as np
 
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
+
 DEFAULT_COUNTS = (4, 5, 6)
 ROBOT_BASE_POSE = np.asarray([1.5, -2.6, 0.335, 0.0, 0.0, 0.0, 1.0], dtype=np.float32)
 
 
-def _rgb_frames(ep: int, n: int, channel_offset: int, h: int = 224, w: int = 224) -> np.ndarray:
+def _rgb_frames(ep: int, n: int, channel_offset: int, h: int | None = None, w: int | None = None) -> np.ndarray:
+    h = selected_camera_resolution() if h is None else int(h)
+    w = selected_camera_resolution() if w is None else int(w)
     frames = np.empty((n, h, w, 3), dtype=np.uint8)
     for t in range(n):
         frame = np.empty((h, w, 3), dtype=np.uint8)
@@ -39,7 +43,7 @@ def write_synthetic_hdf5(
     counts: tuple[int, ...] = DEFAULT_COUNTS,
     *,
     layout: str = "real",
-    resolution: int = 224,
+    resolution: int | None = None,
 ) -> Path:
     """Write a multi-episode HDF5 with data/demo_N in the real (default) or legacy layout."""
     if layout not in ("real", "legacy"):
@@ -47,6 +51,7 @@ def write_synthetic_hdf5(
     h5py = __import__("h5py")
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
+    resolution = selected_camera_resolution() if resolution is None else int(resolution)
     rng = np.random.default_rng(7)
     with h5py.File(path, "w") as f:
         data = f.create_group("data")
@@ -133,10 +138,11 @@ def write_synthetic_drawer_hdf5(
     path: str | Path,
     counts: tuple[int, ...] = (4, 5, 6),
     *,
-    resolution: int = 224,
+    resolution: int | None = None,
     data_source: str = "rl_teacher",
     success: bool = True,
 ) -> Path:
+    resolution = selected_camera_resolution() if resolution is None else int(resolution)
     """Write a drawer (articulated_open) HDF5 in the recorded layout: actions (T,7), obs, cameras.
 
     attrs: data_source=rl_teacher, success, task='open the top drawer'. States are nested

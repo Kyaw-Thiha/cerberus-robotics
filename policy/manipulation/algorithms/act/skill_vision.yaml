@@ -1,0 +1,28 @@
+# ACT config for the new skills (floor_pick, counter_pick): one arm camera + precise body command.
+# Image size comes from the selected policy_camera.yaml candidate; state/action fields and dims
+# come from PRECISE_BODY_COMMAND (policy/interfaces/body_command.py).
+# Control rate 25 Hz (dt 0.04 s) -> chunk_size/n_action_steps 40 = 1.6 s of open-loop motion
+# (no temporal ensembling). Control rate matches floor_pick/counter_pick observation.yaml.
+name: skill_act_vision
+algo: act
+obs_variant: vision
+skills: [floor_pick, counter_pick]
+data_role: timing only
+n_demos: 10
+steps: 100000
+dataset:
+  episodes: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+policy:
+  input_features:
+    observation.images.wrist:
+      type: VISUAL
+      shape: [3, camera, camera]
+    observation.state:
+      type: STATE
+      shape: command_spec
+  output_features:
+    action:
+      type: ACTION
+      shape: command_spec
+  chunk_size: 40
+  n_action_steps: 40

@@ -7,6 +7,8 @@ import shutil
 import subprocess
 
 import numpy as np
+
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 import pytest
 
 from policy.manipulation.datasets import obs_spec, vision_dataset
@@ -193,7 +195,7 @@ def test_converter_rejects_wrong_camera_dtype(tmp_path):
     hdf5 = write_synthetic_hdf5(tmp_path / "demos.hdf5")
     with h5py.File(hdf5, "a") as f:
         del f["data/demo_0/camera_obs/wrist_cam_rgb"]
-        f["data/demo_0/camera_obs"].create_dataset("wrist_cam_rgb", data=np.zeros((4, 224, 224, 3), np.float32))
+        f["data/demo_0/camera_obs"].create_dataset("wrist_cam_rgb", data=np.zeros((4, selected_camera_resolution(), selected_camera_resolution(), 3), np.float32))
     with pytest.raises(vision_dataset.VisionDatasetError, match="dtype"):
         next(vision_dataset.iter_hdf5_episodes(hdf5, obs_variant="vision"))
 

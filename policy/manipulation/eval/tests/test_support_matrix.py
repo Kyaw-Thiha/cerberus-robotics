@@ -223,7 +223,7 @@ def test_plain_skill_list_works_without_registry():
 
 def test_registry_discovery_lists_real_skills():
     names = sm.load_skill_names(skills_root=ROOT / "policy/manipulation/skills")
-    assert names == ["articulated_open", "pick_place"]
+    assert names == ["articulated_open", "counter_pick", "floor_pick", "pick_place"]
 
 
 def test_gen_support_matrix_cli_is_deterministic(synthetic_results, tmp_path):

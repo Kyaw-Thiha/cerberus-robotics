@@ -234,13 +234,19 @@ def _selected_mount_doc(name: str, entry: dict[str, Any], resolution: int) -> di
     }
 
 
+def _selected_resolution(cfg: dict[str, Any]) -> int:
+    return int(cfg["camera_candidates"][cfg["selected"]]["resolution"])
+
+
 def start_state_plan(
-    setup: str, resolution: int, candidates: str | None = None, *, config_path: str | Path | None = None
+    setup: str, resolution: int | None = None, candidates: str | None = None,
+    *, config_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Pure start-state geometry and candidate camera descriptors for dry-run/CPU tests."""
     from policy.manipulation.go2_arx5_stack import layout
 
     cfg, names = _config(candidates, config_path)
+    resolution = int(_selected_resolution(cfg) if resolution is None else resolution)
     if setup == "drawer":
         robot_pos = tuple(float(v) for v in layout.ROBOT_BASE_POS)
         target_name = "drawer_handle"
@@ -677,8 +683,8 @@ def render(args: argparse.Namespace, app: Any = None) -> int:
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     setup = str(args.setup)
-    resolution = int(args.resolution)
     cfg, names = _config(args.candidates, args.config)
+    resolution = int(_selected_resolution(cfg) if args.resolution is None else args.resolution)
     specs = candidate_camera_specs(names, config=cfg, resolution=resolution, data_types=("rgb", "depth"))
     for name in names:
         specs[name] = _candidate_tiled_spec(name, cfg["camera_candidates"][name], resolution=resolution)
@@ -774,7 +780,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--config", default=DEFAULT_CAMERA_CONFIG, help="policy camera yaml")
     ap.add_argument("--motions", default=DEFAULT_MOTIONS, help="stills motion pose JSON")
     ap.add_argument("--out", default=DEFAULT_OUT)
-    ap.add_argument("--resolution", type=int, default=224)
+    ap.add_argument("--resolution", type=int, default=None,
+                    help="square image size; default is the selected camera's resolution in policy_camera.yaml")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--warmup-renders", type=int, default=30)
@@ -827,9 +834,11 @@ def main(argv: list[str] | None = None) -> int:
         return render(args, app=app)
     args = build_parser().parse_args(raw_argv)
     plan = start_state_plan(
-        str(args.setup), int(args.resolution), args.candidates,
+        str(args.setup), args.resolution, args.candidates,
         config_path=args.config,
     )
+    if args.resolution is None:
+        args.resolution = int(plan["camera_candidates"][plan["selected"]]["resolution"][0])
     from scripts.box import box_jobs
 
     inner, log_path = container_command(args)

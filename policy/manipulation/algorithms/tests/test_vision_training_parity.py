@@ -70,8 +70,13 @@ def test_training_config_validator_rejects_non_allowlisted_changes(tmp_path):
     with pytest.raises(tc.TrainingConfigError, match="steps"):
         tc.validate_training_config(bad, defaults)
     bad = json.loads(json.dumps(cfg))
-    bad["policy"]["chunk_size"] = 100
+    bad["policy"]["n_action_steps"] = 100
+    bad["policy"]["chunk_size"] = 40
     with pytest.raises(tc.TrainingConfigError, match="chunk_size"):
+        tc.validate_training_config(bad, defaults)
+    bad = json.loads(json.dumps(cfg))
+    bad["policy"].pop("n_action_steps")
+    with pytest.raises(tc.TrainingConfigError, match="n_action_steps"):
         tc.validate_training_config(bad, defaults)
     bad = json.loads(json.dumps(cfg))
     bad["dataset"]["episodes"] = list(range(99))
@@ -96,7 +101,8 @@ def test_policy_config_kwargs_features_match_obs_spec():
             assert set(kwargs["input_features"]) == {
                 "observation.images.wrist", "observation.state"
             }
-            assert kwargs["input_features"]["observation.images.wrist"]["shape"] == [3, 224, 224]
+            res = obs_spec.selected_camera_resolution()
+            assert kwargs["input_features"]["observation.images.wrist"]["shape"] == [3, res, res]
         else:
             assert set(kwargs["input_features"]) == {
                 "observation.state", "observation.environment_state"
@@ -286,8 +292,9 @@ def test_drawer_act_vision_config_uses_unchanged_allowlist_and_drawer_spec():
     assert cfg["policy"]["chunk_size"] == 40 and cfg["policy"]["n_action_steps"] == 40
     drawer_spec = obs_spec.load_observation_spec(skill="articulated_open")
     inputs, outputs = tc.expected_features("vision", drawer_spec)
-    assert cfg["policy"]["input_features"] == inputs
-    assert cfg["policy"]["output_features"] == outputs
+    got_inputs, got_outputs = tc._resolve_policy_features(cfg["policy"], drawer_spec)
+    assert got_inputs == inputs
+    assert got_outputs == outputs
     assert inputs["observation.state"] == {"type": "STATE", "shape": [15]}
     assert set(inputs) == {
         "observation.images.wrist", "observation.state"
@@ -302,7 +309,7 @@ def test_drawer_act_vision_config_uses_unchanged_allowlist_and_drawer_spec():
     with pytest.raises(tc.TrainingConfigError, match="outside allowlist"):
         tc.validate_training_config(bad, defaults)
     bad2 = json.loads(json.dumps(cfg))
-    bad2["policy"]["chunk_size"] = 100
+    bad2["policy"]["n_action_steps"] = 101
     with pytest.raises(tc.TrainingConfigError, match="chunk_size"):
         tc.validate_training_config(bad2, defaults)
 
@@ -329,7 +336,8 @@ def test_drawer_act_train_2_steps_load_and_select_action(tmp_path, _torch_home):
     item = dataset[0]
     assert tuple(item["action"].shape) == (7,)
     assert tuple(item["observation.state"].shape) == (15,)
-    assert tuple(item["observation.images.wrist"].shape) == (3, 224, 224)
+    res = obs_spec.selected_camera_resolution()
+    assert tuple(item["observation.images.wrist"].shape) == (3, res, res)
     ckpt = _train_two_steps(
         tc.DRAWER_ACT_CONFIG_PATH, root, tmp_path / "train_drawer_act",
         tmp_path / "train_drawer_act.log", _torch_home,
@@ -343,7 +351,7 @@ def test_drawer_act_train_2_steps_load_and_select_action(tmp_path, _torch_home):
         "eef_pos": np.zeros((1, 3), dtype=np.float32),
         "eef_quat": np.asarray([[0.0, 0.0, 0.0, 1.0]], dtype=np.float32),
         "images": {
-            "wrist_cam_rgb": np.full((1, 224, 224, 3), 120, dtype=np.uint8),
+            "wrist_cam_rgb": np.full((1, obs_spec.selected_camera_resolution(), obs_spec.selected_camera_resolution(), 3), 120, dtype=np.uint8),
         },
     }
     eval_obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")

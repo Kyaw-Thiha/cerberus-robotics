@@ -11,8 +11,28 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 EXPECTED_BACKBONE_WEIGHTS = "ResNet18_Weights.IMAGENET1K_V1"
+EVAL_CONFIG_PATH = Path(__file__).with_name("config.yaml")
+
+
+def default_eval_n_action_steps() -> int:
+    """Executed steps per prediction from eval/config.yaml (explicit, documented value)."""
+    with EVAL_CONFIG_PATH.open(encoding="utf-8") as fh:
+        cfg = yaml.safe_load(fh) or {}
+    value = (cfg.get("eval") or {}).get("n_action_steps")
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise PolicyLoadError(f"eval.n_action_steps must be a positive int, got {value!r}")
+    return value
+
+
+def validate_n_action_steps(value: Any, chunk_size: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise PolicyLoadError(f"n_action_steps must be a positive int, got {value!r}")
+    if chunk_size is not None and value > int(chunk_size):
+        raise PolicyLoadError(f"n_action_steps {value} must be <= chunk_size {chunk_size}")
+    return value
 
 
 class PolicyLoadError(RuntimeError):
@@ -130,6 +150,7 @@ class LeRobotEvalPolicy:
         task: str = "pick up the cube and place it on the plate",
         robot_type: str = "go2_arx5",
         temporal_ensemble_coeff: float | None = None,
+        n_action_steps: int | None = None,
     ) -> None:
         self.checkpoint = str(checkpoint)
         self.obs_variant = obs_variant
@@ -137,6 +158,9 @@ class LeRobotEvalPolicy:
         self.task = task
         self.robot_type = robot_type
         self.temporal_ensemble_coeff = validate_temporal_ensemble_coeff(temporal_ensemble_coeff)
+        self.n_action_steps_override = (
+            validate_n_action_steps(default_eval_n_action_steps() if n_action_steps is None else n_action_steps)
+        )
         self._loaded = False
         self._policy: Any = None
         self._preprocessor: Any = None
@@ -162,11 +186,16 @@ class LeRobotEvalPolicy:
 
         try:
             cfg = PreTrainedConfig.from_pretrained(self.checkpoint)
+            chunk = int(getattr(cfg, "chunk_size", 0) or 0)
             if self.temporal_ensemble_coeff is not None:
                 # LeRobot ACT builds its temporal ensembler in __init__ only when the coeff is set, and
                 # requires n_action_steps == 1; both must be applied to the config before construction.
                 cfg.temporal_ensemble_coeff = self.temporal_ensemble_coeff
                 cfg.n_action_steps = 1
+            else:
+                cfg.n_action_steps = validate_n_action_steps(
+                    self.n_action_steps_override, chunk if chunk > 0 else None
+                )
             policy_cls = get_policy_class(cfg.type)
             policy = policy_cls.from_pretrained(self.checkpoint, config=cfg)
         except Exception as exc:

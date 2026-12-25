@@ -70,7 +70,8 @@ def test_build_drawer_env_goes_through_real_create_env_with_candidate_names(monk
     from policy.manipulation.skills.articulated_open import teacher_env
     from scripts.box_g import record_teacher_rollouts as rec
     cfg = load_policy_camera_config()
-    specs = {name: mod._candidate_tiled_spec(name, entry, resolution=224)
+    selected_res = int(cfg["camera_candidates"][cfg["selected"]]["resolution"])
+    specs = {name: mod._candidate_tiled_spec(name, entry, resolution=selected_res)
              for name, entry in cfg["camera_candidates"].items()}
     seen = {}
 
@@ -106,7 +107,7 @@ def test_build_drawer_env_goes_through_real_create_env_with_candidate_names(monk
     monkeypatch.setattr(drawer_register, "register_all", lambda *a, **k: None)
     monkeypatch.setattr(teacher_env, "ArticulatedOpenTeacherEnv", FakeTeacherEnv)
     with mod._candidate_rig_patch("drawer", specs):
-        env, app = mod._build_drawer_env(tmp_path, 224, 1, "cpu")
+        env, app = mod._build_drawer_env(tmp_path, selected_res, 1, "cpu")
     assert app is None
     assert isinstance(env, FakeTeacherEnv)
     assert seen["spec_names"] == sorted(specs) or set(seen["spec_names"]) == set(specs)
@@ -125,7 +126,8 @@ def test_build_pick_place_env_goes_through_real_compose_env_with_candidate_names
     from scripts import arena_mimic_go2_arx5 as rec
     from scripts.box_g import record_teacher_rollouts  # noqa: F401 - import side effect only
     cfg = load_policy_camera_config()
-    specs = {name: mod._candidate_tiled_spec(name, entry, resolution=224)
+    selected_res = int(cfg["camera_candidates"][cfg["selected"]]["resolution"])
+    specs = {name: mod._candidate_tiled_spec(name, entry, resolution=selected_res)
              for name, entry in cfg["camera_candidates"].items()}
     seen = {}
 
@@ -239,8 +241,8 @@ def test_help_and_dry_runs_work_without_isaac():
         assert plan["camera_candidates"]["d435"]["parent_link"] == "link6"
         assert plan["camera_candidates"]["d405"]["parent_link"] == "link5"
         assert plan["camera_candidates"]["pi_wide_link6"]["parent_link"] == "link6"
-        # The stills CLI resolution (default 224) overrides the candidate's own resolution.
-        assert plan["camera_candidates"]["pi_wide_link6"]["resolution"] == [224, 224]
+        # The stills default resolution is the selected camera's resolution in policy_camera.yaml.
+        assert plan["camera_candidates"]["pi_wide_link6"]["resolution"] == [384, 384]
         assert plan["camera_candidates"]["d435"]["prim_path"].endswith("/link6/candidate_d435")
         assert "/link5/candidate_d435" not in plan["camera_candidates"]["d435"]["prim_path"]
         assert "--render" in plan["container_command"][-1]

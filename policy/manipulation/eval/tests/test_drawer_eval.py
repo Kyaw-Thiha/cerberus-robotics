@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from policy.manipulation.datasets import obs_spec, vision_dataset
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 from policy.manipulation.datasets.tests.synthetic_hdf5 import (
     write_synthetic_drawer_hdf5,
 )
@@ -76,7 +77,7 @@ def test_drawer_contract_load_predicate_parity_and_abort(tmp_path):
     assert loaded["obs_variant"] == "vision"
     assert loaded["env_id"] == "Cerberus-Go2Arx5-ArticulatedOpen-v0"
     assert loaded["camera_sensors"] == {"wrist": "wrist_cam"}
-    assert loaded["image_resolution"] == [224, 224]
+    assert loaded["image_resolution"] == [selected_camera_resolution()] * 2
     assert loaded["control_rate_hz"] == 20
     assert loaded["control_dt_s"] == 0.05
     assert loaded["predicate_version"] == "articulated_open_strict_v1"
@@ -92,7 +93,7 @@ def test_drawer_contract_load_predicate_parity_and_abort(tmp_path):
         "scene": "lab_cabinet_drawer",
         "camera_mode": "arm",
         "camera_sensors": {"wrist": "wrist_cam"},
-        "image_resolution": [224, 224],
+        "image_resolution": [selected_camera_resolution()] * 2,
         "control_rate_hz": 20,
         "control_dt_s": 0.05,
     }
@@ -130,12 +131,12 @@ def test_drawer_eval_observation_builder_shapes_rgb_order():
     # 224x224 frames are required by the drawer spec.
     raw = _drawer_raw(2, frames=False)
     raw["images"] = {
-        "wrist_cam_rgb": np.full((2, 224, 224, 3), [10, 20, 30], dtype=np.uint8),
+        "wrist_cam_rgb": np.full((2, selected_camera_resolution(), selected_camera_resolution(), 3), [10, 20, 30], dtype=np.uint8),
     }
     obs = obs_builder.build_eval_observation_batch(raw, spec=spec, obs_variant="vision")
     assert obs_builder.assert_eval_observation(obs, spec=spec, obs_variant="vision") == []
     wrist = obs["observation.images.wrist"]
-    assert wrist.shape == (2, 3, 224, 224) and wrist.dtype == np.float32
+    assert wrist.shape == (2, 3, selected_camera_resolution(), selected_camera_resolution()) and wrist.dtype == np.float32
     assert float(wrist.min()) >= 0.0 and float(wrist.max()) <= 1.0
     assert wrist[0, 0, 0, 0] == pytest.approx(10 / 255.0, abs=1e-6)
     assert wrist[0, 1, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
@@ -143,7 +144,7 @@ def test_drawer_eval_observation_builder_shapes_rgb_order():
     assert "observation.images.global" not in obs
     legacy = _drawer_raw(2, frames=False)
     legacy["images"] = {
-        "wrist_cam_rgb": np.full((2, 224, 224, 3), [10, 20, 30], dtype=np.uint8),
+        "wrist_cam_rgb": np.full((2, selected_camera_resolution(), selected_camera_resolution(), 3), [10, 20, 30], dtype=np.uint8),
         "global_cam_rgb": np.full((2, 224, 224, 3), [200, 100, 50], dtype=np.uint8),
     }
     with pytest.raises(obs_builder.ObservationBuilderError, match="ARM-mounted only"):
@@ -190,7 +191,7 @@ class _FakeDrawerEnv:
 
     def _obs(self) -> dict:
         q = np.asarray([s["q"] for s in self.slot], dtype=np.float32)
-        raw = _drawer_raw(self.num_envs, q=q, frames=True, frame_size=224)
+        raw = _drawer_raw(self.num_envs, q=q, frames=True, frame_size=selected_camera_resolution())
         done = np.zeros(self.num_envs, dtype=bool)
         for i, s in enumerate(self.slot):
             seed = int(s["seed"])
@@ -680,7 +681,7 @@ class _FallFakeDrawerEnv:
 
     def _obs(self) -> dict:
         raw = _drawer_raw(self.num_envs, q=np.asarray([s["q"] for s in self.slot], np.float32),
-                          frames=True, frame_size=224)
+                          frames=True, frame_size=selected_camera_resolution())
         root_z = np.zeros(self.num_envs, dtype=np.float32)
         tilt = np.zeros(self.num_envs, dtype=np.float32)
         for i, s in enumerate(self.slot):

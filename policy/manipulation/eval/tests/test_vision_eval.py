@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from policy.manipulation.datasets import obs_spec, vision_dataset
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 from policy.manipulation.datasets.tests.synthetic_hdf5 import write_synthetic_hdf5
 from policy.manipulation.eval import (
     baselines,
@@ -42,7 +43,7 @@ def _raw_obs_batch(batch: int, base: float = 0.0, frames: bool = False) -> dict:
     }
     raw["joint_pos"][:, 8] = base
     if frames:
-        arr = np.zeros((batch, 224, 224, 3), dtype=np.uint8)
+        arr = np.zeros((batch, selected_camera_resolution(), selected_camera_resolution(), 3), dtype=np.uint8)
         arr[..., 0] = 10
         arr[..., 1] = 20
         arr[..., 2] = 30
@@ -58,7 +59,7 @@ def test_obs_builder_vision_shapes_rgb_order_and_range():
     assert obs["observation.state"].shape == (2, 15)
     assert obs["observation.state"].dtype == np.float32
     wrist = obs["observation.images.wrist"]
-    assert wrist.shape == (2, 3, 224, 224) and wrist.dtype == np.float32
+    assert wrist.shape == (2, 3, selected_camera_resolution(), selected_camera_resolution()) and wrist.dtype == np.float32
     # RGB order preserved: R=10/255, G=20/255, B=30/255 (no BGR swap), range in [0,1]
     assert wrist[0, 0, 0, 0] == pytest.approx(10 / 255.0, abs=1e-6)
     assert wrist[0, 1, 0, 0] == pytest.approx(20 / 255.0, abs=1e-6)
@@ -139,7 +140,7 @@ def test_load_dataset_contract_from_converted_dataset(tmp_path):
     assert loaded["env_id"] == "go2_arx5_kitchen_pick_and_place"
     assert loaded["scene"] == "lightwheel:1:1"
     assert loaded["control_rate_hz"] == 20
-    assert loaded["image_resolution"] == [224, 224]
+    assert loaded["image_resolution"] == [selected_camera_resolution()] * 2
     assert loaded["camera_sensors"] == {"wrist": "wrist_cam"}
     assert loaded["predicate_version"] == "pick_place_strict_v1"
 
@@ -413,7 +414,7 @@ def test_effective_eval_spec_reports_padboxes_and_flags():
     assert eff["strict_place_z_tol_m"] == 0.015
     assert eff["strict_place_rest_s"] == 1.0
     assert eff["camera_mode"] == "arm"
-    assert eff["camera_resolution"] == 224
+    assert eff["camera_resolution"] == selected_camera_resolution()
     assert eff["enable_cameras"] is True
     assert eff["pre_settle_steps"] == 10
     assert eff["parallel_envs"] == 4
@@ -577,7 +578,7 @@ def test_env_adapter_reset_slots_converts_numpy_initial_state_to_torch():
         "scene": "lightwheel:1:1",
         "camera_mode": "arm",
         "camera_sensors": {"wrist": "wrist_cam"},
-        "image_resolution": [224, 224],
+        "image_resolution": [selected_camera_resolution()] * 2,
         "control_rate_hz": 20.0,
         "dt": 0.05,
         "probe": _Probe(),
@@ -731,7 +732,7 @@ def _free_base_state(
         "scene": "lightwheel:1:1",
         "camera_mode": "arm",
         "camera_sensors": {"wrist": "wrist_cam"},
-        "image_resolution": [224, 224],
+        "image_resolution": [selected_camera_resolution()] * 2,
         "control_rate_hz": 20.0,
         "dt": 0.05,
         "probe": env.probe,
@@ -871,7 +872,7 @@ def test_legacy_global_dataset_contract_and_checkpoint_fail_with_clear_message(t
         "scene": "lightwheel:1:1",
         "camera_mode": "arm",
         "camera_sensors": {"wrist": "wrist_cam", "global": "global_cam"},
-        "image_resolution": [224, 224],
+        "image_resolution": [selected_camera_resolution()] * 2,
         "control_rate_hz": 20.0,
         "control_dt_s": 0.05,
         "action_dim": 7,
@@ -886,8 +887,8 @@ def test_legacy_global_dataset_contract_and_checkpoint_fail_with_clear_message(t
     (ckpt / "config.json").write_text(json.dumps({
         "type": "act",
         "input_features": {
-            "observation.images.wrist": {"type": "VISUAL", "shape": [3, 224, 224]},
-            "observation.images.global": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.images.wrist": {"type": "VISUAL", "shape": [3, selected_camera_resolution(), selected_camera_resolution()]},
+            "observation.images.global": {"type": "VISUAL", "shape": [3, selected_camera_resolution(), selected_camera_resolution()]},
             "observation.state": {"type": "STATE", "shape": [15]},
         },
     }))
@@ -902,7 +903,7 @@ def test_legacy_global_dataset_contract_and_checkpoint_fail_with_clear_message(t
     (ok / "config.json").write_text(json.dumps({
         "type": "act",
         "input_features": {
-            "observation.images.wrist": {"type": "VISUAL", "shape": [3, 224, 224]},
+            "observation.images.wrist": {"type": "VISUAL", "shape": [3, selected_camera_resolution(), selected_camera_resolution()]},
             "observation.state": {"type": "STATE", "shape": [15]},
         },
     }))

@@ -24,12 +24,14 @@ CONFIG_PATHS: tuple[Path, ...] = (
     _HERE / "diffusion_policy" / "dp_privileged.yaml",
 )
 DRAWER_ACT_CONFIG_PATH: Path = _HERE / "act" / "drawer_vision.yaml"
-ALL_CONFIG_PATHS: tuple[Path, ...] = CONFIG_PATHS + (DRAWER_ACT_CONFIG_PATH,)
+SKILL_ACT_CONFIG_PATH: Path = _HERE / "act" / "skill_vision.yaml"
+ALL_CONFIG_PATHS: tuple[Path, ...] = CONFIG_PATHS + (DRAWER_ACT_CONFIG_PATH, SKILL_ACT_CONFIG_PATH)
 ALLOWED_POLICY_KEYS = {
     "act": {"input_features", "output_features", "chunk_size", "n_action_steps"},
     "diffusion_policy": {"input_features", "output_features", "n_action_steps"},
 }
-ALLOWED_TOP_KEYS = {"name", "algo", "obs_variant", "n_demos", "steps", "dataset", "policy"}
+ALLOWED_TOP_KEYS = {"name", "algo", "obs_variant", "n_demos", "steps", "dataset", "policy",
+                    "skills", "label", "data_role", "command_spec"}
 ALLOWED_DATASET_KEYS = {"episodes"}
 POLICY_TYPE = {"act": "act", "diffusion_policy": "diffusion"}
 
@@ -41,6 +43,41 @@ class TrainingConfigError(ValueError):
 def load_defaults(path: str | Path | None = None) -> dict[str, Any]:
     with Path(path or DEFAULTS_PATH).open(encoding="utf-8") as fh:
         return yaml.safe_load(fh) or {}
+
+
+def _config_skill(cfg: Mapping[str, Any]) -> str:
+    skills = cfg.get("skills")
+    if isinstance(skills, (list, tuple)) and skills:
+        return str(skills[0])
+    return "pick_place"
+
+
+def _resolve_feature_shape(shape: Any, spec: Mapping[str, Any]) -> list[int]:
+    """Resolve placeholder shapes (camera size / command spec) to concrete LeRobot shapes."""
+    if isinstance(shape, (list, tuple)):
+        out: list[int] = []
+        for value in shape:
+            if str(value) in ("camera", "selected"):
+                out.append(int(spec["env"]["image_resolution"][0]))
+            else:
+                out.append(int(value))
+        return out
+    if str(shape) in ("command_spec", "precise_body_command"):
+        return [int(spec["action"]["dim"])]
+    if str(shape) in ("camera", "selected"):
+        res = int(spec["env"]["image_resolution"][0])
+        return [3, res, res]
+    raise TrainingConfigError(f"unreadable feature shape {shape!r}")
+
+
+def _resolve_policy_features(policy: Mapping[str, Any], spec: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    inputs: dict[str, Any] = {}
+    for key, ft in (policy.get("input_features") or {}).items():
+        inputs[key] = {**ft, "shape": _resolve_feature_shape(ft.get("shape"), spec)}
+    outputs: dict[str, Any] = {}
+    for key, ft in (policy.get("output_features") or {}).items():
+        outputs[key] = {**ft, "shape": _resolve_feature_shape(ft.get("shape"), spec)}
+    return inputs, outputs
 
 
 def expected_features(obs_variant: str, spec: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -95,22 +132,31 @@ def validate_training_config(cfg: Mapping[str, Any], defaults: Mapping[str, Any]
     unknown_policy = set(policy) - ALLOWED_POLICY_KEYS[algo]
     if unknown_policy:
         raise TrainingConfigError(f"policy keys outside allowlist for {algo}: {sorted(unknown_policy)}")
-    inputs, outputs = expected_features(variant)
-    if policy.get("input_features") != inputs:
+    skill = _config_skill(cfg)
+    spec = load_observation_spec(skill=skill)
+    inputs, outputs = expected_features(variant, spec)
+    got_inputs, got_outputs = _resolve_policy_features(policy, spec)
+    if got_inputs != inputs:
         raise TrainingConfigError(
             f"input_features do not match {variant} spec: {policy.get('input_features')!r} != {inputs!r}"
         )
-    if policy.get("output_features") != outputs:
-        raise TrainingConfigError("output_features must be action with shape [7]")
+    if got_outputs != outputs:
+        raise TrainingConfigError(f"output_features must be action with shape {outputs[ACTION_KEY]['shape']}")
+    if "n_action_steps" not in policy:
+        raise TrainingConfigError("n_action_steps must be explicit in the policy config")
+    n_steps = policy.get("n_action_steps")
+    if isinstance(n_steps, bool) or not isinstance(n_steps, int) or n_steps < 1:
+        raise TrainingConfigError(f"n_action_steps must be a positive int, got {n_steps!r}")
     if algo == "act":
-        if int(policy.get("chunk_size", -1)) != 40 or int(policy.get("n_action_steps", -1)) != 40:
-            raise TrainingConfigError("ACT chunk_size and n_action_steps must be 40 (2 s at 20 Hz)")
+        chunk = policy.get("chunk_size")
+        if isinstance(chunk, bool) or not isinstance(chunk, int) or chunk < 1:
+            raise TrainingConfigError(f"ACT chunk_size must be a positive int, got {chunk!r}")
+        if n_steps > chunk:
+            raise TrainingConfigError(f"n_action_steps {n_steps} must be <= chunk_size {chunk}")
     else:
-        if int(policy.get("n_action_steps", -1)) != 40:
-            raise TrainingConfigError("DP n_action_steps must be 40 (2 s at 20 Hz)")
         default_horizon = int(defaults["diffusion"]["horizon"])
-        if default_horizon - int(defaults["diffusion"]["n_obs_steps"]) + 1 < 40:
-            raise TrainingConfigError("DP default horizon cannot satisfy n_action_steps=40")
+        if default_horizon - int(defaults["diffusion"]["n_obs_steps"]) + 1 < n_steps:
+            raise TrainingConfigError("DP default horizon cannot satisfy n_action_steps")
 
 
 def load_training_config(path: str | Path, *, defaults: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -128,6 +174,10 @@ def resolved_config(cfg: Mapping[str, Any], defaults: Mapping[str, Any] | None =
     policy_key = POLICY_TYPE[algo]
     policy = dict(defaults[policy_key])
     policy.update(cfg["policy"])
+    spec = load_observation_spec(skill=_config_skill(cfg))
+    got_inputs, got_outputs = _resolve_policy_features(policy, spec)
+    policy["input_features"] = got_inputs
+    policy["output_features"] = got_outputs
     dataset = dict(defaults["dataset"])
     dataset.update(cfg["dataset"])
     train = dict(defaults["train"])

@@ -5,6 +5,10 @@ wilson_z_95: 1.96
 cell_filename: "{algorithm}__{data_source}__n{n_demos}__e{n_eval_episodes}.json"
 # Closed-loop vision eval defaults (S19).
 eval:
+  # Executed steps per prediction (open loop): 40 at 20 Hz = 2 s; n_action_steps in the policy config is
+  # overridden by this explicit eval value unless a caller passes another one.
+  n_action_steps: 40
+  control_rate_hz: 20
   episodes: 50
   seed_base: 1000
   parallel_envs: 8

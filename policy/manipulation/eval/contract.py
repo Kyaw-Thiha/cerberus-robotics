@@ -33,7 +33,12 @@ def load_dataset_contract(
         raise EvalContractError(f"{contract_path} not found; dataset has no env contract metadata")
     contract = json.loads(contract_path.read_text())
     contract_skill = str(skill or contract.get("skill", "pick_place"))
-    spec = load_observation_spec(skill=contract_skill)
+    # Old datasets stay loadable at their recorded image size; runtime mismatch raises later.
+    recorded = contract.get("image_resolution")
+    spec = load_observation_spec(
+        skill=contract_skill,
+        image_resolution=recorded if isinstance(recorded, (list, tuple)) and len(recorded) == 2 else None,
+    )
     variant = obs_variant or contract.get("obs_variant")
     if variant not in spec["variants"]:
         raise EvalContractError(
@@ -59,6 +64,19 @@ def load_dataset_contract(
                 "control_rate_hz", "control_dt_s", "obs_variant", "action_dim", "state_dim"):
         if key not in contract:
             raise EvalContractError(f"dataset contract lacks {key!r}")
+    spec_rate = float(spec["env"]["control_rate_hz"])
+    spec_dt = float(spec["env"]["control_dt_s"])
+    contract_rate = float(contract["control_rate_hz"])
+    contract_dt = float(contract["control_dt_s"])
+    if abs(contract_rate - spec_rate) > 1e-6 or abs(contract_dt - spec_dt) > 1e-6:
+        raise EvalContractError(
+            f"dataset control rate {contract_rate} Hz (dt {contract_dt}) != skill {contract_skill!r} "
+            f"spec {spec_rate} Hz (dt {spec_dt})"
+        )
+    if abs(float(info.get("fps")) - spec_rate) > 1e-6:
+        raise EvalContractError(
+            f"dataset fps {info.get('fps')} != skill {contract_skill!r} spec control_rate_hz {spec_rate}"
+        )
     contract = dict(contract)
     contract["skill"] = contract_skill
     contract["obs_variant"] = variant

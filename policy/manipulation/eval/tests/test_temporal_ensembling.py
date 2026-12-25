@@ -213,3 +213,67 @@ def test_cli_temporal_flag_requires_learned_policy_and_finite_coeff():
         eval_cli.main([
             "--dataset", "missing", "--policy", "learned", "--temporal-ensemble-coeff", "nan",
         ])
+
+
+def test_eval_n_action_steps_is_explicit_config_and_changes_policy_calls():
+    import math
+
+    from policy.manipulation.eval import rollout
+
+    assert policy_loader.default_eval_n_action_steps() == 40
+    with pytest.raises(policy_loader.PolicyLoadError, match="n_action_steps"):
+        policy_loader.validate_n_action_steps(0)
+    with pytest.raises(policy_loader.PolicyLoadError, match="chunk_size"):
+        policy_loader.validate_n_action_steps(5, chunk_size=4)
+
+    class TinyEnv:
+        num_envs = 1
+
+        def __init__(self):
+            self.step_count = 0
+
+        def _obs(self):
+            b = 1
+            return {
+                "joint_pos": np.zeros((b, 20), dtype=np.float32),
+                "gripper_pos": np.zeros((b, 2), dtype=np.float32),
+                "eef_pos": np.zeros((b, 3), dtype=np.float32),
+                "eef_quat": np.tile(np.array([0.0, 0.0, 0.0, 1.0], np.float32), (b, 1)),
+                "cube_pose": np.zeros((b, 7), dtype=np.float32),
+                "plate_pose": np.zeros((b, 7), dtype=np.float32),
+                "cube_pos": np.zeros((b, 3), dtype=np.float32),
+                "cube_vel": np.zeros((b, 3), dtype=np.float32),
+                "eef_pos": np.zeros((b, 3), dtype=np.float32),
+                "gripper_closed": np.zeros(b, dtype=bool),
+                "gripper_contact": np.zeros(b, dtype=bool),
+                "plate_center": np.zeros((b, 3), dtype=np.float32),
+                "plate_half_extents": np.full((b, 2), 0.05, dtype=np.float32),
+                "done": np.zeros(b, dtype=bool),
+            }
+
+        def reset_slots(self, slots, seeds):
+            self.step_count = 0
+            return self._obs()
+
+        def step(self, actions):
+            self.step_count += 1
+            obs = self._obs()
+            obs["done"] = np.full(1, self.step_count >= 10, dtype=bool)
+            return obs
+
+    class ChunkPolicy:
+        def __init__(self, n):
+            self.n = n
+            self.calls = 0
+
+        def __call__(self, obs):
+            self.calls += 1
+            return np.zeros((1, self.n, 7), dtype=np.float32)
+
+    calls = {}
+    for n in (2, 5):
+        policy = ChunkPolicy(n)
+        rollout.run_rollout(TinyEnv(), policy, [1], max_episode_steps=10, obs_variant="privileged")
+        calls[n] = policy.calls
+        assert policy.calls == math.ceil(10 / n)
+    assert calls[2] > calls[5]

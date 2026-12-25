@@ -16,6 +16,7 @@ from typing import Any
 import numpy as np
 
 from common.cerberus_description.sensors.arm_camera_config import DEFAULT_CAMERA_MODE
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 from policy.manipulation.eval.contract import EvalContractError
 
 _DEFAULT_EVAL = {
@@ -91,7 +92,7 @@ def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
 
     Reads configs/pick_place_demos.yaml through the same build_place_spec/q4_physics.asset_for path the
     collection recorder uses (Box D: padboxes 5 mm, drive 1000/100/50, hold as_run, grasp yaw 0,
-    strict_place_flow, fixed 224 cameras). No Isaac/sim imports.
+    strict_place_flow, selected policy cameras). No Isaac/sim imports.
     """
     import sys
 
@@ -151,7 +152,7 @@ def effective_eval_spec(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
         "strict_place_half_extents_m": [float(plate_half[0]), float(plate_half[1])],
         "strict_place_z_tol_m": float(strict.get("place_z_tol_m", 0.015)),
         "camera_mode": DEFAULT_CAMERA_MODE,
-        "camera_resolution": int(cam.get("resolution", 224)),
+        "camera_resolution": selected_camera_resolution(),
         "enable_cameras": True,
         "pre_settle_steps": int(rec.get("pre_settle_steps", DEFAULT_PRE_SETTLE_STEPS)),
         "parallel_envs": int(eval_cfg.get("parallel_envs", _DEFAULT_EVAL["parallel_envs"])),
@@ -211,7 +212,7 @@ def build_vision_eval_env(eval_cfg: Mapping[str, Any]) -> dict[str, Any]:
     dt = float(eval_cfg.get("dt", _DEFAULT_EVAL["dt"]))
     seed = int(eval_cfg.get("seed", _DEFAULT_EVAL["seed"]))
     device = str(eval_cfg.get("device", _DEFAULT_EVAL["device"]))
-    resolution = int(cfg.get("camera", {}).get("resolution", 224))
+    resolution = selected_camera_resolution()
     data_root = os.environ.get("DATA")
     if data_root:
         out_dir = Path(data_root) / "il_grid_red" / "eval_tmp"

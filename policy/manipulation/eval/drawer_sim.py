@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from common.cerberus_description.sensors.arm_camera_config import DEFAULT_CAMERA_MODE
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 from policy.manipulation.eval.contract import EvalContractError
 
 _DEFAULT_EVAL = {
@@ -23,7 +24,7 @@ _DEFAULT_EVAL = {
     "dt": 0.05,
     "device": "cuda:0",
     "seed": 1000,
-    "resolution": 224,
+    "resolution": selected_camera_resolution(),
 }
 CAMERA_KEYS_SCENE = {"wrist_cam_rgb": "wrist_cam"}
 BASE_MODES = ("pinned", "free")

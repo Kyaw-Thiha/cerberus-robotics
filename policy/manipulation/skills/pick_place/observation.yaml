@@ -15,7 +15,7 @@ env:
   base: fixed                 # pinned fixed-base Go2 + ARX5; legs parked, no leg actions
   camera_mode: arm
   camera_sensors: {wrist: wrist_cam}
-  image_resolution: [224, 224]
+  image_resolution: selected
   control_rate_hz: 20
   control_dt_s: 0.05
   max_episode_steps: 600
@@ -42,7 +42,7 @@ hdf5_terms:
   eef_quat: obs/eef_quat           # (T, 4) xyzw
   gripper_pos: obs/gripper_pos     # (T, 2) absolute fingers joint7/joint8
   camera_obs:
-    wrist: camera_obs/wrist_cam_rgb        # (T, 224, 224, 3) uint8 RGB
+    wrist: camera_obs/wrist_cam_rgb        # (T, H, W, 3) uint8 RGB
     wrist_depth: camera_obs/wrist_cam_depth # (T, 224, 224, 1) float32, recorded but UNUSED
   initial_state: initial_state     # Isaac Lab scene state dict (robot, dex_cube, go2_arx5_plate)
   states: states                   # per-step scene state dict
@@ -80,14 +80,15 @@ variants:
   vision:
     label: headline
     description: >-
-      One 224x224 RGB arm-mounted wrist camera (selected policy_camera.yaml candidate) plus arm
+      One selected-size RGB arm-mounted wrist camera (selected policy_camera.yaml candidate) plus arm
       proprioception. No leg joints, no velocities, no object/plate pose. Depth is recorded in the HDF5
       but not converted (unused).
     features:
       observation.images.wrist:
         source: camera_obs/wrist_cam_rgb
         dtype: uint8
-        shape: [224, 224, 3]
+        shape: selected
+        channels: 3
         color_order: RGB
         lerobot_dtype: video
       observation.state:

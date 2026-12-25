@@ -9,10 +9,7 @@ policy:
   input_features:
     observation.images.wrist:
       type: VISUAL
-      shape:
-      - 3
-      - 224
-      - 224
+      shape: [3, camera, camera]
     observation.state:
       type: STATE
       shape:

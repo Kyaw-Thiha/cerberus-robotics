@@ -18,9 +18,36 @@ DEFAULT_SKILL = "pick_place"
 SPEC_PATHS: dict[str, Path] = {
     "pick_place": SKILLS_ROOT / "pick_place" / "observation.yaml",
     "articulated_open": SKILLS_ROOT / "articulated_open" / "observation.yaml",
+    "floor_pick": SKILLS_ROOT / "floor_pick" / "observation.yaml",
+    "counter_pick": SKILLS_ROOT / "counter_pick" / "observation.yaml",
 }
 SPEC_PATH = SPEC_PATHS[DEFAULT_SKILL]
 OBS_VARIANTS: tuple[str, ...] = ("vision", "privileged")
+SELECTED_CAMERA = "selected"
+COMMAND_SPEC_ID = "precise_body_command"
+
+
+def selected_camera_resolution() -> int:
+    """Square policy image size from the selected camera in policy_camera.yaml (single source)."""
+    from common.cerberus_description.sensors.arm_camera_config import (
+        load_policy_camera_config,
+        policy_camera_entry,
+    )
+
+    _name, entry = policy_camera_entry(config=load_policy_camera_config())
+    return int(entry["resolution"])
+
+
+def command_spec_for(spec: Mapping[str, Any]):
+    """CommandSpec named by an observation spec (never retyped); None for the legacy 15/7 specs."""
+    from policy.interfaces.body_command import PRECISE_BODY_COMMAND
+
+    name = spec.get("command_spec")
+    if name in (None, ""):
+        return None
+    if str(name) != COMMAND_SPEC_ID:
+        raise ObsSpecError(f"unknown command_spec {name!r}; expected {COMMAND_SPEC_ID!r}")
+    return PRECISE_BODY_COMMAND
 IMAGE_KEYS: dict[str, str] = {
     "wrist": "observation.images.wrist",
 }
@@ -44,13 +71,51 @@ def spec_path_for(skill: str = DEFAULT_SKILL) -> Path:
     raise ObsSpecError(f"unknown skill {skill!r}; expected one of {sorted(SPEC_PATHS)}")
 
 
+def _resolve_camera_tokens(spec: dict[str, Any], image_resolution: Sequence[int] | None = None) -> None:
+    """Replace the 'selected' camera tokens with the policy camera size (or a recorded dataset size)."""
+    if image_resolution is None:
+        res = [selected_camera_resolution()] * 2
+    else:
+        res = [int(v) for v in image_resolution]
+        if len(res) != 2 or res[0] != res[1]:
+            raise ObsSpecError(f"image_resolution must be square [H, W], got {list(image_resolution)!r}")
+    env = spec.get("env")
+    if isinstance(env, dict) and env.get("image_resolution") in (SELECTED_CAMERA, "camera", None):
+        env["image_resolution"] = list(res)
+    for variant in (spec.get("variants") or {}).values():
+        if not isinstance(variant, Mapping):
+            continue
+        for key, feature in (variant.get("features") or {}).items():
+            if not str(key).startswith("observation.images."):
+                continue
+            if feature.get("shape") in (SELECTED_CAMERA, "camera", None):
+                channels = int(feature.get("channels", 3))
+                feature["shape"] = [res[0], res[1], channels]
+    if spec.get("command_spec"):
+        command_spec = command_spec_for(spec)
+        action = spec.setdefault("action", {})
+        if isinstance(action, dict):
+            action["dim"] = command_spec.dim
+        for variant in (spec.get("variants") or {}).values():
+            features = (variant or {}).get("features") or {}
+            if STATE_KEY in features:
+                features[STATE_KEY]["shape"] = [command_spec.dim]
+                features[STATE_KEY].setdefault("command_spec", command_spec.name)
+
+
 def load_observation_spec(
-    path: str | Path | None = None, *, skill: str = DEFAULT_SKILL
+    path: str | Path | None = None, *, skill: str = DEFAULT_SKILL,
+    image_resolution: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    """Load and validate an observation/action spec (default pick_place; path overrides skill)."""
+    """Load and validate an observation/action spec (default pick_place; path overrides skill).
+
+    ``image_resolution`` overrides the policy camera size when loading an old dataset with its own
+    recorded resolution; otherwise the size comes from the selected policy_camera.yaml candidate.
+    """
     spec_path = Path(path) if path is not None else spec_path_for(skill)
     with spec_path.open(encoding="utf-8") as fh:
         spec = yaml.safe_load(fh) or {}
+    _resolve_camera_tokens(spec, image_resolution)
     validate_observation_spec(spec)
     return spec
 
@@ -66,6 +131,7 @@ def validate_observation_spec(spec: Mapping[str, Any]) -> None:
     variant = spec.get("obs_variant")
     if variant not in variants:
         raise ObsSpecError(f"obs_variant must be one of {list(variants)}, got {variant!r}")
+    command_spec = command_spec_for(spec)
     for name, v in variants.items():
         if not isinstance(v, Mapping) or not isinstance(v.get("features"), Mapping):
             raise ObsSpecError(f"variant {name!r} must define features")
@@ -79,11 +145,13 @@ def validate_observation_spec(spec: Mapping[str, Any]) -> None:
         if STATE_KEY not in v["features"]:
             raise ObsSpecError(f"variant {name!r} lacks {STATE_KEY}")
         shape = v["features"][STATE_KEY].get("shape")
-        if not isinstance(shape, list) or len(shape) != 1 or int(shape[0]) != 15:
-            raise ObsSpecError(f"variant {name!r} observation.state shape must be [15], got {shape!r}")
+        want_state = command_spec.dim if command_spec is not None else 15
+        if not isinstance(shape, list) or len(shape) != 1 or int(shape[0]) != want_state:
+            raise ObsSpecError(f"variant {name!r} observation.state shape must be [{want_state}], got {shape!r}")
     action = spec.get("action")
-    if not isinstance(action, Mapping) or int(action.get("dim", 0)) != 7:
-        raise ObsSpecError(f"action must have dim 7, got {action!r}")
+    want_action = command_spec.dim if command_spec is not None else 7
+    if not isinstance(action, Mapping) or int(action.get("dim", 0)) != want_action:
+        raise ObsSpecError(f"action must have dim {want_action}, got {action!r}")
     order = spec.get("runtime_joint_order")
     if not isinstance(order, list) or len(order) != 20 or len(set(order)) != 20:
         raise ObsSpecError("runtime_joint_order must list 20 unique joint names")
@@ -144,6 +212,39 @@ def joint_indices(spec: Mapping[str, Any], names: Sequence[str]) -> list[int]:
 
 def arm_joint_indices(spec: Mapping[str, Any]) -> list[int]:
     return joint_indices(spec, spec["arm_joint_names"])
+
+
+def build_precise_state(
+    spec: Mapping[str, Any],
+    joint_pos: np.ndarray,
+    gripper: np.ndarray,
+    body_roll: np.ndarray,
+    body_pitch: np.ndarray,
+    body_height: np.ndarray,
+    base_lin_vel: np.ndarray,
+    base_yaw_rate: np.ndarray,
+) -> np.ndarray:
+    """Assemble the precise-body-command observation/action vector in CommandSpec field order."""
+    command_spec = command_spec_for(spec)
+    if command_spec is None:
+        raise ObsSpecError(f"skill spec {spec.get('skill')!r} does not declare command_spec")
+    jp = np.asarray(joint_pos, dtype=np.float32)
+    if jp.ndim != 2:
+        raise ObsSpecError("joint_pos must be 2-D (T, dim)")
+    n = jp.shape[0]
+    cols: dict[str, np.ndarray] = {
+        "arm_joint_pos": jp[:, arm_joint_indices(spec)],
+        "gripper": np.asarray(gripper, dtype=np.float32).reshape(n, 1),
+        "base_lin_vel": np.asarray(base_lin_vel, dtype=np.float32).reshape(n, 2),
+        "base_yaw_rate": np.asarray(base_yaw_rate, dtype=np.float32).reshape(n, 1),
+        "body_roll": np.asarray(body_roll, dtype=np.float32).reshape(n, 1),
+        "body_pitch": np.asarray(body_pitch, dtype=np.float32).reshape(n, 1),
+        "body_height": np.asarray(body_height, dtype=np.float32).reshape(n, 1),
+    }
+    out = np.zeros((n, command_spec.dim), dtype=np.float32)
+    for name, sl in command_spec.slices.items():
+        out[:, sl] = cols[name]
+    return out
 
 
 def build_state(
@@ -264,6 +365,11 @@ def validate_feature_compatibility(
             continue
         if got.get("dtype") != want["dtype"]:
             problems.append(f"{key}: dtype {got.get('dtype')!r} != {want['dtype']!r}")
-        if [int(v) for v in got.get("shape", [])] != want["shape"]:
-            problems.append(f"{key}: shape {got.get('shape')!r} != {want['shape']!r}")
+        got_shape = [int(v) for v in got.get("shape", [])]
+        if got_shape != want["shape"]:
+            # LeRobot v3 stores video features channel-first [C,H,W]; the spec lists [H,W,C].
+            if not (want["dtype"] == "video" and len(got_shape) == 3
+                    and got_shape[0] == want["shape"][2]
+                    and got_shape[1:] == want["shape"][:2]):
+                problems.append(f"{key}: shape {got.get('shape')!r} != {want['shape']!r}")
     return problems

@@ -38,3 +38,14 @@ required_fields:
   - action_name_sim
   - pov_cam_name_sim
   - fps
+
+# Skill smoke-demo HDF5 (skill_runner.write_episode_group) -> LeRobot v3 dataset, labelled timing only.
+skill_hdf5_converter:
+  label: timing only
+  data_role: timing only
+  camera_source: camera_obs/wrist_cam_rgb
+  obs_terms: [joint_pos, joint_vel, eef_pos, eef_quat, gripper_pos]
+  states: states/articulation/robot/{joint_position,joint_velocity}
+  initial_state: initial_state/articulation/robot/root_pose
+  action: PRECISE_BODY_COMMAND built from recorded realised state (clipped to spec bounds)
+  image_resolution: selected policy camera (override only for the J7 224 px comparison)

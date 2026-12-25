@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from policy.manipulation.datasets import obs_spec, vision_dataset
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 from policy.manipulation.datasets.tests.synthetic_hdf5 import (
     write_synthetic_drawer_hdf5,
 )
@@ -47,7 +48,7 @@ def test_drawer_obs_spec_vision_only_and_action_semantics():
         obs_spec.resolve_variant(spec, "privileged")
     features = obs_spec.all_dataset_features(spec, "vision")
     assert features["observation.images.wrist"]["dtype"] == "video"
-    assert features["observation.images.wrist"]["shape"] == [224, 224, 3]
+    assert features["observation.images.wrist"]["shape"] == [selected_camera_resolution()] * 2 + [3]
     assert features["observation.state"]["shape"] == [15]
     assert features["action"]["shape"] == [7]
     assert "observation.environment_state" not in features
@@ -199,7 +200,7 @@ def test_drawer_dataset_loads_in_lerobot_071(tmp_path):
     ds = LeRobotDataset("local/drawer", root=root)
     assert len(ds) == 9
     item = ds[0]
-    assert tuple(item["observation.images.wrist"].shape) == (3, 224, 224)
+    assert tuple(item["observation.images.wrist"].shape) == (3, selected_camera_resolution(), selected_camera_resolution())
     assert tuple(item["observation.state"].shape) == (15,)
     assert tuple(item["action"].shape) == (7,)
     stats = load_stats(root)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution as cam_selected
 from policy.manipulation.demo_collection.sources import camera_recorder as cr
 from policy.manipulation.demo_collection.sources.base import write_episode_hdf5
 from policy.manipulation.demo_collection.sources.tests.fake_h5_backend import (
@@ -22,12 +23,13 @@ def make_frame(resolution=224, rng=None, depth_fill=0.5):
     }
 
 
-def test_specs_default_224_rgbd_wrist_only():
+def test_specs_default_selected_camera_rgbd_wrist_only():
     specs = cr.load_camera_specs()
     assert set(specs) == {"wrist_cam_rgb", "wrist_cam_depth"}
-    assert specs["wrist_cam_rgb"].shape == (224, 224, 3)
+    res = cam_selected()
+    assert specs["wrist_cam_rgb"].shape == (res, res, 3)
     assert specs["wrist_cam_rgb"].dtype == "uint8"
-    assert specs["wrist_cam_depth"].shape == (224, 224, 1)
+    assert specs["wrist_cam_depth"].shape == (res, res, 1)
     assert specs["wrist_cam_depth"].dtype == "float32"
 
 

@@ -236,3 +236,39 @@ def test_contact_flicker_in_the_last_samples_is_not_a_release():
             traj = _success_traj(hold_samples=70)
             traj["finger_contact"][-gap:] = False
             assert _call(mod, traj).strict_success is expected
+
+
+def test_contact_gap_at_0_04_s_recording_dt_spans_one_missed_sample():
+    # Recorded at 25 Hz: dt 0.04 s. contact_gap_s 0.06 spans one missed sample (0.04 s),
+    # not two (0.08 s).
+    for mod in SKILLS:
+        params = mod.load_strict_success()
+        b = _Builder()
+        b.lift()
+        b.hold(30)
+        b.hold(25)  # extra hold after ramp: held-up run 56 samples at 0.04 s = 2.2 s
+        traj = b.build()
+        traj["dt"] = 0.04
+        out = _call(mod, traj, params)
+        assert out.strict_success is True, out.reason
+
+        b2 = _Builder()
+        b2.lift()
+        b2.hold(10)
+        b2.hold(1, contact=(False, False))  # 0.04 s flicker bridged
+        b2.hold(30)
+        traj2 = b2.build()
+        traj2["dt"] = 0.04
+        out2 = _call(mod, traj2, params)
+        assert out2.strict_success is True, out2.reason
+
+        b3 = _Builder()
+        b3.lift()
+        b3.hold(10)
+        b3.hold(2, contact=(False, False))  # 0.08 s > contact_gap_s -> release
+        b3.hold(20)
+        traj3 = b3.build()
+        traj3["dt"] = 0.04
+        out3 = _call(mod, traj3, params)
+        assert out3.strict_success is False
+        assert out3.held_for is False

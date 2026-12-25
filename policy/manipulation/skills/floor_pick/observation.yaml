@@ -1,0 +1,81 @@
+# Observation and action specification for the floor_pick skill (precise body command).
+# Single camera size comes from the selected policy_camera.yaml candidate; field names come from
+# PRECISE_BODY_COMMAND in policy/interfaces/body_command.py.
+version: "0.1.0"
+skill: floor_pick
+task: "pick the object from the floor and lift it"
+predicate_version: floor_pick_v1
+obs_variant: vision
+command_spec: precise_body_command
+
+env:
+  env_id: cerberus_floor_pick_v1
+  scene: flat_open_floor
+  robot: go2_arx5
+  base: free
+  camera_mode: arm
+  camera_sensors: {wrist: wrist_cam}
+  image_resolution: selected
+  control_rate_hz: 25
+  control_dt_s: 0.04
+  max_episode_steps: 900
+
+action:
+  command_spec: precise_body_command
+  dtype: float32
+  definition: >-
+    PRECISE_BODY_COMMAND in policy/interfaces/body_command.py: arm_joint_pos (6), gripper (1),
+    base_lin_vel (2), base_yaw_rate (1), body_roll (1), body_pitch (1), body_height (1).
+  rate_hz: 25
+
+hdf5_terms:
+  joint_pos: obs/joint_pos
+  joint_vel: obs/joint_vel
+  eef_pos: obs/eef_pos
+  eef_quat: obs/eef_quat
+  gripper_pos: obs/gripper_pos
+  camera_obs:
+    wrist: camera_obs/wrist_cam_rgb
+  initial_state: initial_state
+  states: states
+runtime_joint_order:
+  - FL_hip_joint
+  - FR_hip_joint
+  - RL_hip_joint
+  - RR_hip_joint
+  - FL_thigh_joint
+  - FR_thigh_joint
+  - RL_thigh_joint
+  - RR_thigh_joint
+  - joint1
+  - FL_calf_joint
+  - FR_calf_joint
+  - RL_calf_joint
+  - RR_calf_joint
+  - joint2
+  - joint3
+  - joint4
+  - joint5
+  - joint6
+  - joint7
+  - joint8
+arm_joint_names: [joint1, joint2, joint3, joint4, joint5, joint6]
+gripper_joint_names: [joint7, joint8]
+
+variants:
+  vision:
+    label: timing only smoke demos
+    description: >-
+      One selected-size RGB arm-mounted wrist camera plus proprioception and body state in the
+      PRECISE_BODY_COMMAND field order. No object state.
+    features:
+      observation.images.wrist:
+        source: camera_obs/wrist_cam_rgb
+        dtype: uint8
+        shape: selected
+        channels: 3
+        color_order: RGB
+        lerobot_dtype: video
+      observation.state:
+        dtype: float32
+        command_spec: precise_body_command

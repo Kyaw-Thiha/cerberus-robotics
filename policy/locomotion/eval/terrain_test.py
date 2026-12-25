@@ -385,13 +385,22 @@ def _speed_summary(values: Any) -> dict[str, Any]:
     }
 
 
-def _episode_mean_speed(speed: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    steps, n = speed.shape
+def _episode_forward_speed(progress: np.ndarray, mask: np.ndarray, dt: float) -> np.ndarray:
+    """Per-episode net forward progress per second while mask is active (NaN when never active)."""
+    steps, n = progress.shape
     out = np.full(n, np.nan, dtype=np.float64)
     for col in range(n):
-        sel = mask[:, col] & np.isfinite(speed[:, col])
-        if bool(sel.any()):
-            out[col] = float(speed[sel, col].mean())
+        sel = mask[:, col] & np.isfinite(progress[:, col])
+        idx = np.flatnonzero(sel)
+        if idx.size == 0:
+            continue
+        if idx.size == 1 or idx[-1] == idx[0]:
+            out[col] = 0.0
+        else:
+            out[col] = float(
+                (progress[idx[-1], col] - progress[idx[0], col])
+                / ((idx[-1] - idx[0]) * dt)
+            )
     return out
 
 
@@ -407,18 +416,19 @@ def _step_interval_s(cell: dict[str, Any]) -> tuple[float, float] | None:
         x0, x1 = -0.5 * _terrain_cfg.BOX_LENGTH_M, 0.5 * _terrain_cfg.BOX_LENGTH_M
     else:
         return None
-    yaw = float(cell["start_yaw_rad"])
-    dirx = math.cos(yaw)
-    if abs(dirx) < 1e-6:
-        diry = math.sin(yaw)
-        if abs(diry) < 1e-6:
-            return None
-        return (
-            (_terrain_cfg.STAIRS_START_M - float(cell["start_y_m"])) / diry,
-            (_terrain_cfg.STAIRS_TOP_START_M - float(cell["start_y_m"])) / diry,
-        )
+    dirx = float(cell["finish_dir_x"])
+    diry = float(cell["finish_dir_y"])
+    norm = math.hypot(dirx, diry)
+    if norm < 1e-9:
+        return None
+    dirx, diry = dirx / norm, diry / norm
     start_x = float(cell["start_x_m"])
-    return ((x0 - start_x) / dirx, (x1 - start_x) / dirx)
+    start_y = float(cell["start_y_m"])
+    if abs(dirx) >= abs(diry):
+        return ((x0 - start_x) / dirx, (x1 - start_x) / dirx)
+    y0 = -0.5 * _terrain_cfg.BOX_LENGTH_M if kind == "box" else x0
+    y1 = 0.5 * _terrain_cfg.BOX_LENGTH_M if kind == "box" else x1
+    return ((y0 - start_y) / diry, (y1 - start_y) / diry)
 
 
 def _speed_fields(
@@ -428,29 +438,45 @@ def _speed_fields(
     origin: np.ndarray,
     limit: int,
     n: int,
+    dt: float,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    if "speed" not in metrics or metrics["speed"] is None:
+    """Forward (course-direction) speed from logged base progress, not horizontal velocity norm."""
+    base_xy = np.asarray(metrics["base_xy"], dtype=np.float64)[:limit, :n, :]
+    rel = base_xy - np.asarray(origin, dtype=np.float64)[None, None, :]
+    dirx = float(cell["finish_dir_x"])
+    diry = float(cell["finish_dir_y"])
+    norm = math.hypot(dirx, diry)
+    if norm < 1e-9:
         return None, None
-    speed = np.asarray(metrics["speed"], dtype=np.float64)[:limit, :n]
+    dirx, diry = dirx / norm, diry / norm
+    progress = (
+        (rel[..., 0] - float(cell["start_x_m"])) * dirx
+        + (rel[..., 1] - float(cell["start_y_m"])) * diry
+    )
     steps_idx = np.arange(limit, dtype=np.int64)[:, None]
     first_cross = out["first_cross"][None, :]
     course_mask = out["active"] & ((first_cross < 0) | (steps_idx <= first_cross))
-    course_summary = _speed_summary(_episode_mean_speed(speed, course_mask))
+    course_speeds = _episode_forward_speed(progress, course_mask, dt)
+    course_summary = _speed_summary(course_speeds)
     interval = _step_interval_s(cell)
     if interval is None:
         return None, course_summary
-    base_xy = np.asarray(metrics["base_xy"], dtype=np.float64)[:limit, :n, :]
-    rel = base_xy - np.asarray(origin, dtype=np.float64)[None, None, :]
-    yaw = float(cell["start_yaw_rad"])
-    dirx, diry = math.cos(yaw), math.sin(yaw)
-    progress = (rel[..., 0] - float(cell["start_x_m"])) * dirx + (
-        rel[..., 1] - float(cell["start_y_m"])
-    ) * diry
     s0, s1 = interval
     lo, hi = (s0, s1) if s0 <= s1 else (s1, s0)
     steps_mask = out["active"] & (progress >= lo) & (progress <= hi)
-    steps_summary = _speed_summary(_episode_mean_speed(speed, steps_mask))
-    return steps_summary, course_summary
+    reached = steps_mask.any(axis=0)
+    step_speeds = _episode_forward_speed(progress, steps_mask, dt)
+    reached_summary = _speed_summary(step_speeds[reached])
+    all_speeds = np.where(reached & np.isfinite(step_speeds), step_speeds, 0.0)
+    reached_summary.update(
+        {
+            "median_all_mps": float(np.median(all_speeds)) if n > 0 else None,
+            "share_reached_steps": float(reached.sum() / n) if n > 0 else 0.0,
+            "n_reached_steps": int(reached.sum()),
+            "n_total": int(n),
+        }
+    )
+    return reached_summary, course_summary
 
 
 def evaluate_cell(
@@ -478,7 +504,7 @@ def evaluate_cell(
     mean_abs_pitch = float(np.abs(pitch_deg[active]).mean()) if n_samples else None
     trunk_share = float(trunk[active].mean()) if n_samples else None
     crossing = out["crossing_times"]
-    speed_on_steps, speed_whole_course = _speed_fields(cell, metrics, out, origin, limit, n)
+    speed_on_steps, speed_whole_course = _speed_fields(cell, metrics, out, origin, limit, n, dt)
 
     def wilson(count: int) -> dict[str, Any]:
         return common.wilson_report(int(count), n)
@@ -564,8 +590,8 @@ def evaluate_cell(
             "hand_orientation_error_deg": "angle between hand orientation and the commanded stowed hand orientation on active samples",
             "lateral_guard": "while base x is between the obstacle start and end, |y| must stay within its half width",
             "base_height_change_m": "information only: median base height change over successful robots from the settled 0.5-0.8 s height",
-            "speed_on_steps": "per-episode mean horizontal speed while the base is on the steps/box top (null for rough); median and p10 over episodes with any active sample there",
-            "speed_whole_course": "per-episode mean horizontal speed over the whole cell until crossing or fall (median and p10 over episodes with active samples)",
+            "speed_on_steps": "per-episode forward progress per second (along the course direction) while the base is on the steps/box top (null for rough); median/p10 over episodes reaching the steps, plus median_all_mps (unreached episodes count as 0) and share_reached_steps",
+            "speed_whole_course": "per-episode forward progress per second along the course direction over the whole cell until crossing or fall (median and p10; sideways or turning motion does not count)",
         },
     }
     return row, out
@@ -1008,8 +1034,10 @@ def _goal_check(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
         return {"status": "missing_cells", "entries": {}, "missed": [], "missing_cells": missing}
     speed_names = {str(v) for v in goals.get("goal_speed_cells", [])}
     needed_speed = [name for name in names if name in speed_names]
-    if any(cells[name].get("speed_on_steps") is None for name in needed_speed):
-        return {"status": "not_measured", "entries": {}, "missed": []}
+    for name in needed_speed:
+        info = cells[name].get("speed_on_steps")
+        if not isinstance(info, dict) or info.get("median_all_mps") is None:
+            return {"status": "not_measured", "entries": {}, "missed": []}
     min_success = float(goals.get("goal_min_success_rate", 0.90))
     min_speed = float(goals.get("goal_min_speed_mps", 0.40))
     entries: dict[str, dict[str, Any]] = {}
@@ -1018,16 +1046,23 @@ def _goal_check(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
         row = cells[name]
         success = float(row["success_rate"])
         speed = None
+        speed_old = None
+        share_reached = None
         if name in speed_names:
             speed_info = row.get("speed_on_steps") or {}
-            speed = speed_info.get("median_mps")
+            speed = speed_info.get("median_all_mps")
             speed = None if speed is None else float(speed)
+            speed_old = speed_info.get("median_mps")
+            speed_old = None if speed_old is None else float(speed_old)
+            share_reached = speed_info.get("share_reached_steps")
         ok_success = success >= min_success - 1e-12
         ok_speed = True if name not in speed_names else (speed is not None and speed >= min_speed - 1e-12)
         entries[name] = {
             "success_rate": success,
             "min_success_rate": min_success,
-            "speed_on_steps_median_mps": speed,
+            "speed_on_steps_median_all_mps": speed,
+            "speed_on_steps_median_mps": speed_old,
+            "share_reached_steps": share_reached,
             "min_speed_mps": min_speed if name in speed_names else None,
             "passed": bool(ok_success and ok_speed),
         }
@@ -1035,7 +1070,7 @@ def _goal_check(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
             missed.append(f"{name}: success_rate {success:.3f} < {min_success:.2f}")
         if not ok_speed:
             speed_text = "n/a" if speed is None else f"{speed:.3f}"
-            missed.append(f"{name}: speed_on_steps_median_mps {speed_text} < {min_speed:.2f}")
+            missed.append(f"{name}: speed_on_steps_median_all_mps {speed_text} < {min_speed:.2f}")
     return {"status": "measured", "entries": entries, "missed": missed}
 
 

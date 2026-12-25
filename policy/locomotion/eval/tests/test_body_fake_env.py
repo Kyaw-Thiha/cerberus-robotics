@@ -2505,46 +2505,67 @@ def test_videos_json_written_after_every_clip(tmp_path, monkeypatch):
 
 
 # ---- v4 evaluation: speed columns, goals, time option, arm_mode and policy path ----
-def test_terrain_speed_on_steps_and_whole_course_columns():
+def test_terrain_forward_speed_on_steps_median_all_share_and_goal():
     cfg = _terrain_config()
-    cell = terrain_test.resolve_cells(cfg, cells="box_10", n_override=2)[0]
-    cell = {**cell, "steps": 60}
+    cell = terrain_test.resolve_cells(cfg, cells="box_10", n_override=10)[0]
     origin = np.array([2.0, -3.0])
-    n = 2
-    base = np.zeros((60, n, 2))
-    xs = np.linspace(cell["start_x_m"], cell["finish_x_m"] + 0.5, 60)
-    base[:, :, 0] = origin[0] + xs[:, None]
-    base[:, :, 1] = origin[1]
-    # On the box top x in [-0.75, 0.75]; ep0 is fast there, ep1 slower, both slow outside.
-    in_box = (xs >= -0.75) & (xs <= 0.75)
-    speed = np.zeros((60, n))
-    speed[in_box, 0] = 0.5
-    speed[~in_box, 0] = 0.1
-    speed[in_box, 1] = 0.2
-    speed[~in_box, 1] = 0.05
-    metrics = _fake_metrics(base, speed=speed)
-    row, out = terrain_test.evaluate_cell(cell, metrics, np.array([-1, -1]), origin, cfg)
-    assert out["success"].tolist() == [True, True]
-    assert row["speed_on_steps"]["n"] == 2
-    assert row["speed_on_steps"]["median_mps"] == pytest.approx(np.median([0.5, 0.2]))
-    assert row["speed_on_steps"]["p10_mps"] == pytest.approx(np.percentile([0.5, 0.2], 10))
-    assert row["speed_whole_course"]["n"] == 2
-    # Whole-course per-episode mean lies between the slow and fast values and stops at crossing.
-    assert 0.1 <= row["speed_whole_course"]["median_mps"] <= 0.5
-    # Rough tiles have no steps interval; the whole course is still reported.
+    dt = float(cfg["step_dt_s"])
+    steps = int(cell["steps"])
+    n = 10
+    t = np.arange(steps, dtype=np.float64) * dt
+    base = np.zeros((steps, n, 2))
+    # 6 robots stand still before the first step; 4 cross at 0.5 m/s forward.
+    base[:, :6, 0] = origin[0] + cell["start_x_m"]
+    base[:, :6, 1] = origin[1] + cell["start_y_m"]
+    base[:, 6:, 0] = origin[0] + cell["start_x_m"] + 0.5 * t[:, None]
+    base[:, 6:, 1] = origin[1] + cell["start_y_m"]
+    row, out = terrain_test.evaluate_cell(cell, _fake_metrics(base), np.full(n, -1), origin, cfg)
+    assert out["success"].tolist() == [False] * 6 + [True] * 4
+    info = row["speed_on_steps"]
+    assert info["n_reached_steps"] == 4 and info["n_total"] == 10
+    assert info["share_reached_steps"] == pytest.approx(0.4)
+    assert info["median_mps"] == pytest.approx(0.5, abs=1e-3)
+    assert info["p10_mps"] == pytest.approx(0.5, abs=1e-3)
+    assert info["median_all_mps"] == 0.0
+    assert info["n"] == 4
+    assert row["speed_whole_course"]["median_mps"] == pytest.approx(0.0, abs=1e-3)
+    # The goal check now uses median_all_mps: these 10 robots miss the 0.40 m/s speed goal.
+    goals = cfg["goals"]
+    speed_names = set(goals["goal_speed_cells"])
+    cells = {
+        name: {
+            "success_rate": 0.95,
+            "speed_on_steps": (
+                info if name == "stairs_10_down" else {"median_mps": 0.5, "median_all_mps": 0.5,
+                                                      "p10_mps": 0.5, "n": 256}
+            ),
+        }
+        for name in goals["goal_cells"]
+    }
+    result = terrain_test._goal_check({"bodies": {"v4": {"cells": cells}}}, cfg)
+    assert result["status"] == "measured"
+    assert any("stairs_10_down" in m and "median_all_mps" in m for m in result["missed"])
+    # Sideways oscillation on the steps must not count as forward speed.
+    osc = terrain_test.resolve_cells(cfg, cells="box_10", n_override=2)[0]
+    osc = {**osc, "steps": 120}
+    obase = np.zeros((120, 2, 2))
+    obase[:, :, 0] = origin[0] + 0.0  # exactly on the box top (progress 1.75 m)
+    obase[:, :, 1] = origin[1] + 0.35 * np.sin(2.0 * np.pi * 2.0 * t[:120, None])
+    orow, _ = terrain_test.evaluate_cell(osc, _fake_metrics(obase), np.full(2, -1), origin, cfg)
+    assert orow["speed_on_steps"]["share_reached_steps"] == pytest.approx(1.0)
+    assert abs(orow["speed_on_steps"]["median_mps"]) < 1e-6
+    assert abs(orow["speed_on_steps"]["median_all_mps"]) < 1e-6
+    assert abs(orow["speed_whole_course"]["median_mps"]) < 1e-6
+    # Rough tiles have no steps entry; the whole course still reports forward speed.
     rough = terrain_test.resolve_cells(cfg, cells="rough_easy", n_override=2)[0]
-    rough = {**rough, "steps": 30}
-    rbase = np.zeros((30, 2, 2))
-    rbase[:, :, 0] = origin[0] + np.linspace(rough["start_x_m"], rough["finish_x_m"] + 0.5, 30)[:, None]
+    rough = {**rough, "steps": 120}
+    rbase = np.zeros((120, 2, 2))
+    rbase[:, :, 0] = origin[0] + rough["start_x_m"] + 0.5 * t[:120, None]
     rbase[:, :, 1] = origin[1]
-    rmetrics = _fake_metrics(rbase, speed=np.full((30, 2), 0.5))
-    rrow, _ = terrain_test.evaluate_cell(rough, rmetrics, np.array([-1, -1]), origin, cfg)
+    rrow, _ = terrain_test.evaluate_cell(rough, _fake_metrics(rbase), np.full(2, -1), origin, cfg)
     assert rrow["speed_on_steps"] is None
-    assert rrow["speed_whole_course"]["median_mps"] == pytest.approx(0.5)
+    assert rrow["speed_whole_course"]["median_mps"] == pytest.approx(0.5, abs=1e-3)
     assert rrow["speed_whole_course"]["n"] == 2
-    # A metrics dict without speed keeps old payloads readable without speed entries.
-    old_row, _ = terrain_test.evaluate_cell(cell, _fake_metrics(base), np.array([-1, -1]), origin, cfg)
-    assert old_row["speed_on_steps"] is None and old_row["speed_whole_course"] is None
 
 
 def test_terrain_absolute_goal_check_for_v4():
@@ -2556,7 +2577,10 @@ def test_terrain_absolute_goal_check_for_v4():
     for name in names:
         cells[name] = {
             "success_rate": 0.95,
-            "speed_on_steps": ({"median_mps": 0.45, "p10_mps": 0.42, "n": 256} if name in speed_names else None),
+            "speed_on_steps": (
+                {"median_mps": 0.45, "median_all_mps": 0.45, "p10_mps": 0.42, "n": 256,
+                 "share_reached_steps": 0.9} if name in speed_names else None
+            ),
         }
     payload = {"bodies": {"v4": {"cells": cells}}}
     res = terrain_test._goal_check(payload, cfg)
@@ -2565,15 +2589,18 @@ def test_terrain_absolute_goal_check_for_v4():
 
     # Success below 90% fails, and step speed below 0.40 fails only on the step goal cells.
     cells["box_20"]["success_rate"] = 0.89
-    cells["stairs_10_up"]["speed_on_steps"]["median_mps"] = 0.39
+    cells["stairs_10_up"]["speed_on_steps"]["median_all_mps"] = 0.39
     res = terrain_test._goal_check(payload, cfg)
     assert res["status"] == "measured"
     assert any("box_20" in m and "success_rate" in m for m in res["missed"])
-    assert any("stairs_10_up" in m and "speed_on_steps_median_mps" in m for m in res["missed"])
+    assert any("stairs_10_up" in m and "speed_on_steps_median_all_mps" in m for m in res["missed"])
     assert not any("box_20" in m and "speed" in m for m in res["missed"])
 
     cells["box_20"]["success_rate"] = 0.95
     cells["stairs_10_up"]["speed_on_steps"] = None
+    assert terrain_test._goal_check(payload, cfg)["status"] == "not_measured"
+    # An old/partial speed dict without median_all_mps is not measured under the v4 goal.
+    cells["stairs_10_up"]["speed_on_steps"] = {"median_mps": 0.45, "p10_mps": 0.42, "n": 256}
     assert terrain_test._goal_check(payload, cfg)["status"] == "not_measured"
     assert terrain_test._goal_check({"bodies": {"v4": {"cells": {}}}}, cfg)["status"] == "missing_cells"
 
@@ -2716,7 +2743,8 @@ def test_terrain_main_derives_v4_lock_and_policy_path_from_card_not_name(tmp_pat
             rows[c["name"]] = {
                 "name": c["name"], "success_rate": 0.95, "no_fall_rate": 1.0,
                 "reached_finish_rate": 1.0, "timed_out_rate": 0.0,
-                "speed_on_steps": {"median_mps": 0.5, "p10_mps": 0.45, "n": 2},
+                "speed_on_steps": {"median_mps": 0.5, "median_all_mps": 0.5, "p10_mps": 0.45, "n": 2,
+                                   "share_reached_steps": 1.0},
                 "speed_whole_course": {"median_mps": 0.5, "p10_mps": 0.45, "n": 2},
             }
         return {"cells": rows, "timeout_resets": 0, "batch": [c["name"] for c in group], "wall_clock_s": 0.0}

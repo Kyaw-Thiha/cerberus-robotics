@@ -20,7 +20,7 @@ whole robot is 20 DoF: 12 legs + joint1..6 + joint7, joint8.
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from os import environ
 from pathlib import Path
@@ -159,6 +159,61 @@ ARX5_ACTUATOR_GAINS: dict[str, ArmActuatorGains] = {
     "joint5": ArmActuatorGains(30.0, 2.5, 0.01, 5.0),
     "joint6": ArmActuatorGains(20.0, 1.0, 0.01, 5.0),
 }
+
+
+@dataclass(frozen=True)
+class ArmGravityCompensationCfg:
+    """Robot-config switch and parameters for the arm gravity feed-forward."""
+
+    arm_gravity_compensation: str = "on"  # "off" or "on"; policy-driven arms never get it
+    torque_share_max: float = 0.8  # feed-forward cap as a share of each arm joint's effort limit
+    gravity_m_s2: float = 9.81
+
+
+ARM_GRAVITY_COMPENSATION = ArmGravityCompensationCfg()
+
+DIRECT_ARM_DRIVERS: tuple[str, ...] = ("replay", "random")
+
+
+def arm_gravity_compensation_enabled(cfg: ArmGravityCompensationCfg | None = None) -> bool:
+    """True when the robot-config arm gravity-compensation switch is on."""
+    active = ARM_GRAVITY_COMPENSATION if cfg is None else cfg
+    if active.arm_gravity_compensation not in ("off", "on"):
+        raise ValueError(
+            "arm_gravity_compensation must be 'off' or 'on', got "
+            f"{active.arm_gravity_compensation!r}"
+        )
+    if not 0.0 < float(active.torque_share_max) <= 1.0:
+        raise ValueError(f"torque_share_max must be in (0, 1], got {active.torque_share_max!r}")
+    return active.arm_gravity_compensation == "on"
+
+
+def arm_gravity_compensation_active(
+    body_config: Mapping[str, object] | str,
+    cfg: ArmGravityCompensationCfg | None = None,
+) -> bool:
+    """Switch on AND arm joint targets commanded directly; never for arm_driver='policy'.
+
+    ``body_config`` is a training/body config mapping (reads ``switches.arm_driver``) or the
+    driver name itself. Direct drivers are ``replay`` (precise controller) and ``random``
+    (separate body).
+    """
+    if not arm_gravity_compensation_enabled(cfg):
+        return False
+    if isinstance(body_config, str):
+        arm_driver = body_config
+    elif isinstance(body_config, Mapping):
+        switches = body_config.get("switches") or {}
+        if not isinstance(switches, Mapping):
+            raise TypeError("body_config['switches'] must be a mapping")
+        arm_driver = str(switches.get("arm_driver", "policy"))
+    else:
+        raise TypeError(f"body_config must be a mapping or arm_driver name, got {type(body_config).__name__}")
+    if arm_driver == "policy":
+        return False
+    if arm_driver not in DIRECT_ARM_DRIVERS:
+        raise ValueError(f"unknown arm_driver {arm_driver!r}")
+    return True
 
 
 @dataclass(frozen=True)

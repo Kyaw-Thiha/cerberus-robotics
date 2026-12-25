@@ -1,0 +1,44 @@
+diff --git a/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env.py b/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env.py
+index 0b67557..26a2414 100644
+--- a/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env.py
++++ b/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env.py
+@@ -84,19 +84,19 @@ class PreciseBodyEnv(WholeBodyEnv):
+             loaded = precise_dataset.load_dataset(shards, dataset_cfg)
+             if loaded["n_episodes"] == 0:
+                 raise ValueError("precise reference dataset has no fall-free episodes")
+-            min_len = min(int(ep["arm_joint_pos"].shape[0]) for ep in loaded["episodes"])
+-            if min_len < int(cfg.reference_window_steps):
+-                raise ValueError(
+-                    f"reference_dataset shortest episode {min_len} steps < reference_window_steps "
+-                    f"{cfg.reference_window_steps}"
+-                )
++            # Recordings start and stop mid-episode, so some are short; the sampler skips those.
++            window = int(cfg.reference_window_steps)
++            lengths = [int(ep["arm_joint_pos"].shape[0]) for ep in loaded["episodes"]]
++            usable = sum(length >= window for length in lengths)
++            if not usable:
++                raise ValueError(f"no reference episode has {window} steps (longest {max(lengths)})")
+             self._ref_sampler = precise_dataset.WindowSampler(
+                 loaded["episodes"],
+                 window_steps=int(cfg.reference_window_steps),
+                 seed=int(getattr(cfg, "seed", 42)),
+             )
+             print(
+-                f"[PreciseBodyEnv] loaded {loaded['n_episodes']} fall-free episodes "
++                f"[PreciseBodyEnv] loaded {loaded['n_episodes']} fall-free episodes, {usable} long enough, "
+                 f"from {len(shards)} shards (dropped {loaded['dropped_falls']})",
+                 flush=True,
+             )
+diff --git a/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env_cfg.py b/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env_cfg.py
+index a3ba50a..114d681 100644
+--- a/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env_cfg.py
++++ b/policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env_cfg.py
+@@ -15,7 +15,7 @@ class PreciseBodyEnvCfg(WholeBodyEnvCfg):
+     config_name: str = "precise_body_v1"
+     reference_shards: tuple[str, ...] = ()
+     reference_config: str = "dataset_v1"
+-    reference_window_steps: int = 1250   # 25 s episode at 50 Hz (episode_length_s / control dt)
++    reference_window_steps: int = 1240   # 24.8 s at 50 Hz; a recorded 25 s episode holds 1249 steps
+     reference_ramp_s: float = 0.5        # body command ramps neutral -> reference over this time
+ 
+ 

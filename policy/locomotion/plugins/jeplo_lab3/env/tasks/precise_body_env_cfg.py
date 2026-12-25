@@ -15,7 +15,7 @@ class PreciseBodyEnvCfg(WholeBodyEnvCfg):
     config_name: str = "precise_body_v1"
     reference_shards: tuple[str, ...] = ()
     reference_config: str = "dataset_v1"
-    reference_window_steps: int = 1250   # 25 s episode at 50 Hz (episode_length_s / control dt)
+    reference_window_steps: int = 1240   # 24.8 s at 50 Hz; a recorded 25 s episode holds 1249 steps
     reference_ramp_s: float = 0.5        # body command ramps neutral -> reference over this time
 
 

@@ -35,14 +35,14 @@ def test_camera_rig_placeholders_is_one_selected_arm_camera():
     rig = cam.camera_rig_placeholders(cam.CameraRigSpec(), (1.5, -2.6))
     assert set(rig) == {"wrist_cam"}
     wrist = rig["wrist_cam"]
-    assert wrist["parent_link"] == "link5"
-    assert wrist["prim_path"].endswith("/link5/wrist_cam")
-    assert wrist["prim_path"] == cam.arm_link_prim_path("link5") + "/wrist_cam"
+    assert wrist["parent_link"] == "link6"
+    assert wrist["prim_path"].endswith("/link6/wrist_cam")
+    assert wrist["prim_path"] == cam.arm_link_prim_path("link6") + "/wrist_cam"
     assert wrist["data_types"] == ["rgb", "depth"]
     assert wrist["height"] == wrist["width"] == 224
     assert wrist["update_period"] == 0.0
-    assert wrist["candidate"] == "d405"
-    assert wrist["field_of_view_deg"] == [56.19, 58.0]
+    assert wrist["candidate"] == "pi_wide_link6"
+    assert wrist["field_of_view_deg"] == [69.57, 67.0]
     assert (wrist["focal_length"], wrist["focus_distance"]) == (24.0, 400.0)
     assert cam.validate_policy_cameras(rig) is None
 

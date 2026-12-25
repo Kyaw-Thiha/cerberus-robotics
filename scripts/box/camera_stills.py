@@ -34,7 +34,7 @@ from common.cerberus_description.sensors.arm_camera_config import (
 )
 
 SETUPS = ("drawer", "pick_place", "floor_pick")
-DEFAULT_OUT = "outputs/s24_status/cam/stills"
+DEFAULT_OUT = "outputs/s25_status/cam/stills"
 DEFAULT_CAMERA_CONFIG = str(POLICY_CAMERA_CONFIG_PATH)
 DEFAULT_MOTIONS = "policy/manipulation/skills/camera_stills_motions.json"
 DRAWER_HANDLE_WORLD_XYZ: tuple[float, float, float] = (0.44350, 0.0, 0.72720)
@@ -138,6 +138,26 @@ def _candidate_rig_patch(setup: str, specs: dict[str, dict[str, Any]]):
             yield specs
         finally:
             emb.camera_rig_placeholders = original
+
+
+def _axis_quat(axis: tuple[float, float, float], angle: float) -> tuple[float, float, float, float]:
+    half = 0.5 * float(angle)
+    s = math.sin(half)
+    return (axis[0] * s, axis[1] * s, axis[2] * s, math.cos(half))
+
+
+def _body_pose_base(base: dict[str, np.ndarray], body: dict[str, float] | None) -> dict[str, np.ndarray]:
+    """Base root pose with a logged body height and roll/pitch; yaw stays from the captured base."""
+    pos = np.asarray(base["pos"], dtype=np.float64).copy()
+    quat = np.asarray(base["quat"], dtype=np.float64).copy()
+    if body is None:
+        return {"pos": pos, "quat": quat}
+    pos[2] = float(body["height_m"])
+    # Log convention (heading frame): R = Rz(yaw) Ry(pitch) Rx(roll).
+    q_pitch = _axis_quat((0.0, 1.0, 0.0), float(body["pitch_rad"]))
+    q_roll = _axis_quat((1.0, 0.0, 0.0), float(body["roll_rad"]))
+    quat = np.asarray(_quat_mul(tuple(quat), _quat_mul(q_pitch, q_roll)), dtype=np.float64)
+    return {"pos": pos, "quat": quat}
 
 
 def _quat_mul(a: tuple[float, ...], b: tuple[float, ...]) -> tuple[float, float, float, float]:
@@ -562,8 +582,19 @@ def _load_motions(path: str | Path | None, setup: str) -> list[dict[str, Any]]:
             raise ValueError(f"{p}: {setup} pose {item.get('name')!r} joint_targets_rad must have 6 values")
         if not isinstance(g, (list, tuple)) or len(g) != 2:
             raise ValueError(f"{p}: {setup} pose {item.get('name')!r} gripper_m must have 2 values")
+        body = item.get("body")
+        if body is not None:
+            if not isinstance(body, dict):
+                raise ValueError(f"{p}: {setup} pose {item.get('name')!r} body must be a mapping")
+            missing = [key for key in ("height_m", "roll_rad", "pitch_rad") if key not in body]
+            if missing:
+                raise ValueError(f"{p}: {setup} pose {item.get('name')!r} body missing {missing}")
+            body = {key: float(body[key]) for key in ("height_m", "roll_rad", "pitch_rad")}
+            if not all(math.isfinite(v) for v in body.values()):
+                raise ValueError(f"{p}: {setup} pose {item.get('name')!r} body values must be finite")
         out.append({"name": str(item.get("name", f"pose{len(out)}")),
-                    "joint_targets_rad": [float(v) for v in q], "gripper_m": [float(v) for v in g]})
+                    "joint_targets_rad": [float(v) for v in q], "gripper_m": [float(v) for v in g],
+                    "body": body})
     return out
 
 
@@ -680,18 +711,20 @@ def render(args: argparse.Namespace, app: Any = None) -> int:
         all_poses_have_good_camera = True
         for pose in motions:
             joint_targets = _full_joint_targets(robot, defaults, pose)
+            pose_base = _body_pose_base(base, pose.get("body"))
             frames, rounds = _warm_up_pose(
-                env, robot, object_obj, object_pose, joint_targets, base, names, resolution,
+                env, robot, object_obj, object_pose, joint_targets, pose_base, names, resolution,
                 max_rounds=int(args.warmup_renders),
                 min_rounds=MIN_WARMUP_ROUNDS, hold=GOOD_ROUNDS_NEEDED,
             )
             from policy.locomotion.eval.body_videos import _frame_is_flat
             flat = {name: bool(_frame_is_flat(frames[name]["rgb"])) for name in names}
-            errors = _pose_error(robot, joint_targets, base)
+            errors = _pose_error(robot, joint_targets, pose_base)
             pose_doc, marked = _render_pose_views(
                 env, setup, pose, names, specs, frames, resolution, target_getter, out_dir, flat=flat
             )
             pose_doc.update(errors)
+            pose_doc["body_pose"] = pose.get("body")
             pose_doc["warmup_rounds"] = rounds
             pose_doc["flat_cameras"] = sorted(name for name, is_flat in flat.items() if is_flat)
             if not any(not is_flat for is_flat in flat.values()):

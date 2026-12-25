@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "source": "recorded demo episode 0 (drawer_rl_teacher_t300 / pick_place_scripted_privileged / floor_pick_paths)",
-  "note": "halfway is the joint-space midpoint from look pose to the 10 cm-before pose; joints joint1..joint6 rad, gripper joint7/joint8 m",
+  "note": "halfway is the joint-space midpoint from look pose to the 10 cm-before pose; joints joint1..joint6 rad, gripper joint7/joint8 m body: base height above ground (m) and roll/pitch (rad) in the heading frame, R = Rz(yaw) Ry(pitch) Rx(roll), per picture from the v3 J6 logs (walking_look ep0 t300 look; standing_normal ep0 steps 25/50/75/250/300/400 for drawer and pick_place; standing_floor ep0 steps 25/50/75/250 for floor_pick).",
   "setups": {
     "drawer": [
       {
@@ -17,7 +17,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.377777,
+          "roll_rad": 0.021123,
+          "pitch_rad": 0.008263
+        }
       },
       {
         "name": "halfway",
@@ -32,7 +37,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.300381,
+          "roll_rad": -0.139257,
+          "pitch_rad": 0.0203
+        }
       },
       {
         "name": "10cm",
@@ -47,7 +57,12 @@
         "gripper_m": [
           0.043601,
           0.044004
-        ]
+        ],
+        "body": {
+          "height_m": 0.283246,
+          "roll_rad": -0.185828,
+          "pitch_rad": 0.022235
+        }
       },
       {
         "name": "5cm",
@@ -62,7 +77,12 @@
         "gripper_m": [
           0.043572,
           0.044001
-        ]
+        ],
+        "body": {
+          "height_m": 0.267242,
+          "roll_rad": -0.14637,
+          "pitch_rad": 0.038032
+        }
       },
       {
         "name": "grasp",
@@ -77,7 +97,12 @@
         "gripper_m": [
           0.043633,
           0.040956
-        ]
+        ],
+        "body": {
+          "height_m": 0.264305,
+          "roll_rad": -0.102452,
+          "pitch_rad": 0.004922
+        }
       }
     ],
     "pick_place": [
@@ -94,7 +119,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.377777,
+          "roll_rad": 0.021123,
+          "pitch_rad": 0.008263
+        }
       },
       {
         "name": "halfway",
@@ -109,7 +139,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.300381,
+          "roll_rad": -0.139257,
+          "pitch_rad": 0.0203
+        }
       },
       {
         "name": "10cm",
@@ -124,7 +159,12 @@
         "gripper_m": [
           0.043998,
           0.043994
-        ]
+        ],
+        "body": {
+          "height_m": 0.283246,
+          "roll_rad": -0.185828,
+          "pitch_rad": 0.022235
+        }
       },
       {
         "name": "5cm",
@@ -139,7 +179,12 @@
         "gripper_m": [
           0.043999,
           0.043992
-        ]
+        ],
+        "body": {
+          "height_m": 0.267242,
+          "roll_rad": -0.14637,
+          "pitch_rad": 0.038032
+        }
       },
       {
         "name": "grasp",
@@ -154,7 +199,12 @@
         "gripper_m": [
           0.027151,
           0.026836
-        ]
+        ],
+        "body": {
+          "height_m": 0.264305,
+          "roll_rad": -0.102452,
+          "pitch_rad": 0.004922
+        }
       },
       {
         "name": "carry",
@@ -169,7 +219,12 @@
         "gripper_m": [
           0.025393,
           0.026469
-        ]
+        ],
+        "body": {
+          "height_m": 0.262559,
+          "roll_rad": -0.079115,
+          "pitch_rad": 0.002889
+        }
       },
       {
         "name": "place",
@@ -184,7 +239,12 @@
         "gripper_m": [
           0.04149,
           0.041632
-        ]
+        ],
+        "body": {
+          "height_m": 0.263015,
+          "roll_rad": -0.104368,
+          "pitch_rad": 0.001272
+        }
       }
     ],
     "floor_pick": [
@@ -201,7 +261,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.377777,
+          "roll_rad": 0.021123,
+          "pitch_rad": 0.008263
+        }
       },
       {
         "name": "halfway",
@@ -216,7 +281,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.273715,
+          "roll_rad": 0.023943,
+          "pitch_rad": 0.051581
+        }
       },
       {
         "name": "10cm",
@@ -231,7 +301,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.261862,
+          "roll_rad": -0.014743,
+          "pitch_rad": 0.14209
+        }
       },
       {
         "name": "5cm",
@@ -246,7 +321,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.252705,
+          "roll_rad": -0.017483,
+          "pitch_rad": 0.085392
+        }
       },
       {
         "name": "grasp",
@@ -261,7 +341,12 @@
         "gripper_m": [
           0.044,
           0.044
-        ]
+        ],
+        "body": {
+          "height_m": 0.240917,
+          "roll_rad": -0.017792,
+          "pitch_rad": 0.099149
+        }
       }
     ]
   }

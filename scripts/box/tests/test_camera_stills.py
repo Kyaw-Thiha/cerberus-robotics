@@ -234,10 +234,13 @@ def test_help_and_dry_runs_work_without_isaac():
         assert plan["setup"] == setup
         assert plan["status"] == "UNTESTED IN SIMULATOR"
         assert plan["look_pose"] == [0.0, 1.42, 1.96, -1.42, 0.0, 0.0]
-        assert plan["selected"] == "d405"
-        assert set(plan["camera_candidates"]) == {"d435", "d405", "pi_wide"}
+        assert plan["selected"] == "pi_wide_link6"
+        assert set(plan["camera_candidates"]) == {"d435", "d405", "pi_wide", "pi_wide_link6"}
         assert plan["camera_candidates"]["d435"]["parent_link"] == "link6"
         assert plan["camera_candidates"]["d405"]["parent_link"] == "link5"
+        assert plan["camera_candidates"]["pi_wide_link6"]["parent_link"] == "link6"
+        # The stills CLI resolution (default 224) overrides the candidate's own resolution.
+        assert plan["camera_candidates"]["pi_wide_link6"]["resolution"] == [224, 224]
         assert plan["camera_candidates"]["d435"]["prim_path"].endswith("/link6/candidate_d435")
         assert "/link5/candidate_d435" not in plan["camera_candidates"]["d435"]["prim_path"]
         assert "--render" in plan["container_command"][-1]
@@ -305,6 +308,46 @@ def test_motion_file_has_required_pose_names():
         "look", "halfway", "10cm", "5cm", "grasp", "carry", "place"]
     assert [p["name"] for p in mod._load_motions(None, "floor_pick")] == [
         "look", "halfway", "10cm", "5cm", "grasp"]
+    movements = mod._load_motions(None, "floor_pick")
+    grasp = movements[-1]["body"]
+    assert grasp["height_m"] < 0.30
+    assert set(grasp) == {"height_m", "roll_rad", "pitch_rad"}
+
+
+def test_body_pose_base_applies_height_roll_pitch_after_captured_yaw(tmp_path):
+    mod = _load()
+    base = {"pos": np.array([1.5, -2.6, 0.335]), "quat": np.array([0.0, 0.0, 0.0, 1.0])}
+    out = mod._body_pose_base(base, {"height_m": 0.24, "roll_rad": math.pi / 2, "pitch_rad": 0.0})
+    assert out["pos"].tolist() == pytest.approx([1.5, -2.6, 0.24])
+    # roll +90 deg about x maps up (0,0,1) to (0,-1,0)
+    from common.cerberus_description.sensors.arm_camera_config import quat_rotate_xyzw
+    assert quat_rotate_xyzw(tuple(out["quat"]), (0.0, 0.0, 1.0)) == pytest.approx((0.0, -1.0, 0.0), abs=1e-9)
+    yaw = (0.0, 0.0, math.sqrt(0.5), math.sqrt(0.5))
+    out = mod._body_pose_base({"pos": base["pos"], "quat": np.array(yaw)},
+                              {"height_m": 0.30, "roll_rad": 0.0, "pitch_rad": math.pi / 2})
+    forward = quat_rotate_xyzw(tuple(out["quat"]), (1.0, 0.0, 0.0))
+    assert forward == pytest.approx((0.0, 0.0, -1.0), abs=1e-9)
+    unchanged = mod._body_pose_base(base, None)
+    assert unchanged["pos"].tolist() == base["pos"].tolist()
+    assert unchanged["quat"].tolist() == base["quat"].tolist()
+
+
+def test_load_motions_rejects_bad_body(tmp_path):
+    mod = _load()
+    path = tmp_path / "motions.json"
+    pose = {"name": "look", "joint_targets_rad": [0.0, 1.42, 1.96, -1.42, 0.0, 0.0], "gripper_m": [0.044, 0.044]}
+    path.write_text(json.dumps({"setups": {"drawer": [pose]}}))
+    assert mod._load_motions(path, "drawer")[0]["body"] is None
+    with pytest.raises(ValueError, match="body missing"):
+        path.write_text(json.dumps({"setups": {"drawer": [{**pose, "body": {"height_m": 0.3}}]}}))
+        mod._load_motions(path, "drawer")
+    with pytest.raises(ValueError, match="must be finite"):
+        path.write_text(json.dumps({"setups": {"drawer": [{**pose, "body": {
+            "height_m": 0.3, "roll_rad": 0.0, "pitch_rad": float("nan")}}]}}))
+        mod._load_motions(path, "drawer")
+    with pytest.raises(ValueError, match="must be a mapping"):
+        path.write_text(json.dumps({"setups": {"drawer": [{**pose, "body": [0.3, 0.0, 0.0]}]}}))
+        mod._load_motions(path, "drawer")
 
 
 def test_draw_cross_and_contact_sheet():
@@ -593,9 +636,13 @@ def _run_fake_render(monkeypatch, tmp_path, setup, *, candidates="all", flat_cam
         monkeypatch.setattr(mod, "_build_pick_place_env", build)
 
     motions = tmp_path / "motions.json"
+    look_body = {"height_m": 0.30, "roll_rad": 0.10, "pitch_rad": -0.05}
+    grasp_body = {"height_m": 0.24, "roll_rad": -0.08, "pitch_rad": 0.02}
     motions.write_text(json.dumps({"schema": 1, "setups": {setup: [
-        {"name": "look", "joint_targets_rad": [0.0, 1.42, 1.96, -1.42, 0.0, 0.0], "gripper_m": [0.044, 0.044]},
-        {"name": "grasp", "joint_targets_rad": [0.1, 1.2, 1.5, -1.0, 0.2, 0.3], "gripper_m": [0.0, 0.0]},
+        {"name": "look", "joint_targets_rad": [0.0, 1.42, 1.96, -1.42, 0.0, 0.0],
+         "gripper_m": [0.044, 0.044], "body": look_body},
+        {"name": "grasp", "joint_targets_rad": [0.1, 1.2, 1.5, -1.0, 0.2, 0.3],
+         "gripper_m": [0.0, 0.0], "body": grasp_body},
     ]}}))
     app = _FakeApp()
     args = mod.build_parser().parse_args([
@@ -617,6 +664,8 @@ def _run_fake_render(monkeypatch, tmp_path, setup, *, candidates="all", flat_cam
         pose = doc["poses"][pose_name]
         assert pose["warmup_rounds"] >= 5
         assert pose["pose_ok"] is expect_pose_ok
+        expected_body = look_body if pose_name == "look" else grasp_body
+        assert pose["body_pose"] == expected_body
         if expect_pose_ok:
             assert pose["max_joint_error_rad"] <= 0.01
             assert pose["base_position_error_m"] <= 0.01
@@ -640,6 +689,9 @@ def _run_fake_render(monkeypatch, tmp_path, setup, *, candidates="all", flat_cam
             assert doc["poses"][pose_name]["target"]["pi_wide"]["depth_abs_error_m"] > 0.03
     assert sim.steps == sim.renders == env.scene.updates >= 10
     assert sim.order[:4] == ["step", "forward", "update", "render"]
+    # Each picture wrote its logged body height into the robot root pose.
+    assert env.scene.entities["robot"].base_pose_calls[-1][0, 2] == pytest.approx(grasp_body["height_m"])
+    assert env.scene.entities["robot"].base_pose_calls[0][0, 2] == pytest.approx(look_body["height_m"])
     # Pose error check passes on a clean fake.
     assert rc == expect_rc
     # The saved picture belongs to the current pose: fake RGB R encodes joint1*100.
@@ -683,11 +735,11 @@ def test_flat_camera_does_not_lose_other_cameras_and_is_marked(monkeypatch, tmp_
 def test_all_flat_cameras_mark_and_return_nonzero(monkeypatch, tmp_path):
     env, scene, sim, doc, rc = _run_fake_render(
         monkeypatch, tmp_path, "drawer",
-        flat_cameras=frozenset({"d435", "d405", "pi_wide"}), expect_rc=1, check_pixels=False,
+        flat_cameras=frozenset({"d435", "d405", "pi_wide", "pi_wide_link6"}), expect_rc=1, check_pixels=False,
     )
     assert rc == 1
     for pose in doc["poses"].values():
-        assert pose["flat_cameras"] == sorted(["d435", "d405", "pi_wide"])
+        assert pose["flat_cameras"] == sorted(["d435", "d405", "pi_wide", "pi_wide_link6"])
         assert pose["target"]["d405"]["flat"] is True
 
 

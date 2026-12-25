@@ -1,8 +1,9 @@
 # Single source of policy camera mount, optics, look poses and candidate metadata.
 # Numbers: pos/rot in the parent arm link (ROS optical: +Z forward, +X right, +Y down; xyzw).
-# square centre crop of min(W,H) then 224 px; field_of_view_deg is [horizontal, vertical] after the crop.
+# square centre crop of min(W,H) then the candidate resolution (S24 224 px; pi_wide_link6 384 px);
+# field_of_view_deg is [horizontal, vertical] after the crop.
 schema: 1
-selected: d405
+selected: pi_wide_link6
 
 camera_candidates:
   d435:
@@ -42,6 +43,22 @@ camera_candidates:
     pos_xyz: [0.06, 0.0, -0.06]
     rot_xyzw: [0.35355339, 0.35355339, 0.61237244, 0.61237244]
     resolution: 224
+    optics:
+      focal_length: 24.0
+      focus_distance: 400.0
+      horizontal_aperture: 33.342236
+      clipping_range: [0.05, 1000.0]
+    field_of_view_deg: [69.57, 67.00]
+    sensor_field_of_view_deg: [102.0, 67.0]
+    data_sheet_url: https://pip-assets.raspberrypi.com/categories/786-raspberry-pi-camera-module-3/documents/RP-008151-DS-1-camera-module-3-product-brief.pdf
+    housing_size_m: [0.025, 0.024, 0.0115]
+    mass_kg: 0.0055
+
+  pi_wide_link6:  # S25 choice: same lens on link6, upright, 36 deg pitch in link6, 384 px
+    parent_link: link6
+    pos_xyz: [0.04, -0.04, 0.15]
+    rot_xyzw: [-0.63003676, 0.63003676, -0.32101976, 0.32101976]
+    resolution: 384
     optics:
       focal_length: 24.0
       focus_distance: 400.0

@@ -15,8 +15,8 @@ from common.cerberus_description.sensors import arm_camera_config as cam
 def test_policy_camera_config_is_single_source_and_valid():
     cfg = cam.load_policy_camera_config()
     assert cfg["schema"] == cam.POLICY_CAMERA_SCHEMA
-    assert cfg["selected"] == "d405"
-    assert set(cfg["camera_candidates"]) == {"d435", "d405", "pi_wide"}
+    assert cfg["selected"] == "pi_wide_link6"
+    assert set(cfg["camera_candidates"]) == {"d435", "d405", "pi_wide", "pi_wide_link6"}
     assert set(cfg["look_poses"]) == {"drawer", "pick", "place", "floor_pick"}
     for name, values in cfg["look_poses"].items():
         assert len(values) == 6, name
@@ -32,7 +32,8 @@ def test_policy_camera_config_is_single_source_and_valid():
         assert float(entry["mass_kg"]) > 0
         assert str(entry["data_sheet_url"]).startswith("http")
     bounds = {name: e["parent_link"] for name, e in cfg["camera_candidates"].items()}
-    assert bounds == {"d435": "link6", "d405": "link5", "pi_wide": "link5"}
+    assert bounds == {"d435": "link6", "d405": "link5", "pi_wide": "link5", "pi_wide_link6": "link6"}
+    assert cfg["camera_candidates"]["pi_wide_link6"]["resolution"] == 384
 
 
 def test_candidate_prim_paths_follow_parent_link():
@@ -49,7 +50,7 @@ def test_candidate_prim_paths_follow_parent_link():
 
 def test_candidate_specs_contain_all_named_cameras():
     specs = cam.candidate_camera_specs(config=cam.load_policy_camera_config())
-    assert set(specs) == {"d435", "d405", "pi_wide"}
+    assert set(specs) == {"d435", "d405", "pi_wide", "pi_wide_link6"}
     assert all(spec["data_types"] == ["rgb", "depth"] for spec in specs.values())
     assert cam.arm_link_prim_path("base_link") == cam.ROBOT_PRIM_PATH + "/Geometry/base/base_link"
     with pytest.raises(ValueError, match="ARX5 arm link"):

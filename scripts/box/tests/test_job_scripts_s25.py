@@ -112,15 +112,15 @@ def test_s25_video_names_follow_replay_label_and_mark_test_said(tmp_path):
     old2.write_bytes(b"video")
     clips = [
         {"name": "go2_arx5_joint_body_v4__standing_floor__ep00__not_reached",
-         "out": str(old1), "status": "RECORDED", "label": "not_reached",
+         "out": f"{box_jobs.CONTAINER_DATA}/videos/{old1.name}", "status": "RECORDED", "label": "not_reached",
          "bodies": [{"body": "go2_arx5_joint_body_v4", "expected_label": "not_reached",
                      "replay_label": "reached"}]},
         {"name": "go2_arx5_joint_body_v4__box_20__ep01__success",
-         "out": str(old2), "status": "RECORDED", "label": "success",
+         "out": f"{box_jobs.CONTAINER_DATA}/videos/{old2.name}", "status": "RECORDED", "label": "success",
          "bodies": [{"body": "go2_arx5_joint_body_v4", "expected_label": "success",
                      "replay_label": "success"}]},
     ]
-    changes = box_jobs._rename_clips_by_replay(out, clips)
+    changes = box_jobs._rename_clips_by_replay(out, clips, tmp_path)
     new1 = out / ("go2_arx5_joint_body_v4__standing_floor__ep00__reached"
                   "__test_said_not_reached.mp4")
     assert new1.is_file() and not old1.exists()

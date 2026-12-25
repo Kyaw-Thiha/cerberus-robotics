@@ -3203,7 +3203,8 @@ def cmd_final_tests_s25(args: argparse.Namespace) -> int:
 
 
 # ---- S25 J5 replay-labelled video names ---------------------------------------------------------
-def _rename_clips_by_replay(out_dir: Path, clips: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _rename_clips_by_replay(out_dir: Path, clips: list[dict[str, Any]],
+                            data_dir: Path) -> list[dict[str, Any]]:
     """Rename recorded clips after the replay's own label; mark differing test label."""
     changes: list[dict[str, Any]] = []
     for clip in clips:
@@ -3231,7 +3232,7 @@ def _rename_clips_by_replay(out_dir: Path, clips: list[dict[str, Any]]) -> list[
             new_name += f"__test_said_{expected}"
         if new_name == old_name and clip.get("test_said_label") == (expected if replay != expected else None):
             continue
-        old_out = Path(str(clip.get("out") or (out_dir / f"{old_name}.mp4")))
+        old_out = to_host(str(clip.get("out") or (out_dir / f"{old_name}.mp4")), data_dir)
         suffix = old_out.suffix or ".mp4"
         new_out = old_out.with_name(f"{new_name}{suffix}")
         if old_out != new_out and old_out.is_file():
@@ -3375,7 +3376,7 @@ def cmd_body_videos_s25(args: argparse.Namespace) -> int:
         if practice.get("json") and Path(practice["json"]).is_file():
             doc_p = read_json(Path(practice["json"])) or {}
             p_clips = doc_p.get("clips") if isinstance(doc_p.get("clips"), list) else []
-            _rename_clips_by_replay(practice_out, p_clips)
+            _rename_clips_by_replay(practice_out, p_clips, data)
             practice["clips"] = p_clips
             practice["replay_differs"] = doc_p.get("replay_differs")
     if args.dry_run:
@@ -3385,7 +3386,7 @@ def cmd_body_videos_s25(args: argparse.Namespace) -> int:
         return 0
     doc = read_json(main_json)
     clips = doc.get("clips") if isinstance(doc, dict) and isinstance(doc.get("clips"), list) else []
-    renames = _rename_clips_by_replay(out_dir, clips)
+    renames = _rename_clips_by_replay(out_dir, clips, data)
     recorded = [c for c in clips if isinstance(c, dict)
                 and str(c.get("status", "")).upper().startswith("RECORDED")]
     skipped = [c.get("name") for c in clips if isinstance(c, dict)

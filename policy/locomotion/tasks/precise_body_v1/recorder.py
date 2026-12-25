@@ -14,6 +14,7 @@ import numpy as np
 import yaml
 
 from policy.interfaces.body_command import HAND_POSE_BASE_VEL
+from policy.locomotion.eval import body_common as common
 
 ARM_JOINT_NAMES: tuple[str, ...] = ("joint1", "joint2", "joint3", "joint4", "joint5", "joint6")
 UNITS: dict[str, str] = {
@@ -156,9 +157,12 @@ def record_rollout(
     episode_ids = np.zeros(num_envs, dtype=np.int32)
 
     out = env.reset()
-    obs = out[0] if isinstance(out, tuple) else out
+    obs, extras = common.unpack_observations(out)
     if hasattr(env, "get_observations"):
-        obs = env.get_observations()
+        obs, extras = common.unpack_observations(env.get_observations())
+    mapping = common.action_mapping()
+    offset = torch.as_tensor(mapping["offset"], dtype=torch.float32)
+    scale = torch.as_tensor(mapping["scale"], dtype=torch.float32)
     body.reset(list(range(num_envs)))
 
     chunks: dict[str, list[np.ndarray]] = {name: [] for name in REQUIRED_ARRAYS if name != "episode_id"}
@@ -172,9 +176,15 @@ def record_rollout(
                 values.append(frame[name])
         ep_chunks.append(frame["episode_id"])
         command_t = _command_tensor(raw_env, torch)
-        actions = body.act(obs, command_t)
-        obs, _reward, dones, _extras = env.step(actions)
+        policy_obs, depth = common.split_observation(obs, extras)
+        body_obs = policy_obs if depth is None else {"policy": policy_obs, "depth": depth}
+        # Bodies return joint targets; the env takes scaled offsets from the default pose.
+        targets = body.act(body_obs, command_t)
+        actions = (targets - offset.to(targets)) / scale.to(targets)
+        obs, _reward, dones, extras = env.step(actions)
         done_np = _to_np(dones).astype(bool).reshape(num_envs)
+        if done_np.any():
+            body.reset(np.flatnonzero(done_np).tolist())
         chunks["done"].append(done_np)
         episode_ids = episode_ids + done_np.astype(np.int32)
 

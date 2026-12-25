@@ -26,6 +26,9 @@ RESULT_REL = "results/second_lane.json"
 SECOND_LANE_PREFIX = "cerberus_lane2_"
 DEFAULT_LANE_PREFIX = "cerberus_lane2_j3b"
 GPU_SAMPLE_INTERVAL_S = 5.0
+LANE_CACHE_SUFFIX = "-lane2"
+# J3h and the helper may both pause or resume the lane; the second request is not a failure.
+_ALREADY_DONE = {"pause": "already paused", "unpause": "is not paused"}
 
 
 def _read_json(path: Path) -> dict[str, Any] | None:
@@ -112,10 +115,12 @@ def _docker_action(action: str, names: list[str], *,
     out: list[dict[str, Any]] = []
     for name in names:
         proc = _docker_run([action, name], timeout=timeout, docker_bin=docker_bin)
+        stderr = "" if proc is None else (proc.stderr or "").strip()
+        already = action in _ALREADY_DONE and _ALREADY_DONE[action] in stderr.lower()
         out.append({"name": name, "action": action,
                     "rc": None if proc is None else proc.returncode,
-                    "ok": bool(proc is not None and proc.returncode == 0),
-                    "stderr": "" if proc is None else (proc.stderr or "").strip()[:200]})
+                    "ok": bool(proc is not None and (proc.returncode == 0 or already)),
+                    "stderr": stderr[:200]})
     return out
 
 
@@ -593,6 +598,8 @@ class SecondLaneRunner:
     def _spawn_j3b(self) -> None:
         env = os.environ.copy()
         env["QUEUE_CONTAINER_NAME"] = self.lane_prefix
+        # Two live containers must not share the Kit/shader caches (see scripts/host/vm_container.sh).
+        env["CERBERUS_CACHE_SUFFIX"] = LANE_CACHE_SUFFIX
         self.j3b_log.parent.mkdir(parents=True, exist_ok=True)
         with self.j3b_log.open("a", encoding="utf-8") as fh:
             fh.write(f"\n[second_lane] starting J3b try={self.tries} argv={shlex.join(self.argv)}\n")

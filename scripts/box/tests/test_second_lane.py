@@ -446,3 +446,37 @@ def test_phase_speed_excludes_quick_test_gap(tmp_path):
     assert detail["speed"] == pytest.approx(600.0, rel=0.05)
     assert detail["excluded_pause_intervals"] == 1
     assert detail["excluded_pause_wall_s"] == pytest.approx(120.0)
+
+
+def test_pausing_a_paused_lane_is_not_a_failure(monkeypatch):
+    def fake_run(args, **_kwargs):
+        text = {"pause": "Error response from daemon: container x is already paused",
+                "unpause": "Error response from daemon: Container x is not paused"}[args[0]]
+        return subprocess.CompletedProcess(args, 1, "", text)
+
+    monkeypatch.setattr(second_lane, "_docker_run", fake_run)
+    assert second_lane.docker_pause_names(["x"]) and second_lane.docker_unpause_names(["x"])
+    monkeypatch.setattr(second_lane, "_docker_run",
+                        lambda args, **_k: subprocess.CompletedProcess(args, 1, "", "no such container"))
+    assert not second_lane.docker_pause_names(["x"])
+
+
+def test_j3b_gets_its_own_kit_cache(tmp_path, monkeypatch):
+    seen = {}
+
+    class FakeProc:
+        pid = 1
+
+    def fake_popen(argv, **kwargs):
+        seen.update(kwargs["env"])
+        return FakeProc()
+
+    monkeypatch.delenv("CERBERUS_CACHE_SUFFIX", raising=False)
+    monkeypatch.setattr(second_lane.subprocess, "Popen", fake_popen)
+    helper = object.__new__(second_lane.SecondLaneRunner)
+    helper.lane_prefix, helper.j3b_log, helper.tries, helper.argv = "lane", tmp_path / "x.log", 0, ["true"]
+    helper.j3b_started_mono, helper.now = 0.0, lambda: 0.0
+    helper._update_state = lambda **_k: None
+    helper.log = lambda _m: None
+    helper._spawn_j3b()
+    assert seen["CERBERUS_CACHE_SUFFIX"] == "-lane2"

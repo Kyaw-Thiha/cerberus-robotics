@@ -120,6 +120,24 @@ def test_record_rollout_captures_full_transitions_and_writes_metadata(tmp_path):
     np.testing.assert_allclose(ep["body_height"], arrays["body_height"][:, 0], atol=1e-6)
 
 
+def test_env_moves_to_the_joint_targets_the_body_asked_for():
+    body_name = "go2_arx5_joint_body_v1"
+    raw = fake_env_src.FakeEnv(2, common.load_card(body_name))
+    mapping = common.action_mapping()
+    target = torch.as_tensor(mapping["offset"], dtype=torch.float32).repeat(2, 1)
+    target[:, 12:] += torch.tensor([0.1, 0.2, 0.3, -0.1, -0.2, 0.1])
+
+    class FixedBody:
+        def reset(self, env_ids=None):
+            pass
+
+        def act(self, obs, command):
+            return target.clone()
+
+    recorder.record_rollout(FixedBody(), fake_env_src.Wrapper(raw), steps=1, body_name=body_name)
+    np.testing.assert_allclose(torch.cat([raw.leg_target, raw.arm_target], dim=-1), target, atol=1e-5)
+
+
 def test_write_shard_rejects_missing_or_bad_arrays(tmp_path):
     rollout = {
         "arrays": {

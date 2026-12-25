@@ -148,6 +148,9 @@ def test_dry_engine_does_not_clear_effort_and_off_guard_catches_stale():
     mod = _load()
     engine = mod.DryRunEngine(2, arm_joint_ids=list(range(6)))
     q = torch.zeros((2, 6), dtype=torch.float64)
+    with pytest.raises(AssertionError, match="select"):
+        engine.zero_effort_targets()
+    engine.select(0.0)
     with mod._config_switch("on"):
         engine.zero_effort_targets()
         engine.reset_state(q, 0.0, 0.0, switch_on=True)

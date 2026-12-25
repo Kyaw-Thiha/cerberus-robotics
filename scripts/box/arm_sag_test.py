@@ -238,6 +238,7 @@ def _run_case(engine, pose_q: torch.Tensor, names: list[str], tilt_deg: float, p
               switch: str, settle_steps: int, sample_steps: int) -> dict[str, Any]:
     with _config_switch(switch):
         before = len(getattr(engine, "effort_writes", []))
+        engine.select(tilt_deg)
         engine.zero_effort_targets()
         if switch == "off":
             start_max = float(engine.effort_target().abs().max())
@@ -282,11 +283,17 @@ class DryRunEngine:
         self.body_names = ["base", "eef_link"]
         self.data = _DryData(n)
         self.actuators = _DryActuators(n, self.joint_names, self.arm_ids)
+        self.selected_tilt: float | None = None
         self.effort_writes: list[tuple[torch.Tensor, torch.Tensor]] = []
         self.position_writes: list[torch.Tensor] = []
         self.actuators.applied_effort.torch = self.data.applied_torque
 
+    def select(self, tilt_deg: float) -> None:
+        """Pick the robot for this case; effort calls before this fail, as in the simulator."""
+        self.selected_tilt = float(tilt_deg)
+
     def zero_effort_targets(self) -> None:
+        assert self.selected_tilt is not None, "select() a robot first"
         gravity.clear_arm_gravity_compensation(self, self.arm_ids_t)
 
     def effort_target(self) -> torch.Tensor:
@@ -430,7 +437,7 @@ class _IsaacEngine:
                 "default_masses": _as_tensor(robot.data.body_mass).clone(),
             }
 
-    def _select(self, tilt_deg: float):
+    def select(self, tilt_deg: float):
         key = float(tilt_deg)
         if key not in self.robots:
             raise ValueError(f"tilt {tilt_deg} not in {sorted(self.robots)}")
@@ -448,7 +455,7 @@ class _IsaacEngine:
 
     def reset_state(self, pose_q, tilt_deg, payload_kg, *, switch_on: bool) -> None:
         del switch_on
-        robot, meta = self._select(tilt_deg)
+        robot, meta = self.select(tilt_deg)
         n = self.num_envs
         env_ids = torch.arange(n, dtype=torch.long, device=robot.device)
         q_all = _as_tensor(robot.data.default_joint_pos).clone().to(torch.float32)

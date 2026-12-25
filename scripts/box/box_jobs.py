@@ -3641,7 +3641,9 @@ def cmd_practice_train_s25(args: argparse.Namespace) -> int:
     dataset_raw = getattr(args, "dataset", None)
     if not dataset_raw:
         j2 = read_json(work / "results" / "J2.json") or {}
-        raw_dir = j2.get("rollouts_dir")
+        # A J2 that hit its time limit writes no result, but its finished shards are usable.
+        recorded = work / "runs" / "J2" / "rollouts"
+        raw_dir = j2.get("rollouts_dir") or (str(recorded) if any(recorded.glob("*.npz")) else None)
         if isinstance(raw_dir, str) and raw_dir:
             dataset_raw = raw_dir
         else:

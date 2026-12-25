@@ -2,13 +2,13 @@
 """Record deterministic drawer teacher rollouts with the selected arm wrist camera as ``rl_teacher`` demos.
 
 The teacher is a trained ``articulated_open`` Lab-recipe checkpoint (closed drawer start, pinned
-Go2 base). The environment's optional camera rig (``recipe.cameras: true``) renders 224x224 RGB
+Go2 base). The environment's optional camera rig (``recipe.cameras: true``) renders RGB at the selected policy camera resolution
 TiledCamera frames; only episodes satisfying the pre-registered predicate (>=33% of range held
 1.0 s; 75% stored as a secondary metric) are written in the pick_place HDF5 layout. Simulator
 paths are **UNTESTED IN SIMULATOR**; CPU helpers/dry-run are tested.
 
 Per demo: data/demo_N/{actions (T,7), actions_full (T,10), obs/{joint_pos,joint_vel,eef_pos,
-eef_quat,gripper_pos}, camera_obs/wrist_cam_rgb uint8 (T,224,224,3),
+eef_quat,gripper_pos}, camera_obs/wrist_cam_rgb uint8 (T,H,H,3),
 initial_state/articulation/{robot,cabinet}/..., states/articulation/{robot,cabinet}/...,
 states/drawer_joint_pos (T,1)}. attrs: data_source='rl_teacher', predicate_version, success,
 max_fraction, teacher_checkpoint, control_rate_hz, env_id.
@@ -47,8 +47,18 @@ DEFAULT_TEACHER_YAML = (
 AUTO_NUM_ENVS: tuple[int, ...] = (16, 8, 4)  # camera memory budget fallback order
 CONTROL_RATE_HZ = 20.0
 CONTROL_DT_S = 0.05
-CAMERA_RESOLUTION = 224
-IMAGE_SHAPE = (224, 224, 3)
+def _selected_camera_resolution() -> int:
+    from common.cerberus_description.sensors.arm_camera_config import (
+        load_policy_camera_config,
+        policy_camera_entry,
+    )
+
+    _name, entry = policy_camera_entry(config=load_policy_camera_config())
+    return int(entry["resolution"])
+
+
+CAMERA_RESOLUTION = _selected_camera_resolution()
+IMAGE_SHAPE = (CAMERA_RESOLUTION, CAMERA_RESOLUTION, 3)
 CAMERA_KEYS: tuple[str, ...] = ("wrist_cam_rgb",)
 CAMERA_SCENE = {"wrist_cam_rgb": "wrist_cam"}
 OBS_KEYS: tuple[str, ...] = ("joint_pos", "joint_vel", "eef_pos", "eef_quat", "gripper_pos")
@@ -297,7 +307,7 @@ def write_episode_group(
             raise ValueError(f"camera_obs missing required key {key!r}")
         a = np.asarray(cameras[key])
         if a.shape != (T, *IMAGE_SHAPE):
-            raise ValueError(f"camera_obs/{key} must be ({T}, 224, 224, 3), got {a.shape}")
+            raise ValueError(f"camera_obs/{key} must be ({T}, {IMAGE_SHAPE[0]}, {IMAGE_SHAPE[1]}, 3), got {a.shape}")
         if a.dtype != np.uint8:
             raise ValueError(f"camera_obs/{key} must be uint8 RGB, got {a.dtype}")
     ep.attrs["data_source"] = data_source

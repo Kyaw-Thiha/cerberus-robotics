@@ -1,0 +1,81 @@
+from pathlib import Path
+
+import pytest
+
+from policy.manipulation.demo_collection import scenes
+
+REPO = Path(__file__).resolve().parents[4]
+
+
+def test_demo_and_test_seeds_are_disjoint():
+    demo = set(scenes.DEMO_SEEDS)
+    tests = set(scenes.TEST_SEEDS)
+    smoke = set(scenes.SMOKE_SEEDS)
+    assert len(demo) == len(scenes.DEMO_SEEDS) == 200
+    assert demo.isdisjoint(tests)
+    assert demo.isdisjoint(smoke)
+    assert tests.isdisjoint(smoke)
+
+
+def test_drawn_layouts_differ_between_demo_and_test_seeds():
+    for skill in scenes.SKILLS:
+        demo_layouts = scenes.layouts_for(skill, scenes.DEMO_SEEDS[:10])
+        test_layouts = scenes.layouts_for(skill, scenes.TEST_SEEDS[:10])
+        demo_poses = [tuple(l["object_pos"]) for l in demo_layouts]
+        test_poses = [tuple(l["object_pos"]) for l in test_layouts]
+        assert set(demo_poses).isdisjoint(set(test_poses))
+        assert len(set(demo_poses)) == len(demo_poses)
+
+
+def test_nested_demo_subsets_are_prefixes_of_one_shuffled_list():
+    for skill in scenes.SKILLS:
+        subsets = scenes.nested_demo_subsets(skill)
+        assert sorted(subsets) == [25, 50, 100, 200]
+        full = scenes.shuffled_demo_seeds(skill)
+        assert len(full) == 200 and set(full) == set(scenes.DEMO_SEEDS)
+        for prev, count in zip((0, 25, 50, 100), (25, 50, 100, 200)):
+            assert subsets[count] == full[:count]
+            assert subsets[count][:prev] == (subsets[prev] if prev else ())
+
+
+def test_floor_pick_objects_are_in_range_and_angle():
+    for seed in scenes.TEST_SEEDS[:50]:
+        lay = scenes.sample_layout("floor_pick", seed)
+        assert 0.35 - 1e-9 <= lay["grasp_distance_m"] <= 0.75 + 1e-9
+        assert -45.0 - 1e-9 <= lay["grasp_angle_deg"] <= 45.0 + 1e-9
+        # object is exactly that far from the base centre along the heading + angle
+        dx = lay["object_pos"][0] - lay["robot_pos"][0]
+        dy = lay["object_pos"][1] - lay["robot_pos"][1]
+        assert abs((dx * dx + dy * dy) ** 0.5 - lay["grasp_distance_m"]) < 1e-9
+
+
+def test_counter_pick_reuses_pick_place_kitchen():
+    for seed in scenes.TEST_SEEDS[:20]:
+        lay = scenes.sample_layout("counter_pick", seed)
+        assert lay["scene_id"] == scenes.COUNTER_SCENE_ID == "lightwheel:1:1"
+        assert lay["robot_yaw"] == 0.0
+        assert lay["support_z"] == 0.30
+        assert "dex_cube" not in lay["object"]
+
+
+def test_objects_not_used_by_drawer_pick_place_or_place():
+    scenes.validate_scene_tables()
+    excluded = {v for values in scenes.EXCLUDED_ASSETS.values() for v in values}
+    for object_name in scenes.SKILL_OBJECTS.values():
+        assert object_name not in excluded
+    assert "dex_cube" in scenes.EXCLUDED_ASSETS["pick_place"]
+    assert "go2_arx5_plate" in scenes.EXCLUDED_ASSETS["place"]
+
+
+def test_object_paths_exist_in_arena_object_library_and_fit_gripper():
+    library = REPO / "third_party/IsaacLab-Arena/isaaclab_arena/assets/object_library.py"
+    text = library.read_text(encoding="utf-8")
+    for name, spec in scenes.OBJECT_SPECS.items():
+        assert spec["usd_path"] in text, f"{name} usd_path not found in object_library.py"
+        assert spec["grasp_width_m"] < 0.088
+
+
+def test_seed_list_lookup():
+    assert scenes.seed_list("demos_smoke") == scenes.SMOKE_SEEDS
+    with pytest.raises(ValueError, match="unknown seed list"):
+        scenes.seed_list("nope")

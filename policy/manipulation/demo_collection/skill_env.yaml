@@ -1,0 +1,7 @@
+# Simulator-side numbers for the object-lift skill demos (whole-body play env).
+settle_time_s: 1.0
+object_rest_tolerance_m: 0.01     # settled object must be within this of its layout place
+finger_contact_force_n: 0.5       # filtered finger-object force above this counts as contact
+record_write_interval_sim_s: 5.0  # flush summary + finished episodes this often in sim time
+max_episode_steps: 900
+camera_warmup_renders: 2

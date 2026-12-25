@@ -1,0 +1,29 @@
+# Scripted expert numbers shared by floor_pick and counter_pick. Positions are in the shared
+# heading frame; every phase moves its path point at a constant speed in m/s.
+control_dt_s: 0.02                # policy step dt read from the env; asserted by the runner
+expert_every_k: 1                 # expert + recording every k-th policy step; dt = k * step_dt
+approach_height_m: 0.10
+approach_speed_m_s: 0.25
+descend_speed_m_s: 0.08
+lift_speed_m_s: 0.08
+# Grasp pitch by object distance (heading-frame horizontal distance from the base centre).
+# S24 hold map (outputs/s24_status/checks/hold.md, floor_pick_map): 45 deg is best beyond 0.45 m
+# and the only pitch that reaches 0.75 m; nearer picks work at 60 deg.
+grasp_pitch_table:
+  - {max_distance_m: 0.45, pitch_deg: 60.0}
+  - {max_distance_m: 0.80, pitch_deg: 45.0}
+grasp_z_offset_m: 0.0             # grasp at the object's middle
+min_grasp_floor_clearance_m: 0.02  # never command the hand centre closer than this to the floor
+max_path_step_m: 0.015            # per-step cap on its own command jump (safety clip)
+integral_gain_per_s: 1.5          # slow integral correction of (path point - actual hand)
+max_integral_m: 0.05              # clamp on the integral correction (a few cm)
+path_done_tol_m: 0.002
+pos_tol_m: 0.01                   # phase advance when the actual hand is this close to the goal
+fine_pos_tol_m: 0.008
+close_steps: 30
+lift_margin_m: 0.05               # lift to lift_height_m + margin above the settled start height
+hold_margin_s: 0.2                # hold past hold_time_s so finite sampling still passes
+noise_std_m: 0.003                # small added noise on the commanded hand position
+noise_std_rad: 0.01               # small random rotation on the commanded quaternion
+retry_limit: 1
+max_phase_steps: 600

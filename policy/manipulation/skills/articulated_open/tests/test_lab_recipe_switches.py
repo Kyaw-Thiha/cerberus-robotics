@@ -94,18 +94,26 @@ def test_lab_reward_params_thresholds_match_franka_cabinet_source():
 
 
 def test_drawer_camera_specs_are_selected_arm_camera_only():
+    from common.cerberus_description.sensors.arm_camera_config import (
+        load_policy_camera_config,
+        policy_camera_entry,
+    )
+
+    _name, entry = policy_camera_entry(config=load_policy_camera_config())
     specs = env_cfg.drawer_camera_specs()
     assert set(specs) == {"wrist_cam"}
     spec = specs["wrist_cam"]
-    assert spec["height"] == spec["width"] == 224
+    assert spec["height"] == spec["width"] == env_cfg.DRAWER_CAMERA_RESOLUTION == int(entry["resolution"])
     assert spec["data_types"] == ["rgb", "depth"]
     assert spec["convention"] == "ros"
     assert float(np.linalg.norm(spec["rot"])) == pytest.approx(1.0, abs=1e-6)
-    assert spec["prim_path"].endswith("/link5/wrist_cam")
-    assert spec["parent_link"] == "link5"
-    assert spec["pos"] == pytest.approx((0.055, 0.025, -0.06), abs=1e-6)
-    assert spec["focal_length"] == 24.0
-    assert spec["horizontal_aperture"] == pytest.approx(25.62423, abs=1e-5)
+    assert spec["parent_link"] == entry["parent_link"]
+    assert spec["prim_path"].endswith(f"/{entry['parent_link']}/wrist_cam")
+    assert spec["pos"] == pytest.approx(tuple(entry["pos_xyz"]), abs=1e-6)
+    assert spec["focal_length"] == pytest.approx(float(entry["optics"]["focal_length"]))
+    assert spec["horizontal_aperture"] == pytest.approx(
+        float(entry["optics"]["horizontal_aperture"]), abs=1e-5
+    )
     assert "global_cam" not in specs
 
 

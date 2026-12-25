@@ -90,7 +90,14 @@ FINGER_FRAME_OFFSET_XYZ = {
 
 
 # Optional drawer teacher camera rig (recipe.cameras=false by default; training unaffected).
-DRAWER_CAMERA_RESOLUTION = 224
+# One image size for all skills: the selected policy camera's resolution from policy_camera.yaml.
+def selected_camera_resolution() -> int:
+    cfg = load_policy_camera_config()
+    _name, entry = policy_camera_entry(config=cfg)
+    return int(entry["resolution"])
+
+
+DRAWER_CAMERA_RESOLUTION = selected_camera_resolution()
 
 
 def drawer_camera_specs() -> dict[str, dict[str, Any]]:
@@ -102,6 +109,19 @@ def drawer_camera_specs() -> dict[str, dict[str, Any]]:
     )
     validate_policy_cameras({name: {"prim_path": spec["prim_path"], "parent_link": spec["parent_link"]}})
     return {"wrist_cam": spec}
+
+
+def look_pose_joint_pos(key: str) -> dict[str, float]:
+    """Arm joint targets (by name) of a named look pose in policy_camera.yaml."""
+    poses = load_policy_camera_config().get("look_poses") or {}
+    if key not in poses:
+        raise ValueError(f"policy_camera.yaml has no look pose {key!r}; known: {sorted(poses)}")
+    values = poses[key]
+    if len(values) != len(ARX5_ARM_JOINTS):
+        raise ValueError(
+            f"look pose {key!r} must have {len(ARX5_ARM_JOINTS)} joints, got {len(values)}"
+        )
+    return {name: float(value) for name, value in zip(ARX5_ARM_JOINTS, values)}
 
 
 def cabinet_usd_path(default_usd: str, env: Mapping[str, str] | None = None) -> str:
@@ -377,6 +397,7 @@ RECIPE_DEFAULTS: dict[str, Any] = {
     "arm_joint_velocity_limit": LAB_ARM_JOINT_VELOCITY_LIMIT_RAD_S,
     "cameras": False,
     "free_base_obs_mode": "raw",
+    "start_look_pose": None,
     "switches": {name: False for name in SWITCH_NAMES},
 }
 _RECIPE_KEYS = frozenset(RECIPE_DEFAULTS) | {"switches"}
@@ -423,6 +444,13 @@ def recipe_config(teacher_cfg: Mapping[str, Any] | None = None) -> dict[str, Any
                 f"recipe.cameras must be a boolean, got {block['cameras']!r}"
             )
         out["cameras"] = block["cameras"]
+    if "start_look_pose" in block:
+        key = block["start_look_pose"]
+        if key is not None and (not isinstance(key, str) or not key.strip()):
+            raise ValueError(
+                f"recipe.start_look_pose must be a non-empty string or null, got {key!r}"
+            )
+        out["start_look_pose"] = None if key is None else key.strip()
     if "free_base_obs_mode" in block:
         mode = block["free_base_obs_mode"]
         if mode not in ("raw", "pinned_distribution"):
@@ -661,7 +689,7 @@ if _HAS_ISAACLAB:
             return self._hold_steps >= need
 
     def _drawer_tiled_camera_cfg(spec: Mapping[str, Any]) -> Any:
-        """Build one 224x224 RGB TiledCameraCfg from a pure drawer_camera_specs() entry."""
+        """Build one square RGB TiledCameraCfg from a pure drawer_camera_specs() entry."""
         return TiledCameraCfg(
             prim_path=str(spec["prim_path"]),
             update_period=0.0,
@@ -862,6 +890,13 @@ if _HAS_ISAACLAB:
                 init_state=GO2_ARX5_CFG.init_state.replace(pos=layout.ROBOT_BASE_POS),
                 soft_joint_pos_limit_factor=LAB_SOFT_JOINT_POS_LIMIT_FACTOR,
             )
+            if recipe.get("start_look_pose"):
+                pose = look_pose_joint_pos(str(recipe["start_look_pose"]))
+                joint_pos = dict(robot_cfg.init_state.joint_pos)
+                joint_pos.update(pose)
+                robot_cfg = robot_cfg.replace(
+                    init_state=robot_cfg.init_state.replace(joint_pos=joint_pos)
+                )
             # Lab Franka recipe mapping: arm actuator joint_velocity_limit=0.3 rad/s -> soft vel limits.
             self.scene.robot = with_arm_joint_velocity_limit(
                 robot_cfg, recipe["arm_joint_velocity_limit"]
@@ -973,7 +1008,7 @@ if _HAS_ISAACLAB:
                 self._wire_lab_rewards(task=variant, target_joint=target_joint)
 
         def enable_camera_rig(self) -> Any:
-            """Attach the selected arm-mounted 224x224 RGB policy camera to the scene.
+            """Attach the selected arm-mounted square RGB policy camera to the scene.
 
             Idempotent; call after `load_env_cfg(...)` in an eval harness that needs cameras when
             the loaded teacher config left `recipe.cameras: false`.

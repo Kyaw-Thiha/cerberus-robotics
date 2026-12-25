@@ -307,3 +307,17 @@ Config `joint_body_v3.yaml` is an overlay on v2; half of the robots train on sta
 - Arm camera: one RealSense D405 on link5, chosen by a geometry search and simulator pictures; the only camera any policy may use (`policy_camera.yaml`).
 - Speed lesson: constant rotation matrices and a YAML file were rebuilt on every step; caching them made updates about 28% faster with identical numbers.
 - Test lesson: a target inside the frame is not a visible target. In S23 the gripper hid the drawer handle; visibility is now decided by the depth image.
+
+### Joint body recipe v4 (S25)
+
+Config `joint_body_v4.yaml` is an overlay on v3; flat training is unchanged. All numbers: simulation, one training seed.
+
+- Why v3 was slow on steps: on hard ground 4.48 of 5.06 net reward per second came from holding the arm still, so moving forward paid almost nothing (MEASURED on S24 logs).
+- On hard ground the joint controller holds the arm, the hand rewards are off, and the leg actions alone decide the update. Ours.
+- Extra speed reward on hard ground, `1.2 * exp(-error^2 / 0.25^2)`: a second, narrower bell next to the wide one, as in the Isaac Lab Reach task (BSD-3-Clause). Width and weight are ours.
+- MEASURED (v3 to v4, 1 h 51 min of training, n = 256): 15 cm stairs up 40.6% to 100%, down 0% to 100%, 20 cm box 2.7% to 100%, at 0.46 to 0.52 m/s. Normal targets 96.5% to 98.1% (n = 1,024), floor 87.5% to 97.3%.
+- Test lesson: the test loop cleared old commands and with them the arm lock. The same checkpoint then scored 50% on 15 cm up instead of 100%. Tests must keep every fixed part of the training setup.
+- Arm gravity compensation (replay and random arms only): feed-forward torques from the URDF masses; the hand stays within 0.02 cm of low targets without load (MEASURED, simulator). The real ARX5 SDK has it on by default.
+- Arm camera is now a Pi Camera 3 Wide on link 6 (RGB only): in real scripted grasps the object stays visible from the look pose to the lift.
+- Precise controller rehearsal (QuadArm-VLA, paper only): 581 updates gave 0 to 25% reached, almost all of it a body 6 to 8 cm too low. The paper's squared height penalty is too weak at this scale.
+- Two trainings on one L40: 339 plus 519 updates/h together, 494 for v4 alone.

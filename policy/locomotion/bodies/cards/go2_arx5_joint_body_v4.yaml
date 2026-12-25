@@ -35,8 +35,8 @@ rate_hz: 50
 name: go2_arx5_joint_body_v4
 backend: policy.locomotion.bodies.joint_body:JointBodyV1
 arm_mode: lock
-# v4 starts from the v3 checkpoint; update after the v4 run.
-checkpoint_path: s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt
+# R2 path (candidate: all S25 goals met, one training seed). The arm must stay locked on hard ground.
+checkpoint_path: s25/checkpoints/go2_arx5_joint_body_v4_candidate/checkpoint/model_8554.pt
 checkpoint_available: false
 licence: GPL-3.0
 native_task_id: Isaac-WholeBody-JeploLab3-Play-v1

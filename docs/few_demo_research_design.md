@@ -83,7 +83,7 @@ MEASURED, one training seed, 95% intervals for v3. Source: S24 final report, 202
 
 No fall was at least 99% in every one of these cells. Checkpoint: `go2_arx5_joint_body_v3_partial`. All flat goals met, stairs goal missed: it crosses at about half the asked speed. INFERRED cause: the hand reward on stairs pays for a steady arm and the speed term forgives half speed. S25 locks the arm on hard ground, as QLIMB [6] does, and checks this.
 
-**Checked in S24:** all low targets can be held; floor pick works 0.35 to 0.75 m in front, not at 0.80 m; all tests used the LiDAR student. **Camera:** one RealSense D405 on arm link 5, tilted 33 degrees down, one look pose; margins are thin and the crouched body was not tested.
+**Checked in S24:** all low targets can be held; floor pick works 0.35 to 0.75 m in front, not at 0.80 m; all tests used the LiDAR student. **Camera:** one RealSense D405 on arm link 5, tilted 33 degrees down, one look pose; margins are thin and the crouched body was not tested. **S25:** changed to a Pi Camera 3 Wide on arm link 6 (no depth); in real scripted floor picks the can stays in view from start to lift.
 
 **Open: arm sag.** About 13 cm at the hand on low targets. The joint policy corrects for it. The precise controller drives the arm joints directly and may not. Plan: gravity compensation, one switch, the same for both bodies.
 
@@ -196,7 +196,7 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
 | 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
-| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 for stairs (S25). Conversion: rehearsal in S25, real one NOT RUN |
+| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 (S25, all flat and stair goals met, n = 256 to 1,024, one seed). Conversion: rehearsed in S25, 0 to 25% reached because the body stands 6 to 8 cm too low; real one NOT RUN |
 | 3 | Separate body: train, test alone | Section 6.4 no fall gates | NOT RUN |
 | 4 | Drawer skill, base free, arm camera | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
 | 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |
@@ -261,10 +261,10 @@ At 1.087 USD per hour for one L40S (`n3-L40x1-bigroot`).
 
 | Item | GPU hours | USD |
 |---|---|---|
-| 6a, 24 ACT runs | about 17 to 58 | about 20 to 65 |
+| 6a, 24 ACT runs | S25 timing: 50 h at 100,000 steps, 15 h at 30,000 | about 62 or 24, with demos and tests |
 | 6 in full, 96 ACT runs | about 70 to 230 | about 75 to 250 |
 | Body training, one run | S22: about 3,500 updates at 625 per hour, so 5.6 h. JEPLO reports 12 h on a faster card | see next row |
-| Final bodies, one clean run each (S24 estimate) | 6,500 updates at 465 per hour, about 14 h per body | about 15 per body, 91 for six. Two per GPU may cut this; measured in S25 |
+| Final bodies, one clean run each (S24 estimate) | 6,500 updates at 465 per hour, about 14 h per body | about 15 per body, 91 for six. S25: 494 updates per hour alone, 339 next to a second training, so about 63 for six with two per GPU (INFERRED) |
 | Evaluation, demo recording, midtraining, VLA | not estimated | not estimated |
 
 Kevin approved the first step (6a) in outline on 2026-12-23. Kevin topped up on 2026-12-24; the amount is unknown to the planner. Measure one ACT run in the pilot and update this table before 6a. Agents never extend caps.

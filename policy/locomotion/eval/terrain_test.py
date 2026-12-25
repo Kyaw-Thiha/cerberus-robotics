@@ -704,9 +704,12 @@ def _run_batch(
     n_per = int(group[0]["n"])
     if any(int(c["n"]) != n_per for c in group):
         raise ValueError("cells in one batch must have the same n")
-    num_envs = n_per * len(group)
+    n_scored = n_per * len(group)
+    # The env is sized for the largest batch; spare robots repeat scored ones and are not counted.
+    num_envs = int(env.num_envs)
+    if n_scored > num_envs:
+        raise ValueError(f"batch needs {n_scored} robots, env has {num_envs}")
     steps = max(int(c["steps"]) for c in group)
-    cell_index = np.repeat(np.arange(len(group)), n_per)
     torch_device = torch.device(env.device)
     origins = _cell_origins(env.unwrapped, cfg["cells"])
     poses = [start_poses(cell, cfg) for cell in group]
@@ -718,9 +721,8 @@ def _run_batch(
     finish_dir = np.zeros((num_envs, 2), dtype=np.float64)
     beyond = float(cfg["steer"]["waypoint_beyond_finish_m"])
     for e in range(num_envs):
-        gi = int(cell_index[e])
+        gi, k = divmod(e % n_scored, n_per)
         cell = group[gi]
-        k = e - gi * n_per
         origin = origins[cell["name"]]
         world_xy[e] = (origin[0] + poses[gi]["x"][k], origin[1] + poses[gi]["y"][k])
         world_yaw[e] = poses[gi]["yaw"][k]
@@ -780,13 +782,13 @@ def _run_batch(
     }
     raw = env.unwrapped
     trunk_fn = (lambda raw_env: raw_env._trunk_contact_ground()) if hasattr(raw, "_trunk_contact_ground") else None
-    timeout_hits = np.zeros(num_envs, dtype=np.int64)
+    timeout_hits = np.zeros(n_scored, dtype=np.int64)
 
     def on_step(step: int, raw_env: Any) -> None:
         del step
         timeouts = getattr(raw_env, "reset_time_outs", None)
         if timeouts is not None:
-            mask = torch.as_tensor(timeouts, dtype=torch.bool, device=torch_device).reshape(-1)[:num_envs]
+            mask = torch.as_tensor(timeouts, dtype=torch.bool, device=torch_device).reshape(-1)[:n_scored]
             timeout_hits[:] += mask.detach().cpu().numpy().astype(np.int64)
     log_path = out_dir / "logs" / f"{body_name}_{group[0]['name']}_batch.npz" if write_logs else None
     run = common.run_eval_loop(
@@ -796,7 +798,7 @@ def _run_batch(
         node_kind="terrain_cell",
         node_id="+".join(c["name"] for c in group),
         steps=steps,
-        n_score=num_envs,
+        n_score=n_scored,
         dt=float(cfg["step_dt_s"]),
         gains_spec=card["trained_leg_gains"],
         command=command,
@@ -834,7 +836,7 @@ def _run_batch(
         "timeout_resets": int(timeout_hits.sum()),
         "log": run.get("log"),
         "steps": steps,
-        "envs": num_envs,
+        "envs": n_scored,
         "batch": [c["name"] for c in group],
         "wall_clock_s": None,
     }

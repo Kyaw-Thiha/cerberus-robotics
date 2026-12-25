@@ -1560,7 +1560,7 @@ class KinematicTerrainEnv(FakeEnv):
 def _kinematic_batch(
     tmp_path, cells, *, n=1, climb=True, stand_height=0.25, side_path_offset_m=None,
     tip_envs=(), tip_after=-1, timeout_envs=(), timeout_from_step=-1,
-    record_video=False,
+    record_video=False, spare=0,
 ):
     tcfg = _terrain_config()
     card = _card("go2_arx5_joint_body_v1")
@@ -1573,6 +1573,7 @@ def _kinematic_batch(
         origins_by_name[cell["name"]] = (0.0, col * 9.0)
     names_arr = np.array([[[name] for name in names]] * 2, dtype="<U32")
     cells_by_env = [cell for cell in cells for _ in range(n)]
+    cells_by_env += [cells_by_env[i % len(cells_by_env)] for i in range(spare)]
     raw = KinematicTerrainEnv(
         len(cells_by_env), card, cells_by_env, origins_by_name, climb=climb,
         stand_height=stand_height, side_path_offset_m=side_path_offset_m,
@@ -1614,6 +1615,15 @@ def test_robot_walking_around_the_obstacle_scores_0_on_stairs_and_box(tmp_path):
         assert row["success_rate"] == 0.0, (name, row["success_rate"])
         assert row["reached_finish_rate"] == 1.0  # the line is crossed beside the obstacle
         assert row["lateral_guard"]["pass"] == 0
+
+
+def test_batch_smaller_than_the_env_scores_only_its_own_robots(tmp_path):
+    cells = terrain_test.resolve_cells(_terrain_config(), cells="box_10,box_20", n_override=2)
+    # Robots 4-7 are spares; two of them tip over and must not count.
+    result, raw = _kinematic_batch(tmp_path, cells, n=2, spare=4, tip_envs=(4, 7), tip_after=5)
+    assert raw.num_envs == 8 and result["envs"] == 4
+    for row in result["cells"].values():
+        assert row["n"] == 2 and row["success_rate"] == 1.0 and row["no_fall_rate"] == 1.0
 
 
 def test_robot_that_tips_over_counts_as_a_fall(tmp_path):

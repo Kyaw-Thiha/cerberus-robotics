@@ -721,6 +721,7 @@ if _HAS_ISAACLAB:
         d435: Any = None
         d405: Any = None
         pi_wide: Any = None
+        pi_wide_link6: Any = None
 
     @configclass
     class ActionsCfg:

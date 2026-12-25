@@ -656,6 +656,7 @@ def _build_arena_classes() -> dict[str, type]:
         d435: CameraCfg | None = None
         d405: CameraCfg | None = None
         pi_wide: CameraCfg | None = None
+        pi_wide_link6: CameraCfg | None = None
 
     def _camera_cfg(
         prim_path: str,

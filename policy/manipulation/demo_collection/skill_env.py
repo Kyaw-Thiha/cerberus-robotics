@@ -125,7 +125,7 @@ def configure_scene_cfg(
 ) -> None:
     """Add the skill object, counter, wrist camera, and finger sensors to the scene cfg."""
     import isaaclab.sim as sim_utils
-    from isaaclab.assets import AssetBaseCfg, RigidObjectCfg
+    from isaaclab.assets import RigidObjectCfg
     from isaaclab.sensors import ContactSensorCfg, TiledCameraCfg, CameraCfg
     from isaaclab.utils.assets import ISAAC_NUCLEUS_DIR
 
@@ -153,11 +153,13 @@ def configure_scene_cfg(
         ),
     )
     if skill == "counter_pick":
-        cfg.scene.counter_box = AssetBaseCfg(
+        # A fixed (kinematic) body, so that reset can move it to the robot's terrain origin.
+        cfg.scene.counter_box = RigidObjectCfg(
             prim_path="{ENV_REGEX_NS}/Counter",
-            init_state=AssetBaseCfg.InitialStateCfg(pos=layout.TABLE_CENTER),
+            init_state=RigidObjectCfg.InitialStateCfg(pos=layout.TABLE_CENTER),
             spawn=sim_utils.CuboidCfg(
                 size=layout.TABLE_SIZE,
+                rigid_props=sim_utils.RigidBodyPropertiesCfg(kinematic_enabled=True),
                 collision_props=sim_utils.CollisionPropertiesCfg(),
                 physics_material=sim_utils.RigidBodyMaterialCfg(
                     static_friction=1.0, dynamic_friction=1.0
@@ -444,6 +446,17 @@ class RealSkillEnv:
             root_velocity=torch.zeros((self.num_envs, 6), dtype=torch.float32, device=self.device),
             env_ids=ids,
         )
+        # Robots stand at the terrain origins, not at the simulator's own grid positions.
+        origins_t = torch.as_tensor(env_origins, dtype=torch.float32, device=self.device)
+        if self.skill == "counter_pick":
+            pose = torch.zeros((self.num_envs, 7), dtype=torch.float32, device=self.device)
+            pose[:, :3] = origins_t + torch.tensor(layout.TABLE_CENTER, device=self.device)
+            pose[:, 6] = 1.0
+            self.raw_env.scene["counter_box"].write_root_pose_to_sim_index(root_pose=pose, env_ids=ids)
+        if self.video_cam is not None:
+            eye, target = (torch.tensor(self.video_cfg[key], dtype=torch.float32, device=self.device)
+                           for key in ("eye_xyz", "target_xyz"))
+            self.video_cam.set_world_poses_from_view(origins_t + eye, origins_t + target)
         self.raw_env.scene.write_data_to_sim()
         self.raw_env.sim.forward()
         self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))

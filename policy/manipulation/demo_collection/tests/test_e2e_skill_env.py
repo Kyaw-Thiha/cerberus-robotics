@@ -131,6 +131,11 @@ class FakeObject:
         pass
 
 
+class FakeCounter:
+    def write_root_pose_to_sim_index(self, root_pose, env_ids=None):
+        self.pose = root_pose.detach().cpu().numpy()
+
+
 class FakeSensor:
     def __init__(self, raw):
         self.raw = raw
@@ -148,6 +153,10 @@ class FakeCamera:
         self.rgb = rgb
         self.data = FakeRobotData()
         self.data.output = {}
+        self.view = None
+
+    def set_world_poses_from_view(self, eyes, targets, env_ids=None):
+        self.view = (eyes.detach().cpu().numpy(), targets.detach().cpu().numpy())
 
     def refresh(self):
         self.data.output = {"rgb": FakeProxy(self.rgb)}
@@ -242,7 +251,7 @@ class FakeRawEnv:
         self.sensors = (FakeSensor(self), FakeSensor(self))
         self.scene._entities = {
             "robot": self.robot, "skill_object": self.object, "wrist_cam": self.camera,
-            "video_cam": self.video_cam,
+            "video_cam": self.video_cam, "counter_box": FakeCounter(),
             "finger_left_sensor": self.sensors[0], "finger_right_sensor": self.sensors[1],
         }
         self._robot = self.robot

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import traceback
@@ -98,6 +99,10 @@ def _encode_mp4(path: Path, frames: list[np.ndarray], fps: int, ffmpeg_bin: str)
         raise ValueError("no video frames")
     h, w = frames[0].shape[:2]
     path.parent.mkdir(parents=True, exist_ok=True)
+    if ffmpeg_bin == "ffmpeg" and shutil.which("ffmpeg") is None:
+        import imageio_ffmpeg  # the simulator image ships its own ffmpeg here
+
+        ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
     cmd = [
         ffmpeg_bin, "-y", "-loglevel", "error",
         "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(int(fps)), "-i", "-",

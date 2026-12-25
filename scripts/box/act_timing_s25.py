@@ -453,7 +453,7 @@ def run(args: argparse.Namespace) -> int:
     venv = Path(args.venv).expanduser()
     if not args.skip_bootstrap:
         py = ensure_host_venv(venv)
-        if Path(sys.executable).resolve() != py.resolve():
+        if Path(sys.prefix).resolve() != venv.resolve():  # python links resolve to the same file
             cmd = [str(py), str(Path(__file__).resolve()), *sys.argv[1:], "--skip-bootstrap"]
             if "--venv" not in sys.argv and not any(a.startswith("--venv=") for a in sys.argv):
                 cmd += ["--venv", str(venv)]

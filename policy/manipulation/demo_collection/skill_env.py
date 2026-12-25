@@ -549,8 +549,9 @@ class RealSkillEnv:
         self.raw_env.set_command(hp_t, hq_t, base_lin, base_yaw, env_ids=None)
         targets = self.body.act(self.body_obs, command)
         actions = self._targets_to_actions(targets)
+        finger_target = np.where(gripper > 0.0, float(GRIPPER_OPEN_M), float(GRIPPER_CLOSED_M))
         grip_targets = torch.as_tensor(
-            np.where(gripper[:, None] > 0.0, float(GRIPPER_OPEN_M), float(GRIPPER_CLOSED_M)),
+            np.repeat(finger_target[:, None], len(self.gripper_ids), axis=1),
             dtype=torch.float32,
             device=self.device,
         )

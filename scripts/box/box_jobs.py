@@ -1552,13 +1552,16 @@ def _resolve_config(config: str | None, config_from: str | None, work: Path) -> 
     return doc
 
 
-def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0) -> dict[str, Any]:
+def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0,
+                         helper_pid: Any = None) -> dict[str, Any]:
     """Pause/resume/stop the J3b child via second_lane state (never signals J3)."""
     try:
         from scripts.box import second_lane
     except Exception as exc:  # noqa: BLE001 - second lane must never break J3/J4
         return {"ok": False, "error": str(exc)}
     try:
+        if action == "stop_helper":
+            return {"ok": True, "stopped": second_lane.stop_helper(helper_pid)}
         return {"ok": True, **second_lane.control(work, action, grace_s=grace_s)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
@@ -1582,6 +1585,10 @@ def _spawn_second_lane(args: argparse.Namespace, work: Path, data: Path) -> dict
     existing = read_json(result_path) or {}
     if existing.get("status") not in (None, "pending"):
         return {"started": False, "reason": f"second_lane already finished: {existing.get('status')}"}
+    # A retried J3a must not leave the first try's helper and J3b running next to the new ones.
+    old_state = read_json(work / "runs" / "J3a" / "second_lane_state.json") or {}
+    if _second_lane_control(work, "stop_helper", helper_pid=old_state.get("helper_pid")).get("stopped"):
+        _second_lane_control(work, "stop")
     _prewrite_second_lane_result(work)
     helper = _REPO_ROOT / "scripts" / "box" / "second_lane.py"
     if not helper.is_file():

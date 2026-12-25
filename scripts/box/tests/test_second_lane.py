@@ -480,3 +480,19 @@ def test_j3b_gets_its_own_kit_cache(tmp_path, monkeypatch):
     helper.log = lambda _m: None
     helper._spawn_j3b()
     assert seen["CERBERUS_CACHE_SUFFIX"] == "-lane2"
+
+
+def test_stop_helper_only_kills_a_live_second_lane_helper(tmp_path):
+    script = tmp_path / "second_lane.py"
+    script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+    old = subprocess.Popen([sys.executable, str(script)], start_new_session=True)
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    try:
+        time.sleep(0.5)
+        assert second_lane.stop_helper(old.pid)
+        assert old.wait(timeout=5) != 0
+        assert not second_lane.stop_helper(other.pid) and other.poll() is None
+        assert not second_lane.stop_helper(None)
+    finally:
+        other.kill()
+        other.wait()

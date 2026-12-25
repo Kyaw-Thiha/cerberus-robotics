@@ -212,6 +212,16 @@ def _record_cleanup(work: Path, info: dict[str, Any]) -> None:
     _write_json(path, doc)
 
 
+def stop_helper(pid: Any) -> bool:
+    """Stop an earlier helper process. True when one was still running."""
+    if not isinstance(pid, int) or not _pid_alive(pid):
+        return False
+    cmdline = Path(f"/proc/{pid}/cmdline")
+    if not cmdline.is_file() or b"second_lane.py" not in cmdline.read_bytes():
+        return False
+    return _signal_group(pid, signal.SIGKILL)
+
+
 def pause_running(work: Path, *, docker_bin: str | None = None) -> dict[str, Any]:
     """Pause the live J3b container by prefix; if docker pause fails, stop the lane."""
     st = _read_json(state_path(work)) or {}

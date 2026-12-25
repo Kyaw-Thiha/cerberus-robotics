@@ -107,6 +107,7 @@ class FakeRobot:
         arr = target.detach().cpu().numpy()
         if joint_ids is not None:
             ids = joint_ids.detach().cpu().numpy() if hasattr(joint_ids, "detach") else np.asarray(joint_ids)
+            assert arr.shape[-1] == len(ids), f"target {arr.shape} for {len(ids)} joints (Isaac Lab 3 rejects this)"
             if list(ids) == [18, 19]:
                 self.finger_target[:] = arr[:, :2]
                 return

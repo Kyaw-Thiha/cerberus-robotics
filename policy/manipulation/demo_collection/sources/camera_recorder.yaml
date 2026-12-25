@@ -2,7 +2,7 @@
 # LABEL: camera obs on SUCCESSFUL episodes is UNPROVEN until a GPU run. The q5 diagnostic measured
 # failed-episode camera_obs in an HDF5 (wrist rgb+depth; docs/arena_spike/q5/REPORT.md);
 # the success path uses the same recorder (INFERRED, NOT RUN).
-resolution: 224
+resolution: selected  # selected policy_camera.yaml candidate
 max_buffer_frames: 2000
 success_only: true
 cameras:

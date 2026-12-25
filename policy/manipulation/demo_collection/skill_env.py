@@ -209,6 +209,28 @@ def configure_scene_cfg(
                 filter_prim_paths_expr=[obj_expr],
             ),
         )
+    video_cfg = (load_env_config().get("video") or {})
+    if bool(video_cfg.get("enabled", False)):
+        from common.cerberus_description.sensors.arm_camera_config import look_at_quat_xyzw
+
+        eye = tuple(float(v) for v in video_cfg["eye_xyz"])
+        target = tuple(float(v) for v in video_cfg["target_xyz"])
+        cfg.scene.video_cam = TiledCameraCfg(
+            prim_path="{ENV_REGEX_NS}/VideoCam",
+            update_period=0.0,
+            height=int(video_cfg["height"]),
+            width=int(video_cfg["width"]),
+            data_types=["rgb"],
+            spawn=sim_utils.PinholeCameraCfg(
+                focal_length=float(video_cfg["focal_length"]),
+                focus_distance=400.0,
+                horizontal_aperture=float(video_cfg["horizontal_aperture"]),
+                clipping_range=(0.05, 100.0),
+            ),
+            offset=CameraCfg.OffsetCfg(
+                pos=eye, rot=look_at_quat_xyzw(eye, target), convention="ros"
+            ),
+        )
     # LiDAR and both height scanners stay on the body's own mesh list (/World/ground only), so the
     # skill object and counter never appear in the scan, identically for both bodies.
     cfg.scene.num_envs = len(layouts)
@@ -247,20 +269,33 @@ class RealSkillEnv:
         self.robot = getattr(self.raw_env, "_robot", None) or self.raw_env.scene["robot"]
         self.object_asset = self.raw_env.scene["skill_object"]
         self.camera = self.raw_env.scene["wrist_cam"]
+        self.video_cfg = dict(self.env_cfg.get("video") or {})
+        self.video_env_ids = [
+            int(v) for v in self.video_cfg.get("env_ids", []) if 0 <= int(v) < self.num_envs
+        ]
+        self.video_cam = None
+        if bool(self.video_cfg.get("enabled", False)):
+            self.video_cam = self.raw_env.scene["video_cam"]
         self.finger_sensors = (
             self.raw_env.scene["finger_left_sensor"],
             self.raw_env.scene["finger_right_sensor"],
         )
         self.step_dt = float(getattr(self.raw_env, "step_dt"))
-        k = int(self.expert_cfg["expert_every_k"])
-        recording_dt = self.step_dt * k
-        if abs(recording_dt - float(self.expert_cfg["control_dt_s"])) > 1e-9:
+        k_expert = int(self.expert_cfg["expert_every_k"])
+        k_record = int(self.expert_cfg["record_every_k"])
+        expert_dt = self.step_dt * k_expert
+        if abs(expert_dt - float(self.expert_cfg["control_dt_s"])) > 1e-9:
             raise RuntimeError(
-                f"recording dt {recording_dt} (step_dt {self.step_dt} x k {k}) != expert control_dt_s "
-                f"{self.expert_cfg['control_dt_s']}"
+                f"expert dt {expert_dt} (step_dt {self.step_dt} x k {k_expert}) != expert "
+                f"control_dt_s {self.expert_cfg['control_dt_s']}"
             )
-        self.expert_every_k = k
-        self.recording_dt = recording_dt
+        if k_record < 1 or k_record % k_expert != 0:
+            raise RuntimeError(f"record_every_k {k_record} must be a positive multiple of expert_every_k {k_expert}")
+        if k_expert != 1:
+            raise RuntimeError("the expert must run at every policy step (expert_every_k=1)")
+        self.expert_every_k = k_expert
+        self.record_every_k = k_record
+        self.recording_dt = self.step_dt * k_record
         episode_s = float(getattr(self.raw_env.cfg, "episode_length_s", float("inf")))
         planned_s = float(self.env_cfg["settle_time_s"]) + int(self.env_cfg["max_episode_steps"]) * self.step_dt
         if planned_s >= episode_s:
@@ -334,6 +369,15 @@ class RealSkillEnv:
         rgb_proxy = self.camera.data.output["rgb"]
         rgb_raw = _proxy_numpy(rgb_proxy)
         rgb = self._rgb_to_uint8_batch(rgb_raw)
+        extra = {}
+        if self.video_cam is not None:
+            video_raw = _proxy_numpy(self.video_cam.data.output["rgb"])
+            if video_raw.ndim == 5:
+                video_raw = video_raw[:, :, :, 0, :]
+            if not np.issubdtype(video_raw.dtype, np.uint8):
+                video_raw = np.clip(video_raw * 255.0 if float(video_raw.max(initial=0.0)) <= 1.0001 else video_raw, 0, 255).astype(np.uint8)
+            video = np.ascontiguousarray(video_raw[..., :3])
+            extra["video_rgb"] = {i: video[i].copy() for i in self.video_env_ids}
         return {
             "object_pos_heading": obj_h,
             "object_pos_world": obj_w,
@@ -347,6 +391,7 @@ class RealSkillEnv:
             "joint_pos": jp,
             "joint_vel": jv,
             "wrist_cam_rgb": rgb,
+            **extra,
         }
 
     def _rgb_to_uint8_batch(self, rgb_raw: np.ndarray) -> np.ndarray:
@@ -473,6 +518,7 @@ class RealSkillEnv:
             "object_pos_world": state["object_pos_world"][i].copy(),
             "root_pos_world": state["root_pos_world"][i].copy(),
             "root_quat_world": state["root_quat_world"][i].copy(),
+            **({"video_rgb": state["video_rgb"][i]} if "video_rgb" in state and i in state["video_rgb"] else {}),
         }
 
     def _targets_to_actions(self, targets: Any) -> Any:

@@ -142,13 +142,14 @@ class FakeSensor:
 
 
 class FakeCamera:
-    def __init__(self, raw):
+    def __init__(self, raw, rgb):
         self.raw = raw
+        self.rgb = rgb
         self.data = FakeRobotData()
         self.data.output = {}
 
     def refresh(self):
-        self.data.output = {"rgb": FakeProxy(self.raw.rgb)}
+        self.data.output = {"rgb": FakeProxy(self.rgb)}
 
 
 class FakeScene:
@@ -226,13 +227,18 @@ class FakeRawEnv:
         self.bias = bias
         self.robot = FakeRobot(self)
         self.object = FakeObject(self)
-        self.camera = FakeCamera(self)
-        self.sensors = (FakeSensor(self), FakeSensor(self))
         self.rgb = np.zeros((self.num_envs, 224, 224, 3), dtype=np.uint8)
         for i in range(self.num_envs):
             self.rgb[i, :8, :8, :] = (10 + i) % 255
+        self.video_rgb = np.zeros((self.num_envs, 180, 320, 3), dtype=np.uint8)
+        for i in range(self.num_envs):
+            self.video_rgb[i, :8, :8, :] = (20 + i) % 255
+        self.camera = FakeCamera(self, self.rgb)
+        self.video_cam = FakeCamera(self, self.video_rgb)
+        self.sensors = (FakeSensor(self), FakeSensor(self))
         self.scene._entities = {
             "robot": self.robot, "skill_object": self.object, "wrist_cam": self.camera,
+            "video_cam": self.video_cam,
             "finger_left_sensor": self.sensors[0], "finger_right_sensor": self.sensors[1],
         }
         self._robot = self.robot
@@ -259,6 +265,7 @@ class FakeRawEnv:
         self.robot.data.joint_vel = FakeProxy(self.joint_vel)
         self.object.data.root_pos_w = FakeProxy(self.object_w.astype(np.float32))
         self.camera.refresh()
+        self.video_cam.refresh()
         for sensor in self.sensors:
             sensor.refresh()
 
@@ -497,6 +504,10 @@ def test_e2e_floor_pick_50_smoke_seeds_and_placement(monkeypatch):
             angle = math.degrees(math.atan2(heading_xy[1], heading_xy[0]))
             assert abs(dist - lay["grasp_distance_m"]) < 1e-3
             assert abs(angle - lay["grasp_angle_deg"]) < 0.05
+        assert final["videos"], "first success video missing"
+        assert Path(final["videos"][0]).is_file() and Path(final["videos"][0]).stat().st_size > 0
+        assert Path(final["videos"][0]).name.startswith("fake_body__floor_pick__seed")
+        assert final["video_errors"] == []
         with h5py.File(str(out), "r") as f:
             assert f.attrs["label"] == skill_runner.LABEL
             assert len(f["data"]) == 50
@@ -504,6 +515,8 @@ def test_e2e_floor_pick_50_smoke_seeds_and_placement(monkeypatch):
             assert ep["camera_obs/wrist_cam_rgb"].shape[1:] == (224, 224, 3)
             assert ep["actions"].shape[1] == 7
             assert ep["actions_full"].shape[1] == 10
+            assert ep.attrs["control_dt_s"] == pytest.approx(0.04)
+            assert ep["actions"].shape[0] < 280  # recorded at 25 Hz, not 50 Hz
     finally:
         out.unlink(missing_ok=True)
         out.with_suffix(".summary.json").unlink(missing_ok=True)
@@ -515,9 +528,11 @@ def test_e2e_counter_pick_50_smoke_seeds(monkeypatch):
     try:
         assert final["successes"] == 50, final
         assert final["kept"] == 50
+        assert final["videos"] and Path(final["videos"][0]).stat().st_size > 0
         with h5py.File(str(out), "r") as f:
             assert len(f["data"]) == 50
             assert f["data/demo_0/camera_obs/wrist_cam_rgb"].shape[1:] == (224, 224, 3)
+            assert f["data/demo_0"].attrs["control_dt_s"] == pytest.approx(0.04)
     finally:
         out.unlink(missing_ok=True)
         out.with_suffix(".summary.json").unlink(missing_ok=True)
@@ -536,6 +551,46 @@ def test_e2e_failure_tags_drop_fall_setup(monkeypatch):
         assert by_env[1]["failure_tag"] == "fall"
         assert by_env[2]["failure_tag"] == "setup"
         assert by_env[3]["success"] is True
+        videos = json.loads(Path(final["summary"]).read_text())["videos"]
+        fail_videos = [Path(v) for v in videos if "__fall.mp4" in v or "__drop.mp4" in v]
+        assert fail_videos and fail_videos[0].stat().st_size > 0
+        label = fail_videos[0].stem.rsplit("__", 1)[-1]
+        seed_of_video = int(fail_videos[0].stem.split("__seed", 1)[1].split("__", 1)[0])
+        episode = next(e for e in json.loads(Path(final["summary"]).read_text())["episodes"]
+                       if int(e["seed"]) == seed_of_video)
+        assert label == episode["failure_tag"]
+    finally:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+def test_e2e_video_error_does_not_lose_results(monkeypatch):
+    out = _scratch_path("e2e_video_error.hdf5")
+    real_load = skill_env.load_env_config
+
+    def bad_video_config():
+        cfg = real_load()
+        cfg = dict(cfg)
+        video = dict(cfg.get("video") or {})
+        video["ffmpeg_bin"] = "/nonexistent/ffmpeg"
+        cfg["video"] = video
+        return cfg
+
+    _install_fake_isaaclab(monkeypatch)
+    fake_common = FakeCommon()
+    monkeypatch.setattr(skill_env, "_load_body_common", lambda: fake_common)
+    args = _args("floor_pick", 1, out)
+    seeds = list(scenes.seed_list("demos_smoke")[:1])
+    layouts = [scenes.sample_layout("floor_pick", s) for s in seeds]
+    monkeypatch.setattr(skill_env, "load_env_config", bad_video_config)
+    env = skill_env.RealSkillEnv(args, "floor_pick", layouts, expert_mod.load_expert_config())
+    final = runner.execute_loop(args, env, seeds, layouts)
+    try:
+        assert final["kept"] == 1
+        assert Path(final["hdf5"]).is_file()
+        summary = json.loads(Path(final["summary"]).read_text())
+        assert summary["video_errors"], "video error must be reported"
+        assert summary["kept"] == 1
     finally:
         out.unlink(missing_ok=True)
         out.with_suffix(".summary.json").unlink(missing_ok=True)

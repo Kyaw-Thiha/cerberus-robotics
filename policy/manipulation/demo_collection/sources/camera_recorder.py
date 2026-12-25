@@ -1,6 +1,6 @@
 """Success-path camera recorder spec (pure logic; h5py lazy/injectable).
 
-Records the selected arm wrist RGB-D (224x224 default, configurable in ``camera_recorder.yaml``) and keeps
+Records the selected arm wrist RGB-D (size from policy_camera.yaml unless overridden) and keeps
 frames only for SUCCESSFUL episodes (success gate: unsuccessful episodes are discarded on ``finalize``).
 Shape/dtype validation happens per frame; frames stack to ``(T, H, W, C)`` and are written under
 ``data/<episode_key>/camera_obs/<camera_key>``.
@@ -50,7 +50,12 @@ def load_camera_specs(
 ) -> dict[str, CameraFrameSpec]:
     """Build per-camera frame specs from config; ``resolution`` overrides the config default."""
     cfg = load_camera_config(config_path)
-    res = int(cfg.get("resolution", 224) if resolution is None else resolution)
+    if resolution is None:
+        from policy.manipulation.datasets.obs_spec import selected_camera_resolution
+        raw = cfg.get("resolution", "selected")
+        res = selected_camera_resolution() if raw in (None, "selected", "camera") else int(raw)
+    else:
+        res = int(resolution)
     if res <= 0:
         raise ValueError(f"camera resolution must be positive, got {res}")
     cameras = cfg.get("cameras")

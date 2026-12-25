@@ -17,6 +17,7 @@ import argparse
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -109,6 +110,31 @@ def _write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _encode_mp4(path: Path, frames: list[np.ndarray], fps: int, ffmpeg_bin: str) -> None:
+    """Encode RGB uint8 frames to H.264 mp4 through ffmpeg (raises on any ffmpeg failure)."""
+    if not frames:
+        raise ValueError("no video frames")
+    h, w = frames[0].shape[:2]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        ffmpeg_bin, "-y", "-loglevel", "error",
+        "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{w}x{h}", "-r", str(int(fps)), "-i", "-",
+        "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(path),
+    ]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        for frame in frames:
+            proc.stdin.write(np.ascontiguousarray(frame, dtype=np.uint8).tobytes())
+        proc.stdin.close()
+        stderr = proc.stderr.read().decode("utf-8", errors="replace")
+        rc = proc.wait()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+    if rc != 0:
+        raise RuntimeError(f"ffmpeg exited {rc}: {stderr.strip()[-300:]}")
+
+
 def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: list[dict[str, Any]]) -> dict[str, Any]:
     """Run the real episode loop for an already-built RealSkillEnv and write HDF5 + summary."""
     import h5py
@@ -162,6 +188,9 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
         obs_rows: list[list[dict[str, np.ndarray]]] = [[] for _ in layouts]
         actions_full: list[list[np.ndarray]] = [[] for _ in layouts]
         cameras: list[list[np.ndarray]] = [[] for _ in layouts]
+        videos: dict[int, list[np.ndarray]] = {}
+        first_video: dict[str, Any] = {"success": None, "failure": None}
+        video_cfg = dict(env_cfg.get("video") or {})
         setup_snapshot = [states[i].copy() for i in range(len(layouts))]
 
         def finalize(i: int, cmd: Any, steps: int, post_fallen: bool = False) -> None:
@@ -197,6 +226,12 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                     "reason": "" if success else str(getattr(pred, "reason", "")) if pred is not None else "too few samples",
                 }
             )
+            frames_i = videos.get(i)
+            if frames_i:
+                if success and first_video["success"] is None:
+                    first_video["success"] = (seeds[i], "success", frames_i)
+                elif not success and first_video["failure"] is None:
+                    first_video["failure"] = (seeds[i], failure_tag or "fail", frames_i)
             if success:
                 full = np.asarray(actions_full[i], dtype=np.float32)
                 actions7 = np.concatenate(
@@ -245,14 +280,19 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 h5_file.flush()
                 written += 1
                 _log(f"[skill-demos] wrote demo_{written - 1} seed={seeds[i]} T={t}")
+            # Free this episode's images as soon as it failed or was written.
+            cameras[i].clear()
+            obs_rows[i].clear()
+            actions_full[i].clear()
+            videos.pop(i, None)
 
         step = 0
-        k = env.expert_every_k
+        record_k = int(env.record_every_k)
         try:
             while step < max_steps and bool(active.any()):
                 commands: list[Any] = [None] * len(layouts)
                 done_now: dict[int, Any] = {}
-                record_now = (step % k) == 0
+                record_now = (step % record_k) == 0
                 for i in range(len(layouts)):
                     if not active[i]:
                         continue
@@ -266,6 +306,8 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                         obs_rows[i].append(_state_obs(st))
                         actions_full[i].append(_action_full(cmd))
                         cameras[i].append(np.asarray(st["wrist_cam_rgb"], dtype=np.uint8))
+                        if "video_rgb" in st:
+                            videos.setdefault(i, []).append(np.asarray(st["video_rgb"], dtype=np.uint8).copy())
                     if cmd.done:
                         done_now[i] = (cmd, len(trajectories[i]["object_pos"]))
                     else:
@@ -303,8 +345,30 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
             summary["successes"] = successes
             summary["success_rate"] = successes / n if n else 0.0
             summary["write_every_steps"] = write_every
+            summary["record_every_k"] = int(env.record_every_k)
             _write_json_atomic(summary_path, summary)
             h5_file.flush()
+            # Results (HDF5 + summary) are on disk first; video errors go in the summary only.
+            summary["videos"] = []
+            summary["video_errors"] = []
+            if bool(video_cfg.get("enabled", False)):
+                ffmpeg_bin = str(video_cfg.get("ffmpeg_bin", "ffmpeg"))
+                fps = int(video_cfg.get("fps", 25))
+                video_dir = out.parent / "videos"
+                for role in ("success", "failure"):
+                    cand = first_video.get(role)
+                    if cand is None:
+                        continue
+                    seed, label, frames = cand
+                    path = video_dir / f"{args.body}__{args.skill}__seed{seed}__{label}.mp4"
+                    try:
+                        _encode_mp4(path, frames, fps, ffmpeg_bin)
+                        summary["videos"].append(str(path))
+                    except Exception as exc:  # noqa: BLE001 - a video error must not lose results
+                        summary["video_errors"].append(
+                            {"role": role, "seed": int(seed), "label": label, "error": f"{type(exc).__name__}: {exc}"}
+                        )
+                _write_json_atomic(summary_path, summary)
         finally:
             h5_file.flush()
     finally:
@@ -323,6 +387,8 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
         "successes": summary.get("successes", 0),
         "success_rate": summary.get("success_rate", 0.0),
         "setup_failures": len(summary["setup_failures"]),
+        "videos": summary.get("videos", []),
+        "video_errors": summary.get("video_errors", []),
     }
     print(json.dumps(final, sort_keys=True), flush=True)
     return final

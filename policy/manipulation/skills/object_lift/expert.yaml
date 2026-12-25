@@ -1,7 +1,8 @@
 # Scripted expert numbers shared by floor_pick and counter_pick. Positions are in the shared
 # heading frame; every phase moves its path point at a constant speed in m/s.
 control_dt_s: 0.02                # policy step dt read from the env; asserted by the runner
-expert_every_k: 1                 # expert + recording every k-th policy step; dt = k * step_dt
+expert_every_k: 1                 # expert runs every k-th policy step; dt = k * step_dt
+record_every_k: 2                 # record every 2nd policy step (25 Hz); dt_record = 2 * step_dt = 0.04 s
 approach_height_m: 0.10
 approach_speed_m_s: 0.25
 descend_speed_m_s: 0.08

@@ -5,3 +5,14 @@ finger_contact_force_n: 0.5       # filtered finger-object force above this coun
 record_write_interval_sim_s: 5.0  # flush summary + finished episodes this often in sim time
 max_episode_steps: 900
 camera_warmup_renders: 2
+video:
+  enabled: true
+  width: 320                    # per-env TiledCamera, low resolution for all
+  height: 180
+  fps: 25
+  env_ids: [0, 1, 2]            # fixed outside camera (front-left) stored for these envs
+  eye_xyz: [1.0, 0.9, 0.9]
+  target_xyz: [0.35, 0.0, 0.35]
+  focal_length: 24.0
+  horizontal_aperture: 20.955
+  ffmpeg_bin: ffmpeg

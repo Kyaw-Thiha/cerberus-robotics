@@ -1635,6 +1635,14 @@ def test_robot_that_tips_over_counts_as_a_fall(tmp_path):
     assert row["timed_out"] == 0
 
 
+def test_a_reset_after_a_fall_is_not_a_timeout_reset(tmp_path):
+    cells = terrain_test.resolve_cells(_terrain_config(), cells="box_10", n_override=2)
+    result, _raw = _kinematic_batch(tmp_path, cells, n=2, tip_envs=(0,), tip_after=5,
+                                    timeout_envs=(0,), timeout_from_step=12)
+    assert result["cells"]["box_10"]["no_fall"] == 1
+    assert result["timeout_resets"] == 0
+
+
 def test_timeout_resets_are_counted_and_abort(tmp_path):
     tcfg = _terrain_config()
     cells = terrain_test.resolve_cells(tcfg, cells="box_10", n_override=2)

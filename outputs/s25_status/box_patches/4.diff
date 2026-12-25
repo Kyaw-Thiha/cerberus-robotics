@@ -12,7 +12,7 @@ index 631fefa..32a2a52 100755
                  env, _raw_env = common.setup_whole_body_play(args, int(cfg["max_envs"]), capture=True)
              else:
 diff --git a/policy/locomotion/eval/terrain_test.py b/policy/locomotion/eval/terrain_test.py
-index 5a6ca57..7aabe96 100755
+index 5a6ca57..93fefcd 100755
 --- a/policy/locomotion/eval/terrain_test.py
 +++ b/policy/locomotion/eval/terrain_test.py
 @@ -13,6 +13,7 @@ import math
@@ -66,23 +66,25 @@ index 5a6ca57..7aabe96 100755
          origin = origins[cell["name"]]
          world_xy[e] = (origin[0] + poses[gi]["x"][k], origin[1] + poses[gi]["y"][k])
          world_yaw[e] = poses[gi]["yaw"][k]
-@@ -780,13 +793,13 @@ def _run_batch(
+@@ -780,14 +793,13 @@ def _run_batch(
      }
      raw = env.unwrapped
      trunk_fn = (lambda raw_env: raw_env._trunk_contact_ground()) if hasattr(raw, "_trunk_contact_ground") else None
 -    timeout_hits = np.zeros(num_envs, dtype=np.int64)
-+    timeout_hits = np.zeros(n_scored, dtype=np.int64)
++    first_timeout = np.full(n_scored, -1, dtype=np.int64)
  
      def on_step(step: int, raw_env: Any) -> None:
-         del step
+-        del step
          timeouts = getattr(raw_env, "reset_time_outs", None)
          if timeouts is not None:
 -            mask = torch.as_tensor(timeouts, dtype=torch.bool, device=torch_device).reshape(-1)[:num_envs]
+-            timeout_hits[:] += mask.detach().cpu().numpy().astype(np.int64)
 +            mask = torch.as_tensor(timeouts, dtype=torch.bool, device=torch_device).reshape(-1)[:n_scored]
-             timeout_hits[:] += mask.detach().cpu().numpy().astype(np.int64)
++            first_timeout[mask.detach().cpu().numpy() & (first_timeout < 0)] = step
      log_path = out_dir / "logs" / f"{body_name}_{group[0]['name']}_batch.npz" if write_logs else None
      run = common.run_eval_loop(
-@@ -796,7 +809,7 @@ def _run_batch(
+         env,
+@@ -796,7 +808,7 @@ def _run_batch(
          node_kind="terrain_cell",
          node_id="+".join(c["name"] for c in group),
          steps=steps,
@@ -91,8 +93,28 @@ index 5a6ca57..7aabe96 100755
          dt=float(cfg["step_dt_s"]),
          gains_spec=card["trained_leg_gains"],
          command=command,
-@@ -834,7 +847,7 @@ def _run_batch(
-         "timeout_resets": int(timeout_hits.sum()),
+@@ -814,6 +826,9 @@ def _run_batch(
+     )
+     metrics = run["metrics"]
+     context = run.get("record_context")
++    # A robot that fell is already scored; the env restarting it afterwards does not matter.
++    fall_step = np.asarray(run["fall_step_all"])[:n_scored]
++    timed_out = (first_timeout >= 0) & ((fall_step < 0) | (first_timeout < fall_step))
+     rows = {}
+     for gi, cell in enumerate(group):
+         sl = slice(gi * n_per, (gi + 1) * n_per)
+@@ -826,15 +841,15 @@ def _run_batch(
+             ids, records = _cell_episode_records(cell, out, context, gi * n_per, cfg)
+             row["video_episode_ids"] = ids
+             row["episode_records"] = records
+-        row["timeout_resets"] = int(timeout_hits[sl].sum())
++        row["timeout_resets"] = int(timed_out[sl].sum())
+         row.pop("_origin_xy", None)
+         rows[cell["name"]] = row
+     return {
+         "cells": rows,
+-        "timeout_resets": int(timeout_hits.sum()),
++        "timeout_resets": int(timed_out.sum()),
          "log": run.get("log"),
          "steps": steps,
 -        "envs": num_envs,

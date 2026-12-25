@@ -95,6 +95,7 @@ class WholeBodyRolloutStorage:
         normalize_advantage=True,
         normalize_per_group=False,
         group_mask=None,
+        lock_mask=None,
     ):
         advantage = torch.zeros_like(self.values[0])
         last_values = last_values.reshape(self.num_envs, self.num_heads)
@@ -106,7 +107,18 @@ class WholeBodyRolloutStorage:
             self.returns[step] = advantage + self.values[step]
 
         self.head_advantages = self.returns - self.values
-        advantages = self.head_advantages.sum(dim=-1, keepdim=True)
+        lock_used = lock_mask is not None and bool(lock_mask.any())
+        if lock_used:
+            lock = lock_mask.to(device=self.device, dtype=torch.bool).reshape(-1)
+            self.head_advantages = self.head_advantages.clone()
+            self.head_advantages[:, lock, 1] = 0.0
+            advantages = torch.where(
+                lock.unsqueeze(0).unsqueeze(-1),
+                self.head_advantages[:, :, :1],
+                self.head_advantages.sum(dim=-1, keepdim=True),
+            )
+        else:
+            advantages = self.head_advantages.sum(dim=-1, keepdim=True)
         if normalize_advantage:
             if normalize_per_group and group_mask is not None:
                 normalized = advantages.clone()
@@ -144,7 +156,7 @@ class WholeBodyRolloutStorage:
                     self.group_metrics[f"mean_reward_{label}_{head_name}"] = float(rewards_out[index])
                     self.group_metrics[f"mean_abs_advantage_{label}_{head_name}"] = float(sizes_out[index])
 
-    def mini_batch_generator(self, num_mini_batches, num_epochs=8, group_per_env=None):
+    def mini_batch_generator(self, num_mini_batches, num_epochs=8, group_per_env=None, lock_per_env=None):
         teacher_samples_num = self.teacher_num_envs * self.num_transitions_per_env
         student_samples_num = self.student_num_envs * self.num_transitions_per_env
         teacher_mini_batch_size = teacher_samples_num // num_mini_batches
@@ -181,6 +193,12 @@ class WholeBodyRolloutStorage:
                 self.num_transitions_per_env
             )
 
+        lock_flat = None
+        if lock_per_env is not None:
+            lock_flat = lock_per_env.to(device=self.device, dtype=torch.bool).reshape(-1).repeat_interleave(
+                self.num_transitions_per_env
+            )
+
         def samples(data, i1, i2, j1, j2):
             chunks = [data[teacher_indices[i1:i2]]]
             if student_mini_batch_size > 0:
@@ -193,7 +211,7 @@ class WholeBodyRolloutStorage:
                 j1, j2 = i * student_mini_batch_size, (i + 1) * student_mini_batch_size
                 if i2 == i1 and j2 == j1:
                     continue
-                yield tuple(
+                batch = [
                     samples(data, i1, i2, j1, j2)
                     for data in (
                         observations,
@@ -207,7 +225,10 @@ class WholeBodyRolloutStorage:
                         old_sigma,
                         group_flat,
                     )
-                )
+                ]
+                if lock_flat is not None:
+                    batch.append(samples(lock_flat, i1, i2, j1, j2))
+                yield tuple(batch)
 
 
 class WholeBodyPPO:
@@ -271,6 +292,7 @@ class WholeBodyPPO:
         self.normalize_advantage_per_mini_batch = normalize_advantage_per_mini_batch
         self.normalize_advantage_per_group = bool(normalize_advantage_per_group)
         self.env_hard_mask = None
+        self.env_lock_mask = None
         self.critic_only_updates = int(critic_only_updates)
         self.critic_only_until = self.critic_only_updates
         self.updates_done = 0
@@ -301,9 +323,14 @@ class WholeBodyPPO:
         self.storage.teacher_num_envs = self.teacher_num_envs
         self.storage.student_num_envs = self.student_num_envs
 
-    def set_env_groups(self, hard_ground_mask):
-        """Mark which envs sit on hard terrain for per-group advantage normalisation."""
+    def set_env_groups(self, hard_ground_mask, lock_mask=None):
+        """Mark hard terrain envs and (for v4 lock) the subset with a locked arm."""
         self.env_hard_mask = hard_ground_mask.to(device=self.device, dtype=torch.bool).reshape(-1)
+        self.env_lock_mask = (
+            None
+            if lock_mask is None
+            else lock_mask.to(device=self.device, dtype=torch.bool).reshape(-1)
+        )
 
     def _storage_group_mask(self):
         if self.env_hard_mask is None:
@@ -312,6 +339,15 @@ class WholeBodyPPO:
         parts = [self.env_hard_mask[ti]]
         if self.student_num_envs > 0:
             parts.append(self.env_hard_mask[si])
+        return torch.cat(parts, dim=0)
+
+    def _storage_lock_mask(self):
+        if self.env_lock_mask is None:
+            return None
+        ti, si = self.teacher_env_idxs, self.student_env_idxs
+        parts = [self.env_lock_mask[ti]]
+        if self.student_num_envs > 0:
+            parts.append(self.env_lock_mask[si])
         return torch.cat(parts, dim=0)
 
     def act(self, obs, high_features):
@@ -355,6 +391,8 @@ class WholeBodyPPO:
         """``rewards`` is (N, 2) in (loco, hand) order."""
         ti, si = self.teacher_env_idxs, self.student_env_idxs
         rewards = rewards.reshape(-1, 2).clone()
+        if self.env_lock_mask is not None and bool(self.env_lock_mask.any()):
+            rewards[self.env_lock_mask, 1] = 0.0
         self.transition.rewards = torch.cat([rewards[ti], rewards[si]], dim=0)
         self.transition.dones = torch.cat([dones[ti], dones[si]], dim=0)
         if "time_outs" in infos:
@@ -380,6 +418,7 @@ class WholeBodyPPO:
             normalize_advantage=not self.normalize_advantage_per_mini_batch,
             normalize_per_group=self.normalize_advantage_per_group,
             group_mask=self._storage_group_mask(),
+            lock_mask=self._storage_lock_mask(),
         )
 
     def _freeze_for_critic_only(self, freeze: bool):
@@ -420,25 +459,54 @@ class WholeBodyPPO:
 
         teacher_samples = self.teacher_num_envs * self.storage.num_transitions_per_env // self.num_mini_batches
         student_samples = self.student_num_envs * self.storage.num_transitions_per_env // self.num_mini_batches
-        data = list(
-            self.storage.mini_batch_generator(
-                self.num_mini_batches, self.num_learning_epochs, group_per_env=self._storage_group_mask()
+        lock_env = self._storage_lock_mask()
+        use_lock = lock_env is not None and bool(lock_env.any())
+        if use_lock:
+            data = list(
+                self.storage.mini_batch_generator(
+                    self.num_mini_batches,
+                    self.num_learning_epochs,
+                    group_per_env=self._storage_group_mask(),
+                    lock_per_env=lock_env,
+                )
             )
-        )
+        else:
+            data = list(
+                self.storage.mini_batch_generator(
+                    self.num_mini_batches, self.num_learning_epochs, group_per_env=self._storage_group_mask()
+                )
+            )
         num_updates = 0
 
-        for (
-            obs_batch,
-            high_feature_batch,
-            actions_batch,
-            target_values_batch,
-            advantages_batch,
-            returns_batch,
-            old_actions_log_prob_batch,
-            old_mu_batch,
-            old_sigma_batch,
-            group_batch,
-        ) in data:
+        for batch in data:
+            if use_lock:
+                (
+                    obs_batch,
+                    high_feature_batch,
+                    actions_batch,
+                    target_values_batch,
+                    advantages_batch,
+                    returns_batch,
+                    old_actions_log_prob_batch,
+                    old_mu_batch,
+                    old_sigma_batch,
+                    group_batch,
+                    lock_batch,
+                ) = batch
+            else:
+                (
+                    obs_batch,
+                    high_feature_batch,
+                    actions_batch,
+                    target_values_batch,
+                    advantages_batch,
+                    returns_batch,
+                    old_actions_log_prob_batch,
+                    old_mu_batch,
+                    old_sigma_batch,
+                    group_batch,
+                ) = batch
+                lock_batch = None
             if self.normalize_advantage_per_mini_batch:
                 with torch.no_grad():
                     advantages_batch = (advantages_batch - advantages_batch.mean()) / (
@@ -469,11 +537,37 @@ class WholeBodyPPO:
                 sigma_batch = teacher_sigma
                 entropy_batch = teacher_entropy
 
+            old_log_prob_batch = torch.squeeze(old_actions_log_prob_batch)
+            lock_any = lock_batch is not None and bool(lock_batch.any())
+            if lock_any:
+                lock_sel = lock_batch.to(device=actions_batch.device, dtype=torch.bool).reshape(-1)
+                hard_actions = actions_batch[lock_sel]
+                hard_mu = mu_batch[lock_sel]
+                hard_sigma = sigma_batch[lock_sel]
+                hard_old_mu = old_mu_batch[lock_sel]
+                hard_old_sigma = old_sigma_batch[lock_sel]
+                leg_dist = torch.distributions.Normal(hard_mu[:, :12], hard_sigma[:, :12])
+                old_leg_dist = torch.distributions.Normal(hard_old_mu[:, :12], hard_old_sigma[:, :12])
+                leg_log_prob = leg_dist.log_prob(hard_actions[:, :12]).sum(dim=-1)
+                leg_old_log_prob = old_leg_dist.log_prob(hard_actions[:, :12]).sum(dim=-1)
+                leg_entropy = leg_dist.entropy().sum(dim=-1)
+                actions_log_prob_batch = actions_log_prob_batch.clone().index_put((lock_sel,), leg_log_prob)
+                old_log_prob_batch = old_log_prob_batch.reshape(-1).clone().index_put(
+                    (lock_sel,), leg_old_log_prob
+                )
+                entropy_batch = entropy_batch.clone().index_put((lock_sel,), leg_entropy)
+
             # KL is about zero while the critic-only phase runs; adapt only after it.
             if self.desired_kl is not None and self.schedule == "adaptive" and not critic_only:
-                self._update_learning_rate(old_sigma_batch, old_mu_batch, sigma_batch, mu_batch)
+                self._update_learning_rate(
+                    old_sigma_batch,
+                    old_mu_batch,
+                    sigma_batch,
+                    mu_batch,
+                    lock_mask=lock_batch if lock_any else None,
+                )
 
-            ratio = torch.exp(actions_log_prob_batch - torch.squeeze(old_actions_log_prob_batch))
+            ratio = torch.exp(actions_log_prob_batch - old_log_prob_batch)
             surrogate = -torch.squeeze(advantages_batch) * ratio
             surrogate_clipped = -torch.squeeze(advantages_batch) * torch.clamp(
                 ratio, 1.0 - self.clip_param, 1.0 + self.clip_param
@@ -495,6 +589,10 @@ class WholeBodyPPO:
                 value_losses = torch.max(value_losses, value_losses_clipped)
             else:
                 value_losses = (returns_batch - value_batch).pow(2)
+            if lock_any:
+                hand_mask = torch.zeros_like(value_losses, dtype=torch.bool)
+                hand_mask[:, 1] = lock_sel
+                value_losses = torch.where(hand_mask, torch.zeros_like(value_losses), value_losses)
             value_loss = value_losses.mean()
             group_rows = torch.stack(
                 [(~group_batch).to(torch.float32), group_batch.to(torch.float32)], dim=0
@@ -604,15 +702,19 @@ class WholeBodyPPO:
             self.policy.entropy,
         )
 
-    def _update_learning_rate(self, old_sigma_batch, old_mu_batch, sigma_batch, mu_batch):
+    def _update_learning_rate(self, old_sigma_batch, old_mu_batch, sigma_batch, mu_batch, lock_mask=None):
         with torch.inference_mode():
-            kl = torch.sum(
+            kl_terms = (
                 torch.log(sigma_batch / old_sigma_batch + 1.0e-5)
                 + (torch.square(old_sigma_batch) + torch.square(old_mu_batch - mu_batch))
                 / (2.0 * torch.square(sigma_batch))
-                - 0.5,
-                axis=-1,
+                - 0.5
             )
+            kl = torch.sum(kl_terms, axis=-1)
+            if lock_mask is not None and bool(lock_mask.any()):
+                lock = lock_mask.to(device=kl.device, dtype=torch.bool).reshape(-1)
+                kl_leg = torch.sum(kl_terms[..., :12], dim=-1)
+                kl = torch.where(lock, kl_leg, kl)
             kl_mean = torch.mean(kl)
             if kl_mean > self.desired_kl * 2.0:
                 self.learning_rate = max(1e-5, self.learning_rate / 1.5)

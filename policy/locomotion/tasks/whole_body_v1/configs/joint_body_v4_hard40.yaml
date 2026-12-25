@@ -1,0 +1,6 @@
+extends: joint_body_v4
+
+name: joint_body_v4_hard40
+
+ground:
+  hard_share: 0.40

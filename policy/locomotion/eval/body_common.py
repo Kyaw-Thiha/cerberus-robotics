@@ -487,6 +487,10 @@ def validate_card(card: Mapping[str, Any]) -> None:
         raise ValueError("card command.dim does not match the command spec")
     if float(card["rate_hz"]) != 50.0:
         raise ValueError(f"card rate_hz must be 50, got {card['rate_hz']!r}")
+    if "arm_mode" in card:
+        from policy.interfaces.body_command import arm_mode
+
+        arm_mode(card["arm_mode"])
     if "joint_names" in card or "action" in card:
         raise ValueError("card must not copy joint_names or action (read them from task yaml / joint_names / default pose)")
     if "licence" not in card or not isinstance(card["licence"], str) or not card["licence"]:
@@ -1166,7 +1170,14 @@ def setup_whole_body_play(args: Any, num_envs: int, capture: bool = False, confi
     return env, raw_env
 
 
-def load_body_backend(name: str, *, checkpoint: str | None = None, device: str | None = None, random_init: bool = False):
+def load_body_backend(
+    name: str,
+    *,
+    checkpoint: str | None = None,
+    device: str | None = None,
+    random_init: bool = False,
+    policy_path: str | None = None,
+):
     """Register the body cards and build the named backend through the registry."""
     from common.cerberus_policies import registry
     from policy.locomotion.bodies import body_config, register_bodies
@@ -1174,6 +1185,8 @@ def load_body_backend(name: str, *, checkpoint: str | None = None, device: str |
     register_bodies()
     cfg = body_config(name)
     cfg.update({"checkpoint": checkpoint, "device": device, "random_init": bool(random_init)})
+    if policy_path is not None:
+        cfg["policy_path"] = policy_path
     return registry.get_backend("body", name, config=cfg)
 
 
@@ -1674,6 +1687,7 @@ def run_eval_loop(
     pitches = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     rolls = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     base_xy = np.zeros((steps, n_score, 2), dtype=np.float32) if capture_metrics else None
+    speed = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     trunk_contact = np.zeros((steps, n_score), dtype=np.float32) if capture_metrics else None
     steer_history = (
         {"base_lin_vel": [], "base_yaw_rate": []} if (capture_record and steer is not None) else None
@@ -1782,6 +1796,7 @@ def run_eval_loop(
                         hand_pos = torch.where(hard.unsqueeze(-1), hand_pos_b, hand_pos)
                         hand_quat = torch.where(hard.unsqueeze(-1), hand_quat_b, hand_quat)
                     lin_vel_b = state_value(torch, state, "root_lin_vel_b", device, (num_envs, 3))
+                    speed_horizontal = torch.linalg.norm(lin_vel_b[:, :2], dim=-1)
                     pos_e = torch.linalg.norm(hand_pos - hp_t, dim=-1)
                     dot = (hand_quat * hq_t).sum(dim=-1).abs().clamp(0.0, 1.0)
                     ori_e = 2.0 * torch.acos(dot)
@@ -1796,6 +1811,7 @@ def run_eval_loop(
                     pitches[step] = pitch[:n_score].detach().cpu().numpy()
                     rolls[step] = roll[:n_score].detach().cpu().numpy()
                     base_xy[step] = root_pos[:n_score, :2].detach().cpu().numpy()
+                    speed[step] = speed_horizontal[:n_score].detach().cpu().numpy()
                     if trunk_contact_fn is not None:
                         trunk_contact[step] = disk_tensor(torch, trunk_contact_fn(raw_env), device).reshape(-1)[
                             :n_score
@@ -1884,6 +1900,7 @@ def run_eval_loop(
             "pitches": pitches,
             "rolls": rolls,
             "base_xy": base_xy,
+            "speed": speed,
             "trunk_contact": trunk_contact,
         }
     result = {

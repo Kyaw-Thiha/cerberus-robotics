@@ -1,0 +1,7 @@
+extends: joint_body_v4
+
+name: joint_body_v4_speed15
+
+rewards:
+  track_lin_vel_xy_narrow:
+    amplitude: 1.8

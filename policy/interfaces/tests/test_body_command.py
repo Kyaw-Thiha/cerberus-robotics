@@ -7,7 +7,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from policy.interfaces.body_command import HAND_POSE_BASE_VEL, CommandField, CommandSpec
+from policy.interfaces.body_command import ARM_MODES, HAND_POSE_BASE_VEL, CommandField, CommandSpec, arm_mode
 
 
 def test_hand_pose_base_vel_fields_and_slices():
@@ -61,3 +61,11 @@ def test_command_spec_is_frozen_and_field_validates_dim():
     np.testing.assert_allclose(spec.validate(np.array([0.5, -1.0, 2.0])), [0.5, -1.0, 2.0])
     with pytest.raises(AttributeError):
         spec.name = "other"  # frozen dataclass
+
+
+def test_arm_mode_is_exposed_once_and_rejects_unknown_values():
+    assert ARM_MODES == ("lock", "reach")
+    assert arm_mode("lock") == "lock"
+    assert arm_mode("reach") == "reach"
+    with pytest.raises(ValueError, match="arm_mode"):
+        arm_mode("teleport")

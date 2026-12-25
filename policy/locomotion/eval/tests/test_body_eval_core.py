@@ -195,7 +195,7 @@ def test_cards_do_not_copy_joint_names_or_action_and_mapping_reads_sources():
     names = common.available_cards()
     assert names == [
         "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
-        "go2_arx5_joint_body_v3", "go2_arx5_locomotion_v2_1",
+        "go2_arx5_joint_body_v3", "go2_arx5_joint_body_v4", "go2_arx5_locomotion_v2_1",
     ]
     v1 = common.load_card("go2_arx5_joint_body_v1")
     v21 = common.load_card("go2_arx5_locomotion_v2_1")
@@ -272,7 +272,7 @@ def test_register_bodies():
         assert registry.available_backends("body") == []
         expected = [
             "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
-            "go2_arx5_joint_body_v3", "go2_arx5_locomotion_v2_1",
+            "go2_arx5_joint_body_v3", "go2_arx5_joint_body_v4", "go2_arx5_locomotion_v2_1",
         ]
         assert bodies_pkg.register_bodies() == expected
         assert bodies_pkg.register_bodies() == expected

@@ -318,7 +318,7 @@ def _make_env(
     import copy
 
     cfg_dict = copy.deepcopy(cfg_dict)
-    if config_name.startswith("joint_body_v3"):
+    if config_name.startswith(("joint_body_v3", "joint_body_v4")):
         cfg_dict["targets"]["pool_npz"] = str(env_ctx.pool_npz)
         cfg_dict["targets"]["look_pose_file"] = str(env_ctx.look_yaml)
     if terrain_sensor is not None:
@@ -436,11 +436,15 @@ def _make_env(
                 )
             }
             self.leg_targets = []
+            self.effort_targets = []
             self.external_forces = []
             self.permanent_wrench_composer = None
 
         def set_joint_position_target_index(self, target, joint_ids):
             self.leg_targets.append((target.clone(), joint_ids.clone() if torch.is_tensor(joint_ids) else joint_ids))
+
+        def set_joint_effort_target(self, target, joint_ids=None, env_ids=None):
+            self.effort_targets.append((target.clone(), joint_ids, env_ids))
 
         def set_external_force_and_torque(self, forces, torques, body_ids=None, env_ids=None, is_global=False):
             self.external_forces.append((forces.clone(), torques.clone(), body_ids))
@@ -1724,3 +1728,81 @@ def test_random_arm_driver_holds_hard_robots_at_stowed_jitter_reset_pose(env_ctx
     # Hard reset pose is within stowed jitter of default arm q.
     offset = (hard_q - env._default_arm_q).abs()
     assert float(offset.max()) <= env._stowed_jitter_rad + 1e-6
+
+
+# --------------------------------------------------------------------------- v4 arm lock
+def test_v4_lock_holds_hard_arm_target_and_leaves_flat_reachable(env_ctx):
+    tiles = ["parkour_box", "parkour_pyramid_stairs", "parkour_flat", "parkour_flat"]
+    env = _make_env(env_ctx, n=4, config_name="joint_body_v4", terrain_names=tiles)
+    env.reset()
+    lock = env.arm_lock_mask()
+    assert lock is not None and lock.tolist() == [True, True, False, False]
+    assert env._arm_override_mask.tolist() == [True, True, False, False]
+    held = env._arm_override_q[:2].clone()
+    # Held target is stowed + per-robot jitter and equals the reset pose for locked robots.
+    assert torch.allclose(held, env._arm_reset_q[:2], atol=1e-7, rtol=0.0)
+    assert float((held - env._default_arm_q.unsqueeze(0)).abs().max()) <= env._stowed_jitter_rad + 1e-7
+
+    seen = []
+    for step in range(4):
+        actions = torch.zeros(4, 18)
+        actions[:, 12:] = float(step + 1) * 0.5
+        actions[2:, 12:] = float(step + 1) * -0.25
+        env._pre_physics_step(actions)
+        processed = env._arm_action.processed.clone()
+        seen.append(processed[:2].clone())
+        # Hard robots ignore arm actions and keep the held target; flat robots track their actions.
+        assert torch.equal(processed[:2], held)
+        flat_expected = (
+            env._arm_offset_nominal.unsqueeze(0)
+            + env._arm_action_scale * actions[2:, 12:]
+        ).clamp(min=env._arm_soft_low, max=env._arm_soft_high)
+        assert torch.allclose(processed[2:], flat_expected, atol=1e-7, rtol=0.0)
+        # The observed/previous arm action is the action that was really applied.
+        applied_flat = (processed - env._arm_offset_nominal.unsqueeze(0)) / env._arm_action_scale
+        assert torch.allclose(env._actions[:, 12:], applied_flat, atol=1e-6, rtol=0.0)
+        if step == 0:
+            assert torch.equal(env._previous_actions[:, 12:], torch.zeros(4, 6))
+        else:
+            prev_expected = (
+                env._arm_offset_nominal.unsqueeze(0)
+                + env._arm_action_scale * prev_actions[:, 12:]
+            )
+            assert torch.allclose(
+                env._previous_actions[:, 12:],
+                (prev_expected - env._arm_offset_nominal.unsqueeze(0)) / env._arm_action_scale,
+                atol=1e-6,
+                rtol=0.0,
+            )
+        prev_actions = env._actions.clone()
+    for step_processed in seen[1:]:
+        assert torch.equal(step_processed, seen[0])
+    assert env._arm_override_mask.tolist() == [True, True, False, False]
+
+    # A new episode resamples the held stowed+jitter pose; flat robots still keep reach.
+    env._arm_reset(torch.arange(4))
+    assert env._arm_override_mask.tolist() == [True, True, False, False]
+    assert torch.allclose(env._arm_override_q[:2], env._arm_reset_q[:2], atol=1e-7, rtol=0.0)
+
+
+def test_v4_reach_keeps_policy_arm_control(env_ctx):
+    env = _make_env(
+        env_ctx,
+        n=4,
+        config_name="joint_body_v4",
+        terrain_names=["parkour_box", "parkour_pyramid_stairs", "parkour_flat", "parkour_flat"],
+    )
+    # Explicitly switching the env to reach leaves every robot's arm under policy control.
+    env._arm_mode = "reach"
+    env._arm_override_mask.zero_()
+    env._arm_lock_owned.zero_()
+    env.reset()
+    assert env.arm_lock_mask() is None
+    assert not bool(env._arm_override_mask.any())
+    actions = torch.zeros(4, 18)
+    actions[:, 12] = 1.25
+    env._pre_physics_step(actions)
+    expected = (
+        env._arm_offset_nominal.unsqueeze(0) + env._arm_action_scale * actions[:, 12:]
+    ).clamp(min=env._arm_soft_low, max=env._arm_soft_high)
+    assert torch.allclose(env._arm_action.processed, expected, atol=1e-7, rtol=0.0)

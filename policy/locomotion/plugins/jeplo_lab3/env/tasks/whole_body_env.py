@@ -19,8 +19,12 @@ from typing import Any
 
 import torch
 
-from common.cerberus_description.go2_arx5_spec import ARX5_BODY_NAMES, TCP_BODY_NAME
-from policy.interfaces.body_command import HAND_POSE_BASE_VEL
+from common.cerberus_description.go2_arx5_spec import (
+    ARX5_BODY_NAMES,
+    TCP_BODY_NAME,
+    arm_gravity_compensation_active,
+)
+from policy.interfaces.body_command import DEFAULT_ARM_MODE, HAND_POSE_BASE_VEL, arm_mode
 from policy.locomotion.jeplo_layout.whole_body_layout import joint_body_layout
 from policy.locomotion.tasks.arm_aware_v2.config import (
     load_config as load_arm_aware_config,
@@ -31,6 +35,7 @@ from policy.locomotion.tasks.arm_aware_v2.config import (
 from policy.locomotion.tasks.whole_body_v1 import (
     base_commands,
     disturbances,
+    gravity as arm_gravity,
     hand_targets,
     robot_groups,
     stages,
@@ -285,12 +290,15 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             self._ground_hard_share = float(self._ground_cfg.get("hard_share", 0.0))
             self._flat_terrain_name = str(self._ground_cfg.get("flat_terrain", "parkour_flat"))
             self._stowed_jitter_rad = float(self._ground_cfg.get("stowed_jitter_rad", 0.0))
+        requested_mode = getattr(self.cfg, "arm_mode", "") or self._ground_cfg.get("arm_mode", DEFAULT_ARM_MODE)
+        self._arm_mode = arm_mode(requested_mode)
         if not hasattr(self, "_suppress_curriculum_reset"):
             self._suppress_curriculum_reset = False
         self._arm_driver = str(
             getattr(self.cfg, "arm_driver", None)
             or self._body_cfg["switches"].get("arm_driver", "policy")
         )
+        self._arm_gravity_active = arm_gravity_compensation_active(self._arm_driver)
         if self._arm_driver == "replay" and not bool(getattr(self, "supports_arm_replay", False)):
             raise NotImplementedError(
                 "arm_driver=replay is not implemented in WholeBodyEnv; subclasses that drive the "
@@ -364,6 +372,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         self._external_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._arm_override_q = torch.zeros(self.num_envs, len(ARM_JOINT_NAMES), device=self.device)
         self._arm_override_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        self._arm_lock_owned = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self._target_pos_h = torch.zeros(self.num_envs, 3, device=self.device)
         self._target_quat_h = torch.tensor([0.0, 0.0, 0.0, 1.0], device=self.device).repeat(self.num_envs, 1)
         self._arm_reset_q = self._arm_offset_nominal.unsqueeze(0).repeat(self.num_envs, 1)
@@ -832,6 +841,8 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         else:
             self._robot.set_joint_position_target(joint_pos_target, joint_ids=self._leg_joint_ids)
         self._arm_apply_action()
+        if self._arm_gravity_active:
+            arm_gravity.apply_arm_gravity_compensation(self._robot, self._arm_joint_ids_t)
 
     def _body_command_values(self, ids: torch.Tensor) -> torch.Tensor:
         cfg = self._body_cmd_cfg
@@ -988,6 +999,10 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         if bool(override.any()):
             override_q = self._arm_override_q.clamp(min=self._arm_soft_low, max=self._arm_soft_high)
             arm_target = torch.where(override.unsqueeze(-1), override_q, arm_target)
+            effective_arm_action = (
+                arm_target - self._arm_offset_nominal.unsqueeze(0)
+            ) / self._arm_action_scale
+            self._actions[override, self._arm_action_slice] = effective_arm_action[override]
         self._arm_action.process_actions(arm_target)
 
     # ------------------------------------------------------------------ rewards / dones
@@ -1273,8 +1288,14 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         )
         self._prev_feet_contact.copy_(inputs["feet_contact"])
         weights = self._reward_weights
+        lock_mask = self.arm_lock_mask()
+        hard_lock_mask = lock_mask if lock_mask is not None and bool(lock_mask.any()) else None
         total, heads, per_term = body_rewards.combine_rewards(
-            rates, weights, body_rewards.TERM_HEAD, self._step_dt_body
+            rates,
+            weights,
+            body_rewards.TERM_HEAD,
+            self._step_dt_body,
+            hard_lock_mask=hard_lock_mask,
         )
         self.extras["reward_heads"] = heads
         for name, value in per_term.items():
@@ -1387,6 +1408,17 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             family[quick == 2] = reachable
         return family
 
+    def _arm_lock_mask_tensor(self) -> torch.Tensor:
+        if getattr(self, "_arm_mode", DEFAULT_ARM_MODE) != "lock":
+            return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+        return self.hard_ground_mask
+
+    def arm_lock_mask(self) -> torch.Tensor | None:
+        """Hard-ground rows whose arm is held by the config lock, or None for reach mode."""
+        if getattr(self, "_arm_mode", DEFAULT_ARM_MODE) != "lock":
+            return None
+        return self.hard_ground_mask
+
     def _arm_reset(self, env_ids: torch.Tensor):
         ids = self._env_ids(env_ids)
         if ids.numel() == 0:
@@ -1430,6 +1462,23 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
                 q[hard] = (self._default_arm_q.unsqueeze(0) + jitter).clamp(
                     min=self._arm_soft_low, max=self._arm_soft_high
                 )
+        lock_mask_all = self._arm_lock_mask_tensor()
+        lock_sub = lock_mask_all[ids]
+        owned = getattr(self, "_arm_lock_owned", torch.zeros_like(lock_mask_all))
+        owned_sub = owned[ids]
+        clear = owned_sub & ~lock_sub
+        if bool(clear.any()):
+            clear_ids = ids[clear]
+            self._arm_override_mask[clear_ids] = False
+            owned[clear_ids] = False
+        if bool(lock_sub.any()):
+            lock_ids = ids[lock_sub]
+            self._arm_override_q[lock_ids] = q[lock_sub].clamp(
+                min=self._arm_soft_low, max=self._arm_soft_high
+            )
+            self._arm_override_mask[lock_ids] = True
+            owned[lock_ids] = True
+        self._arm_lock_owned = owned
         override = self._arm_override_mask[ids]
         if bool(override.any()):
             override_q = self._arm_override_q[ids].clamp(min=self._arm_soft_low, max=self._arm_soft_high)
@@ -1475,6 +1524,10 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         if ids.numel() == 0:
             return
         super()._reset_idx(ids)
+        if getattr(self, "_arm_gravity_active", False) and arm_gravity.has_effort_writer(self._robot):
+            arm_gravity.clear_arm_gravity_compensation(
+                self._robot, self._arm_joint_ids_t, env_ids=ids
+            )
         self._reset_episode(ids)
 
     def _family_names_for(self, ids: torch.Tensor) -> list[str]:

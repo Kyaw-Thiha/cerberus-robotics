@@ -27,6 +27,7 @@ _TOP = {
 }
 _TOP_OPTIONAL_KEYS = {"ground", "body_commands"}
 _GROUND_KEYS = {"hard_share", "hard_terrains", "flat_terrain", "stowed_jitter_rad"}
+_GROUND_OPTIONAL_KEYS = {"arm_mode"}
 _BODY_COMMAND_KEYS = {
     "roll_rad",
     "pitch_rad",
@@ -123,7 +124,9 @@ _REWARD_OPTIONAL_KEYS = {
     "hand_angle_tracking",
     "level_body",
     "body_commands",
+    "track_lin_vel_xy_narrow",
 }
+_NARROW_SPEED_KEYS = {"amplitude", "width_mps"}
 _HAND_POSITION_KEYS = {"wide_amplitude", "wide_scale_m", "narrow_amplitude", "narrow_scale_m"}
 _HAND_ANGLE_KEYS = {"wide_amplitude", "wide_scale_rad", "narrow_amplitude", "narrow_scale_rad"}
 _LEVEL_BODY_KEYS = {"off_when_standing_families"}
@@ -142,6 +145,7 @@ _PAPER_PARAM_KEYS = {
 _FAMILIES = {"reachable", "low", "high", "stowed", "floor", "look"}
 _JEPLO_TABLE_TERMS = {
     "track_lin_vel_xy_exp",
+    "track_lin_vel_xy_narrow",
     "track_ang_vel_z_exp",
     "lin_vel_z_l2",
     "ang_vel_xy_l2",
@@ -423,9 +427,24 @@ def validate_config(config: Mapping[str, Any]) -> None:
             float(rbc["roll_pitch_std_rad"]) > 0.0,
             "rewards.body_commands.roll_pitch_std_rad must be positive",
         )
+    if "track_lin_vel_xy_narrow" in rewards:
+        narrow = rewards["track_lin_vel_xy_narrow"]
+        _check_keys(narrow, _NARROW_SPEED_KEYS, "rewards.track_lin_vel_xy_narrow")
+        _require(
+            float(narrow["amplitude"]) > 0.0,
+            "rewards.track_lin_vel_xy_narrow.amplitude must be positive",
+        )
+        _require(
+            float(narrow["width_mps"]) > 0.0,
+            "rewards.track_lin_vel_xy_narrow.width_mps must be positive",
+        )
     if "ground" in config:
         ground = config["ground"]
-        _check_keys(ground, _GROUND_KEYS, "ground")
+        _check_optional_keys(ground, _GROUND_KEYS, _GROUND_OPTIONAL_KEYS, "ground")
+        if "arm_mode" in ground:
+            from policy.interfaces.body_command import arm_mode
+
+            arm_mode(ground["arm_mode"])
         _require(
             0.0 <= float(ground["hard_share"]) <= 1.0, "ground.hard_share must be in [0, 1]"
         )
@@ -500,6 +519,11 @@ def validate_config(config: Mapping[str, Any]) -> None:
             float(weight)
     _require("jeplo_plus_hand" in rewards["tables"], "rewards.tables.jeplo_plus_hand is required")
     _require("paper" in rewards["tables"], "rewards.tables.paper is required")
+    uses_narrow = any("track_lin_vel_xy_narrow" in table for table in rewards["tables"].values())
+    _require(
+        uses_narrow == ("track_lin_vel_xy_narrow" in rewards),
+        "rewards.track_lin_vel_xy_narrow parameters and table term must be given together",
+    )
 
 
 def _resolve_path(name_or_path: str | Path) -> Path:

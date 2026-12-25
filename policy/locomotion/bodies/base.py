@@ -95,14 +95,18 @@ class BodyBackend:
         checkpoint: str | None = None,
         device: str | None = None,
         random_init: bool = False,
+        policy_path: str = "student",
         **kwargs: Any,
     ) -> None:
         if kwargs:
             raise TypeError(f"{type(self).__name__} got unexpected arguments {sorted(kwargs)}")
+        if policy_path not in ("student", "teacher"):
+            raise ValueError(f"policy_path must be 'student' or 'teacher', got {policy_path!r}")
         self._card_path = card_path
         self._checkpoint = checkpoint
         self._device_arg = device or "cpu"
         self.random_init = bool(random_init)
+        self._policy_path = policy_path
         self._card: dict[str, Any] | None = None
         self._loaded = False
 

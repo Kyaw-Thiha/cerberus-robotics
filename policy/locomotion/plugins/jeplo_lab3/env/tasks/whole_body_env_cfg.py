@@ -19,6 +19,7 @@ from isaaclab.utils import configclass
 
 from common.cerberus_description.go2_arx5_spec import TCP_BODY_NAME
 from policy.locomotion.jeplo_layout.whole_body_layout import joint_body_layout
+from policy.interfaces.body_command import DEFAULT_ARM_MODE, arm_mode
 from policy.locomotion.tasks.whole_body_v1.config import (
     config_hash,
     ground_terrain_proportions,
@@ -108,6 +109,7 @@ class WholeBodyEnvCfg(Go2LocoEnvCfg):
     network: str = "jeplo_cts"
     warm_start: bool = True
     reward_table: str = "jeplo_plus_hand"
+    arm_mode: str = ""
 
     scene: Go2LocoSceneCfg = Go2LocoSceneCfg(num_envs=4096, env_spacing=10, replicate_physics=True)
     events: WholeBodyEventCfg = WholeBodyEventCfg()
@@ -148,8 +150,9 @@ class WholeBodyEnvCfg(Go2LocoEnvCfg):
         self.obs_curr_proprio_range = layout.obs_curr_proprio_range
         assert self.observation_space == layout.observation_space
 
-        ground = body_cfg.get("ground")
-        if ground is not None and float(ground["hard_share"]) > 0.0 and not self.play:
+        ground = body_cfg.get("ground") or {}
+        self.arm_mode = arm_mode(self.arm_mode or ground.get("arm_mode", DEFAULT_ARM_MODE))
+        if "hard_share" in ground and float(ground["hard_share"]) > 0.0 and not self.play:
             self.scene.terrain.terrain_generator = _mixed_terrain_generator(ground)
         else:
             self.scene.terrain.terrain_generator = _flat_terrain_generator()

@@ -92,7 +92,7 @@ class JointBodyV1(_body_base.BodyBackend):
         layout = joint_body_layout(history_length=history_length)
         policy = build_whole_body_policy(network, layout, policy_cfg)
         estimator = None
-        if network == "jeplo_cts":
+        if network == "jeplo_cts" and self._policy_path == "student":
             estimator = JepaEstimatorSensorSS(
                 temporal_steps=history_length,
                 num_one_step_obs=ESTIMATOR_FRAME_DIM,
@@ -142,7 +142,7 @@ class JointBodyV1(_body_base.BodyBackend):
     def _ensure_state(self, num_envs: int) -> None:
         import torch
 
-        if self._network != "jeplo_cts":
+        if self._network != "jeplo_cts" or self._policy_path != "student":
             self._num_envs = int(num_envs)
             return
         if self._hidden is not None and num_envs == self._num_envs:
@@ -194,7 +194,7 @@ class JointBodyV1(_body_base.BodyBackend):
                 ids = [int(v) for v in (env_ids.tolist() if hasattr(env_ids, "tolist") else env_ids)]
                 self._pending_reset = set(ids) if self._pending_reset is None else self._pending_reset | set(ids)
             return
-        if self._network != "jeplo_cts" or self._hidden is None:
+        if self._network != "jeplo_cts" or self._policy_path != "student" or self._hidden is None:
             return
         import torch
 
@@ -223,7 +223,7 @@ class JointBodyV1(_body_base.BodyBackend):
         num_envs = policy_obs.shape[0]
         self._ensure_state(num_envs)
         with torch.no_grad():
-            if self._network == "jeplo_cts":
+            if self._network == "jeplo_cts" and self._policy_path == "student":
                 if self._step % self._interval == 0:
                     depth_t = self._prepare_depth(depth, num_envs, torch)
                     feature, hidden = self._estimator(

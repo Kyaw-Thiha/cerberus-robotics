@@ -266,8 +266,10 @@ class WholeBodyRunner:
             **self._algorithm_kwargs(),
         )
         hard_ground_mask = getattr(self._unwrapped, "hard_ground_mask", None)
+        lock_getter = getattr(self._unwrapped, "arm_lock_mask", None)
+        lock_mask = lock_getter() if callable(lock_getter) else lock_getter
         if hard_ground_mask is not None and hasattr(self.alg, "set_env_groups"):
-            self.alg.set_env_groups(hard_ground_mask)
+            self.alg.set_env_groups(hard_ground_mask, lock_mask=lock_mask)
         if stage_clock is None:
             initial = long_start(self.task_cfg) if self.run_stage == "long" else "short"
             stage_clock = StageClock(self.task_cfg, stage=initial, time_budget_s=time_budget_s)

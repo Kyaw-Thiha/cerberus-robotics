@@ -16,6 +16,7 @@ from policy.locomotion.tasks.whole_body_v1.hand_targets import FAMILIES
 TERM_HEAD: dict[str, str] = {
     # JEPLO leg terms
     "track_lin_vel_xy_exp": "loco",
+    "track_lin_vel_xy_narrow": "loco",
     "track_ang_vel_z_exp": "loco",
     "lin_vel_z_l2": "loco",
     "ang_vel_xy_l2": "loco",
@@ -150,6 +151,17 @@ def _hard_ground(inputs: Mapping[str, torch.Tensor], like: torch.Tensor) -> torc
     return inputs["hard_ground"].bool()
 
 
+def arm_lock_mask(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any]) -> torch.Tensor | None:
+    """Hard-ground rows whose arm is held by the config lock; None when the arm mode is reach."""
+    ground = cfg.get("ground") or {}
+    if str(ground.get("arm_mode", "reach")) != "lock":
+        return None
+    like = inputs.get("standing")
+    if like is None:
+        return None
+    return _hard_ground(inputs, like)
+
+
 def _level_body(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any], standing: torch.Tensor) -> torch.Tensor:
     if "target_family" not in inputs:
         raise KeyError("reward inputs missing 'target_family' (N,) while rewards.level_body is configured")
@@ -172,6 +184,15 @@ def _level_roll_hard(inputs: Mapping[str, torch.Tensor]) -> torch.Tensor:
     # Roll relative to the local ground's left-right slope; pitch is free on hard ground.
     rate = torch.square(inputs["base_roll"] - ground_roll)
     return torch.where(hard, rate, torch.zeros_like(rate))
+
+
+def _narrow_speed_rate(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any]) -> torch.Tensor | None:
+    narrow = cfg.get("rewards", {}).get("track_lin_vel_xy_narrow")
+    if narrow is None:
+        return None
+    err = torch.sum(torch.square(inputs["command_xy"] - inputs["base_lin_vel_xy"]), dim=-1)
+    rate = float(narrow["amplitude"]) * torch.exp(-err / float(narrow["width_mps"]) ** 2)
+    return torch.where(_hard_ground(inputs, rate), rate, torch.zeros_like(rate))
 
 
 def _tilt_tolerance(
@@ -407,6 +428,15 @@ def compute_reward_rates(
     else:
         raise ValueError(f"unknown reward table {table!r}")
 
+    narrow = _narrow_speed_rate(inputs, cfg)
+    if narrow is not None:
+        rates["track_lin_vel_xy_narrow"] = narrow
+    lock = arm_lock_mask(inputs, cfg)
+    if lock is not None:
+        # A locked arm is held, not controlled by the policy: only safety contact remains.
+        for name, value in list(rates.items()):
+            if TERM_HEAD.get(name) == "hand" and name != "arm_contact":
+                rates[name] = torch.where(lock, torch.zeros_like(value), value)
     if not bool(cfg["switches"]["hand_rewards"]):
         rates = {name: value for name, value in rates.items() if TERM_HEAD.get(name) != "hand"}
     return rates
@@ -417,6 +447,8 @@ def combine_rewards(
     weights: Mapping[str, float],
     term_head: Mapping[str, str],
     step_dt: float,
+    *,
+    hard_lock_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, dict[str, torch.Tensor]]:
     """Weighted per-step terms -> (total (N,), heads (N,2) (loco, hand), per-term dict)."""
     if not rates:
@@ -438,6 +470,19 @@ def combine_rewards(
         if rate.shape != (n,):
             raise ValueError(f"reward term {name!r} has shape {tuple(rate.shape)}, expected ({n},)")
         value = rate * float(weights.get(name, 0.0)) * float(step_dt)
+        if hard_lock_mask is not None and head == "hand":
+            if name == "arm_contact":
+                # Safety contact stays a loco penalty on locked rows; every other hand term is masked.
+                lock = hard_lock_mask.to(device=value.device, dtype=torch.bool).reshape(n)
+                loco_value = torch.where(lock, value, torch.zeros_like(value))
+                hand_value = torch.where(lock, torch.zeros_like(value), value)
+                per_term[name] = loco_value + hand_value
+                total = total + loco_value + hand_value
+                heads[:, 0] = heads[:, 0] + loco_value
+                heads[:, 1] = heads[:, 1] + hand_value
+                continue
+            lock = hard_lock_mask.to(device=value.device, dtype=torch.bool).reshape(n)
+            value = torch.where(lock, torch.zeros_like(value), value)
         per_term[name] = value
         total = total + value
         heads[:, head_index[head]] = heads[:, head_index[head]] + value
@@ -447,6 +492,7 @@ def combine_rewards(
 __all__ = [
     "TERM_HEAD",
     "added_reward_rates",
+    "arm_lock_mask",
     "combine_rewards",
     "compute_reward_rates",
     "height_rate",

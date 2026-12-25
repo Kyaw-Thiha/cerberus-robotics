@@ -1,0 +1,49 @@
+schema: 1
+robot: go2_arx5
+sensors:
+- mid360_lidar
+- height_scan
+command:
+  spec: hand_pose_base_vel
+  dim: 10
+  fields:
+  - name: hand_pos
+    dim: 3
+    unit: m
+    frame: heading
+    low: -1.5
+    high: 1.5
+  - name: hand_quat
+    dim: 4
+    unit: '-'
+    frame: heading
+    low: -1.0
+    high: 1.0
+  - name: base_lin_vel
+    dim: 2
+    unit: m/s
+    frame: base
+    low: -1.5
+    high: 1.5
+  - name: base_yaw_rate
+    dim: 1
+    unit: rad/s
+    frame: base
+    low: -3.0
+    high: 3.0
+rate_hz: 50
+name: go2_arx5_joint_body_v4
+backend: policy.locomotion.bodies.joint_body:JointBodyV1
+arm_mode: lock
+# v4 starts from the v3 checkpoint; update after the v4 run.
+checkpoint_path: s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt
+checkpoint_available: false
+licence: GPL-3.0
+native_task_id: Isaac-WholeBody-JeploLab3-Play-v1
+task_config: joint_body_v4
+reference_no_fall: null
+reference_no_fall_n: 256
+trained_leg_gains:
+  stiffness: 25.0
+  damping: 0.5
+  relative_range: 0.1

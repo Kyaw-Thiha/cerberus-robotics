@@ -161,17 +161,65 @@ def batch_cells_for(cfg: dict[str, Any], cells: list[dict[str, Any]]) -> list[li
     return batches
 
 
-def _load_scene_module(env_cfg: Any) -> None:
+def _load_scene_module(
+    env_cfg: Any,
+    arm_mode: str = "reach",
+    body_task_config: str | None = None,
+) -> None:
     """Replace the flat play terrain generator with the deterministic 18-cell scene."""
     # The generator needs the module inside its package (relative imports), not the by-path copy.
     scene = importlib.import_module("policy.locomotion.plugins.jeplo_lab3.env.terrain.eval_terrains_cfg")
     env_cfg.scene.terrain.terrain_generator = scene.make_generator_cfg()
+    from policy.interfaces.body_command import arm_mode as validate_arm_mode
+
+    env_cfg.arm_mode = validate_arm_mode(arm_mode)
+    if body_task_config:
+        env_cfg.config_name = str(body_task_config)
+        env_cfg.body_config = None
     cfg = load_config()
     env_cfg.episode_length_s = float(cfg["episode_length_s"])
     if hasattr(env_cfg, "max_episode_length"):
         sim_dt = float(getattr(getattr(env_cfg, "sim", None), "dt", 0.005))
         decimation = int(getattr(env_cfg, "decimation", 4))
         env_cfg.max_episode_length = int(round(env_cfg.episode_length_s / (sim_dt * decimation)))
+
+
+def body_arm_mode(card: dict[str, Any]) -> str:
+    """Arm mode declared by the body card, falling back to its task config's ground.arm_mode."""
+    from policy.interfaces.body_command import DEFAULT_ARM_MODE, arm_mode
+
+    if card.get("arm_mode"):
+        return arm_mode(card["arm_mode"])
+    task_config = card.get("task_config")
+    if task_config:
+        try:
+            cfg = common.task_config(str(task_config))
+            ground = cfg.get("ground") or {}
+            if ground.get("arm_mode"):
+                return arm_mode(ground["arm_mode"])
+        except Exception:  # noqa: BLE001 - v2.1 task config is not a whole-body ground config
+            pass
+    return DEFAULT_ARM_MODE
+
+
+def _policy_path(args: argparse.Namespace) -> str:
+    return str(getattr(args, "policy_path", None) or "student")
+
+
+def _apply_time_args(cfg: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
+    """Apply --time-factor (absolute) or --time-multiplier (2.5 for the S25 extra-time launch) in place."""
+    multiplier = float(getattr(args, "time_multiplier", 1.0) or 1.0)
+    if multiplier <= 0.0:
+        raise ValueError(f"time multiplier must be positive, got {multiplier}")
+    absolute = getattr(args, "time_factor", None)
+    if absolute is not None:
+        factor = float(absolute)
+        if factor <= 0.0:
+            raise ValueError(f"time factor must be positive, got {factor}")
+    else:
+        factor = float(cfg["time_factor"]) * multiplier
+    cfg["time_factor"] = factor
+    return cfg
 
 
 def _cell_origins(raw_env: Any, cells: list[dict[str, Any]]) -> dict[str, np.ndarray]:
@@ -325,6 +373,86 @@ def _base_height_change(
     }
 
 
+def _speed_summary(values: Any) -> dict[str, Any]:
+    arr = np.asarray(values, dtype=np.float64)
+    arr = arr[np.isfinite(arr)]
+    if arr.size == 0:
+        return {"median_mps": None, "p10_mps": None, "n": 0}
+    return {
+        "median_mps": float(np.median(arr)),
+        "p10_mps": float(np.percentile(arr, 10)),
+        "n": int(arr.size),
+    }
+
+
+def _episode_mean_speed(speed: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    steps, n = speed.shape
+    out = np.full(n, np.nan, dtype=np.float64)
+    for col in range(n):
+        sel = mask[:, col] & np.isfinite(speed[:, col])
+        if bool(sel.any()):
+            out[col] = float(speed[sel, col].mean())
+    return out
+
+
+def _step_interval_s(cell: dict[str, Any]) -> tuple[float, float] | None:
+    """Path-coordinate interval over the steps or box top; None for rough tiles."""
+    kind = str(cell["kind"])
+    if kind == "stairs":
+        if str(cell["mode"]) == "down":
+            x0, x1 = _terrain_cfg.STAIRS_TOP_END_M, _terrain_cfg.STAIRS_END_M
+        else:
+            x0, x1 = _terrain_cfg.STAIRS_START_M, _terrain_cfg.STAIRS_TOP_START_M
+    elif kind == "box":
+        x0, x1 = -0.5 * _terrain_cfg.BOX_LENGTH_M, 0.5 * _terrain_cfg.BOX_LENGTH_M
+    else:
+        return None
+    yaw = float(cell["start_yaw_rad"])
+    dirx = math.cos(yaw)
+    if abs(dirx) < 1e-6:
+        diry = math.sin(yaw)
+        if abs(diry) < 1e-6:
+            return None
+        return (
+            (_terrain_cfg.STAIRS_START_M - float(cell["start_y_m"])) / diry,
+            (_terrain_cfg.STAIRS_TOP_START_M - float(cell["start_y_m"])) / diry,
+        )
+    start_x = float(cell["start_x_m"])
+    return ((x0 - start_x) / dirx, (x1 - start_x) / dirx)
+
+
+def _speed_fields(
+    cell: dict[str, Any],
+    metrics: dict[str, Any],
+    out: dict[str, Any],
+    origin: np.ndarray,
+    limit: int,
+    n: int,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    if "speed" not in metrics or metrics["speed"] is None:
+        return None, None
+    speed = np.asarray(metrics["speed"], dtype=np.float64)[:limit, :n]
+    steps_idx = np.arange(limit, dtype=np.int64)[:, None]
+    first_cross = out["first_cross"][None, :]
+    course_mask = out["active"] & ((first_cross < 0) | (steps_idx <= first_cross))
+    course_summary = _speed_summary(_episode_mean_speed(speed, course_mask))
+    interval = _step_interval_s(cell)
+    if interval is None:
+        return None, course_summary
+    base_xy = np.asarray(metrics["base_xy"], dtype=np.float64)[:limit, :n, :]
+    rel = base_xy - np.asarray(origin, dtype=np.float64)[None, None, :]
+    yaw = float(cell["start_yaw_rad"])
+    dirx, diry = math.cos(yaw), math.sin(yaw)
+    progress = (rel[..., 0] - float(cell["start_x_m"])) * dirx + (
+        rel[..., 1] - float(cell["start_y_m"])
+    ) * diry
+    s0, s1 = interval
+    lo, hi = (s0, s1) if s0 <= s1 else (s1, s0)
+    steps_mask = out["active"] & (progress >= lo) & (progress <= hi)
+    steps_summary = _speed_summary(_episode_mean_speed(speed, steps_mask))
+    return steps_summary, course_summary
+
+
 def evaluate_cell(
     cell: dict[str, Any],
     metrics: dict[str, Any],
@@ -350,6 +478,7 @@ def evaluate_cell(
     mean_abs_pitch = float(np.abs(pitch_deg[active]).mean()) if n_samples else None
     trunk_share = float(trunk[active].mean()) if n_samples else None
     crossing = out["crossing_times"]
+    speed_on_steps, speed_whole_course = _speed_fields(cell, metrics, out, origin, limit, n)
 
     def wilson(count: int) -> dict[str, Any]:
         return common.wilson_report(int(count), n)
@@ -415,6 +544,8 @@ def evaluate_cell(
             "pass_wilson": wilson(int(out["lateral_ok"].sum())),
         },
         "base_height_change_m": _base_height_change(cell, metrics, out, limit, n),
+        "speed_on_steps": speed_on_steps,
+        "speed_whole_course": speed_whole_course,
         "success_rule": (
             "crossed the finish line before any fall within the time limit and kept |y| <= obstacle "
             "half width while the base x was inside the obstacle x range"
@@ -433,6 +564,8 @@ def evaluate_cell(
             "hand_orientation_error_deg": "angle between hand orientation and the commanded stowed hand orientation on active samples",
             "lateral_guard": "while base x is between the obstacle start and end, |y| must stay within its half width",
             "base_height_change_m": "information only: median base height change over successful robots from the settled 0.5-0.8 s height",
+            "speed_on_steps": "per-episode mean horizontal speed while the base is on the steps/box top (null for rough); median and p10 over episodes with any active sample there",
+            "speed_whole_course": "per-episode mean horizontal speed over the whole cell until crossing or fall (median and p10 over episodes with active samples)",
         },
     }
     return row, out
@@ -682,7 +815,7 @@ def _run_batch(
 
 
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
-    cfg = load_config()
+    cfg = _apply_time_args(load_config(), args)
     cells = resolve_cells(cfg, cells=getattr(args, "cells", None), n_override=getattr(args, "n_override", None))
     batches = batch_cells_for(cfg, cells)
     bodies = {}
@@ -695,6 +828,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "native_task_id": card["native_task_id"],
             "trained_leg_gains": card["trained_leg_gains"],
             "task_config": card.get("task_config"),
+            "arm_mode": body_arm_mode(card),
+            "policy_path": _policy_path(args),
         }
     scene = _terrain_cfg.triangle_count()
     batch_plans = []
@@ -730,6 +865,7 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "fall_tilt_rad": float(cfg["fall_tilt_rad"]),
             "steer": cfg["steer"],
             "seed": int(args.seed),
+            "policy_path": _policy_path(args),
         },
         "scene": {
             **scene,
@@ -812,6 +948,9 @@ def _config_hash(
             "checkpoint": checkpoint_for(args, body) or card["checkpoint_path"],
             "random_init": bool(args.random_init),
             "seed": int(args.seed),
+            "arm_mode": body_arm_mode(card),
+            "policy_path": _policy_path(args),
+            "time_factor": float(cfg["time_factor"]),
             "test_yaml_sha": common.file_sha256(common.CONFIGS_DIR / "terrain_test.yaml"),
             "scene": _terrain_cfg.triangle_count(),
             "cells": cells,
@@ -854,6 +993,52 @@ def _relative_goals(
     return {"status": "compared", "reference": reference.get("body"), "entries": entries, "missed": missed}
 
 
+def _goal_check(payload: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
+    """Absolute v4 goals: success >= 90% on goal cells and step speed >= 0.4 m/s on 10/15 cm stairs."""
+    goals = cfg.get("goals") or {}
+    names = [str(v) for v in goals.get("goal_cells", [])]
+    if not names:
+        return {"status": "not_configured", "entries": {}, "missed": []}
+    bodies = payload.get("bodies") or {}
+    if not bodies:
+        return {"status": "no_body", "entries": {}, "missed": []}
+    cells = next(iter(bodies.values())).get("cells") or {}
+    missing = [name for name in names if name not in cells]
+    if missing:
+        return {"status": "missing_cells", "entries": {}, "missed": [], "missing_cells": missing}
+    speed_names = {str(v) for v in goals.get("goal_speed_cells", [])}
+    needed_speed = [name for name in names if name in speed_names]
+    if any(cells[name].get("speed_on_steps") is None for name in needed_speed):
+        return {"status": "not_measured", "entries": {}, "missed": []}
+    min_success = float(goals.get("goal_min_success_rate", 0.90))
+    min_speed = float(goals.get("goal_min_speed_mps", 0.40))
+    entries: dict[str, dict[str, Any]] = {}
+    missed: list[str] = []
+    for name in names:
+        row = cells[name]
+        success = float(row["success_rate"])
+        speed = None
+        if name in speed_names:
+            speed_info = row.get("speed_on_steps") or {}
+            speed = speed_info.get("median_mps")
+            speed = None if speed is None else float(speed)
+        ok_success = success >= min_success - 1e-12
+        ok_speed = True if name not in speed_names else (speed is not None and speed >= min_speed - 1e-12)
+        entries[name] = {
+            "success_rate": success,
+            "min_success_rate": min_success,
+            "speed_on_steps_median_mps": speed,
+            "min_speed_mps": min_speed if name in speed_names else None,
+            "passed": bool(ok_success and ok_speed),
+        }
+        if not ok_success:
+            missed.append(f"{name}: success_rate {success:.3f} < {min_success:.2f}")
+        if not ok_speed:
+            speed_text = "n/a" if speed is None else f"{speed:.3f}"
+            missed.append(f"{name}: speed_on_steps_median_mps {speed_text} < {min_speed:.2f}")
+    return {"status": "measured", "entries": entries, "missed": missed}
+
+
 def _abort_on_timeouts(timeout_resets: int) -> None:
     """No robot may be reset by a time-out during a cell."""
     if int(timeout_resets) > 0:
@@ -886,6 +1071,8 @@ def _compose_payload(
         "native_task_id": card["native_task_id"],
         "trained_leg_gains": card["trained_leg_gains"],
         "task_config": card.get("task_config"),
+        "arm_mode": body_arm_mode(card),
+        "policy_path": _policy_path(args),
         "cells": ordered,
         "video_episode_ids": video_ids,
     }
@@ -904,8 +1091,19 @@ def _compose_payload(
     }
     relative = _relative_goals(payload, out_dir, cfg, out_path)
     payload["relative_goals"] = relative
-    payload["missed_goals"] = list(relative.get("missed", [])) if relative["status"] == "compared" else []
-    payload["goals_met"] = bool(not missing and relative["status"] == "compared" and not payload["missed_goals"])
+    absolute = _goal_check(payload, cfg)
+    payload["goal_check"] = absolute
+    missed_goals = list(relative.get("missed", [])) if relative["status"] == "compared" else []
+    if absolute["status"] == "measured":
+        missed_goals.extend(absolute["missed"])
+    payload["missed_goals"] = missed_goals
+    absolute_ok = absolute["status"] != "measured" or not absolute["missed"]
+    payload["goals_met"] = bool(
+        not missing
+        and relative["status"] == "compared"
+        and absolute_ok
+        and not payload["missed_goals"]
+    )
     return payload
 
 
@@ -921,6 +1119,19 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     ap.add_argument("--no-logs", action="store_true")
     ap.add_argument("--resume", action="store_true", help="skip cells already in the result JSON (same config hash)")
     ap.add_argument("--random-init", action="store_true")
+    ap.add_argument(
+        "--policy-path",
+        choices=("student", "teacher"),
+        default="student",
+        help="student runs the JEPA estimator + student actor; teacher runs the privileged actor alone",
+    )
+    ap.add_argument("--time-factor", type=float, default=None, help="absolute time_factor override")
+    ap.add_argument(
+        "--time-multiplier",
+        type=float,
+        default=1.0,
+        help="multiply the configured time_factor (2.5 runs every chosen cell with 2.5x time)",
+    )
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
     if add_launcher:
         from common.cerberus_compat.launcher import add_launcher_args
@@ -938,7 +1149,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(common.json_safe(build_plan(args)), indent=2, sort_keys=True))
         return 0
 
-    cfg = load_config()
+    cfg = _apply_time_args(load_config(), args)
     cells = resolve_cells(cfg, cells=getattr(args, "cells", None), n_override=getattr(args, "n_override", None))
     batches = batch_cells_for(cfg, cells)
     cards = {name: common.load_card(name) for name in args.body}
@@ -948,6 +1159,7 @@ def main(argv: list[str] | None = None) -> int:
     video_cells = set(str(v) for v in cfg.get("video_cells", []))
     max_envs = max(sum(int(c["n"]) for c in group) for group in batches) if batches else 0
     env = None
+    env_key = None
     app = None
     marker = {"printed": False}
 
@@ -972,17 +1184,34 @@ def main(argv: list[str] | None = None) -> int:
                 pending = [c for c in group if c["name"] not in completed]
                 if not pending:
                     continue
+                arm_mode = body_arm_mode(cards[body_name])
+                body_task_config = None
+                if arm_mode == "lock":
+                    candidate = str(cards[body_name].get("task_config") or "")
+                    if candidate:
+                        body_task_config = candidate
+                wanted_env_key = (arm_mode, body_task_config)
+                if env is not None and env_key != wanted_env_key:
+                    env.close()
+                    env = None
                 if env is None:
-                    app = common.launch_app(args, enable_cameras=False)
+                    if app is None:
+                        app = common.launch_app(args, enable_cameras=False)
                     env, _raw_env = common.setup_whole_body_play(
-                        args, max_envs, configure_cfg=_load_scene_module
+                        args,
+                        max_envs,
+                        configure_cfg=lambda env_cfg, mode=arm_mode, task=body_task_config: _load_scene_module(
+                            env_cfg, arm_mode=mode, body_task_config=task
+                        ),
                     )
+                    env_key = wanted_env_key
                 device = str(env.device)
                 body = common.load_body_backend(
                     body_name,
                     checkpoint=checkpoint_for(args, body_name),
                     device=device,
                     random_init=args.random_init,
+                    policy_path=_policy_path(args),
                 )
                 common.seed_env(env, int(args.seed))
                 record_video = any(c["name"] in video_cells for c in group)
@@ -1031,7 +1260,9 @@ def main(argv: list[str] | None = None) -> int:
                     print(
                         f"[terrain] {body_name} {name}: success={row['success_rate']:.3f} "
                         f"no_fall={row['no_fall_rate']:.3f} reached={row['reached_finish_rate']:.3f} "
-                        f"timed_out={row['timed_out_rate']:.3f}",
+                        f"timed_out={row['timed_out_rate']:.3f} "
+                        f"speed_steps={(row.get('speed_on_steps') or {}).get('median_mps')} "
+                        f"speed_course={(row.get('speed_whole_course') or {}).get('median_mps')}",
                         flush=True,
                     )
     except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback

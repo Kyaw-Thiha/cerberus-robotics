@@ -113,4 +113,24 @@ PRECISE_BODY_COMMAND = CommandSpec(
     ),
 )
 
-__all__ = ["HAND_POSE_BASE_VEL", "PRECISE_BODY_COMMAND", "CommandField", "CommandSpec"]
+ARM_MODES = ("lock", "reach")
+DEFAULT_ARM_MODE = "reach"
+
+
+def arm_mode(value: Any) -> str:
+    """Return the validated arm mode: lock (held stowed on hard ground) or reach (policy drives it)."""
+    mode = str(value)
+    if mode not in ARM_MODES:
+        raise ValueError(f"arm_mode must be one of {ARM_MODES}, got {value!r}")
+    return mode
+
+
+__all__ = [
+    "ARM_MODES",
+    "DEFAULT_ARM_MODE",
+    "HAND_POSE_BASE_VEL",
+    "PRECISE_BODY_COMMAND",
+    "CommandField",
+    "CommandSpec",
+    "arm_mode",
+]

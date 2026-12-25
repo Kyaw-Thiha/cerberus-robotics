@@ -1,0 +1,6 @@
+extends: joint_body_v4
+
+meta:
+  schema: 1
+  name: whole_body_joint_body_v4_speed15
+task_config: joint_body_v4_speed15

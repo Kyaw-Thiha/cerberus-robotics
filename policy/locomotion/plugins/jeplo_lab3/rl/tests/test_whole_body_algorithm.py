@@ -1393,3 +1393,259 @@ def test_collapse_uses_flat_robots_only_and_logs_group_lengths_and_no_fall(tmp_p
         "episode_count_hard",
     ):
         assert key not in plain_record
+
+
+# --------------------------------------------------------------------------- v4 arm lock
+def _v4_alg(
+    *,
+    seed: int = 1,
+    hard_mask: torch.Tensor | None = None,
+    lock_mask: torch.Tensor | None = None,
+    normalize_per_group: bool = True,
+):
+    layout = joint_body_layout(history_length=5)
+    torch.manual_seed(seed)
+    policy = WholeBodySharedMLP(
+        layout=layout,
+        actor_hidden_dims=(16,),
+        trunk_hidden_dims=(32, 16),
+        critic_branch_dims=(16,),
+    )
+    storage = WholeBodyRolloutStorage(
+        num_envs=8,
+        teacher_num_envs=8,
+        num_transitions_per_env=4,
+        obs_shape=[layout.total_obs_dim],
+        high_feature_shape=[1],
+        actions_shape=[18],
+        num_heads=2,
+        device="cpu",
+    )
+    alg = WholeBodyPPO(
+        policy,
+        storage,
+        num_envs=8,
+        num_learning_epochs=2,
+        num_mini_batches=2,
+        student_env_ratio=0.0,
+        warmup_iters=(0, 0),
+        schedule="fixed",
+        critic_only_updates=0,
+        normalize_advantage_per_group=normalize_per_group,
+        device="cpu",
+    )
+    if hard_mask is not None:
+        alg.set_env_groups(hard_mask, lock_mask=lock_mask)
+    return alg, layout
+
+
+def _fill_v4_rollout(
+    alg,
+    layout,
+    *,
+    hard_mask: torch.Tensor | None = None,
+    corrupt_hard_arm: bool = False,
+    seed: int = 7,
+    hand_reward: float = 0.5,
+):
+    obs_gen = torch.Generator().manual_seed(seed)
+    obs = torch.randn(8, layout.total_obs_dim, generator=obs_gen) * 0.2
+    hf = torch.randn(8, 1, generator=obs_gen)
+    corrupt_gen = torch.Generator().manual_seed(seed + 1000)
+    torch.manual_seed(seed + 1)
+    for t in range(4):
+        with torch.no_grad():
+            alg.act(obs, hf)
+            if corrupt_hard_arm and hard_mask is not None and bool(hard_mask.any()):
+                arm = torch.randn(int(hard_mask.sum()), 6, generator=corrupt_gen) * 0.8
+                alg.transition.actions[hard_mask, 12:] = arm
+            alg.transition.rewards = torch.stack(
+                [torch.full((8,), 0.25 + 0.01 * t), torch.full((8,), hand_reward)], dim=-1
+            )
+            alg.transition.dones = torch.zeros(8)
+            alg.transition.observations = obs
+            alg.transition.high_features = hf
+            alg.storage.add_transitions(alg.transition)
+            alg.transition.clear()
+    with torch.no_grad():
+        alg.compute_returns(obs, hf)
+    return obs, hf
+
+
+def test_v4_lock_zeroes_hard_hand_advantage_and_masks_hand_value_loss():
+    hard = torch.tensor([True, True, True, True, False, False, False, False])
+    alg, layout = _v4_alg(hard_mask=hard, lock_mask=hard)
+    _fill_v4_rollout(alg, layout, hard_mask=hard, hand_reward=0.5)
+    assert torch.equal(alg.storage.head_advantages[:, hard, 1], torch.zeros(4, 4))
+    assert alg.storage.group_metrics["mean_abs_advantage_hard_hand"] == pytest.approx(0.0)
+    assert alg.storage.group_metrics["mean_abs_advantage_hard_loco"] > 0.0
+    assert torch.allclose(
+        alg.storage.advantages[:, hard], alg.storage.advantages[:, hard].mean() / (alg.storage.advantages[:, hard].std() + 1e-8)
+    ) or float(alg.storage.advantages[:, hard].mean().abs()) < 1e-5
+    metrics = alg.update()
+    assert metrics["value_loss_hard_hand"] == pytest.approx(0.0)
+    assert metrics["value_loss_hard_loco"] > 0.0
+    assert metrics["value_loss_flat_hand"] > 0.0
+
+
+def test_v4_process_env_step_zeroes_hard_hand_reward_before_storage():
+    hard = torch.tensor([True, True, True, True, False, False, False, False])
+    alg, layout = _v4_alg(hard_mask=hard, lock_mask=hard)
+    obs = torch.randn(8, layout.total_obs_dim)
+    hf = torch.randn(8, 1)
+    alg.act(obs, hf)
+    rewards = torch.stack([torch.full((8,), 0.2), torch.full((8,), 0.7)], dim=-1)
+    alg.process_env_step(rewards, torch.zeros(8), {})
+    stored = alg.storage.rewards[0]
+    assert torch.equal(stored[hard, 1], torch.zeros(4))
+    assert torch.allclose(stored[~hard, 1], torch.full((4,), 0.7))
+
+
+def test_v4_hard_arm_actions_do_not_change_loss_or_any_gradient():
+    hard = torch.tensor([True, True, True, True, False, False, False, False])
+    alg_a, layout = _v4_alg(seed=3, hard_mask=hard, lock_mask=hard)
+    alg_b, _ = _v4_alg(seed=3, hard_mask=hard, lock_mask=hard)
+    _fill_v4_rollout(alg_a, layout, hard_mask=hard, corrupt_hard_arm=False)
+    _fill_v4_rollout(alg_b, layout, hard_mask=hard, corrupt_hard_arm=True)
+    assert not torch.equal(alg_a.storage.actions[:, hard, 12:], alg_b.storage.actions[:, hard, 12:])
+    assert torch.equal(alg_a.storage.actions[:, :, :12], alg_b.storage.actions[:, :, :12])
+    # Flat arm actions are identical; hard leg actions are identical too.
+    assert torch.equal(alg_a.storage.actions[:, ~hard, :], alg_b.storage.actions[:, ~hard, :])
+    torch.manual_seed(1234)
+    ma = alg_a.update()
+    torch.manual_seed(1234)
+    mb = alg_b.update()
+    for key in ma:
+        assert math.isfinite(float(ma[key])) and math.isfinite(float(mb[key])), key
+        assert ma[key] == pytest.approx(mb[key], abs=0.0, rel=0.0), key
+    for (name, pa), (_, pb) in zip(alg_a.policy.named_parameters(), alg_b.policy.named_parameters()):
+        if pa.grad is None or pb.grad is None:
+            assert pa.grad is None and pb.grad is None, name
+        else:
+            assert torch.equal(pa.grad, pb.grad), name
+
+
+def test_v4_flat_only_loss_and_gradients_match_v3_bit_for_bit():
+    hard = torch.zeros(8, dtype=torch.bool)
+    v3, layout = _v4_alg(seed=5, hard_mask=hard, lock_mask=None)
+    v4, _ = _v4_alg(seed=5, hard_mask=hard, lock_mask=hard)
+    _fill_v4_rollout(v3, layout, hard_mask=hard, hand_reward=0.5)
+    _fill_v4_rollout(v4, layout, hard_mask=hard, hand_reward=0.5)
+    assert torch.equal(v3.storage.actions, v4.storage.actions)
+    torch.manual_seed(4321)
+    m3 = v3.update()
+    torch.manual_seed(4321)
+    m4 = v4.update()
+    assert m3.keys() == m4.keys()
+    for key in m3:
+        assert m3[key] == pytest.approx(m4[key], abs=0.0, rel=0.0), key
+    for (name, p3), (_, p4) in zip(v3.policy.named_parameters(), v4.policy.named_parameters()):
+        if p3.grad is None or p4.grad is None:
+            assert p3.grad is None and p4.grad is None, name
+        else:
+            assert torch.equal(p3.grad, p4.grad), name
+
+
+@pytest.mark.parametrize("n_hard", [0, 4, 8])
+def test_v4_update_works_for_all_hard_shares(n_hard):
+    hard = torch.tensor([i < n_hard for i in range(8)], dtype=torch.bool)
+    alg, layout = _v4_alg(seed=9, hard_mask=hard, lock_mask=hard)
+    _fill_v4_rollout(alg, layout, hard_mask=hard, hand_reward=0.3)
+    metrics = alg.update()
+    for key, value in metrics.items():
+        assert math.isfinite(float(value)), key
+    for name, param in alg.policy.named_parameters():
+        if param.grad is not None:
+            assert torch.isfinite(param.grad).all(), name
+    if n_hard == 8:
+        assert metrics["value_loss_hard_hand"] == pytest.approx(0.0)
+        assert "value_loss_flat_hand" not in metrics
+    elif n_hard == 0:
+        assert "value_loss_hard_loco" not in metrics
+        assert "value_loss_flat_hand" in metrics
+
+
+def test_resume_after_crash_restores_env_curriculum_levels(tmp_path):
+    class _CurriculumFakeEnv(FakeWholeBodyEnv):
+        def __init__(self, num_envs, layout, seed=0):
+            super().__init__(num_envs, layout, seed=seed)
+            self.levels = [0] * num_envs
+            self.loaded_states = []
+
+        def get_curriculum_state(self):
+            return {"terrain_levels": torch.tensor(self.levels, dtype=torch.long)}
+
+        def load_curriculum_state(self, state):
+            self.loaded_states.append(state)
+            levels = state.get("terrain_levels")
+            if levels is not None:
+                self.levels = [int(v) for v in torch.as_tensor(levels).reshape(-1).tolist()]
+
+    task_cfg = _task_cfg("shared_mlp")
+    layout = joint_body_layout(history_length=task_cfg["observation"]["history_length"])
+    raw = _CurriculumFakeEnv(8, layout, seed=12)
+    raw.levels = [1, 2, 3, 4, 5, 6, 7, 8]
+    runner = WholeBodyRunner(
+        EnvWrapper(raw), _train_cfg("shared_mlp"), task_cfg, log_dir=str(tmp_path / "run"), device="cpu", stage="short"
+    )
+    runner._save_checkpoint("model_42.pt")
+    ckpt = runner.last_checkpoint
+    assert ckpt is not None and Path(ckpt).is_file()
+
+    raw2 = _CurriculumFakeEnv(8, layout, seed=13)
+    resumed = WholeBodyRunner(
+        EnvWrapper(raw2), _train_cfg("shared_mlp"), task_cfg, log_dir=str(tmp_path / "resume"), device="cpu", stage="short"
+    )
+    resumed.load(ckpt, load_optimizer=True)
+    assert len(raw2.loaded_states) == 1
+    assert raw2.levels == [1, 2, 3, 4, 5, 6, 7, 8]
+
+
+@pytest.mark.skipif(not os.environ.get("CERBERUS_V3_BODY_CKPT"), reason="CERBERUS_V3_BODY_CKPT unset")
+def test_v3_checkpoint_loads_into_v4_with_optimizer_and_same_actions(tmp_path):
+    ckpt = Path(os.environ["CERBERUS_V3_BODY_CKPT"])
+    assert ckpt.is_file(), ckpt
+    task_cfg_v3 = _task_cfg("jeplo_cts")
+    task_cfg_v4 = copy.deepcopy(task_cfg_v3)
+    task_cfg_v4["ground"] = {"hard_share": 0.5, "arm_mode": "lock"}
+    train_v3 = copy.deepcopy(train.load_training_config("joint_body_v3"))
+    train_v4 = copy.deepcopy(train.load_training_config("joint_body_v4"))
+    for cfg in (train_v3, train_v4):
+        cfg["training"].update(
+            {"num_envs": 8, "num_steps_per_env": 4, "iterations": 3, "save_interval": 100, "export_onnx_on_save": False}
+        )
+        cfg["algorithm"].update({"num_learning_epochs": 1, "num_mini_batches": 1})
+        cfg["estimator"].update({"sigreg_num_slices": 32})
+        cfg["run"]["quick_test_minutes"] = 1e9
+        cfg["_smoke"] = True
+    layout = joint_body_layout(history_length=10)
+    r3 = WholeBodyRunner(
+        EnvWrapper(FakeWholeBodyEnv(8, layout, seed=4)), train_v3, task_cfg_v3,
+        log_dir=str(tmp_path / "v3"), device="cpu", stage="short",
+    )
+    r4 = WholeBodyRunner(
+        EnvWrapper(FakeWholeBodyEnv(8, layout, seed=4)), train_v4, task_cfg_v4,
+        log_dir=str(tmp_path / "v4"), device="cpu", stage="short",
+    )
+    assert r4.config_hash != r3.config_hash
+    torch.manual_seed(123)
+    r3.load(str(ckpt), load_optimizer=True)
+    torch.manual_seed(123)
+    r4.load(str(ckpt), load_optimizer=True)
+    assert len(r4.resume_events) == 1
+    assert r4.alg.optimizer.state_dict()["param_groups"] == r3.alg.optimizer.state_dict()["param_groups"]
+    opt3, opt4 = r3.alg.optimizer.state_dict()["state"], r4.alg.optimizer.state_dict()["state"]
+    assert opt3.keys() == opt4.keys()
+    for key in opt3:
+        for name in ("exp_avg", "exp_avg_sq", "step"):
+            if name in opt3[key]:
+                assert torch.equal(opt3[key][name], opt4[key][name]), (key, name)
+    gen = torch.Generator().manual_seed(21)
+    obs = torch.randn(5, r3.num_obs, generator=gen)
+    hf = torch.randn(5, r3.high_feature_dim, generator=gen)
+    with torch.no_grad():
+        a3, a4 = r3.policy.act_inference(obs), r4.policy.act_inference(obs)
+        s3 = r3.policy.act_inference_student(obs, hf)
+        s4 = r4.policy.act_inference_student(obs, hf)
+    assert torch.allclose(a3, a4, atol=1e-6, rtol=0.0)
+    assert torch.allclose(s3, s4, atol=1e-6, rtol=0.0)

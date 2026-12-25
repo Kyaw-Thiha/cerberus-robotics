@@ -1,0 +1,14 @@
+extends: joint_body_v3
+
+name: joint_body_v4
+
+ground:
+  arm_mode: lock
+
+rewards:
+  track_lin_vel_xy_narrow:
+    amplitude: 1.2
+    width_mps: 0.25
+  tables:
+    jeplo_plus_hand:
+      track_lin_vel_xy_narrow: 1.0

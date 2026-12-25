@@ -64,6 +64,19 @@ goals:
     - rough_easy
     - rough_hard
   compare_body_glob: terrain_test_*_v2_1.json
+  goal_cells:
+    - stairs_10_up
+    - stairs_10_down
+    - stairs_15_up
+    - stairs_15_down
+    - box_20
+  goal_speed_cells:
+    - stairs_10_up
+    - stairs_10_down
+    - stairs_15_up
+    - stairs_15_down
+  goal_min_success_rate: 0.90
+  goal_min_speed_mps: 0.40
 restore_tolerance:
   root_pos_m: 0.0001
   root_quat: 0.0001

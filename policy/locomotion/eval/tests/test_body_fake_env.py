@@ -1377,10 +1377,10 @@ def test_steer_velocity_and_yaw_sign():
     np.testing.assert_allclose(lin[0], [0.0, -speed], atol=1e-9)
 
 
-def _fake_metrics(base_xy, rolls=None, pitches=None, trunk=None, heights=None, pos_err=None, ori_err=None):
+def _fake_metrics(base_xy, rolls=None, pitches=None, trunk=None, heights=None, pos_err=None, ori_err=None, speed=None):
     steps, n, _ = base_xy.shape
     zeros = np.zeros((steps, n))
-    return {
+    out = {
         "base_xy": np.asarray(base_xy, dtype=np.float32),
         "rolls": np.asarray(zeros if rolls is None else rolls, dtype=np.float32),
         "pitches": np.asarray(zeros if pitches is None else pitches, dtype=np.float32),
@@ -1389,6 +1389,9 @@ def _fake_metrics(base_xy, rolls=None, pitches=None, trunk=None, heights=None, p
         "pos_err": np.asarray(zeros if pos_err is None else pos_err, dtype=np.float32),
         "ori_err": np.asarray(zeros if ori_err is None else ori_err, dtype=np.float32),
     }
+    if speed is not None:
+        out["speed"] = np.asarray(speed, dtype=np.float32)
+    return out
 
 
 def test_terrain_success_fall_finish_and_metrics_logic():
@@ -2499,3 +2502,244 @@ def test_videos_json_written_after_every_clip(tmp_path, monkeypatch):
     assert seen_mid == [["RECORDED", "NOT RUN"]]
     final = json.loads(out_json.read_text())
     assert all(c["status"] == "RECORDED" for c in final["clips"])
+
+
+# ---- v4 evaluation: speed columns, goals, time option, arm_mode and policy path ----
+def test_terrain_speed_on_steps_and_whole_course_columns():
+    cfg = _terrain_config()
+    cell = terrain_test.resolve_cells(cfg, cells="box_10", n_override=2)[0]
+    cell = {**cell, "steps": 60}
+    origin = np.array([2.0, -3.0])
+    n = 2
+    base = np.zeros((60, n, 2))
+    xs = np.linspace(cell["start_x_m"], cell["finish_x_m"] + 0.5, 60)
+    base[:, :, 0] = origin[0] + xs[:, None]
+    base[:, :, 1] = origin[1]
+    # On the box top x in [-0.75, 0.75]; ep0 is fast there, ep1 slower, both slow outside.
+    in_box = (xs >= -0.75) & (xs <= 0.75)
+    speed = np.zeros((60, n))
+    speed[in_box, 0] = 0.5
+    speed[~in_box, 0] = 0.1
+    speed[in_box, 1] = 0.2
+    speed[~in_box, 1] = 0.05
+    metrics = _fake_metrics(base, speed=speed)
+    row, out = terrain_test.evaluate_cell(cell, metrics, np.array([-1, -1]), origin, cfg)
+    assert out["success"].tolist() == [True, True]
+    assert row["speed_on_steps"]["n"] == 2
+    assert row["speed_on_steps"]["median_mps"] == pytest.approx(np.median([0.5, 0.2]))
+    assert row["speed_on_steps"]["p10_mps"] == pytest.approx(np.percentile([0.5, 0.2], 10))
+    assert row["speed_whole_course"]["n"] == 2
+    # Whole-course per-episode mean lies between the slow and fast values and stops at crossing.
+    assert 0.1 <= row["speed_whole_course"]["median_mps"] <= 0.5
+    # Rough tiles have no steps interval; the whole course is still reported.
+    rough = terrain_test.resolve_cells(cfg, cells="rough_easy", n_override=2)[0]
+    rough = {**rough, "steps": 30}
+    rbase = np.zeros((30, 2, 2))
+    rbase[:, :, 0] = origin[0] + np.linspace(rough["start_x_m"], rough["finish_x_m"] + 0.5, 30)[:, None]
+    rbase[:, :, 1] = origin[1]
+    rmetrics = _fake_metrics(rbase, speed=np.full((30, 2), 0.5))
+    rrow, _ = terrain_test.evaluate_cell(rough, rmetrics, np.array([-1, -1]), origin, cfg)
+    assert rrow["speed_on_steps"] is None
+    assert rrow["speed_whole_course"]["median_mps"] == pytest.approx(0.5)
+    assert rrow["speed_whole_course"]["n"] == 2
+    # A metrics dict without speed keeps old payloads readable without speed entries.
+    old_row, _ = terrain_test.evaluate_cell(cell, _fake_metrics(base), np.array([-1, -1]), origin, cfg)
+    assert old_row["speed_on_steps"] is None and old_row["speed_whole_course"] is None
+
+
+def test_terrain_absolute_goal_check_for_v4():
+    cfg = _terrain_config()
+    goals = cfg["goals"]
+    names = goals["goal_cells"]
+    speed_names = set(goals["goal_speed_cells"])
+    cells = {}
+    for name in names:
+        cells[name] = {
+            "success_rate": 0.95,
+            "speed_on_steps": ({"median_mps": 0.45, "p10_mps": 0.42, "n": 256} if name in speed_names else None),
+        }
+    payload = {"bodies": {"v4": {"cells": cells}}}
+    res = terrain_test._goal_check(payload, cfg)
+    assert res["status"] == "measured" and res["missed"] == []
+    assert all(entry["passed"] for entry in res["entries"].values())
+
+    # Success below 90% fails, and step speed below 0.40 fails only on the step goal cells.
+    cells["box_20"]["success_rate"] = 0.89
+    cells["stairs_10_up"]["speed_on_steps"]["median_mps"] = 0.39
+    res = terrain_test._goal_check(payload, cfg)
+    assert res["status"] == "measured"
+    assert any("box_20" in m and "success_rate" in m for m in res["missed"])
+    assert any("stairs_10_up" in m and "speed_on_steps_median_mps" in m for m in res["missed"])
+    assert not any("box_20" in m and "speed" in m for m in res["missed"])
+
+    cells["box_20"]["success_rate"] = 0.95
+    cells["stairs_10_up"]["speed_on_steps"] = None
+    assert terrain_test._goal_check(payload, cfg)["status"] == "not_measured"
+    assert terrain_test._goal_check({"bodies": {"v4": {"cells": {}}}}, cfg)["status"] == "missing_cells"
+
+
+def test_terrain_time_multiplier_option_and_plan_fields():
+    cfg = _terrain_config()
+    base_steps = terrain_test.resolve_cells(cfg, cells="stairs_10_up", n_override=4)[0]["steps"]
+    args = SimpleNamespace(
+        body=["go2_arx5_joint_body_v4"], checkpoint=None, random_init=False, seed=42,
+        dry_run=True, cells="stairs_10_up", n_override=4, time_multiplier=2.5,
+        policy_path="teacher",
+    )
+    plan = terrain_test.build_plan(args)
+    assert plan["config"]["time_factor"] == pytest.approx(4.0)
+    assert plan["cells"][0]["steps"] > base_steps
+    assert plan["bodies"]["go2_arx5_joint_body_v4"]["arm_mode"] == "lock"
+    assert plan["bodies"]["go2_arx5_joint_body_v4"]["policy_path"] == "teacher"
+    absolute = SimpleNamespace(
+        body=["go2_arx5_joint_body_v4"], checkpoint=None, random_init=False, seed=42,
+        dry_run=True, cells="stairs_10_up", n_override=4, time_multiplier=2.5, time_factor=2.0,
+    )
+    assert terrain_test.build_plan(absolute)["config"]["time_factor"] == pytest.approx(2.0)
+    assert terrain_test.build_parser().parse_args(["--body", "go2_arx5_joint_body_v4"]).policy_path == "student"
+    assert terrain_test.build_parser().parse_args(["--body", "x", "--time-multiplier", "2.5"]).time_multiplier == 2.5
+
+
+def test_card_arm_mode_and_policy_path_are_declared_not_inferred_from_name():
+    v4 = _card("go2_arx5_joint_body_v4")
+    v3 = _card("go2_arx5_joint_body_v3")
+    v21 = _card("go2_arx5_locomotion_v2_1")
+    assert terrain_test.body_arm_mode(v4) == "lock"
+    assert terrain_test.body_arm_mode(v3) == "reach"
+    assert terrain_test.body_arm_mode(v21) == "reach"
+    assert terrain_test.body_arm_mode({"task_config": "joint_body_v4"}) == "lock"
+    assert v4["arm_mode"] == "lock" and "arm_mode" not in v3
+    bad = dict(v4)
+    bad["arm_mode"] = "teleport"
+    with pytest.raises(ValueError, match="arm_mode"):
+        common.validate_card(bad)
+
+    args = SimpleNamespace(
+        body=["go2_arx5_joint_body_v4"], checkpoint=None, random_init=False, seed=42,
+    )
+    cfg = _terrain_config()
+    cells = terrain_test.resolve_cells(cfg, cells="box_20", n_override=2)
+    card = _card("go2_arx5_joint_body_v4")
+    h_student = terrain_test._config_hash(SimpleNamespace(**{**vars(args), "policy_path": "student"}), "b", card, cfg, cells)
+    h_teacher = terrain_test._config_hash(SimpleNamespace(**{**vars(args), "policy_path": "teacher"}), "b", card, cfg, cells)
+    assert h_student != h_teacher
+
+
+def test_policy_path_teacher_skips_estimator_and_student_keeps_it():
+    name = "go2_arx5_joint_body_v1"
+    card = _card(name)
+    raw = FakeEnv(4, card)
+    env = Wrapper(raw)
+    student = common.load_body_backend(name, checkpoint=None, device="cpu", random_init=True, policy_path="student")
+    teacher = common.load_body_backend(name, checkpoint=None, device="cpu", random_init=True, policy_path="teacher")
+    student.reset([0, 1, 2, 3])
+    teacher.reset([0, 1, 2, 3])
+    ts = student.act(env.get_observations(), raw.command_tensor())
+    tt = teacher.act(env.get_observations(), raw.command_tensor())
+    assert ts.shape == tt.shape == (4, 18)
+    assert torch.isfinite(ts).all() and torch.isfinite(tt).all()
+    assert student._estimator is not None and teacher._estimator is None
+    assert student._hidden is not None and teacher._hidden is None
+    assert student._policy_path == "student" and teacher._policy_path == "teacher"
+    # A second call works; teacher does not build estimator state.
+    tt2 = teacher.act(env.get_observations(), raw.command_tensor())
+    assert torch.isfinite(tt2).all() and teacher._hidden is None
+    with pytest.raises(ValueError, match="policy_path"):
+        common.load_body_backend(name, checkpoint=None, device="cpu", random_init=True, policy_path="other")
+
+
+def test_run_eval_loop_captures_speed_metric():
+    card = _card("go2_arx5_joint_body_v1")
+    raw = FakeEnv(2, card)
+    env = Wrapper(raw)
+    p, q = common.stowed_hand_pose(np.zeros(6))
+    command = {
+        "hand_pos": np.tile(np.asarray(p, dtype=np.float32), (2, 1)),
+        "hand_quat": np.tile(np.asarray(q, dtype=np.float32), (2, 1)),
+        "base_lin_vel": np.zeros((2, 2), dtype=np.float32),
+        "base_yaw_rate": np.zeros((2, 1), dtype=np.float32),
+        "static_smooth": False,
+        "initial_arm_stowed": False,
+        "payload_kg": 0.0,
+    }
+    run = common.run_eval_loop(
+        env, DummyBody(), body_name="probe", node_kind="probe", node_id="probe",
+        steps=2, n_score=2, dt=0.02, gains_spec=card["trained_leg_gains"], command=command,
+        write_logs=False, capture_metrics=True,
+    )
+    assert "speed" in run["metrics"]
+    assert run["metrics"]["speed"].shape == (2, 2)
+
+
+def test_terrain_main_derives_v4_lock_and_policy_path_from_card_not_name(tmp_path, monkeypatch):
+    v4 = _card("go2_arx5_joint_body_v4")
+    renamed = dict(v4)
+    renamed["name"] = "renamed_body_with_lock"
+    seen = {"load_scene": [], "backend": [], "batch_cfg": [], "launch": 0}
+
+    monkeypatch.setattr(terrain_test.common, "load_card", lambda name, cards_dir=None: dict(renamed | {"_path": v4["_path"]}))
+    monkeypatch.setattr(terrain_test.common, "load_body_backend", lambda name, **kwargs: seen["backend"].append((name, kwargs)) or DummyBody())
+    monkeypatch.setattr(terrain_test.common, "seed_env", lambda env, seed: None)
+
+    class _Cfg:
+        pass
+
+    class _Env:
+        device = "cpu"
+        unwrapped = SimpleNamespace()
+
+        def close(self):
+            seen["closed"] = True
+
+    class _App:
+        def close(self):
+            seen["app_closed"] = True
+
+    def fake_load_scene(env_cfg, arm_mode="reach", body_task_config=None):
+        seen["load_scene"].append({"arm_mode": arm_mode, "body_task_config": body_task_config})
+        env_cfg.arm_mode = arm_mode
+        env_cfg.config_name = body_task_config
+        env_cfg.body_config = None
+        env_cfg.scene = SimpleNamespace(terrain=SimpleNamespace(terrain_generator=None))
+
+    def fake_setup(args, num_envs, capture=False, configure_cfg=None):
+        cfg = _Cfg()
+        configure_cfg(cfg)
+        env = _Env()
+        env.cfg = cfg
+        return env, SimpleNamespace()
+
+    def fake_run_batch(env, body, card, group, cfg, **kwargs):
+        seen["batch_cfg"].append({"time_factor": cfg["time_factor"], "arm_mode": env.cfg.arm_mode, "config_name": env.cfg.config_name})
+        rows = {}
+        for c in group:
+            rows[c["name"]] = {
+                "name": c["name"], "success_rate": 0.95, "no_fall_rate": 1.0,
+                "reached_finish_rate": 1.0, "timed_out_rate": 0.0,
+                "speed_on_steps": {"median_mps": 0.5, "p10_mps": 0.45, "n": 2},
+                "speed_whole_course": {"median_mps": 0.5, "p10_mps": 0.45, "n": 2},
+            }
+        return {"cells": rows, "timeout_resets": 0, "batch": [c["name"] for c in group], "wall_clock_s": 0.0}
+
+    import common.cerberus_compat.launcher as launcher_mod
+
+    monkeypatch.setattr(launcher_mod, "add_launcher_args", lambda parser: None)
+    monkeypatch.setattr(terrain_test, "_load_scene_module", fake_load_scene)
+    monkeypatch.setattr(terrain_test.common, "setup_whole_body_play", fake_setup)
+    monkeypatch.setattr(terrain_test.common, "launch_app", lambda *a, **k: seen.__setitem__("launch", seen["launch"] + 1) or _App())
+    monkeypatch.setattr(terrain_test, "_run_batch", fake_run_batch)
+
+    out_dir = tmp_path / "out"
+    rc = terrain_test.main([
+        "--body", "renamed_body_with_lock", "--cells", "box_20", "--n-override", "2",
+        "--out-dir", str(out_dir), "--policy-path", "teacher", "--time-multiplier", "2.5",
+    ])
+    assert rc == 0
+    assert seen["launch"] == 1 and seen.get("closed") and seen.get("app_closed")
+    assert seen["load_scene"] == [{"arm_mode": "lock", "body_task_config": "joint_body_v4"}]
+    assert seen["backend"][0][1]["policy_path"] == "teacher"
+    assert seen["batch_cfg"] == [{"time_factor": pytest.approx(4.0), "arm_mode": "lock", "config_name": "joint_body_v4"}]
+    payload = json.loads((out_dir / "terrain_test_renamed_body_with_lock.json").read_text())
+    body = payload["bodies"]["renamed_body_with_lock"]
+    assert body["arm_mode"] == "lock" and body["policy_path"] == "teacher"
+    assert "speed_on_steps" in body["cells"]["box_20"]

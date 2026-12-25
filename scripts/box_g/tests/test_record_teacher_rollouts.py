@@ -17,7 +17,10 @@ if str(_REPO) not in sys.path:
 from policy.manipulation.demo_collection.sources.tests.fake_h5_backend import (
     make_open_h5,
 )
+from policy.manipulation.datasets.obs_spec import selected_camera_resolution
 from scripts.box_g import record_teacher_rollouts as rec
+
+RES = selected_camera_resolution()
 
 
 def _state(i: int = 0) -> dict:
@@ -50,7 +53,7 @@ def _payload(T: int = 4) -> dict:
     obs_rows = [rec.obs_row(_state(i)) for i in range(T)]
     states = [_state(i) for i in range(T)]
     frames = {
-        "wrist_cam_rgb": [np.full((224, 224, 3), i, dtype=np.uint8) for i in range(T)],
+        "wrist_cam_rgb": [np.full((RES, RES, 3), i, dtype=np.uint8) for i in range(T)],
     }
     return rec.build_episode_payload(
         actions_full=actions_full,
@@ -204,7 +207,7 @@ def test_hdf5_writer_layout_fake_backend():
     assert ep["obs"]["eef_pos"].shape == (4, 3)
     assert ep["obs"]["eef_quat"].shape == (4, 4)
     assert ep["obs"]["gripper_pos"].shape == (4, 2)
-    assert ep["camera_obs"]["wrist_cam_rgb"].shape == (4, 224, 224, 3)
+    assert ep["camera_obs"]["wrist_cam_rgb"].shape == (4, RES, RES, 3)
     assert ep["camera_obs"]["wrist_cam_rgb"].dtype == np.uint8
     assert ep["initial_state"]["articulation"]["robot"]["root_pose"].shape == (1, 7)
     assert ep["initial_state"]["articulation"]["cabinet"]["joint_position"].shape == (1, 4)
@@ -224,8 +227,8 @@ def test_writer_validates_shapes_and_rejects_wrong_dtype():
     f = open_h5(Path("/tmp/fake_bad.hdf5"), "w")
     for mutate, match in (
         (lambda p: p.__setitem__("actions", np.zeros((3, 6), np.float32)), "actions must be"),
-        (lambda p: p["camera_obs"].__setitem__("wrist_cam_rgb", np.zeros((3, 224, 224, 3), np.float32)), "uint8"),
-        (lambda p: p["camera_obs"].__setitem__("wrist_cam_rgb", np.zeros((3, 128, 128, 3), np.uint8)), "224"),
+        (lambda p: p["camera_obs"].__setitem__("wrist_cam_rgb", np.zeros((3, RES, RES, 3), np.float32)), "uint8"),
+        (lambda p: p["camera_obs"].__setitem__("wrist_cam_rgb", np.zeros((3, 128, 128, 3), np.uint8)), str(RES)),
         (lambda p: p["obs"].pop("eef_quat"), "missing required key"),
     ):
         bad = {**payload, "obs": dict(payload["obs"]), "camera_obs": dict(payload["camera_obs"])}
@@ -254,7 +257,7 @@ def test_manifest_written_next_to_hdf5(tmp_path):
     assert raw["skill"] == "articulated_open" and raw["task"] == "drawer"
     assert raw["n_episodes"] == 5
     assert raw["camera_keys"] == ["wrist_cam_rgb"]
-    assert raw["image_shape"] == [224, 224, 3]
+    assert raw["image_shape"] == [RES, RES, 3]
     assert raw["action_dim"] == 7 and raw["actions_full_dim"] == 10
     assert raw["fps"] == 20.0 and raw["success_only"] is True
     assert raw["predicate_version"] == "articulated_open_strict_v1"

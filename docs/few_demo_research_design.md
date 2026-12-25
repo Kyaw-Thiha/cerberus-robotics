@@ -1,9 +1,9 @@
 # Few demo skills: detailed research design (for agents)
 
-Version 4, 2026-12-24 (S23 results; arm cameras only; stairs and boxes in the recipe). Version 3: S22 results, reasons for expecting a gain revised. Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
+Version 5, 2026-12-24 (S24 results; arm locked on stairs; arm sag; new cost estimate). Version 4: S23 results, arm cameras only, stairs and boxes in the recipe. Version 3: S22 results, reasons for expecting a gain revised. Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
 Human summary: `claude/few_demo_research_plan.html`. If the two disagree, stop and ask the planner.
 
-**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session24_handoff.md`: arm camera, free checks, and the joint body recipe with stairs and boxes (part of 2).
+**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session25_handoff.md`: stairs, arm sag, camera check, and a rehearsal of the next stage (part of 2).
 
 **What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session24_handoff.md`.
 
@@ -64,22 +64,28 @@ Read level: F = we read methods and results, P = partly read (extracts of the re
 
 ## 4. Current state of Cerberus
 
-MEASURED, one training seed, 95% intervals for v2. Source: S23 final report, 2026-12-24. Nearly flat ground. `reached` = within 5 cm and 20 degrees for 1 second.
+MEASURED, one training seed, 95% intervals for v3. Source: S24 final report, 2026-12-24. `reached` = within 5 cm and 20 degrees for 1 second.
 
-| Test | n | No fall: joint v2 (v2.1) | Reached: S22 body, joint v2 (v2.1) | Position error: S22 body, joint v2 (v2.1) | Angle error: S22 body, joint v2 (v2.1) |
-|---|---|---|---|---|---|
-| Standing, normal targets | 1,024 | 99.9% (99.2) | 15.5, 89.0 [86.9 to 90.7] (31.4) | 1.3, 2.8 cm (6.0) | 35.4, 2.5 deg (10.3) |
-| Standing, low targets | 256 | 100% (99.6) | 0.8, 28.1 [23.0 to 33.9] (17.6) | 8.2, 6.2 cm (12.7) | 40.1, 3.8 deg (11.1) |
-| Standing, high targets | 256 | 100% (99.6) | 8.6, 84.4 [79.4 to 88.3] (0.4) | 2.2, 3.1 cm (12.6) | 37.7, 2.9 deg (15.6) |
-| Demo path, 2.5x speed | 256 | 100% (100) | use the errors | 0.8, 3.9 cm (6.5) | 50.2, 2.4 deg (11.2) |
-| Walking, arm stowed | 1,024 | 98.9% (100) | 99.4, 98.9 (64.7) | 1.2, 2.3 cm (4.3) | 13.9, 1.5 deg (6.1) |
-| Walking while reaching | 256 | 98.8% (98.4) | 9.4, 79.3 [73.9 to 83.8] (18.8) | 2.5, 3.0 cm (6.0) | 36.7, 3.7 deg (10.2) |
+| Flat ground test | n | S23 (v2) | S24 (v3) | v2.1 |
+|---|---|---|---|---|
+| Normal targets, reached | 1,024 | 89.0% | 96.5% (95 to 97), 1.9 cm | 31.4% |
+| Low targets, reached | 256 | 28.1% | 93.4% (90 to 96), 2.1 cm | 17.6% |
+| Floor pick poses, reached | 256 | 25.0% | 87.5% (83 to 91), 2.2 cm | 21.5% |
+| Demo path at 2.5x speed, median error | 256 | 3.9 cm | 1.5 cm | 6.5 cm |
+| Average lean, walking, arm stowed / look pose | 1,024 / 256 | -8.2 / -10.4 deg | -0.1 / +1.6 deg | -0.4 / -1.5 deg |
 
-Checkpoint before S24: `go2_arx5_joint_body_v2_partial` (3,494 updates in S22, 2,489 in S23, about 640 per hour on one L40S). Not good enough to freeze. After S24: `go2_arx5_joint_body_v3_partial` (1,748 more updates with stairs and boxes, about 465 per hour on one L40).
+| Stairs and boxes, n = 256 | v3 | v3, 2.5x time | v2.1 |
+|---|---|---|---|
+| 10 cm up / down | 96% / 1% | not run / 97% | 100% / 100% |
+| 15 cm up / down | 41% / 0% | 97% / 35% | 100% / 100% |
+| 20 cm box | 3% | 81% | 100% |
+| 20 cm stairs, 30 and 40 cm boxes | 0 to 2% | not run | 94 to 100% |
 
-**Still wrong:** average walking roll 8.2 degrees to the left (S22 15.4, v2.1 0.4), also with the arm stowed, so hard arm poses are not the cause; low targets end 4.4 cm short and 3.1 cm high; position got slightly worse while the angle was fixed. **Not trained or tested by the joint body:** stairs, boxes, rough ground.
+No fall was at least 99% in every one of these cells. Checkpoint: `go2_arx5_joint_body_v3_partial`. All flat goals met, stairs goal missed: it crosses at about half the asked speed. INFERRED cause: the hand reward on stairs pays for a steady arm and the speed term forgives half speed. S25 locks the arm on hard ground, as QLIMB [6] does, and checks this.
 
-**The low test changed.** Only 26% of the old low targets could be reached at the right angle. S23 builds targets from legal poses, so S22's 13.1 cm and S23's low numbers are not comparable. Whether the robot can hold these poses (balance, motor limits) is checked in S24.
+**Checked in S24:** all low targets can be held; floor pick works 0.35 to 0.75 m in front, not at 0.80 m; all tests used the LiDAR student. **Camera:** one RealSense D405 on arm link 5, tilted 33 degrees down, one look pose; margins are thin and the crouched body was not tested.
+
+**Open: arm sag.** About 13 cm at the hand on low targets. The joint policy corrects for it. The precise controller drives the arm joints directly and may not. Plan: gravity compensation, one switch, the same for both bodies.
 
 **What changed in our reasoning:**
 
@@ -121,7 +127,7 @@ Start from the JEPLO training code. Change:
 | Target area | none | in front of the robot only; it can turn around | DECIDED, Kevin 2026-12-23 |
 | Hand targets | none | reachable poses from floor to high shelf, sampled together with velocity commands | DECIDED |
 | Disturbance | pushes, base mass | plus payload 0 to 0.6 kg and force pulses up to 30 N at the hand | PROPOSED, from S21 |
-| Terrain | full curriculum | half of the robots on JEPLO's terrain with the arm stowed, half on nearly flat ground using the arm, as in QLIMB [6]. On hard terrain only roll is penalised. Skills are tested on flat floors | DECIDED, Kevin 2026-12-24 |
+| Terrain | full curriculum | half of the robots on JEPLO's terrain with the arm stowed, half on nearly flat ground using the arm, as in QLIMB [6]. On hard terrain the arm is locked, there is no hand goal or hand reward, and only roll is penalised. Skills are tested on flat floors | DECIDED, Kevin 2026-12-24 |
 
 **Arm camera.** One camera on the wrist by default; mount, lens and a "look" pose per skill are chosen in S24 by visibility of target and fingertips. UMI on Legs [16] uses only a wrist camera on the same robot. SLIM [12] uses one wrist camera and rewards a pose with a good view; without that reward its full task success fell from 78 to 5%. Very wide wrist views may need more demos [17], so take the narrowest lens that sees enough. Same camera for both bodies. Risk: VLAs are often trained with more than one view.
 
@@ -190,7 +196,7 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
 | 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
-| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 partial (S24: beats v2.1 on every flat hand test and meets all flat goals; stairs up to 15 cm are too slow, going down 15 cm is often refused). Conversion NOT RUN |
+| 2 | Joint body: train, convert, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 for stairs (S25). Conversion: rehearsal in S25, real one NOT RUN |
 | 3 | Separate body: train, test alone | Section 6.4 no fall gates | NOT RUN |
 | 4 | Drawer skill, base free, arm camera | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
 | 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |
@@ -230,7 +236,7 @@ Effects: joint training = C minus A and D minus B. Midtraining = B minus A and D
 | Separate body simply falls more | Same no fall gate; report success among episodes without falls as a secondary number |
 | Joint side had more tuning | Equal compute and logged tuning on both sides |
 | Interface differs | One interface file imported by both |
-| Arm gains differ [4] | One config, checked by an assertion at start |
+| Arm gains or gravity compensation differ [4] | One robot config for both, checked by an assertion at start |
 | Midtraining data differ in quality between bodies | Same rules and report as in section 7 |
 | Code changes in the middle | Freeze and tag after experiment 4. If a bug affects results, rerun both sides |
 | Good simulated tracking, poor behaviour | Judge bodies by skills, not only by tracking error [1] |
@@ -257,11 +263,11 @@ At 1.087 USD per hour for one L40S (`n3-L40x1-bigroot`).
 |---|---|---|
 | 6a, 24 ACT runs | about 17 to 58 | about 20 to 65 |
 | 6 in full, 96 ACT runs | about 70 to 230 | about 75 to 250 |
-| Body training, one run | S22: about 3,500 updates at 625 per hour, so 5.6 h. JEPLO reports 12 h on a faster card | about 7 to 20 |
-| 4 extra bodies for the 3 repeats | | about 28 to 80 |
+| Body training, one run | S22: about 3,500 updates at 625 per hour, so 5.6 h. JEPLO reports 12 h on a faster card | see next row |
+| Final bodies, one clean run each (S24 estimate) | 6,500 updates at 465 per hour, about 14 h per body | about 15 per body, 91 for six. Two per GPU may cut this; measured in S25 |
 | Evaluation, demo recording, midtraining, VLA | not estimated | not estimated |
 
-Kevin approved the first step (6a) in outline on 2026-12-23. The account balance is unknown. Measure one ACT run in the pilot and update this table before 6a. Agents never extend caps.
+Kevin approved the first step (6a) in outline on 2026-12-23. Kevin topped up on 2026-12-24; the amount is unknown to the planner. Measure one ACT run in the pilot and update this table before 6a. Agents never extend caps.
 
 ## 14. Code layout (PROPOSED, Kevin agreed in outline)
 
@@ -281,12 +287,12 @@ Kevin approved the first step (6a) in outline on 2026-12-23. The account balance
 | 4 | Success target for "demos needed" | 0.7, fixed after the pilot | planner |
 | 5 | VLA model | GR00T first, check memory | planner |
 | 6 | How much terrain in pretraining | Half of the robots. Kevin agreed 2026-12-24 to include it now | closed |
-| 7 | Schedule for the final bodies | One clean run from `joint_body_v1_init`; S24 proposes the length. If it needs the full 8,500 or so updates of v1 to v3, that is about 13 h and 14 USD per body, 86 USD for six | planner, then Kevin |
+| 7 | Schedule for the final bodies | One clean run from `joint_body_v1_init`, about 6,500 updates (S24 estimate). Final proposal in the S25 freeze package | planner, then Kevin |
 
 ## 16. Rules for agents using this doc
 
-- Follow section 8 of `claude/session24_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
-- Bodies trained while the recipe is still changing (v1, v2, v3) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
+- Follow section 8 of `claude/session24_handoff.md`, still valid in S25 (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
+- Bodies trained while the recipe is still changing (v1 to v4) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
 - Do not start an experiment before its gate is passed, and do not add experiments.
 - Reuse published code and recipes first; record each in `docs/techniques.md` with its licence.
 - Report every number with n, seeds, interval and label. Report negative results.

@@ -1,0 +1,39 @@
+# Weight, delay and guarded old_official tests: cells, timelines and metric thresholds.
+schema: 1
+name: weight_delay_test
+step_dt_s: 0.02
+seed: 42
+max_envs: 1024
+metrics_skip_first_s: 0.0
+fall_thresholds:
+  tilt_deg: 45.0
+  drop_m: 0.15
+weight:
+  families: [normal, low, floor]
+  weights_kg: [0.0, 0.1, 0.3, 0.6]
+  n: 128
+  seed: 400
+  settle_s: 2.0
+  drop_check_s: 2.0
+  release_s: 6.0
+  duration_s: 10.0
+  pre_window_s: 0.2
+  grasp_hold_m: 0.02        # per finger; fingers sit as if holding a 4 cm object (the test weight is a point mass)
+  recovery_tol_m: 0.01
+  recovery_hold_s: 0.5
+delay:
+  jumps_m: [0.01, 0.02, 0.05, 0.10]
+  n: 128
+  seed: 500
+  settle_s: 2.0
+  duration_s: 6.0
+  thresholds: [0.63, 0.90]
+  demo:
+    speeds: {1x: 0.4, 2.5x: 1.0}
+    n: 128
+    seed: 510
+    duration_s: 6.0
+    max_shift_s: 0.5
+old_official:
+  scenario: old_official
+  guard: true

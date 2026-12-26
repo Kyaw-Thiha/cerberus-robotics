@@ -836,18 +836,65 @@ class QueueRunner:
     def _active_heavy(self) -> int:
         return sum(1 for item in self.running.values() if item.kind == "job" and item.job.heavy)
 
+    def _lane2_live(self) -> bool:
+        return any(
+            name.startswith(SECOND_LANE_PREFIX) for name in list_running_containers(self.docker_bin)
+        )
+
+    def _second_lane_state_paths(self) -> list[Path]:
+        return [
+            self.work_dir / "runs" / "J3a" / "second_lane_state.json",
+            self.work_dir / "runs" / "J2" / "second_lane_state.json",
+        ]
+
+    def _stop_second_lane(self) -> dict[str, Any] | None:
+        existing = [p for p in self._second_lane_state_paths() if p.is_file()]
+        if not existing and not self._lane2_live():
+            return None
+        try:
+            from scripts.box import second_lane
+        except Exception as exc:  # noqa: BLE001 - best effort teardown
+            return {"ok": False, "error": str(exc)}
+        state_doc = {}
+        for path in existing:
+            try:
+                state_doc = json.loads(path.read_text(encoding="utf-8"))
+                break
+            except (OSError, ValueError):
+                continue
+        helper_pid = state_doc.get("helper_pid") if isinstance(state_doc, dict) else None
+        stopped_helper = second_lane.stop_helper(helper_pid) if helper_pid else False
+        old_rel = os.environ.get("CERBERUS_LANE_STATE_REL")
+        if existing and existing[0] != self._second_lane_state_paths()[0]:
+            os.environ["CERBERUS_LANE_STATE_REL"] = str(
+                existing[0].relative_to(self.work_dir).as_posix()
+            )
+        try:
+            cleanup = second_lane.stop_running(self.work_dir, grace_s=60.0)
+        except Exception as exc:  # noqa: BLE001
+            cleanup = {"ok": False, "error": str(exc)}
+        finally:
+            if old_rel is None:
+                os.environ.pop("CERBERUS_LANE_STATE_REL", None)
+            else:
+                os.environ["CERBERUS_LANE_STATE_REL"] = old_rel
+        self._log(f"second lane stop at queue end helper_stopped={stopped_helper} "
+                  f"clean={cleanup.get('clean') if isinstance(cleanup, dict) else None}")
+        return {"helper_stopped": stopped_helper, "cleanup": cleanup}
+
     def _active_pids(self) -> set[int]:
         return {item.pid for item in self.running.values()} | {item.pid for item in self.smokes.values()}
 
     def _second_lane_state_pids(self) -> set[int]:
         """Helper/J3b process roots recorded by the live second lane (never stale litter)."""
-        path = self.work_dir / "runs" / "J3a" / "second_lane_state.json"
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return set()
         pids: set[int] = set()
-        if isinstance(doc, dict):
+        for path in self._second_lane_state_paths():
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
             for key in ("helper_pid", "j3b_pid"):
                 val = doc.get(key)
                 if isinstance(val, int) and not isinstance(val, bool) and val > 0:
@@ -1360,7 +1407,7 @@ class QueueRunner:
                 disk_path=self.disk_path,
                 min_disk_free_gb=self.min_disk_free_gb,
                 shader_cache_dir=self.shader_cache_dir,
-                fresh_gpu=self._active_heavy() == 0,
+                fresh_gpu=self._active_heavy() == 0 and not self._lane2_live(),
                 active_pids=active,
                 active_containers=self._active_containers(),
                 require_smoke=False,
@@ -1558,6 +1605,7 @@ class QueueRunner:
         for running in list(self.smokes.values()):
             self.smokes.pop(running.job.id, None)
             mark_stopped(running)
+        self._stop_second_lane()
         self._force_sync = True
 
     def _write_done(self) -> None:
@@ -1649,6 +1697,7 @@ class QueueRunner:
             self._poll_running()
             self._finalize_skipped()
             self._mark_dependents_blocked()
+            self._stop_second_lane()
             self._sync_to_r2(full=True, force=True)
             self._write_status(force=True)
             self._write_done()

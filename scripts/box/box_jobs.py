@@ -20,6 +20,10 @@ from pathlib import Path
 from typing import Any
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+from scripts.box import s26_rules as s26  # noqa: E402
+
 RESULT_SCHEMA = "cerberus.box.job_result/1"
 CONTAINER_REPO = "/workspace/cerberus"
 CONTAINER_DATA = "/workspace/cerberus-data"
@@ -1553,7 +1557,7 @@ def _resolve_config(config: str | None, config_from: str | None, work: Path) -> 
 
 
 def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0,
-                         helper_pid: Any = None) -> dict[str, Any]:
+                         helper_pid: Any = None, state_rel: str | None = None) -> dict[str, Any]:
     """Pause/resume/stop the J3b child via second_lane state (never signals J3)."""
     try:
         if str(_REPO_ROOT) not in sys.path:  # run as a plain script on the box
@@ -1561,12 +1565,21 @@ def _second_lane_control(work: Path, action: str, *, grace_s: float = 60.0,
         from scripts.box import second_lane
     except Exception as exc:  # noqa: BLE001 - second lane must never break J3/J4
         return {"ok": False, "error": str(exc)}
+    old_state_rel = os.environ.get("CERBERUS_LANE_STATE_REL")
+    if state_rel:
+        os.environ["CERBERUS_LANE_STATE_REL"] = str(state_rel)
     try:
         if action == "stop_helper":
             return {"ok": True, "stopped": second_lane.stop_helper(helper_pid)}
         return {"ok": True, **second_lane.control(work, action, grace_s=grace_s)}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": str(exc)}
+    finally:
+        if state_rel:
+            if old_state_rel is None:
+                os.environ.pop("CERBERUS_LANE_STATE_REL", None)
+            else:
+                os.environ["CERBERUS_LANE_STATE_REL"] = old_state_rel
 
 
 def _prewrite_second_lane_result(work: Path) -> None:
@@ -3824,6 +3837,1454 @@ def cmd_act_timing_s25(args: argparse.Namespace) -> int:
 
 
 
+# ---- S26 queue helpers ---------------------------------------------------------------------------
+S26_TERRAIN_2P5X_CELLS = (
+    "stairs_15_up,stairs_15_down,stairs_15_diag,stairs_20_up,stairs_20_down,"
+    "stairs_20_diag,box_20,box_30,box_40"
+)
+
+
+def _atomic_write_json(path: Path, doc: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(doc, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _body_test_required_scenarios() -> tuple[str, ...]:
+    import yaml
+
+    path = _REPO_ROOT / "policy" / "locomotion" / "eval" / "configs" / "body_test.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return tuple(str(s["name"]) for s in raw.get("scenarios") or [] if isinstance(s, dict))
+
+
+def _terrain_required_cells() -> tuple[str, ...]:
+    import yaml
+
+    path = _REPO_ROOT / "policy" / "locomotion" / "eval" / "configs" / "terrain_test.yaml"
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return tuple(str(c["name"]) for c in raw.get("cells") or [] if isinstance(c, dict))
+
+
+def _weight_delay_complete(doc: dict[str, Any] | None, body: str) -> bool:
+    return bool(
+        isinstance(doc, dict)
+        and doc.get("script") == "weight_delay_test"
+        and doc.get("status") == "MEASURED"
+        and doc.get("body") == body
+    )
+
+
+def _weight_delay_smoke_complete(doc: dict[str, Any] | None, body: str) -> bool:
+    return bool(
+        isinstance(doc, dict)
+        and doc.get("script") == "weight_delay_test"
+        and doc.get("status") == "SMOKE"
+        and doc.get("body") == body
+        and isinstance(doc.get("weight_cells"), dict) and doc["weight_cells"]
+        and isinstance(doc.get("delay_jumps"), dict) and doc["delay_jumps"]
+        and isinstance(doc.get("delay_demos"), dict) and doc["delay_demos"]
+        and isinstance(doc.get("old_official"), dict) and doc["old_official"]
+    )
+
+
+def _run_weight_delay(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
+                      out_dir: Path, bodies: list[str], checkpoints: dict[str, str], *,
+                      checks: str = "all", weight_estimator: str = "off",
+                      command_guard: str = "off", extra: list[str] | None = None,
+                      label: str | None = None) -> tuple[int, Path]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    replay_raw = getattr(args, "replay_arm", None) or f"data:{S24_REPLAY_ARM_REL}"
+    replay = resolve_data_path(replay_raw, data)
+    argv = [
+        "--body", *bodies,
+        "--replay-arm", to_container(replay, data),
+        "--out-dir", to_container(out_dir, data),
+        "--checks", str(checks),
+        "--weight-estimator", str(weight_estimator),
+        "--command-guard", str(command_guard),
+    ]
+    for name in bodies:
+        if checkpoints.get(name):
+            argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
+    argv += list(extra or [])
+    inner = container_inner("policy/locomotion/eval/weight_delay_test.py", argv, data_dir=data)
+    tag = label or f"{job_id}_weight_delay"
+    rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    return rc, out_dir
+
+
+def _weight_delay_doc(out_dir: Path, body: str) -> dict[str, Any] | None:
+    return read_json(out_dir / f"weight_delay_test_{body}.json")
+
+
+def _lane_b_checkpoint_info(work: Path, data: Path) -> dict[str, Any] | None:
+    """J2b checkpoint, else newest readable J2b file, else the labelled S25 separate checkpoint."""
+    run_dir = work / "runs" / "J2b" / "train"
+    doc = read_json(work / "results" / "J2b.json") or {}
+    raw = doc.get("last_checkpoint")
+    if isinstance(raw, str) and raw:
+        host = to_host(raw, data) if raw.startswith("/workspace/") else Path(raw)
+        if host.is_file() and _checkpoint_readable(host):
+            update = _checkpoint_update(host)
+            return {"host": host, "container": to_container(host, data), "updates": update,
+                    "source": "J2b.json:last_checkpoint",
+                    "note": f"J2b.json ({update if update is not None else 'unknown'} updates)"}
+    found = _newest_readable_checkpoint(run_dir)
+    if found is not None:
+        path, update = found
+        return {"host": path, "container": to_container(path, data),
+                "updates": update if update >= 0 else None,
+                "source": f"fallback_model_{update}",
+                "note": f"newest readable runs/J2b/train/{path.name}"}
+    s25_host = data_rel(s26.S25_SEPARATE_CKPT_REL, data)
+    if _checkpoint_readable(s25_host):
+        update = _checkpoint_update(s25_host)
+        return {"host": s25_host, "container": to_container(s25_host, data),
+                "updates": update if update is not None else 322,
+                "source": "s25_separate_fallback",
+                "note": ("S25 separate checkpoint s25/box_a_b/checkpoints/runs/J8/train/"
+                         "model_322.pt (322 updates, trained without the v2 height weight; "
+                         "J2b left no readable checkpoint)")}
+    return None
+
+
+def _skill_variants(skill: str) -> list[str]:
+    script = _REPO_ROOT / "scripts" / "box_g" / "run_skill_demos.py"
+    proc = subprocess.run(
+        [sys.executable, str(script), "--skill", str(skill), "--list-variants"],
+        cwd=str(_REPO_ROOT), capture_output=True, text=True, timeout=60, check=False,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"list-variants failed rc={proc.returncode}: {proc.stderr.strip()[:200]}")
+    raw = json.loads(proc.stdout.strip() or "[]")
+    names = [str(v) for v in raw if isinstance(v, str) and v]
+    return names or ["default"]
+
+
+def _skill_summary_host(out_host: Path) -> Path:
+    return out_host.with_suffix(".summary.json")
+
+
+def _skill_demo_one(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
+                    out_host: Path, *, skill: str, variant: str, body: str, checkpoint: str,
+                    episodes: int, seed_list: str, device: str = "cuda:0",
+                    seed: int = 42, weight_estimator: str = "off",
+                    command_guard: str = "on", object_mass_kg: float | None = None,
+                    max_steps: int | None = None) -> dict[str, Any]:
+    summary_host = _skill_summary_host(out_host)
+    summary = read_json(summary_host)
+    if (not args.dry_run and isinstance(summary, dict) and object_mass_kg is None
+            and max_steps is None):
+        eps = summary.get("episodes")
+        has_success = isinstance(eps, list) and any(
+            isinstance(e, dict) and e.get("success") for e in eps)
+        if (isinstance(eps, list) and len(eps) >= episodes
+                and summary.get("body") == body and summary.get("skill") == skill
+                and summary.get("variant") == variant
+                and str(summary.get("weight_estimator", "off")) == str(weight_estimator)
+                and str(summary.get("command_guard", "off")) == str(command_guard)
+                and str(summary.get("seed_list", "")) == str(seed_list)
+                and str(summary.get("checkpoint", "")) == str(checkpoint)
+                and (not has_success or out_host.is_file())):
+            eps_list = eps
+            successes = sum(1 for e in eps_list if isinstance(e, dict) and e.get("success"))
+            return {
+                "ran": True, "reused": True, "rc": 0, "skill": skill, "variant": variant,
+                "body": body, "episodes": len(eps_list), "successes": successes,
+                "success_rate": (successes / len(eps_list)) if eps_list else None,
+                "failure_tags": _skill_failure_tags(eps_list),
+                "summary": str(summary_host), "hdf5": str(out_host),
+                "videos": [str(p) for p in summary.get("videos") or []],
+                "video_errors": summary.get("video_errors") or [],
+                "weight_estimator": weight_estimator, "command_guard": command_guard,
+                "object_mass_kg": object_mass_kg, "log": None,
+            }
+    out_host.parent.mkdir(parents=True, exist_ok=True)
+    argv = [
+        "--run-inside", "--skill", str(skill), "--body", str(body),
+        "--checkpoint", str(checkpoint), "--episodes", str(int(episodes)),
+        "--seed-list", str(seed_list), "--variant", str(variant),
+        "--weight-estimator", str(weight_estimator), "--command-guard", str(command_guard),
+        "--out", to_container(out_host, data), "--device", str(device), "--seed", str(int(seed)),
+    ]
+    if object_mass_kg is not None:
+        argv += ["--object-mass-kg", format(float(object_mass_kg), "g")]
+    if max_steps is not None:
+        argv += ["--max-steps", str(int(max_steps))]
+    inner = container_inner("scripts/box_g/run_skill_demos.py", argv,
+                            data_dir=data, python_exe=ISAACLAB_SH)
+    tag = f"{job_id}_{skill}_{variant}_{seed_list}" + (
+        f"_m{format(float(object_mass_kg), 'g')}" if object_mass_kg is not None else "") + (
+        f"_s{int(max_steps)}" if max_steps is not None else "")
+    log_path = logs / f"{tag}.log"
+    rc, _ = run_inner(tag, inner, log_path,
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    if args.dry_run:
+        return {"ran": False, "rc": rc, "dry_run": True, "skill": skill, "variant": variant,
+                "body": body, "episodes": 0, "successes": 0, "videos": [], "log": str(log_path)}
+    summary = read_json(summary_host)
+    eps = summary.get("episodes") if isinstance(summary, dict) else None
+    ran = isinstance(eps, list) and len(eps) >= episodes
+    eps = eps if isinstance(eps, list) else []
+    successes = sum(1 for e in eps if isinstance(e, dict) and e.get("success"))
+    videos = []
+    for raw in (summary or {}).get("videos") or []:
+        host = to_host(raw, data) if isinstance(raw, str) and raw.startswith("/workspace/") else Path(str(raw))
+        videos.append(str(host))
+    return {
+        "ran": bool(ran), "reused": False, "rc": rc, "skill": skill, "variant": variant,
+        "body": body, "episodes": len(eps), "successes": successes,
+        "success_rate": (successes / len(eps)) if eps else None,
+        "failure_tags": _skill_failure_tags(eps),
+        "summary": str(summary_host), "hdf5": str(out_host),
+        "videos": videos, "video_errors": (summary or {}).get("video_errors") or [],
+        "weight_estimator": weight_estimator, "command_guard": command_guard,
+        "object_mass_kg": object_mass_kg, "log": str(log_path),
+    }
+
+
+def _run_skills_s26(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
+                    out_root: Path, *, body: str, checkpoint: str, estimator: str,
+                    guard: str, skills: list[str], variant_episodes: int, counted_episodes: int,
+                    device: str = "cuda:0", seed: int = 42) -> dict[str, Any]:
+    results: dict[str, Any] = {}
+    for skill in skills:
+        try:
+            variants = _skill_variants(skill)
+            picks: dict[str, Any] = {}
+            for variant in variants:
+                out = out_root / "skills" / skill / variant / "variant_pick" / f"{skill}.hdf5"
+                picks[variant] = _skill_demo_one(
+                    args, work, data, logs, job_id, out, skill=skill, variant=variant,
+                    body=body, checkpoint=checkpoint, episodes=variant_episodes,
+                    seed_list="variant_pick", device=device, seed=seed,
+                    weight_estimator=estimator, command_guard=guard,
+                )
+            best = s26.best_variant(picks)
+            counted = None
+            if best is not None:
+                out = out_root / "skills" / skill / best / "counted" / f"{skill}.hdf5"
+                counted = _skill_demo_one(
+                    args, work, data, logs, job_id, out, skill=skill, variant=best,
+                    body=body, checkpoint=checkpoint, episodes=counted_episodes,
+                    seed_list="counted", device=device, seed=seed,
+                    weight_estimator=estimator, command_guard=guard,
+                )
+            results[skill] = {
+                "ran": bool(counted is not None and counted.get("ran")),
+                "variants": picks,
+                "variant_names": variants,
+                "best_variant": best,
+                "counted": counted,
+                "successes": (counted or {}).get("successes"),
+                "episodes": (counted or {}).get("episodes"),
+                "success_rate": (counted or {}).get("success_rate"),
+                "goal_met": bool(
+                    counted is not None and counted.get("ran")
+                    and int(counted.get("successes") or 0) >= s26.DEMO_SUCCESS_MIN
+                    and int(counted.get("episodes") or 0) == s26.DEMO_COUNTED_N
+                ),
+                "failure_tags": (counted or {}).get("failure_tags", {}),
+                "videos": (counted or {}).get("videos", []),
+                "body": body,
+                "estimator": estimator,
+                "command_guard": guard,
+            }
+        except Exception as exc:  # noqa: BLE001 - one failing skill must not block the others
+            results[skill] = {"ran": False, "error": f"{type(exc).__name__}: {exc}",
+                              "body": body, "estimator": estimator}
+    return results
+
+
+def _run_camera_check_s26(args: argparse.Namespace, work: Path, logs: Path, job_id: str,
+                          runs_dirs: list[Path], out_dir: Path, bodies: list[str]) -> dict[str, Any]:
+    module_path = _REPO_ROOT / "policy" / "manipulation" / "eval" / "camera_check.py"
+    argv = [
+        sys.executable, "-m", "policy.manipulation.eval.camera_check",
+        "--runs", *[str(p) for p in runs_dirs],
+        "--out", str(out_dir),
+        "--bodies", ",".join(bodies),
+    ]
+    if args.dry_run:
+        print(f"[dry-run] camera check: {shlex.join(argv)}", flush=True)
+        return {"rc": 0, "ran": False, "dry_run": True, "argv": argv, "module_exists": module_path.is_file()}
+    if not module_path.is_file():
+        return {"rc": 127, "ran": False, "error": f"missing module {module_path}",
+                "argv": argv, "module_exists": False}
+    out_dir.mkdir(parents=True, exist_ok=True)
+    log_path = logs / f"{job_id}_camera_check.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = (str(_REPO_ROOT) + os.pathsep + env["PYTHONPATH"]) if env.get("PYTHONPATH") else str(_REPO_ROOT)
+    try:
+        proc = subprocess.run(argv, cwd=str(_REPO_ROOT), env=env, capture_output=True, text=True,
+                              timeout=float(getattr(args, "camera_timeout_s", None) or 600.0),
+                              check=False)
+        log_path.write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        return {"rc": int(proc.returncode), "ran": True, "argv": argv,
+                "out_dir": str(out_dir), "module_exists": True,
+                "stdout_tail": proc.stdout[-1000:], "stderr_tail": proc.stderr[-1000:],
+                "out_files": sorted(str(p) for p in out_dir.rglob("*") if p.is_file())}
+    except (OSError, subprocess.SubprocessError) as exc:
+        log_path.write_text(str(exc), encoding="utf-8")
+        return {"rc": 1, "ran": False, "argv": argv, "error": str(exc), "module_exists": True}
+
+
+def _spawn_second_lane_s26(args: argparse.Namespace, work: Path, data: Path,
+                           lane_b_cmd: str) -> dict[str, Any]:
+    """Start the detached J2b lane; never waits for it."""
+    result_path = work / "results" / "second_lane.json"
+    existing = read_json(result_path) or {}
+    if existing.get("status") not in (None, "pending"):
+        return {"started": False,
+                "reason": f"second_lane already finished: {existing.get('status')}"}
+    old_state = read_json(work / s26.S26_LANE_STATE_REL) or {}
+    if _second_lane_control(work, "stop_helper", helper_pid=old_state.get("helper_pid")).get("stopped"):
+        _second_lane_control(work, "stop", state_rel=s26.S26_LANE_STATE_REL)
+    _prewrite_second_lane_result(work)
+    helper = _REPO_ROOT / "scripts" / "box" / "second_lane.py"
+    if not helper.is_file():
+        return {"started": False, "reason": "second_lane.py missing"}
+    helper_argv = [
+        sys.executable, str(helper), "--work-dir", str(work), "--data-dir", str(data),
+        "--j3b-cmd", lane_b_cmd, "--j3b-container", "cerberus_lane2_j2b",
+        "--j3a-job", "J2", "--j3h-job", "J3", "--j3c-job", "J4", "--j4-job", "J5",
+        "--j3b-metrics-path", str(work / "runs" / "J2b" / "train" / "metrics.jsonl"),
+        "--j3b-result-path", str(work / "results" / "J2b.json"),
+        "--disable-halfway-pause", "--phase-seconds", "600", "--gpu-sample-seconds", "5",
+        "--loss-limit", format(float(getattr(args, "second_lane_loss_limit", None) or 0.40), "g"),
+        "--max-j3b-tries", "3", "--stop-grace-s", "60",
+    ]
+    helper_log = work / "logs" / "second_lane.log"
+    helper_log.parent.mkdir(parents=True, exist_ok=True)
+    helper_env = os.environ.copy()
+    helper_env["CERBERUS_LANE_STATE_REL"] = s26.S26_LANE_STATE_REL
+    with helper_log.open("a", encoding="utf-8") as fh:
+        proc = subprocess.Popen(helper_argv, cwd=str(_REPO_ROOT), stdin=subprocess.DEVNULL,
+                                stdout=fh, stderr=subprocess.STDOUT, start_new_session=True,
+                                env=helper_env)
+    state = work / s26.S26_LANE_STATE_REL
+    state.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write_json(state, {"schema": 1, "helper_pid": int(proc.pid), "phase": "starting",
+                               "paused": False, "stopped": False})
+    return {"started": True, "helper_pid": int(proc.pid), "helper_log": str(helper_log),
+            "j2b_cmd": lane_b_cmd}
+
+
+def cmd_setup_proof_s26(args: argparse.Namespace) -> int:
+    """J0 proof (R2, v5 smoke, body test) or the non-blocking rest smoke; proof gates J1-J3."""
+    job_id = getattr(args, "job_id", None) or "J0"
+    phase = str(getattr(args, "phase", "all") or "all")
+    if phase not in ("all", "proof", "rest"):
+        raise JobError(f"setup_proof_s26 unknown phase: {phase!r}")
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    runs = work / "runs" / job_id
+    runs.mkdir(parents=True, exist_ok=True)
+    base = os.environ.get("QUEUE_CONTAINER_NAME", f"{CONTAINER_PREFIX}j0")
+    parts_path = runs / "parts.json"
+    parts: dict[str, Any] = {}
+    if not args.dry_run:
+        loaded = read_json(parts_path) or {}
+        if isinstance(loaded.get("parts"), dict):
+            parts = dict(loaded["parts"])
+
+    def part_passed(name: str) -> bool:
+        entry = parts.get(name)
+        return bool(isinstance(entry, dict) and entry.get("ok") is True)
+
+    def store_part(name: str, entry: dict[str, Any]) -> None:
+        parts[name] = entry
+        if not args.dry_run:
+            _atomic_write_json(parts_path, {"schema": 1, "parts": parts})
+
+    v4_host = data_rel(s26.V4_CKPT_REL, data)
+    init_host = data_rel(s26.CLEAN_INIT_REL, data)
+    v4 = to_container(v4_host, data)
+    init = to_container(init_host, data)
+    checkpoints = {s26.JOINT_BODY_V5: v4, s26.SEPARATE_BODY_V2: init}
+    cards = [s26.JOINT_BODY_V5, s26.SEPARATE_BODY_V2]
+    run_proof = phase in ("all", "proof")
+    run_rest = phase in ("all", "rest")
+
+    smoke_v5_ok = True
+    body_ok = True
+    if run_proof:
+        if part_passed("smoke_v5"):
+            smoke_v5_ok = True
+        else:
+            smoke_dir = runs / "smoke_v5"
+            smoke_result = smoke_dir / "smoke_result.json"
+            smoke_inner = container_inner(
+                "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
+                ["--smoke", "--config", s26.JOINT_CONFIG_V5, "--num-envs", str(int(args.envs)),
+                 "--init", v4, "--out", to_container(smoke_dir, data),
+                 "--result", to_container(smoke_result, data), "--headless"],
+                data_dir=data, marker="[train_whole_body] STARTED",
+            )
+            rc, _ = run_inner(f"{job_id}_smoke_v5", smoke_inner, logs / f"{job_id}_smoke_v5.log",
+                              container_prefix=base, dry_run=args.dry_run)
+            if args.dry_run:
+                smoke_v5_ok = False
+            else:
+                doc = read_json(smoke_result) or {}
+                smoke_v5_ok = bool(rc == 0 and doc.get("smoke_ok") is True
+                                   and doc.get("status", "OK") != "FAILED")
+                store_part("smoke_v5", {"ok": smoke_v5_ok, "rc": rc})
+        body_dir = runs / "body_test"
+        body_extra = ["--scenarios", str(args.body_scenarios), "--n-override", str(int(args.n))]
+        if part_passed("body_test"):
+            body_ok = True
+        else:
+            rc_body, _ = _run_body_test(
+                args, work, data, logs, job_id, body_dir, cards, checkpoints,
+                extra=body_extra, replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+            )
+            if args.dry_run:
+                body_ok = False
+            else:
+                scenarios = [s.strip() for s in args.body_scenarios.split(",") if s.strip()]
+                body_ok = bool(rc_body == 0 and all(
+                    _body_complete(read_json(body_dir / f"body_test_{card}.json"), card, scenarios)
+                    for card in cards))
+                store_part("body_test", {"ok": body_ok, "rc": rc_body})
+
+    drawer_lidar_ok = drawer_teacher_ok = weight_ok = video_ok = camera_ok = True
+    skills_ok = separate_training_ok = speed_ok = crash_ok = True
+    skill_smokes: list[dict[str, Any]] = []
+    separate_smoke: dict[str, Any] = {}
+    drawer_lidar_info: dict[str, Any] = {}
+    drawer_teacher_info: dict[str, Any] = {}
+    camera_info: dict[str, Any] = {}
+    speed_summary: dict[str, Any] = {}
+    updates_per_hour: float | None = None
+    chosen_envs = int(getattr(args, "speed_envs", 4096))
+    lowered = False
+    if run_rest:
+        # Drawer sensor check first, then the teacher path recording; failures only mark drawer jobs.
+        lidar_out = runs / "drawer_lidar_check.json"
+        if part_passed("drawer_lidar"):
+            drawer_lidar_ok = True
+            drawer_lidar_info = parts["drawer_lidar"]
+        else:
+            lidar_inner = container_inner(
+                "policy/manipulation/skills/articulated_open/drawer_lidar_check.py",
+                ["--headless", "--enable_cameras", "--device", "cuda:0",
+                 "--body", s26.JOINT_BODY_V4, "--checkpoint", v4,
+                 "--out", to_container(lidar_out, data)],
+                data_dir=data, python_exe=ISAACLAB_SH,
+            )
+            rc_lidar, _ = run_inner(f"{job_id}_drawer_lidar", lidar_inner,
+                                    logs / f"{job_id}_drawer_lidar.log",
+                                    container_prefix=base, dry_run=args.dry_run)
+            if args.dry_run:
+                drawer_lidar_ok = False
+                drawer_lidar_info = {"dry_run": True}
+            else:
+                drawer_lidar_ok = bool(rc_lidar == 0)
+                drawer_lidar_info = {"ok": drawer_lidar_ok, "rc": rc_lidar}
+                store_part("drawer_lidar", drawer_lidar_info)
+        teacher_ckpt = data_rel(s26.DRAWER_TEACHER_REL, data)
+        teacher_out = data_rel(s26.DRAWER_TEACHER_OUT_REL, data)
+        if part_passed("drawer_teacher"):
+            drawer_teacher_ok = True
+            drawer_teacher_info = parts["drawer_teacher"]
+        else:
+            teacher_inner = container_inner(
+                "policy/manipulation/skills/articulated_open/drawer_teacher_path.py",
+                ["--headless", "--device", "cuda:0",
+                 "--checkpoint", to_container(teacher_ckpt, data),
+                 "--out", to_container(teacher_out, data)],
+                data_dir=data, python_exe=ISAACLAB_SH,
+            )
+            rc_teacher, _ = run_inner(f"{job_id}_drawer_teacher", teacher_inner,
+                                      logs / f"{job_id}_drawer_teacher.log",
+                                      container_prefix=base, dry_run=args.dry_run)
+            if args.dry_run:
+                drawer_teacher_ok = False
+                drawer_teacher_info = {"dry_run": True}
+            else:
+                drawer_teacher_ok = bool(rc_teacher == 0 and teacher_out.is_file())
+                drawer_teacher_info = {"ok": drawer_teacher_ok, "rc": rc_teacher,
+                                       "path": str(teacher_out)}
+                store_part("drawer_teacher", drawer_teacher_info)
+
+        # --smoke: one cell per check on both bodies; result status/label is SMOKE.
+        weight_dir = runs / "weight_delay"
+        if part_passed("weight_delay"):
+            weight_ok = True
+        else:
+            rc_weight, _ = _run_weight_delay(
+                args, work, data, logs, job_id, weight_dir, cards, checkpoints,
+                checks="all", weight_estimator="off", command_guard="off",
+                extra=["--smoke"], label=f"{job_id}_weight_delay",
+            )
+            if args.dry_run:
+                weight_ok = False
+            else:
+                weight_ok = bool(rc_weight == 0 and all(
+                    _weight_delay_smoke_complete(_weight_delay_doc(weight_dir, card), card)
+                    for card in cards))
+                store_part("weight_delay", {"ok": weight_ok, "rc": rc_weight, "smoke": True})
+
+        # Video clip smoke, one body, one short clip; body_test inputs live in the proof job.
+        video_dir = runs / "video_clip"
+        body_dir_ref = work / "runs" / ("J0" if phase == "rest" else job_id) / "body_test"
+        if part_passed("video"):
+            video_ok = True
+        else:
+            rc_video, _ = _run_body_videos(
+                args, work, data, logs, job_id, video_dir, [s26.JOINT_BODY_V5],
+                {s26.JOINT_BODY_V5: v4}, body_dir_ref,
+                extra=["--scenarios", "standing_normal", "--max-clips", "1", "--stride", "4"],
+                replay_raw=_s24_replay(args), label=f"{job_id}_video",
+            )
+            if args.dry_run:
+                video_ok = False
+            else:
+                video_ok = bool(rc_video == 0 and _videos_ok(read_json(video_dir / "body_videos.json")))
+                store_part("video", {"ok": video_ok, "rc": rc_video})
+
+        # Speed probe with the training sleep time, same method as S25 J0.
+        speed_dir = runs / "speed"
+        speed_result = speed_dir / "speed_result.json"
+        min_uph = float(args.speed_min_updates_per_hour)
+        if part_passed("speed"):
+            speed_ok = True
+            cached = parts["speed"]
+            updates_per_hour = _maybe_float(cached.get("updates_per_hour"))
+            chosen_envs = int(cached.get("num_envs") or args.speed_envs)
+            lowered = bool(cached.get("lowered"))
+            speed_summary = cached.get("speed") or {}
+        else:
+            speed_inner = container_inner(
+                "policy/locomotion/plugins/jeplo_lab3/rl/train_whole_body.py",
+                ["--config", s26.JOINT_CONFIG_V5, "--stage", "long",
+                 "--num-envs", str(int(args.speed_envs)),
+                 "--iterations", "100000000", "--max-minutes", f"{float(args.speed_minutes):g}",
+                 "--quick-test-minutes", "99999", "--save-interval", "250",
+                 "--resume", v4, "--fresh-clock", "--out", to_container(speed_dir, data),
+                 "--result", to_container(speed_result, data), "--headless"],
+                data_dir=data, marker="[train_whole_body] STARTED",
+            )
+            rc_speed, _ = run_inner(f"{job_id}_speed", speed_inner, logs / f"{job_id}_speed.log",
+                                    container_prefix=base, dry_run=args.dry_run)
+            if args.dry_run:
+                updates_per_hour = None
+                chosen_envs = int(args.speed_envs)
+                lowered = False
+                speed_summary = {}
+                speed_ok = False
+            else:
+                speed_doc = read_json(speed_result) or {}
+                measured = throughput_from_metrics(speed_dir / "metrics.jsonl")
+                updates_per_hour = _maybe_float(measured.get("updates_per_hour"))
+                if updates_per_hour is not None and updates_per_hour >= min_uph:
+                    chosen_envs = int(args.speed_envs)
+                else:
+                    chosen_envs = int(args.speed_lowered_envs)
+                lowered = chosen_envs != int(args.speed_envs)
+                speed_ok = bool(rc_speed == 0 and speed_doc.get("status", "OK") != "FAILED"
+                                and measured.get("ok"))
+                speed_summary = {**measured, "updates_per_hour": updates_per_hour,
+                                 "num_envs_measured": int(args.speed_envs),
+                                 "min_updates_per_hour": min_uph, "num_envs": chosen_envs,
+                                 "lowered": lowered, "minutes": float(args.speed_minutes)}
+                store_part("speed", {"ok": speed_ok, "updates_per_hour": updates_per_hour,
+                                     "num_envs": chosen_envs, "lowered": lowered,
+                                     "speed": speed_summary})
+                for path in speed_dir.glob("model_*.pt*"):
+                    try:
+                        path.unlink()
+                    except OSError:
+                        pass
+
+        # Short skill smokes at the end of J0: 2 episodes each, short step limit, alternating bodies.
+        skill_smoke_dir = runs / "skill_smoke"
+        sep_ckpt = to_container(data_rel(s26.S25_SEPARATE_CKPT_REL, data), data)
+        smoke_episodes = int(getattr(args, "skill_smoke_episodes", 2))
+        smoke_steps = int(getattr(args, "skill_smoke_steps", 120))
+        smoke_specs = (
+            ("floor_pick", s26.JOINT_BODY_V5, v4, None),
+            ("counter_pick", s26.SEPARATE_BODY_V2, sep_ckpt, None),
+            ("pick_place", s26.JOINT_BODY_V5, v4, None),
+            ("drawer", s26.SEPARATE_BODY_V2, sep_ckpt, "script"),
+        )
+        if part_passed("skills"):
+            skills_ok = True
+            skill_smokes = list((parts.get("skills") or {}).get("results") or [])
+        else:
+            for skill, body, ckpt, variant_override in smoke_specs:
+                try:
+                    variant = variant_override or _skill_variants(skill)[0]
+                    out_host = skill_smoke_dir / f"{skill}_{body}" / f"{skill}.hdf5"
+                    res = _skill_demo_one(
+                        args, work, data, logs, job_id, out_host, skill=skill,
+                        variant=variant, body=body, checkpoint=ckpt,
+                        episodes=smoke_episodes, seed_list="variant_pick",
+                        weight_estimator="on", command_guard="on", max_steps=smoke_steps,
+                    )
+                    if args.dry_run:
+                        skill_smokes.append({"ok": False, "dry_run": True, "skill": skill,
+                                             "body": body, "variant": variant})
+                        continue
+                    summary = read_json(_skill_summary_host(out_host)) or {}
+                    episodes = summary.get("episodes") if isinstance(summary.get("episodes"), list) else []
+                    bbox = summary.get("object_bbox") if isinstance(summary.get("object_bbox"), dict) else None
+                    status = str(summary.get("status") or "MISSING")
+                    ok = bool(res.get("ran") and res.get("rc") == 0 and status == "OK"
+                              and len(episodes) >= smoke_episodes)
+                    tail = ""
+                    if not ok:
+                        log_path = Path(str(res.get("log") or ""))
+                        lines = []
+                        if log_path.is_file():
+                            text = log_path.read_text(encoding="utf-8", errors="ignore")
+                            lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+                        tail = "\n".join(lines[-15:])
+                    skill_smokes.append({
+                        "ok": ok, "skill": skill, "body": body, "variant": variant,
+                        "episodes": len(episodes), "max_steps": smoke_steps,
+                        "checkpoint": ckpt, "weight_estimator": "on", "command_guard": "on",
+                        "status": status, "summary": str(_skill_summary_host(out_host)),
+                        "hdf5": str(out_host), "object_bbox": bbox,
+                        "object_bbox_ok": bool(bbox.get("ok")) if bbox else False,
+                        "error_tail": tail,
+                    })
+                except Exception as exc:  # noqa: BLE001 - each smoke is reported alone
+                    if not args.dry_run:
+                        skill_smokes.append({
+                            "ok": False, "skill": skill, "body": body,
+                            "error_tail": f"{type(exc).__name__}: {exc}",
+                            "object_bbox": None, "object_bbox_ok": False,
+                        })
+            skills_ok = bool(not args.dry_run and all(v.get("ok") for v in skill_smokes))
+            if not args.dry_run:
+                store_part("skills", {"ok": skills_ok, "results": skill_smokes})
+
+        # 30-second separate_body_v2 training smoke (J2b starts this config unseen beside J2).
+        if part_passed("smoke_separate"):
+            separate_training_ok = True
+            separate_smoke = parts["smoke_separate"]
+        else:
+            sep_out = runs / "smoke_separate" / "train"
+            sep_inner, _sep_run_dir, sep_result = _train_cmd(
+                args, work, data, f"{job_id}_smoke_separate",
+                config=s26.SEPARATE_CONFIG_V2, stage="long", envs=chosen_envs,
+                max_minutes=0.5, resume_host=init_host, init_host=None,
+                iterations=None, quick_test_minutes=99999, fresh_clock=True,
+                out_dir=sep_out, save_interval=250, seed=None,
+            )
+            rc_sep, out_sep = run_inner(f"{job_id}_smoke_separate", sep_inner,
+                                        logs / f"{job_id}_smoke_separate.log",
+                                        container_prefix=base, dry_run=args.dry_run)
+            if args.dry_run:
+                separate_training_ok = False
+                separate_smoke = {"dry_run": True, "config": s26.SEPARATE_CONFIG_V2}
+            else:
+                sep_doc = read_json(sep_result) or {}
+                separate_training_ok = bool(rc_sep == 0 and sep_doc.get("status", "OK") != "FAILED")
+                tail = ""
+                if not separate_training_ok:
+                    lines = [line.rstrip() for line in out_sep.splitlines() if line.strip()]
+                    tail = "\n".join(lines[-15:])
+                separate_smoke = {
+                    "ok": separate_training_ok, "rc": rc_sep,
+                    "config": s26.SEPARATE_CONFIG_V2, "max_minutes": 0.5,
+                    "num_envs": chosen_envs, "result": str(sep_result),
+                    "status": sep_doc.get("status"), "updates_done": sep_doc.get("updates_done"),
+                    "error_tail": tail,
+                }
+                store_part("smoke_separate", separate_smoke)
+
+        # Camera check on the skill smoke HDF5 files (host CPU projection check).
+        cam_dir = runs / "camera_check"
+        if part_passed("camera_check"):
+            camera_ok = True
+            camera_info = parts["camera_check"]
+        else:
+            camera_info = _run_camera_check_s26(
+                args, work, logs, job_id, [skill_smoke_dir], cam_dir, list(cards))
+            cam_rc = camera_info.get("rc")
+            cam_doc = read_json(cam_dir / "camera_check.json") if cam_rc == 0 else None
+            episodes_read = 0
+            table = cam_doc.get("table") if isinstance(cam_doc, dict) else None
+            if isinstance(table, dict):
+                for body_row in table.values():
+                    if not isinstance(body_row, dict):
+                        continue
+                    for cell in body_row.values():
+                        if isinstance(cell, dict):
+                            episodes_read += int(cell.get("episodes") or 0)
+            if args.dry_run:
+                camera_ok = True
+                camera_info = {**camera_info, "episodes_read": None, "status": "DRY_RUN"}
+            else:
+                if cam_rc == 0 and episodes_read >= 1:
+                    camera_ok = True
+                    camera_info = {**camera_info, "episodes_read": episodes_read, "status": "OK"}
+                else:
+                    camera_ok = False
+                    reason = ("no episodes read" if cam_rc == 0
+                              else camera_info.get("error") or f"rc {cam_rc}")
+                    camera_info = {**camera_info, "episodes_read": episodes_read,
+                                   "status": "NOT RUN", "reason": reason}
+                store_part("camera_check", {
+                    "ok": camera_ok, "rc": cam_rc, "status": camera_info.get("status"),
+                    "episodes_read": episodes_read, "error": camera_info.get("error"),
+                })
+
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, queue_ok=None)
+        return 0
+
+    if run_rest:
+        if part_passed("crash"):
+            crash_ok = True
+        else:
+            crash_ok = _forced_crash_retried(data, logs, base, job_id)
+            store_part("crash", {"ok": crash_ok})
+
+    if phase == "rest":
+        parts_ok = {
+            "drawer_lidar": drawer_lidar_ok, "drawer_teacher": drawer_teacher_ok,
+            "weight_delay": weight_ok, "video": video_ok, "skills": skills_ok,
+            "smoke_separate": separate_training_ok, "camera_check": camera_ok,
+            "forced_crash_retried": crash_ok, "speed": speed_ok,
+        }
+        write_result(result, job_id, ok=True, phase=phase,
+                     all_parts_ok=all(parts_ok.values()), parts_ok=parts_ok,
+                     nonblocking_failures=[k for k, v in parts_ok.items() if not v],
+                     blocking_parts=[],
+                     drawer_lidar=drawer_lidar_info, drawer_teacher=drawer_teacher_info,
+                     weight_delay_ok=weight_ok, video_ok=video_ok, skills_ok=skills_ok,
+                     skill_smokes=skill_smokes, separate_training_smoke=separate_smoke,
+                     camera_check_ok=camera_ok, camera_check=camera_info,
+                     forced_crash_retried=crash_ok, speed_ok=speed_ok, speed=speed_summary,
+                     updates_per_hour=updates_per_hour, num_envs=chosen_envs,
+                     num_envs_lowered=lowered)
+        # Keep the early-warning smoke results visible in results/J0.json next to queue_ok.
+        j0_doc = read_json(work / "results" / "J0.json")
+        if isinstance(j0_doc, dict):
+            j0_doc.update({
+                "skill_smokes": skill_smokes,
+                "separate_training_smoke": separate_smoke,
+                "j0b_parts_ok": parts_ok,
+                "j0b_nonblocking_failures": [k for k, v in parts_ok.items() if not v],
+            })
+            _atomic_write_json(work / "results" / "J0.json", j0_doc)
+        print(f"[box_jobs] {job_id} setup_proof_s26 rest weight={weight_ok} video={video_ok} "
+              f"skills={skills_ok} separate_smoke={separate_training_ok} "
+              f"camera={camera_ok} speed={speed_ok} num_envs={chosen_envs} "
+              f"drawer={drawer_lidar_ok}/{drawer_teacher_ok} crash={crash_ok}", flush=True)
+        return 0
+
+    probe = work / "results" / f"{job_id}_probe.txt"
+    probe.parent.mkdir(parents=True, exist_ok=True)
+    probe.write_text(f"job={job_id} run_id={os.environ.get('QUEUE_RUN_ID')} "
+                     f"box_created={os.environ.get('QUEUE_BOX_CREATED')}\n", encoding="utf-8")
+    blocking_ok = bool(smoke_v5_ok and body_ok)
+    write_result(result, job_id, ok=blocking_ok, phase=phase,
+                 all_parts_ok=blocking_ok, parts_ok={"smoke_v5": smoke_v5_ok, "body_test": body_ok},
+                 nonblocking_failures=[],
+                 blocking_parts=["smoke_v5", "body_test", "r2_upload"],
+                 smoke_v5_ok=smoke_v5_ok, body_test_ok=body_ok,
+                 upload_check=f"results/{probe.name}", queue_ok=None)
+    print(f"[box_jobs] {job_id} setup_proof_s26 proof blocking_ok={blocking_ok} "
+          f"smoke_v5={smoke_v5_ok} body_test={body_ok}", flush=True)
+    return 0 if blocking_ok else 1
+
+def cmd_j1_s26(args: argparse.Namespace) -> int:
+    """J1: v4 weight/delay/guard baseline, then the same weights under the v5 config."""
+    job_id = getattr(args, "job_id", None) or "J1"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    ckpt_rel = str(getattr(args, "v4_checkpoint_rel", None) or s26.V4_CKPT_REL)
+    ckpt_host = resolve_data_path(f"data:{ckpt_rel}", data)
+    ckpt = to_container(ckpt_host, data)
+    bodies = [s26.JOINT_BODY_V4, s26.JOINT_BODY_V5]
+    out_dir = work / "runs" / job_id / "weight_delay"
+    rc, _ = _run_weight_delay(
+        args, work, data, logs, job_id, out_dir, bodies,
+        {s26.JOINT_BODY_V4: ckpt, s26.JOINT_BODY_V5: ckpt},
+        checks="all", weight_estimator="off", command_guard="off",
+        label=f"{job_id}_weight_delay",
+    )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, bodies={})
+        return 0
+    docs = {body: _weight_delay_doc(out_dir, body) for body in bodies}
+    summaries = {body: s26.weight_delay_summary(docs[body]) for body in bodies}
+    metrics = {body: s26.weight_metrics(docs[body]) for body in bodies}
+    complete = bool(rc == 0 and all(_weight_delay_complete(docs[b], b) for b in bodies))
+    write_result(result, job_id, ok=complete, complete=complete, bodies=summaries,
+                 weight_metrics=metrics, out_dir=str(out_dir),
+                 checkpoint=str(ckpt_host), body_v5_weights_from="v4 checkpoint")
+    print(f"[box_jobs] {job_id} j1_s26 complete={complete} bodies={bodies}", flush=True)
+    return 0 if complete else 1
+
+
+def cmd_train_s26(args: argparse.Namespace) -> int:
+    """J2: train joint_body_v5 from v4 and start the detached J2b separate_body_v2 lane."""
+    job_id = getattr(args, "job_id", None) or "J2"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    run_dir = work / "runs" / job_id / "train"
+    config = _resolve_config(args.config, args.config_from, work)
+    envs = args.num_envs
+    envs_fallback_reason = ""
+    if envs is None and getattr(args, "num_envs_from", None):
+        try:
+            value = _resolve_path_value(args.num_envs_from, work)
+        except (JobError, OSError, ValueError) as exc:
+            value = None
+            envs_fallback_reason = f"{args.num_envs_from!r} unreadable: {exc}"
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            if not envs_fallback_reason:
+                envs_fallback_reason = (
+                    f"{args.num_envs_from!r} is not a positive num_envs: {value!r}")
+            envs = s26.FALLBACK_NUM_ENVS
+        else:
+            envs = int(value)
+    own = _latest_checkpoint(run_dir)
+    fresh = own is None
+    if own is not None:
+        resume_host = own
+        resumed_from = f"own:{own}"
+        resume_note = "own"
+    else:
+        ckpt = None
+        resume_note = "seed"
+        if args.from_job:
+            ckpt, resume_note = _checkpoint_from_job(work, args.from_job)
+            if ckpt is None:
+                raise JobError(f"no checkpoint for {args.from_job}")
+            resumed_from = f"{args.from_job}:{ckpt}"
+        elif args.seed:
+            path = resolve_data_path(args.seed, data)
+            if not path.is_file():
+                if args.dry_run:
+                    ckpt = path
+                else:
+                    raise JobError(f"seed checkpoint missing: {path}")
+            else:
+                ckpt = path
+            resumed_from = f"seed:{ckpt}"
+        if ckpt is None:
+            raise JobError("train_s26 needs --seed or --from-job")
+        resume_host = ckpt
+
+    lane_b_seed_raw = str(getattr(args, "lane_b_seed", None) or s26.LANE_B_SEED_SPEC)
+    lane_b_path = resolve_data_path(lane_b_seed_raw, data)
+    if not s26.lane_b_seed_allowed(lane_b_path):
+        raise JobError(f"lane B seed refused (v4 or joint-trained seed): {lane_b_path}")
+    lane_b_config = str(getattr(args, "lane_b_config", None) or s26.SEPARATE_CONFIG_V2)
+    lane_b_max = float(getattr(args, "lane_b_max_minutes", None) or 204.0)
+    lane_b_result = work / "results" / "J2b.json"
+    j2b_argv = [
+        sys.executable, str(_REPO_ROOT / "scripts" / "box" / "box_jobs.py"), "train",
+        "--work-dir", str(work), "--data-dir", str(data),
+        "--result", str(lane_b_result), "--job-id", "J2b",
+        "--config", lane_b_config, "--stage", "long", "--seed", lane_b_seed_raw,
+        "--max-minutes", format(lane_b_max, "g"), "--quick-test-minutes", "99999",
+        "--save-interval", "250",
+    ]
+    if getattr(args, "num_envs_from", None):
+        j2b_argv += ["--num-envs-from", str(args.num_envs_from)]
+    elif envs:
+        j2b_argv += ["--num-envs", str(envs)]
+    lane_b_cmd = shlex.join(j2b_argv)
+    lane_b_status: dict[str, Any] = {
+        "allowed": True, "seed": str(lane_b_path), "seed_raw": lane_b_seed_raw,
+        "exists": lane_b_path.is_file(), "started": False, "cmd": lane_b_cmd,
+    }
+    if args.dry_run:
+        print(f"[dry-run] second lane J2b: {lane_b_cmd}", flush=True)
+        lane_b_status.update({"started": True, "dry_run": True})
+    elif lane_b_path.is_file():
+        lane_b_status.update(_spawn_second_lane_s26(args, work, data, lane_b_cmd))
+    else:
+        lane_b_status["reason"] = f"lane B seed missing: {lane_b_path}"
+
+    inner, run_dir, train_result = _train_cmd(
+        args, work, data, job_id, config=config, stage=args.stage, envs=envs,
+        max_minutes=float(args.max_minutes), resume_host=resume_host, init_host=None,
+        iterations=None, quick_test_minutes=args.quick_test_minutes, fresh_clock=fresh,
+        out_dir=run_dir, save_interval=getattr(args, "save_interval", None), seed=None,
+    )
+    rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, config=config,
+                     stage=args.stage, fresh_clock=fresh, resumed_from=resumed_from,
+                     num_envs=envs, num_envs_from_fallback_reason=envs_fallback_reason,
+                     max_minutes=float(args.max_minutes), second_lane=lane_b_status)
+        return 0
+    doc = read_json(train_result) or {}
+    ok = bool(rc == 0 and doc and doc.get("status", "OK") != "FAILED")
+    last_ckpt, ckpt_note = _resolve_checkpoint(doc.get("last_checkpoint"), run_dir, data)
+    has_checkpoint = bool(last_ckpt and Path(last_ckpt).is_file())
+    write_result(result, job_id, ok=ok, config=config, stage=args.stage,
+                 fresh_clock=fresh, resumed_from=resumed_from, checkpoint_note=resume_note,
+                 max_minutes=float(args.max_minutes), last_checkpoint=last_ckpt,
+                 last_checkpoint_note=ckpt_note, has_checkpoint=has_checkpoint,
+                 export_ok=doc.get("export_ok"), trainer_status=doc.get("status"),
+                 short_ok=doc.get("short_ok"), updates_per_hour=doc.get("updates_per_hour"),
+                 num_envs=doc.get("num_envs") or envs, envs_requested=envs,
+                 num_envs_from_fallback_reason=envs_fallback_reason,
+                 minutes=doc.get("minutes"), updates_done=doc.get("updates_done"),
+                 stopped_by_time=doc.get("stopped_by_time"), stage_log=doc.get("stage_log"),
+                 second_lane=lane_b_status)
+    print(f"[box_jobs] {job_id} train_s26 rc={rc} ok={ok} config={config} "
+          f"num_envs={envs} fallback={envs_fallback_reason or '-'} "
+          f"has_checkpoint={has_checkpoint} lane_b={lane_b_status.get('started')}",
+          flush=True)
+    return 0 if ok else 1
+
+
+def cmd_j3_s26(args: argparse.Namespace) -> int:
+    """J3: v5 flat, stairs and weight/delay then body choice; J3b runs the deferred 2.5x cells."""
+    job_id = getattr(args, "job_id", None) or "J3"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    only_2p5x = bool(getattr(args, "only_2p5x", False))
+    body = str(getattr(args, "body", None) or s26.JOINT_BODY_V5)
+    ckpt_spec = str(getattr(args, "checkpoint", None) or "from_jobs:J2")
+    cpath, chost, cnote = _resolve_checkpoint_spec(ckpt_spec, work, data, dry_run=args.dry_run)
+    if cpath is None and not args.dry_run:
+        write_result(result, job_id, ok=False, complete=False, note=f"checkpoint missing: {cnote}",
+                     body=body, checkpoint=chost)
+        return 1
+    if cpath is None:
+        cpath = to_container(work / "missing.pt", data)
+    out_root = work / "runs" / job_id
+    body_dir = out_root / "body_test"
+    terrain_dir = out_root / "terrain_test"
+    terrain_2p5 = out_root / "terrain_test_2p5x"
+    weight_dir = out_root / "weight_delay"
+    body_path = body_dir / f"body_test_{body}.json"
+    terrain_path = terrain_dir / f"terrain_test_{body}.json"
+    terrain_2p5_path = terrain_2p5 / f"terrain_test_{body}.json"
+    required_scenarios = _body_test_required_scenarios()
+    required_cells = _terrain_required_cells()
+    extra_cells = str(getattr(args, "time2p5_cells", None) or S26_TERRAIN_2P5X_CELLS)
+    extra_list = [c.strip() for c in extra_cells.split(",") if c.strip()]
+    multiplier = float(getattr(args, "time_multiplier", None) or 2.5)
+
+    if only_2p5x:
+        existing_2p5 = None if args.dry_run else read_json(terrain_2p5_path)
+        terrain_2p5_reused = bool(
+            not args.dry_run and _terrain_complete(existing_2p5, body, extra_list))
+        if terrain_2p5_reused:
+            rc_2p5 = 0
+        else:
+            rc_2p5, _ = _run_terrain_test(
+                args, work, data, logs, job_id, terrain_2p5, [body], {body: cpath},
+                cells=extra_cells, time_multiplier=multiplier, label=f"{job_id}_terrain_2p5x",
+            )
+        if args.dry_run:
+            write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, body=body,
+                         checkpoint=chost, only_2p5x=True)
+            return 0
+        terrain_2p5_doc = read_json(terrain_2p5_path)
+        terrain_2p5_ran = bool(rc_2p5 == 0 and _terrain_complete(terrain_2p5_doc, body, extra_list))
+        terrain_2p5_cells = _terrain_cells(terrain_2p5_doc, body)
+        write_result(
+            result, job_id, ok=terrain_2p5_ran, complete=terrain_2p5_ran, body=body,
+            terrain_2p5x={body: {"complete": terrain_2p5_ran, "cells": terrain_2p5_cells,
+                                 "time_multiplier": multiplier, "cells_requested": extra_list}},
+            terrain_2p5x_ok=terrain_2p5_ran, only_2p5x=True,
+            parts_reused={"terrain_2p5x": terrain_2p5_reused},
+            checkpoints={body: chost}, checkpoint_notes={body: cnote},
+            last_checkpoint=chost, out_dir=str(out_root),
+        )
+        print(f"[box_jobs] {job_id} j3b_s26 terrain_2p5x={terrain_2p5_ran}", flush=True)
+        return 0 if terrain_2p5_ran else 1
+
+    existing_body = None if args.dry_run else read_json(body_path)
+    body_reused = bool(not args.dry_run and _body_complete(existing_body, body, list(required_scenarios)))
+    if body_reused:
+        rc_body = 0
+    else:
+        rc_body, _ = _run_body_test(
+            args, work, data, logs, job_id, body_dir, [body], {body: cpath},
+            replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+        )
+    existing_terrain = None if args.dry_run else read_json(terrain_path)
+    terrain_reused = bool(not args.dry_run and _terrain_complete(existing_terrain, body, list(required_cells)))
+    if terrain_reused:
+        rc_terrain = 0
+    else:
+        rc_terrain, _ = _run_terrain_test(
+            args, work, data, logs, job_id, terrain_dir, [body], {body: cpath},
+            label=f"{job_id}_terrain_test",
+        )
+    existing_weight = None if args.dry_run else _weight_delay_doc(weight_dir, body)
+    weight_reused = bool(not args.dry_run and _weight_delay_complete(existing_weight, body))
+    if weight_reused:
+        rc_weight = 0
+    else:
+        rc_weight, _ = _run_weight_delay(
+            args, work, data, logs, job_id, weight_dir, [body], {body: cpath},
+            checks=str(getattr(args, "weight_checks", None) or "all"),
+            weight_estimator=str(getattr(args, "weight_estimator", None) or "off"),
+            command_guard=str(getattr(args, "command_guard", None) or "off"),
+            label=f"{job_id}_weight_delay",
+        )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, body=body,
+                     checkpoint=chost, parts_reused={"body": body_reused, "terrain": terrain_reused},
+                     terrain_2p5x_deferred=True, body_choice_written=False)
+        return 0
+    body_doc = read_json(body_path)
+    terrain_doc = read_json(terrain_path)
+    weight_doc = _weight_delay_doc(weight_dir, body)
+    body_ran = bool(rc_body == 0 and _body_complete(body_doc, body, list(required_scenarios)))
+    terrain_ran = bool(rc_terrain == 0 and _terrain_complete(terrain_doc, body, list(required_cells)))
+    weight_ran = bool(rc_weight == 0 and _weight_delay_complete(weight_doc, body))
+    body_summary = _summarize_body_doc(body_doc, body)
+    terrain_cells = _terrain_cells(terrain_doc, body)
+    v4_checkpoint = str(getattr(args, "v4_checkpoint", None) or s26.V4_CKPT_SPEC)
+    choice = s26.evaluate_v5_choice(
+        body_summary, terrain_cells, weight_doc,
+        v4_card=str(getattr(args, "v4_card", None) or s26.JOINT_BODY_V4),
+        v5_card=body,
+        v4_checkpoint=v4_checkpoint,
+        v5_checkpoint=ckpt_spec,
+    )
+    choice["job"] = job_id
+    choice["checkpoint_host"] = chost
+    choice["body_summary"] = body_summary
+    choice["terrain_cells"] = terrain_cells
+    choice["weight_delay"] = s26.weight_delay_summary(weight_doc)
+    choice_path = work / "results" / "body_choice.json"
+    _atomic_write_json(choice_path, choice)
+    # J2b runs beside J3, so the 2.5x cells wait for the end-of-queue J3b slot if time remains.
+    deferred_reason = ("deferred to end-of-queue J3b: with J2b beside it the 2.5x cells "
+                       "(~27 min) do not fit J3 after flat, stairs and weight")
+    complete = bool(body_ran and terrain_ran and weight_ran)
+    write_result(
+        result, job_id, ok=complete, complete=complete, test_ok=complete, body=body,
+        bodies={body: body_summary}, terrain={body: {"complete": terrain_ran, "cells": terrain_cells}},
+        terrain_2p5x_skipped=True, terrain_2p5x_deferred=True,
+        terrain_2p5x_deferred_to="J3b", terrain_2p5x_deferred_reason=deferred_reason,
+        terrain_2p5x_dropped_reason=deferred_reason,
+        terrain_2p5x={body: {"complete": False, "skipped": True, "reason": deferred_reason,
+                             "time_multiplier": multiplier, "cells_requested": extra_list}},
+        terrain_2p5x_ok=False, body_ok=body_ran, terrain_ok=terrain_ran,
+        weight_delay_ok=weight_ran, weight_metrics={body: s26.weight_metrics(weight_doc)},
+        weight_delay=s26.weight_delay_summary(weight_doc),
+        parts_reused={"body": body_reused, "terrain": terrain_reused,
+                      "weight_delay": weight_reused},
+        checkpoints={body: chost}, checkpoint_notes={body: cnote},
+        last_checkpoint=chost, out_dir=str(out_root),
+        body_choice=str(choice_path), chosen_body=choice["chosen_body"],
+        v5_goals_met=choice["v5_goals_met"], missed_goals=choice["missed_goals"],
+        reasons=choice["reasons"], upload_check="results/body_choice.json",
+    )
+    print(f"[box_jobs] {job_id} j3_s26 complete={complete} body_ran={body_ran} "
+          f"terrain={terrain_ran} weight={weight_ran} "
+          f"v5_goals_met={choice['v5_goals_met']} chosen={choice['chosen_body']} "
+          f"terrain_2p5x={deferred_reason}", flush=True)
+    return 0 if complete else 1
+
+
+def cmd_skill_s26(args: argparse.Namespace) -> int:
+    """J4/J4b/J6: four skills, 3 variants x20 then best x50 on counted seeds."""
+    job_id = getattr(args, "job_id", None) or "J4"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    estimator_choice: dict[str, Any] = {}
+    choice_path = Path(str(getattr(args, "estimator_choice", None) or (work / "results" / "estimator_choice.json")))
+    if not choice_path.is_absolute():
+        choice_path = work / choice_path
+    if choice_path.is_file():
+        estimator_choice = read_json(choice_path) or {}
+    choice_value = str(estimator_choice.get("estimator") or "")
+    requested = getattr(args, "force_estimator", None)
+    skip_unless = getattr(args, "skip_unless_estimator", None)
+    if skip_unless and choice_value != str(skip_unless):
+        write_result(result, job_id, ok=True, status="OK", skipped=True,
+                     reason=f"estimator choice {choice_value or 'missing'} != {skip_unless}",
+                     estimator=choice_value or "off", estimator_choice=str(choice_path))
+        print(f"[box_jobs] {job_id} skipped: estimator={choice_value or 'missing'} != {skip_unless}",
+              flush=True)
+        return 0
+    if requested:
+        estimator = str(requested)
+    elif choice_value in ("on", "off"):
+        estimator = choice_value
+    else:
+        estimator = "off"
+    body = str(getattr(args, "body", None) or s26.JOINT_BODY_V5)
+    ckpt_container = None
+    ckpt_host = None
+    ckpt_note = ""
+    ckpt_source = ""
+    fallback_reason = ""
+    fallback_card = str(getattr(args, "fallback_card", None) or s26.JOINT_BODY_V4)
+    fallback_spec = str(getattr(args, "fallback_checkpoint", None) or s26.V4_CKPT_SPEC)
+    if args.separate_body:
+        body = s26.SEPARATE_BODY_V2
+        info = _lane_b_checkpoint_info(work, data)
+        if info is None:
+            return _skip_job(result, job_id, "separate body checkpoint missing (runs/J2b/train)",
+                             body=body)
+        ckpt_container = info["container"]
+        ckpt_host = str(info["host"])
+        ckpt_note = info["note"]
+        ckpt_source = str(info.get("source") or "")
+    elif getattr(args, "body_choice", None):
+        bc_path = Path(str(args.body_choice))
+        if not bc_path.is_absolute():
+            bc_path = work / bc_path
+        bc = read_json(bc_path)
+        body = ""
+        spec = ""
+        if not isinstance(bc, dict) or not bc.get("chosen_body"):
+            fallback_reason = f"body choice missing or invalid: {bc_path}"
+        else:
+            body = str(bc["chosen_body"])
+            spec = str(bc.get("chosen_checkpoint") or "")
+        if not fallback_reason:
+            cpath, chost, cnote = _resolve_checkpoint_spec(spec, work, data, dry_run=args.dry_run)
+            if cpath is None and not args.dry_run:
+                fallback_reason = f"chosen body checkpoint missing for {body}: {cnote}"
+            else:
+                ckpt_container = cpath or to_container(work / "missing.pt", data)
+                ckpt_host = chost
+                ckpt_note = cnote
+        if fallback_reason:
+            body = fallback_card
+            cpath, chost, cnote = _resolve_checkpoint_spec(
+                fallback_spec, work, data, dry_run=args.dry_run)
+            if cpath is None and not args.dry_run:
+                return _skip_job(result, job_id,
+                                 f"{fallback_reason}; fallback checkpoint also missing: {cnote}",
+                                 body=body)
+            ckpt_container = cpath or to_container(work / "missing.pt", data)
+            ckpt_host = chost
+            ckpt_note = f"fallback v4: {fallback_reason} ({cnote})"
+    else:
+        spec = str(getattr(args, "checkpoint", None) or "")
+        cpath, chost, cnote = _resolve_checkpoint_spec(spec, work, data, dry_run=args.dry_run)
+        if cpath is None and not args.dry_run:
+            return _skip_job(result, job_id, f"checkpoint missing: {cnote}", body=body)
+        ckpt_container = cpath or to_container(work / "missing.pt", data)
+        ckpt_host = chost
+        ckpt_note = cnote
+
+    out_root = work / "runs" / job_id
+    skills_arg = getattr(args, "skills", None) or ",".join(s26.S26_SKILLS)
+    skills = [s.strip() for s in str(skills_arg).split(",") if s.strip()]
+    var_eps = int(getattr(args, "variant_episodes", None) or 20)
+    counted_eps = int(getattr(args, "counted_episodes", None) or 50)
+    device = str(getattr(args, "device", None) or "cuda:0")
+    seed = int(getattr(args, "seed", None) or 42)
+    guard = str(getattr(args, "command_guard", None) or "on")
+    results = _run_skills_s26(
+        args, work, data, logs, job_id, out_root, body=body, checkpoint=ckpt_container,
+        estimator=estimator, guard=guard, skills=skills, variant_episodes=var_eps,
+        counted_episodes=counted_eps, device=device, seed=seed,
+    )
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, body=body,
+                     checkpoint=ckpt_host, estimator=estimator, skills=results)
+        return 0
+    all_ran = bool(results and all(v.get("ran") for v in results.values()))
+    any_ran = bool(results and any(v.get("ran") for v in results.values()))
+    videos = [v for item in results.values() for v in (item.get("videos") or [])]
+    write_result(
+        result, job_id, ok=any_ran, all_ran=all_ran, skills=results, body=body,
+        checkpoint=ckpt_host, checkpoint_note=ckpt_note, checkpoint_source=ckpt_source,
+        estimator=estimator, command_guard=guard,
+        fallback_reason=fallback_reason, body_choice_path=str(args.body_choice or ""),
+        estimator_choice=str(choice_path), estimator_rerun_ran=not bool(
+            args.skip_unless_estimator and estimator_choice),
+        video_count=len(videos), videos=videos,
+        skills_ok={k: bool(v.get("goal_met")) for k, v in results.items()},
+    )
+    print(f"[box_jobs] {job_id} skill_s26 all_ran={all_ran} any_ran={any_ran} body={body} "
+          f"estimator={estimator} "
+          f"{ {k: (v.get('successes'), v.get('episodes'), v.get('best_variant')) for k, v in results.items()} }",
+          flush=True)
+    return 0 if any_ran else 1
+
+
+def cmd_j5_s26(args: argparse.Namespace) -> int:
+    """J5: separate body flat tests, posture, weight/delay, stairs with the arm locked, estimator rule."""
+    job_id = getattr(args, "job_id", None) or "J5"
+    started_mono = time.monotonic()
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    body = str(getattr(args, "body", None) or s26.SEPARATE_BODY_V2)
+    stop_info: dict[str, Any] = {}
+    if not args.dry_run:
+        stop_info = _second_lane_control(work, "stop", state_rel=s26.S26_LANE_STATE_REL)
+        print(f"[box_jobs] {job_id} second_lane stop={stop_info}", flush=True)
+    info = _lane_b_checkpoint_info(work, data)
+    if info is None:
+        return _skip_job(result, job_id, "separate body checkpoint missing (runs/J2b/train)",
+                         body=body, second_lane_cleanup=stop_info)
+    ckpt_container = info["container"]
+    ckpt_host = str(info["host"])
+    out_root = work / "runs" / job_id
+    body_dir = out_root / "body_test"
+    terrain_dir = out_root / "terrain_test"
+    weight_dir = out_root / "weight_delay"
+    body_path = body_dir / f"body_test_{body}.json"
+    terrain_path = terrain_dir / f"terrain_test_{body}.json"
+    required_scenarios = _body_test_required_scenarios()
+    stair_cells = ",".join(s26.STAIR_GOAL_CELLS)
+    required_terrain = list(s26.STAIR_GOAL_CELLS)
+    existing_body = None if args.dry_run else read_json(body_path)
+    body_reused = bool(not args.dry_run and _body_complete(existing_body, body, list(required_scenarios)))
+    if not body_reused:
+        rc_body, _ = _run_body_test(
+            args, work, data, logs, job_id, body_dir, [body], {body: ckpt_container},
+            replay_raw=_s24_replay(args), label=f"{job_id}_body_test",
+        )
+    else:
+        rc_body = 0
+    existing_weight = None if args.dry_run else _weight_delay_doc(weight_dir, body)
+    weight_reused = bool(not args.dry_run and _weight_delay_complete(existing_weight, body))
+    if not weight_reused:
+        rc_weight, _ = _run_weight_delay(
+            args, work, data, logs, job_id, weight_dir, [body], {body: ckpt_container},
+            checks="all", weight_estimator="off", command_guard="off",
+            label=f"{job_id}_weight_delay",
+        )
+    else:
+        rc_weight = 0
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True, body=body,
+                     checkpoint=ckpt_host, second_lane_cleanup=stop_info)
+        return 0
+    # Flat + weight/delay come first; stairs are dropped when the remaining budget is too short.
+    max_minutes = _maybe_float(os.environ.get("QUEUE_MAX_MINUTES")) or float(
+        getattr(args, "max_minutes", None) or 30.0)
+    elapsed_min = (time.monotonic() - started_mono) / 60.0
+    stairs_min = float(getattr(args, "stairs_min_minutes_left", None) or 8.0)
+    stairs_skipped, stairs_skip_reason = s26.j5_stairs_skipped(
+        max_minutes, elapsed_min, stairs_min)
+    terrain_reused = False
+    terrain_cells: dict[str, Any] = {}
+    if stairs_skipped:
+        print(f"[box_jobs] {job_id} stairs {stairs_skip_reason}", flush=True)
+        terrain_ok = True
+        terrain_doc = None
+    else:
+        existing_terrain = read_json(terrain_path)
+        terrain_reused = bool(
+            _terrain_complete(existing_terrain, body, required_terrain))
+        if not terrain_reused:
+            rc_terrain, _ = _run_terrain_test(
+                args, work, data, logs, job_id, terrain_dir, [body], {body: ckpt_container},
+                cells=stair_cells, label=f"{job_id}_terrain_test",
+            )
+        else:
+            rc_terrain = 0
+        terrain_doc = read_json(terrain_path)
+        terrain_cells = _terrain_cells(terrain_doc, body)
+        terrain_ok = bool(rc_terrain == 0 and _terrain_complete(terrain_doc, body, required_terrain))
+    body_doc = read_json(body_path)
+    weight_doc = _weight_delay_doc(weight_dir, body)
+    body_summary = _summarize_body_doc(body_doc, body)
+    body_ok = bool(rc_body == 0 and _body_complete(body_doc, body, list(required_scenarios)))
+    weight_ok = bool(rc_weight == 0 and _weight_delay_complete(weight_doc, body))
+    posture = s26.posture_summary(body_doc, body)
+    # Only the chosen joint body and the separate body count; v4 has gravity help off.
+    body_choice = read_json(work / "results" / "body_choice.json") or {}
+    chosen_joint = str(body_choice.get("chosen_body") or s26.JOINT_BODY_V4)
+    j3 = read_json(work / "results" / "J3.json") or {}
+    metrics_by_body: dict[str, Any] = {}
+    chosen_metrics = (j3.get("weight_metrics") or {}).get(chosen_joint)
+    if isinstance(chosen_metrics, dict):
+        metrics_by_body[chosen_joint] = chosen_metrics
+    metrics_by_body[body] = s26.weight_metrics(weight_doc)
+    estimator = s26.estimator_decision(
+        metrics_by_body, chosen_joint_body=chosen_joint, separate_body=body)
+    estimator_path = work / "results" / "estimator_choice.json"
+    _atomic_write_json(estimator_path, estimator)
+    separate_goals = {
+        "no_fall_min": s26.NO_FALL_MIN,
+        "height_error_max_m": 0.02,
+        "roll_pitch_error_max_deg": 3.0,
+        "normal_reached": _maybe_float((body_summary.get("scenarios", {}).get("standing_normal") or {}).get("reached_rate")),
+        "low_reached": _maybe_float((body_summary.get("scenarios", {}).get("standing_low") or {}).get("reached_rate")),
+        "stairs_cells": terrain_cells,
+    }
+    complete = bool(body_ok and terrain_ok and weight_ok)
+    write_result(
+        result, job_id, ok=complete, complete=complete, test_ok=complete, body=body,
+        bodies={body: body_summary}, terrain={body: {"complete": terrain_ok, "cells": terrain_cells}},
+        terrain_ok=terrain_ok, body_ok=body_ok, weight_delay_ok=weight_ok,
+        stairs_skipped=stairs_skipped, stairs_skip_reason=stairs_skip_reason,
+        weight_delay=s26.weight_delay_summary(weight_doc),
+        weight_metrics=s26.weight_metrics(weight_doc),
+        posture=posture, separate_goals=separate_goals,
+        estimator_choice=estimator, estimator_choice_path=str(estimator_path),
+        checkpoints={body: ckpt_host}, checkpoint_notes={body: info["note"]},
+        checkpoint_source=str(info.get("source") or ""),
+        last_checkpoint=ckpt_host, parts_reused={"body": body_reused, "terrain": terrain_reused,
+                                                 "weight_delay": weight_reused},
+        second_lane_cleanup=stop_info,
+    )
+    print(f"[box_jobs] {job_id} j5_s26 complete={complete} body_ok={body_ok} "
+          f"terrain_ok={terrain_ok} weight_ok={weight_ok} estimator={estimator['estimator']}"
+          f"{' stairs=' + stairs_skip_reason if stairs_skipped else ''}", flush=True)
+    return 0 if complete else 1
+
+
+def _run_jump_video_s26(args: argparse.Namespace, work: Path, data: Path, logs: Path,
+                        job_id: str, out_dir: Path, body: str,
+                        checkpoint: str) -> dict[str, Any]:
+    """Run cw-hold's 2 cm jump video for one body; failures return a record, never raise."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    argv = [
+        "--body", str(body), "--checkpoint", f"{body}={checkpoint}",
+        "--out-dir", to_container(out_dir, data),
+    ]
+    inner = container_inner("policy/locomotion/eval/jump_video.py", argv, data_dir=data)
+    tag = f"{job_id}_jump_2cm_{body}"
+    rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
+                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      dry_run=args.dry_run)
+    video = out_dir / f"jump_2cm_{body}.mp4"
+    doc = read_json(out_dir / "body_jump_video.json") or {}
+    return {
+        "kind": "jump_2cm", "body": body, "rc": rc,
+        "video": str(video), "exists": video.is_file(),
+        "videos": [str(video)] if video.is_file() else [],
+        "doc": doc if isinstance(doc, dict) else {},
+        "ok": bool(rc == 0 and video.is_file()),
+    }
+
+
+def cmd_j7_s26(args: argparse.Namespace) -> int:
+    """J7: collect labelled skill videos, extra clips, then the arm camera check on its own."""
+    job_id = getattr(args, "job_id", None) or "J7"
+    work, data, logs = _paths(args)
+    result = result_path_of(args, job_id)
+    bc_path = Path(str(getattr(args, "body_choice", None) or (work / "results" / "body_choice.json")))
+    if not bc_path.is_absolute():
+        bc_path = work / bc_path
+    bc = read_json(bc_path) or {}
+    joint_body = str(bc.get("chosen_body") or s26.JOINT_BODY_V5)
+    separate_body = str(getattr(args, "separate_body", None) or s26.SEPARATE_BODY_V2)
+    videos: list[dict[str, Any]] = []
+    source_results = []
+    j4b = read_json(work / "results" / "J4b.json")
+    if isinstance(j4b, dict) and not j4b.get("skipped") and j4b.get("skills"):
+        source_results.append(("J4b", j4b))
+    else:
+        j4 = read_json(work / "results" / "J4.json")
+        if isinstance(j4, dict) and j4.get("skills"):
+            source_results.append(("J4", j4))
+    j6 = read_json(work / "results" / "J6.json")
+    if isinstance(j6, dict) and j6.get("skills"):
+        source_results.append(("J6", j6))
+    for source, doc in source_results:
+        for skill, entry in (doc.get("skills") or {}).items():
+            if not isinstance(entry, dict):
+                continue
+            counted = entry.get("counted") if isinstance(entry.get("counted"), dict) else {}
+            for raw in counted.get("videos") or []:
+                host = to_host(raw, data) if isinstance(raw, str) and raw.startswith("/workspace/") else Path(str(raw))
+                videos.append({"source": source, "body": entry.get("body") or doc.get("body"),
+                               "skill": skill, "variant": entry.get("best_variant"),
+                               "path": str(host), "exists": host.is_file()})
+    # Extra videos after the skill clips: 0.6 kg pick per body and the 2 cm jump per body.
+    estimator_doc = read_json(work / "results" / "estimator_choice.json") or {}
+    estimator = str(estimator_doc.get("estimator") or "off")
+    extra_videos: list[dict[str, Any]] = []
+    body_specs: list[tuple[str, str, dict[str, Any] | None]] = []
+    v4_spec = s26.V4_CKPT_SPEC
+    joint_spec = str(bc.get("chosen_checkpoint") or v4_spec) if bc else v4_spec
+    jcpath, _jchost, _jcn = _resolve_checkpoint_spec(joint_spec, work, data, dry_run=args.dry_run)
+    if jcpath is None and not args.dry_run:
+        jcpath, _jchost, _jcn = _resolve_checkpoint_spec(v4_spec, work, data, dry_run=args.dry_run)
+        if jcpath is not None:
+            joint_body = s26.JOINT_BODY_V4
+    if jcpath is not None:
+        j4b_doc = read_json(work / "results" / "J4b.json") or {}
+        j4_doc = read_json(work / "results" / "J4.json") or {}
+        joint_doc = j4b_doc if (j4b_doc and not j4b_doc.get("skipped") and j4b_doc.get("skills")) else j4_doc
+        body_specs.append((joint_body, jcpath, joint_doc if joint_doc else None))
+    sep_info = _lane_b_checkpoint_info(work, data)
+    if sep_info is not None:
+        body_specs.append((separate_body, sep_info["container"],
+                           read_json(work / "results" / "J6.json") or None))
+    for body_name, ckpt_container, body_doc in body_specs:
+        variant = "nominal"
+        if isinstance(body_doc, dict):
+            entry = ((body_doc.get("skills") or {}).get("floor_pick") or {})
+            variant = str(entry.get("best_variant") or "nominal")
+        out_host = work / "runs" / job_id / "pick_0p6kg" / body_name / "floor_pick.hdf5"
+        try:
+            pick_res = _skill_demo_one(
+                args, work, data, logs, job_id, out_host, skill="floor_pick",
+                variant=variant, body=body_name, checkpoint=ckpt_container, episodes=1,
+                seed_list="variant_pick", device=str(getattr(args, "device", None) or "cuda:0"),
+                weight_estimator=estimator, command_guard="on", object_mass_kg=0.6,
+            )
+            entry = {"kind": "pick_0p6kg", "body": body_name, "skill": "floor_pick",
+                     "variant": variant, "object_mass_kg": 0.6, "result": pick_res,
+                     "videos": pick_res.get("videos") or [],
+                     "ok": bool(pick_res.get("videos"))}
+        except Exception as exc:  # noqa: BLE001 - each extra video may fail alone
+            entry = {"kind": "pick_0p6kg", "body": body_name, "skill": "floor_pick",
+                     "variant": variant, "object_mass_kg": 0.6, "ok": False,
+                     "error": f"{type(exc).__name__}: {exc}", "videos": []}
+        extra_videos.append(entry)
+        for raw in entry.get("videos") or []:
+            host = to_host(raw, data) if isinstance(raw, str) and raw.startswith("/workspace/") else Path(str(raw))
+            videos.append({"source": "J7_pick_0p6kg", "body": body_name, "skill": "floor_pick",
+                           "variant": variant, "path": str(host), "exists": host.is_file()})
+        jump_dir = work / "runs" / job_id / "jump_2cm" / body_name
+        try:
+            jump = _run_jump_video_s26(args, work, data, logs, job_id, jump_dir,
+                                       body_name, ckpt_container)
+        except Exception as exc:  # noqa: BLE001 - each extra video may fail alone
+            jump = {"kind": "jump_2cm", "body": body_name, "ok": False,
+                    "error": f"{type(exc).__name__}: {exc}", "videos": []}
+        extra_videos.append(jump)
+        for raw in jump.get("videos") or []:
+            host = to_host(raw, data) if isinstance(raw, str) and raw.startswith("/workspace/") else Path(str(raw))
+            videos.append({"source": "J7_jump_2cm", "body": body_name, "skill": "jump_2cm",
+                           "path": str(host), "exists": host.is_file()})
+    runs_dirs = [work / "runs" / name for name in ("J4", "J4b", "J6")]
+    runs_dirs = [p for p in runs_dirs if p.is_dir()]
+    cam_out = work / "runs" / job_id / "camera_check"
+    cam = _run_camera_check_s26(args, work, logs, job_id, runs_dirs, cam_out,
+                                [joint_body, separate_body])
+    if args.dry_run:
+        write_result(result, job_id, ok=False, status="NOT_RUN", dry_run=True,
+                     camera_check=cam, videos=videos)
+        return 0
+    videos_by_body: dict[str, Any] = {}
+    for item in videos:
+        videos_by_body.setdefault(str(item["body"]), {}).setdefault(str(item["skill"]), []).append(item)
+    ok = bool(cam.get("rc") == 0)
+    write_result(result, job_id, ok=ok, videos=videos, video_count=len(videos),
+                 extra_videos=extra_videos,
+                 videos_by_body=videos_by_body, camera_check=cam,
+                 camera_check_ok=bool(cam.get("rc") == 0),
+                 joint_body=joint_body, separate_body=separate_body,
+                 video_note=("success/failure clips are recorded by run_skill_demos; extra "
+                             "videos are the per-body 0.6 kg pick (run_skill_demos floor_pick "
+                             "--object-mass-kg 0.6) and 2 cm jump (jump_video.py) listed in "
+                             "extra_videos, each allowed to fail alone"))
+    print(f"[box_jobs] {job_id} j7_s26 camera_rc={cam.get('rc')} videos={len(videos)}", flush=True)
+    return 0 if ok else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="job", required=True)
@@ -3857,6 +5318,13 @@ def build_parser() -> argparse.ArgumentParser:
         ("record_rollouts_s25", cmd_record_rollouts_s25, None),
         ("practice_train_s25", cmd_practice_train_s25, None),
         ("act_timing_s25", cmd_act_timing_s25, None),
+        ("setup_proof_s26", cmd_setup_proof_s26, None),
+        ("j1_s26", cmd_j1_s26, None),
+        ("train_s26", cmd_train_s26, ("max_minutes", 87.0)),
+        ("j3_s26", cmd_j3_s26, None),
+        ("skill_s26", cmd_skill_s26, None),
+        ("j5_s26", cmd_j5_s26, None),
+        ("j7_s26", cmd_j7_s26, None),
     ):
         sp = sub.add_parser(name)
         _add_common(sp)
@@ -4039,6 +5507,82 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--num-envs", type=int, default=2048)
     sp.add_argument("--max-minutes", type=float, default=50.0)
     sp.add_argument("--extra-args", default=None)
+    sp = sub.choices["setup_proof_s26"]
+    sp.add_argument("--job-id", default="J0")
+    sp.add_argument("--phase", choices=("all", "proof", "rest"), default="all",
+                    help="proof: R2+v5 smoke+body test; rest: non-blocking smoke parts; all: both")
+    sp.add_argument("--envs", type=int, default=64)
+    sp.add_argument("--n", type=int, default=64)
+    sp.add_argument("--body-scenarios", default="standing_normal")
+    sp.add_argument("--speed-envs", type=int, default=4096)
+    sp.add_argument("--speed-lowered-envs", type=int, default=3072)
+    sp.add_argument("--speed-min-updates-per-hour", type=float, default=380.0)
+    sp.add_argument("--speed-minutes", type=float, default=5.0)
+    sp.add_argument("--skill-smoke-episodes", type=int, default=2)
+    sp.add_argument("--skill-smoke-steps", type=int, default=120)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["j1_s26"]
+    sp.add_argument("--job-id", default="J1")
+    sp.add_argument("--v4-checkpoint-rel", default=None)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["train_s26"]
+    sp.add_argument("--job-id", default="J2")
+    sp.add_argument("--config", default=s26.JOINT_CONFIG_V5)
+    sp.add_argument("--config-from", default=None)
+    sp.add_argument("--stage", choices=("short", "long"), default="long")
+    sp.add_argument("--from-job", default=None)
+    sp.add_argument("--seed", default=None)
+    sp.add_argument("--num-envs", type=int, default=None)
+    sp.add_argument("--num-envs-from", default=None)
+    sp.add_argument("--save-interval", type=int, default=250)
+    sp.add_argument("--quick-test-minutes", type=float, default=60.0)
+    sp.add_argument("--lane-b-config", default=s26.SEPARATE_CONFIG_V2)
+    sp.add_argument("--lane-b-seed", default=s26.LANE_B_SEED_SPEC)
+    sp.add_argument("--lane-b-max-minutes", type=float, default=204.0)
+    sp.add_argument("--second-lane-loss-limit", type=float, default=0.40,
+                    help="stop J2b when J2 loses more than this fraction of its alone speed")
+    sp = sub.choices["j3_s26"]
+    sp.add_argument("--job-id", default="J3")
+    sp.add_argument("--only-2p5x", action="store_true", default=False,
+                    help="J3b: run only the deferred 2.5x terrain cells")
+    sp.add_argument("--body", default=s26.JOINT_BODY_V5)
+    sp.add_argument("--checkpoint", default="from_jobs:J2")
+    sp.add_argument("--v4-card", default=s26.JOINT_BODY_V4)
+    sp.add_argument("--v4-checkpoint", default=s26.V4_CKPT_SPEC)
+    sp.add_argument("--time2p5-cells", default=None)
+    sp.add_argument("--time-multiplier", type=float, default=2.5)
+    sp.add_argument("--weight-checks", default="all")
+    sp.add_argument("--weight-estimator", choices=("on", "off"), default="off")
+    sp.add_argument("--command-guard", choices=("on", "off"), default="off")
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["skill_s26"]
+    sp.add_argument("--job-id", default="J4")
+    sp.add_argument("--body-choice", default=None)
+    sp.add_argument("--body", default=None)
+    sp.add_argument("--separate-body", action="store_true")
+    sp.add_argument("--checkpoint", default=None)
+    sp.add_argument("--fallback-card", default=s26.JOINT_BODY_V4)
+    sp.add_argument("--fallback-checkpoint", default=s26.V4_CKPT_SPEC)
+    sp.add_argument("--skills", default=",".join(s26.S26_SKILLS))
+    sp.add_argument("--variant-episodes", type=int, default=20)
+    sp.add_argument("--counted-episodes", type=int, default=50)
+    sp.add_argument("--estimator-choice", default=None)
+    sp.add_argument("--force-estimator", choices=("on", "off"), default=None)
+    sp.add_argument("--skip-unless-estimator", choices=("on", "off"), default=None)
+    sp.add_argument("--command-guard", choices=("on", "off"), default="on")
+    sp.add_argument("--device", default="cuda:0")
+    sp.add_argument("--seed", type=int, default=42)
+    sp.add_argument("--out-subdir", default=None)
+    sp = sub.choices["j5_s26"]
+    sp.add_argument("--job-id", default="J5")
+    sp.add_argument("--body", default=s26.SEPARATE_BODY_V2)
+    sp.add_argument("--stairs-min-minutes-left", type=float, default=8.0)
+    sp.add_argument("--replay-arm", default=None)
+    sp = sub.choices["j7_s26"]
+    sp.add_argument("--job-id", default="J7")
+    sp.add_argument("--body-choice", default=None)
+    sp.add_argument("--separate-body", default=s26.SEPARATE_BODY_V2)
+    sp.add_argument("--camera-timeout-s", type=float, default=600.0)
     sp = sub.choices["act_timing_s25"]
     sp.add_argument("--job-id", default="J7")
     sp.add_argument("--script", default=None)

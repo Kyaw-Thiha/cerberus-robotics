@@ -679,3 +679,36 @@ def test_jump_video_dry_run_for_joint_and_separate_bodies(capsys):
     assert rc == 0
     plan = json.loads(capsys.readouterr().out)
     assert plan["outputs"]["side_by_side"].endswith("jump_2cm_side_by_side.mp4")
+
+
+def test_smoke_plan_one_cell_per_check_small_n_short_timeline_labelled_smoke(capsys):
+    rc = wd.main(["--dry-run", "--smoke", "--body", JOINT_BODY])
+    assert rc == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["status"] == "DRY_RUN" and plan["label"] == "SMOKE" and plan["smoke"] is True
+    assert plan["checks"] == ["weight", "delay", "old_official"]
+    cells = plan["weight_cells"]
+    assert len(cells) == 1
+    cell = cells[0]
+    assert cell["name"].startswith("smoke_weight_")
+    assert cell["estimator"] == "on" and cell["weight_kg"] == 0.6 and cell["family"] == "normal"
+    assert cell["n"] == 8
+    dt = plan["step_dt_s"]
+    load_step = round(cell["settle_s"] / dt)
+    release_step = round(cell["release_s"] / dt)
+    steps = cell["steps"]
+    assert 0 < load_step < release_step < steps - 1
+    assert load_step + round(cell["drop_check_s"] / dt) < release_step
+    assert len(plan["delay_jump_cells"]) == 1 and plan["delay_jump_cells"][0]["jump_m"] == 0.02
+    assert plan["delay_jump_cells"][0]["n"] == 8
+    assert len(plan["delay_demo_cells"]) == 1 and plan["delay_demo_cells"][0]["n"] == 8
+    official = plan["old_official"]["scenario"][0]
+    assert official["name"] == "old_official" and official["n"] == 8
+    assert plan["old_official"]["guard"] is True
+    # Smoke weights are not parseable as measured cells by the queue rules.
+    from scripts.box import s26_rules as s26
+    smoke_doc = {"status": "SMOKE", "body": JOINT_BODY, "weight_cells": {cell["name"]: {}}}
+    metrics = s26.weight_metrics(smoke_doc)
+    assert metrics["complete"] is False
+    assert metrics["modes"]["off"]["families"] == {} and metrics["modes"]["on"]["families"] == {}
+    assert metrics["modes"]["on"]["max_drop_m"] is None

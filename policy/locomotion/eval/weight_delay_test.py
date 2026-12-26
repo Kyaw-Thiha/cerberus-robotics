@@ -7,6 +7,7 @@ Sibling of body_test.py: same cards, loading, labels and Wilson code; ``--dry-ru
 from __future__ import annotations
 
 import argparse
+import copy
 import importlib.util
 import json
 import math
@@ -371,6 +372,7 @@ def _config_hash(args: Any, body: str, card: dict[str, Any], cfg: dict[str, Any]
             "checks": checks,
             "weight_estimator": str(args.weight_estimator),
             "command_guard": str(args.command_guard),
+            "smoke": bool(getattr(args, "smoke", False)),
             "eval_config": cfg,
         }
     )
@@ -453,6 +455,86 @@ def delay_cells(cfg: dict[str, Any], args: Any) -> tuple[list[dict[str, Any]], l
     return jumps, demos
 
 
+def smoke_config(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Copy the eval config with the smoke timeline substituted for the measured one."""
+    sm = cfg.get("smoke")
+    if not isinstance(sm, dict):
+        return cfg
+    out = copy.deepcopy(cfg)
+    for key in ("settle_s", "drop_check_s", "release_s", "duration_s"):
+        out["weight"][key] = float(sm["weight"][key])
+    out["delay"]["settle_s"] = float(sm["delay"]["settle_s"])
+    out["delay"]["duration_s"] = float(sm["delay"]["duration_s"])
+    out["delay"]["max_shift_s"] = float(sm["delay"]["max_shift_s"])
+    return out
+
+
+def smoke_weight_cells(cfg: dict[str, Any], args: Any) -> list[dict[str, Any]]:
+    sm = cfg["smoke"]
+    wcfg = sm["weight"]
+    dt = float(cfg["step_dt_s"])
+    return [
+        {
+            "name": f"smoke_weight_{wcfg['family']}_{float(wcfg['weight_kg']):.1f}kg_est_{wcfg['estimator']}",
+            "family": str(wcfg["family"]),
+            "weight_kg": float(wcfg["weight_kg"]),
+            "estimator": str(wcfg["estimator"]),
+            "guard": str(args.command_guard),
+            "n": int(sm["n"]),
+            "seed": int(cfg["weight"]["seed"]),
+            "steps": int(round(float(wcfg["duration_s"]) / dt)),
+            "settle_s": float(wcfg["settle_s"]),
+            "drop_check_s": float(wcfg["drop_check_s"]),
+            "release_s": float(wcfg["release_s"]),
+            "duration_s": float(wcfg["duration_s"]),
+        }
+    ]
+
+
+def smoke_delay_cells(cfg: dict[str, Any], args: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    sm = cfg["smoke"]
+    dcfg = sm["delay"]
+    dt = float(cfg["step_dt_s"])
+    steps = int(round(float(dcfg["duration_s"]) / dt))
+    jumps = [
+        {
+            "name": "smoke_jump_2cm",
+            "jump_m": float(dcfg["jump_m"]),
+            "n": int(sm["n"]),
+            "seed": int(cfg["delay"]["seed"]),
+            "steps": steps,
+            "settle_s": float(dcfg["settle_s"]),
+            "duration_s": float(dcfg["duration_s"]),
+            "guard": str(args.command_guard),
+        }
+    ]
+    demos = [
+        {
+            "name": f"smoke_demo_path_{dcfg['demo_label']}",
+            "label": str(dcfg["demo_label"]),
+            "replay_speed": float(dcfg["demo_speed"]),
+            "n": int(sm["n"]),
+            "seed": int(cfg["delay"]["demo"]["seed"]),
+            "steps": steps,
+            "duration_s": float(dcfg["duration_s"]),
+            "max_shift_s": float(dcfg["max_shift_s"]),
+            "guard": str(args.command_guard),
+        }
+    ]
+    return jumps, demos
+
+
+def _old_official_scenario(args: Any, cfg: dict[str, Any], official_cfg: dict[str, Any]) -> dict[str, Any]:
+    body_cfg = common.load_eval_config("body_test.yaml")
+    if getattr(args, "smoke", False):
+        body_cfg = copy.deepcopy(body_cfg)
+        body_cfg["duration_s"] = float(cfg["smoke"]["old_official"]["duration_s"])
+        return body_test.resolve_scenarios(
+            body_cfg, scenarios=str(official_cfg["scenario"]), n_override=int(cfg["smoke"]["n"])
+        )[0]
+    return body_test.resolve_scenarios(body_cfg, scenarios=str(official_cfg["scenario"]))[0]
+
+
 def weight_batches(cells: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
     """Group weight cells by estimator mode and family to run side by side in one env batch."""
     batches = []
@@ -465,8 +547,10 @@ def weight_batches(cells: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
 
 
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
-    cfg = common.load_eval_config("weight_delay_test.yaml")
-    checks = parse_checks(args.checks)
+    smoke = bool(getattr(args, "smoke", False))
+    base_cfg = common.load_eval_config("weight_delay_test.yaml")
+    cfg = smoke_config(base_cfg) if smoke else base_cfg
+    checks = ["weight", "delay", "old_official"] if smoke else parse_checks(args.checks)
     bodies = {}
     for name in args.body:
         card = common.load_card(name)
@@ -478,17 +562,20 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
             "task_config": card.get("task_config"),
             "config_hash": _config_hash(args, name, card, cfg, checks),
         }
-    jumps, demos = delay_cells(cfg, args)
-    body_cfg = common.load_eval_config("body_test.yaml")
     oc = cfg["old_official"]
-    official = [
-        body_test.resolve_scenarios(body_cfg, scenarios=str(oc["scenario"]))[0],
-    ]
+    if smoke:
+        wcells = smoke_weight_cells(cfg, args)
+        jumps, demos = smoke_delay_cells(cfg, args)
+    else:
+        wcells = weight_cells(cfg, args) if "weight" in checks else []
+        jumps, demos = delay_cells(cfg, args) if "delay" in checks else ([], [])
+    official = [_old_official_scenario(args, cfg, oc)]
     return {
         "schema": 1,
         "script": SENSOR_SCRIPT,
         "status": "DRY_RUN",
-        "label": "NOT RUN",
+        "label": "SMOKE" if smoke else "NOT RUN",
+        "smoke": smoke,
         "simulator_status": "UNTESTED IN SIMULATOR",
         "goals_met": False,
         "bodies": bodies,
@@ -497,12 +584,8 @@ def build_plan(args: argparse.Namespace) -> dict[str, Any]:
         "command_guard_arg": str(args.command_guard),
         "step_dt_s": float(cfg["step_dt_s"]),
         "max_envs": int(cfg["max_envs"]),
-        "weight_cells": weight_cells(cfg, args) if "weight" in checks else [],
-        "weight_batches": [
-            [c["name"] for c in group] for group in weight_batches(weight_cells(cfg, args))
-        ]
-        if "weight" in checks
-        else [],
+        "weight_cells": wcells,
+        "weight_batches": [[c["name"] for c in group] for group in weight_batches(wcells)],
         "delay_jump_cells": jumps if "delay" in checks else [],
         "delay_demo_cells": demos if "delay" in checks else [],
         "delay_batch": [c["name"] for c in jumps + demos] if "delay" in checks else [],
@@ -906,10 +989,18 @@ def run_old_official(
     estimator_on: bool,
     guard_on: bool,
     scenario_name: str,
+    smoke: bool = False,
 ) -> dict[str, Any]:
     dt = float(cfg["step_dt_s"])
     body_cfg = common.load_eval_config("body_test.yaml")
-    scenario = body_test.resolve_scenarios(body_cfg, scenarios=str(scenario_name))[0]
+    if smoke:
+        body_cfg = copy.deepcopy(body_cfg)
+        body_cfg["duration_s"] = float(cfg["smoke"]["old_official"]["duration_s"])
+        scenario = body_test.resolve_scenarios(
+            body_cfg, scenarios=str(scenario_name), n_override=int(cfg["smoke"]["n"])
+        )[0]
+    else:
+        scenario = body_test.resolve_scenarios(body_cfg, scenarios=str(scenario_name))[0]
     replay = body_test._synthetic_replay()
     guard = guard_mod.CommandGuard() if guard_on else None
     raw_env = env.unwrapped
@@ -929,6 +1020,8 @@ def run_old_official(
         )
     row["guard"] = "on" if guard_on else "off"
     row["guard_changed_row_share"] = (float(stats["changed_rows"]) / stats["total_rows"]) if stats["total_rows"] else 0.0
+    if smoke:
+        row["smoke"] = True
     return row
 
 
@@ -954,6 +1047,8 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
                     help="weight test runs both modes; this sets it for the other checks")
     ap.add_argument("--command-guard", choices=("on", "off"), default="off",
                     help="guard on/off for the weight and delay checks (old_official always uses its config)")
+    ap.add_argument("--smoke", action="store_true", default=False,
+                    help="one small cell per check (weight est on, 2 cm jump, demo, old_official); labelled SMOKE")
     ap.add_argument("--dry-run", "--dry_run", dest="dry_run", action="store_true")
     if add_launcher:
         from common.cerberus_compat.launcher import add_launcher_args
@@ -971,19 +1066,27 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(common.json_safe(build_plan(args)), indent=2, sort_keys=True))
         return 0
 
+    smoke = bool(getattr(args, "smoke", False))
     cfg = common.load_eval_config("weight_delay_test.yaml")
-    checks = parse_checks(args.checks)
+    if smoke:
+        cfg = smoke_config(cfg)
+        checks = ["weight", "delay", "old_official"]
+    else:
+        checks = parse_checks(args.checks)
     dt = float(cfg["step_dt_s"])
-    wcells = weight_cells(cfg, args) if "weight" in checks else []
-    jump_cells, demo_cells = delay_cells(cfg, args) if "delay" in checks else ([], [])
+    if smoke:
+        wcells = smoke_weight_cells(cfg, args)
+        jump_cells, demo_cells = smoke_delay_cells(cfg, args)
+    else:
+        wcells = weight_cells(cfg, args) if "weight" in checks else []
+        jump_cells, demo_cells = delay_cells(cfg, args) if "delay" in checks else ([], [])
     official_cfg = cfg["old_official"]
     wbatches = weight_batches(wcells)
     batches_total = [sum(int(c["n"]) for c in group) for group in wbatches]
     delay_total = sum(int(c["n"]) for c in jump_cells + demo_cells)
     env_count = max(batches_total + [delay_total, 0])
     if "old_official" in checks:
-        body_cfg = common.load_eval_config("body_test.yaml")
-        scenario = body_test.resolve_scenarios(body_cfg, scenarios=str(official_cfg["scenario"]))[0]
+        scenario = _old_official_scenario(args, cfg, official_cfg)
         env_count = max(env_count, int(scenario["n"]))
     if env_count > int(cfg["max_envs"]):
         raise ValueError(f"env count {env_count} exceeds max_envs {cfg['max_envs']}")
@@ -1012,9 +1115,10 @@ def main(argv: list[str] | None = None) -> int:
             payload: dict[str, Any] = {
                 "schema": 1,
                 "script": SENSOR_SCRIPT,
-                "status": "MEASURED",
-                "label": "MEASURED",
-                "simulator_status": "RAN IN SIMULATOR",
+                "status": "SMOKE" if smoke else "MEASURED",
+                "label": "SMOKE" if smoke else "MEASURED",
+                "smoke": bool(smoke),
+                "simulator_status": "RAN IN SIMULATOR (SMOKE)" if smoke else "RAN IN SIMULATOR",
                 "config_hash": _config_hash(args, body_name, card, cfg, checks),
                 "body": body_name,
                 "checkpoint": body_test.checkpoint_for(args, body_name) or card["checkpoint_path"],
@@ -1062,6 +1166,7 @@ def main(argv: list[str] | None = None) -> int:
                     estimator_on=(args.weight_estimator == "on"),
                     guard_on=bool(official_cfg["guard"]),
                     scenario_name=str(official_cfg["scenario"]),
+                    smoke=smoke,
                 )
                 payload["old_official"] = row
                 print(f"[old_official] {body_name}: no_fall={row['no_fall_rate']:.3f} "

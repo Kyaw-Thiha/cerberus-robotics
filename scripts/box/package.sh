@@ -6,8 +6,11 @@
 # Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL]
 #                   [--v2-ckpt PATH] [--v21-ckpt PATH] [--v3-ckpt PATH] [--init-ckpt PATH] [--replay-arm PATH]
 #                   [--reachable PATH] [--target-pool-v2 PATH] [--target-pool-v3 PATH]
-#                   [--usd-dir DIR] [--dry-run]
+#                   [--usd-dir DIR] [--box-file SRC=REL ...] [--session s25|s26] [--dry-run]
 #                   package.sh --check-tree DIR
+# --box-file copies SRC to box_data/REL (repeatable; REL must be relative, no "..").
+# The v2, v2.1 and v3 checkpoints are optional: pass them only when the session needs them.
+# --session s26 fails at package time if any queue_s26 data: path or hard-coded S26 file is absent.
 set -euo pipefail
 
 REPO="${S24_REPO:-${S22_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
@@ -27,6 +30,19 @@ REPLAY_ARM="${S24_REPLAY_ARM:-}"
 USD_DIR="${S24_USD_DIR:-$REPO/data/assets/go2_arx5}"
 JEPLO_DIR="${S24_JEPLO_DIR:-$REPO/third_party/jeplo}"
 DRY=0
+SESSION=""
+BOX_FILES=()
+
+add_box_file() {
+    local spec="$1"
+    [[ "$spec" == *=* ]] || { echo "package: --box-file needs SRC=REL, got $spec" >&2; exit 2; }
+    local src="${spec%%=*}" rel="${spec#*=}"
+    [[ -n "$src" && -n "$rel" ]] || { echo "package: --box-file needs non-empty SRC and REL" >&2; exit 2; }
+    [[ "$rel" != /* ]] || { echo "package: --box-file REL must be relative: $rel" >&2; exit 2; }
+    case "/$rel/" in */../*) echo "package: --box-file REL must not contain ..: $rel" >&2; exit 2 ;; esac
+    [[ -f "$src" ]] || { echo "package: --box-file SRC missing: $src" >&2; exit 2; }
+    BOX_FILES+=("$src=$rel")
+}
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -43,9 +59,11 @@ while [[ $# -gt 0 ]]; do
         --replay-arm) REPLAY_ARM="$2"; shift 2 ;;
         --usd-dir) USD_DIR="$2"; shift 2 ;;
         --jeplo-dir) JEPLO_DIR="$2"; shift 2 ;;
+        --box-file) add_box_file "$2"; shift 2 ;;
+        --session) SESSION="$2"; shift 2 ;;
         --check-tree) CHECK_TREE="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
-        -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
         *) echo "package: unknown argument $1" >&2; exit 2 ;;
     esac
 done
@@ -109,8 +127,10 @@ SHA="$(git -C "$REPO" rev-parse --verify "${COMMIT}^{commit}")" || {
 
 if [[ -n "$SCRATCH_ROOT" ]]; then
     OUT_DIR="${OUT_DIR:-$SCRATCH_ROOT/queue}"
-    V2="${V2:-$SCRATCH_ROOT/r2/v2/checkpoint/model_5983.pt}"
-    V21="${V21:-$SCRATCH_ROOT/r2/s22/checkpoints/v21_model_20513.pt}"
+    [[ -n "$V2" || ! -f "$SCRATCH_ROOT/r2/v2/checkpoint/model_5983.pt" ]] \
+        || V2="$SCRATCH_ROOT/r2/v2/checkpoint/model_5983.pt"
+    [[ -n "$V21" || ! -f "$SCRATCH_ROOT/r2/s22/checkpoints/v21_model_20513.pt" ]] \
+        || V21="$SCRATCH_ROOT/r2/s22/checkpoints/v21_model_20513.pt"
     REPLAY_ARM="${REPLAY_ARM:-$SCRATCH_ROOT/r2/s22/body/replay_arm.npz}"
     if [[ -z "$V3" ]]; then
         for cand in \
@@ -143,19 +163,22 @@ RSL_RL="$JEPLO_DIR/training/rsl_rl"
 SCAN_NPY="$GO2_PARKOUR/go2_parkour/sensor/scan_mode/mid360.npy"
 
 missing=0
-for f in "$V21" "$V2" "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
+for f in "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
          "$USD_DIR/go2_arx5.usd" "$LEJEPA/pyproject.toml" "$GO2_PARKOUR/pyproject.toml" \
          "$GO2_PARKOUR/go2_parkour" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
     [[ -e "$f" ]] || { echo "package: missing asset: $f" >&2; missing=1; }
 done
-[[ -z "$V3" || -e "$V3" ]] || { echo "package: missing asset: $V3" >&2; missing=1; }
-[[ -z "$INIT_CKPT" || -e "$INIT_CKPT" ]] || { echo "package: missing asset: $INIT_CKPT" >&2; missing=1; }
+# v2, v2.1, v3 and init checkpoints are optional unless a path was explicitly passed.
+for opt in "$V21" "$V2" "$V3" "$INIT_CKPT"; do
+    [[ -z "$opt" || -e "$opt" ]] || { echo "package: missing asset: $opt" >&2; missing=1; }
+done
 [[ $missing -eq 0 ]] || exit 3
 
 if [[ $DRY -eq 1 ]]; then
     echo "[package] dry-run: commit $SHA ($COMMIT) -> $TARBALL"
     echo "[package] code: git archive (committed files only, no .git)"
-    for f in "$V21" "$V2" ${V3:+"$V3"} ${INIT_CKPT:+"$INIT_CKPT"} "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
+    for f in ${V21:+"$V21"} ${V2:+"$V2"} ${V3:+"$V3"} ${INIT_CKPT:+"$INIT_CKPT"} \
+             "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
              "$USD_DIR" "$LEJEPA" "$GO2_PARKOUR/go2_parkour" \
              "$GO2_PARKOUR/pyproject.toml" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
         if [[ -d "$f" ]]; then
@@ -164,6 +187,10 @@ if [[ $DRY -eq 1 ]]; then
             echo "[package] asset: $f ($(stat -c %s "$f") bytes)"
         fi
     done
+    for spec in ${BOX_FILES[@]+"${BOX_FILES[@]}"}; do
+        echo "[package] box file: ${spec%%=*} -> box_data/${spec#*=}"
+    done
+    [[ -z "$SESSION" ]] || echo "[package] session: $SESSION"
     echo "[package] refuses: .env, key files (name or private-key content), GRScenes files, any file > 200 MB"
     exit 0
 fi
@@ -198,8 +225,12 @@ copy_clean "$USD_DIR" "$PKG/repo/data/assets/go2_arx5"
 cp -f "$REACHABLE" "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set/reachable_pose_set.npz"
 cp -f "$TARGET_POOL_V2" "$PKG/repo/outputs/whole_body_v2/target_pool.npz"
 cp -f "$TARGET_POOL_V3" "$PKG/repo/outputs/whole_body_v3/target_pool.npz"
-cp -f "$V21" "$PKG/box_data/s24/checkpoints/v21_model_20513.pt"
-cp -f "$V2" "$PKG/box_data/s24/checkpoints/model_5983.pt"
+if [[ -n "$V21" ]]; then
+    cp -f "$V21" "$PKG/box_data/s24/checkpoints/v21_model_20513.pt"
+fi
+if [[ -n "$V2" ]]; then
+    cp -f "$V2" "$PKG/box_data/s24/checkpoints/model_5983.pt"
+fi
 if [[ -n "$V3" ]]; then
     cp -f "$V3" "$PKG/box_data/s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt"
 fi
@@ -207,8 +238,37 @@ if [[ -n "$INIT_CKPT" ]]; then
     cp -f "$INIT_CKPT" "$PKG/box_data/s25/checkpoints/go2_arx5_joint_body_v1_init.pt"
 fi
 cp -f "$REPLAY_ARM" "$PKG/box_data/s24/body/replay_arm.npz"
+for spec in ${BOX_FILES[@]+"${BOX_FILES[@]}"}; do
+    src="${spec%%=*}"; rel="${spec#*=}"
+    dest="$PKG/box_data/$rel"
+    [[ ! -e "$dest" ]] || { echo "package: duplicate box_data/$rel (box-file vs existing file)" >&2; exit 2; }
+    mkdir -p "$(dirname "$dest")"
+    cp -f "$src" "$dest"
+done
 
 refuse_check "$PKG" || exit $?
+
+if [[ "$SESSION" == "s26" ]]; then
+    python3 - "$PKG" "$REPO" <<'PY'
+import importlib.util
+import re
+import sys
+from pathlib import Path
+pkg, repo = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("_s26_rules", repo / "scripts/box/s26_rules.py")
+rules = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rules)
+queue_text = (repo / "scripts/box/queue_s26.yaml").read_text(encoding="utf-8")
+required = set(re.findall(r"data:([^\s\"']+)", queue_text))
+required.update(rules.S26_REQUIRED_DATA_FILES)
+missing = sorted(rel for rel in required if not (pkg / "box_data" / rel).is_file())
+if missing:
+    print("package: session s26 missing required box_data files: " + ", ".join(missing),
+          file=sys.stderr)
+    raise SystemExit(3)
+print(f"package: session s26 required data files present ({len(required)})")
+PY
+fi
 
 python3 - "$PKG" "$SHA" "$COMMIT" <<'PY'
 import hashlib, json, sys
@@ -237,6 +297,7 @@ manifest = {
         "box_data/s24/checkpoints/": "v2 model_5983.pt, v2.1 and v3 checkpoint (go2_arx5_joint_body_v3_partial/checkpoint/model_7731.pt)",
         "box_data/s24/body/": "replay_arm.npz",
         "box_data/s25/checkpoints/": "go2_arx5_joint_body_v1_init.pt (J8 separate-body init when provided)",
+        "box_data/<path>": "files added with --box-file (or the --*-ckpt flags), each with size and sha256",
         "repo/third_party/jeplo/": "lejepa, go2_parkour + mid360.npy, rsl_rl, JEPLO LICENSE/README/DISCLAIMER",
         "repo/data/assets/go2_arx5/": "go2_arx5 USD/URDF assets",
         "repo/outputs/arm_aware_v2/reachable_pose_set/": "reachable_pose_set.npz",

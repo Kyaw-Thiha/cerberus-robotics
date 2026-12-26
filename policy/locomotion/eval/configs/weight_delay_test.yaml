@@ -37,3 +37,23 @@ delay:
 old_official:
   scenario: old_official
   guard: true
+# --smoke: one cell per check, small n, shortest timeline with load and release; results are SMOKE.
+smoke:
+  n: 8
+  weight:
+    family: normal
+    weight_kg: 0.6
+    estimator: "on"
+    settle_s: 0.5
+    drop_check_s: 0.5
+    release_s: 1.5
+    duration_s: 2.0
+  delay:
+    jump_m: 0.02
+    settle_s: 0.5
+    duration_s: 1.5
+    demo_label: 1x
+    demo_speed: 0.4
+    max_shift_s: 0.5
+  old_official:
+    duration_s: 4.0

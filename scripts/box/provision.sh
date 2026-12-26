@@ -5,45 +5,65 @@
 #
 # S24 legacy: pass --queue scripts/box/queue_s24.yaml --r2-prefix s24/box_a for the old S24 queue
 # (S24 uses s24/code/<commit>/code.tar.gz and outputs/s24_status/queue).
-# Usage: provision.sh --commit <full-sha> [--box-created ISO] [--work-dir DIR] [--data-dir DIR]
-#                     [--repo-dir DIR] [--r2-prefix s25/box_a] [--queue FILE] [--dry-run] [--no-start]
+# Usage: provision.sh --commit <full-sha> [--session s25|s26] [--box-created ISO]
+#                     [--work-dir DIR] [--data-dir DIR] [--repo-dir DIR] [--r2-prefix PREFIX]
+#                     [--queue FILE] [--package-remote REMOTE] [--dry-run] [--no-start]
+# --session s26 sets package s26/code/<commit>/code.tar.gz, queue scripts/box/queue_s26.yaml,
+# work dir outputs/s26_status/queue and R2 prefix s26/box_a. Explicit flags override.
 set -uo pipefail
 
 COMMIT=""
 BOX_CREATED="${BOX_CREATED:-}"
 HOST_DATA="${CERBERUS_HOST_DATA:-$HOME/cerberus-data}"
 REPO_DIR="${CERBERUS_HOST_REPO:-$HOME/cerberus-robotics}"
+SESSION="s25"
 WORK_DIR=""
-R2_PREFIX="s25/box_a"
+R2_PREFIX=""
 QUEUE_FILE=""
+PACKAGE_REMOTE=""
 DRY=0
 NO_START=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --commit) COMMIT="$2"; shift 2 ;;
+        --session) SESSION="$2"; shift 2 ;;
         --box-created) BOX_CREATED="$2"; shift 2 ;;
         --work-dir) WORK_DIR="$2"; shift 2 ;;
         --data-dir) HOST_DATA="$2"; shift 2 ;;
         --repo-dir) REPO_DIR="$2"; shift 2 ;;
         --r2-prefix) R2_PREFIX="$2"; shift 2 ;;
         --queue) QUEUE_FILE="$2"; shift 2 ;;
+        --package-remote|--package) PACKAGE_REMOTE="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         --no-start) NO_START=1; shift ;;
-        -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
         *) echo "provision: unknown argument $1" >&2; exit 2 ;;
     esac
 done
 [[ -n "$COMMIT" ]] || { echo "provision: --commit <full-sha> is required" >&2; exit 2; }
 [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "provision: --commit must be a full 40-char sha" >&2; exit 2; }
-WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s25_status/queue}"
-QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s25.yaml}"
+case "$SESSION" in
+    s25)
+        R2_PREFIX="${R2_PREFIX:-s25/box_a}"
+        WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s25_status/queue}"
+        QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s25.yaml}"
+        PACKAGE_REMOTE="${PACKAGE_REMOTE:-s25/code/$COMMIT/code.tar.gz}"
+        ;;
+    s26)
+        R2_PREFIX="${R2_PREFIX:-s26/box_a}"
+        WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s26_status/queue}"
+        QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s26.yaml}"
+        PACKAGE_REMOTE="${PACKAGE_REMOTE:-s26/code/$COMMIT/code.tar.gz}"
+        ;;
+    *)
+        echo "provision: unknown session $SESSION (known: s25, s26)" >&2; exit 2 ;;
+esac
 STATE_DIR="$WORK_DIR/state"
 REBOOT_MARKER="$STATE_DIR/reboot_required"
 R2_CONFIG="${S25_R2_CONFIG:-${S24_R2_CONFIG:-$HOME/.config/cerberus/rclone.conf}}"
 IMAGE="${CERBERUS_IMAGE:-kevinkyawthiha/cerberus-remote-v6:v6-ga}"
 R2_BUCKET_ENV="${R2_BUCKET:-}"
 REMOTE_NAME="cerberus_s25"
-PACKAGE_REMOTE="s25/code/$COMMIT/code.tar.gz"
 
 say() { echo "[s25-prov $(date -u +%H:%M:%S)] $*"; }
 FAILS=0
@@ -57,10 +77,11 @@ driver_version() {
 }
 
 if [[ $DRY -eq 1 ]]; then
-    echo "[provision] dry-run commit=$COMMIT box_created=${BOX_CREATED:-<now>} repo=$REPO_DIR data=$HOST_DATA work=$WORK_DIR"
+    echo "[provision] dry-run session=$SESSION commit=$COMMIT box_created=${BOX_CREATED:-<now>} repo=$REPO_DIR data=$HOST_DATA work=$WORK_DIR"
     echo "[provision] driver 580 packages, reboot marker $REBOOT_MARKER, rclone, ffmpeg, docker pull $IMAGE"
-    echo "[provision] R2 config $R2_CONFIG mode 600 outside repo, package rclone copyto $PACKAGE_REMOTE (sha256 checked)"
-    echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/s24/{checkpoints,body} (v3 checkpoint included)"
+    echo "[provision] R2 config $R2_CONFIG mode 600 outside repo, queue $QUEUE_FILE, r2 prefix $R2_PREFIX"
+    echo "[provision] package rclone copyto $PACKAGE_REMOTE (sha256 checked)"
+    echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/<every box_data dir> (s24, s25 and session files)"
     echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue $QUEUE_FILE --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
     exit 0
 fi
@@ -220,15 +241,14 @@ if [[ -d "$TMP/unpack/repo" ]]; then
     fi
     say "code unpacked -> $REPO_DIR"
 fi
-if [[ -d "$TMP/unpack/box_data/s24" ]]; then
-    mkdir -p "$HOST_DATA/s24"
-    cp -a "$TMP/unpack/box_data/s24/." "$HOST_DATA/s24/"
-    say "assets unpacked -> $HOST_DATA/s24"
-fi
-if [[ -d "$TMP/unpack/box_data/s25" ]]; then
-    mkdir -p "$HOST_DATA/s25"
-    cp -a "$TMP/unpack/box_data/s25/." "$HOST_DATA/s25/"
-    say "assets unpacked -> $HOST_DATA/s25"
+if [[ -d "$TMP/unpack/box_data" ]]; then
+    for box_dir in "$TMP/unpack/box_data"/*; do
+        [[ -d "$box_dir" ]] || continue
+        name="$(basename "$box_dir")"
+        mkdir -p "$HOST_DATA/$name"
+        cp -a "$box_dir/." "$HOST_DATA/$name/"
+        say "assets unpacked -> $HOST_DATA/$name"
+    done
 fi
 if [[ -d "$HOST_DATA/s24/assets/go2_arx5" ]]; then
     mkdir -p "$REPO_DIR/data/assets/go2_arx5"

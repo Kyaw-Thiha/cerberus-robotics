@@ -496,3 +496,54 @@ def test_stop_helper_only_kills_a_live_second_lane_helper(tmp_path):
     finally:
         other.kill()
         other.wait()
+
+
+def _run_s26_loss_case(tmp_path: Path, monkeypatch, loss: float) -> str:
+    work = tmp_path / "work"
+    metrics = work / "runs" / "J2" / "train" / "metrics.jsonl"
+    j2b_metrics = work / "runs" / "J2b" / "train" / "metrics.jsonl"
+    mark = tmp_path / "both_started"
+    stop_evt = threading.Event()
+    alone = 360000.0
+    _metrics_writer(metrics, rate_alone=alone, rate_both=alone * (1.0 - loss),
+                    switch_file=mark, stop_evt=stop_evt)
+    good = _j3b_script(tmp_path)
+    docker, _state, _dlog = _fake_docker(tmp_path, containers=["cerberus_lane2_j2b_1"])
+    monkeypatch.setenv("DOCKER_BIN", str(docker))
+    j3_process = _fake_j3_process()
+    runner = second_lane.SecondLaneRunner(
+        work, tmp_path / "data",
+        j3b_cmd=[sys.executable, str(good), str(j2b_metrics), str(mark)],
+        phase_s=0.15, poll_s=0.02, startup_timeout_s=2.0, j3b_start_timeout_s=2.0,
+        stop_grace_s=0.5, loss_limit=0.40, max_j3b_tries=3, gpu_fn=_gpu_values(),
+        gpu_interval_s=0.02, halfway_pause=False,
+        j3a_job="J2", j3h_job="J3", j3c_job="J4", j4_job="J5",
+        metrics_path=metrics, j3b_metrics_path=j2b_metrics,
+        j3b_result_path=work / "results" / "J2b.json",
+    )
+    out: dict = {}
+    th = threading.Thread(target=lambda: out.setdefault("rc", runner.run()), daemon=True)
+    th.start()
+    res_path = work / "results" / "second_lane.json"
+    _wait_for(lambda: res_path.is_file() and json.loads(res_path.read_text()).get("status")
+              in ("ok", "slowed_down"))
+    doc = json.loads(res_path.read_text())
+    status = doc["status"]
+    if status == "ok":
+        _write_json(work / "results" / "J4.json", {"ok": True})
+    th.join(timeout=5.0)
+    assert not th.is_alive() and out["rc"] == 0
+    stop_evt.set()
+    j3_process.terminate()
+    return status
+
+
+def test_s26_lane_limit_keeps_lane_b_at_31_percent_loss(tmp_path, monkeypatch):
+    assert _run_s26_loss_case(tmp_path, monkeypatch, 0.31) == "ok"
+
+
+def test_s26_lane_limit_stops_lane_b_at_45_percent_loss(tmp_path, monkeypatch):
+    work_marker = tmp_path / "work" / "results" / "second_lane.json"
+    assert _run_s26_loss_case(tmp_path, monkeypatch, 0.45) == "slowed_down"
+    doc = json.loads(work_marker.read_text())
+    assert doc["deferred"] is True and doc["reason"] == "j3_slowdown_gt_40pct"

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 STATE_REL = "runs/J3a/second_lane_state.json"
+S26_STATE_REL = "runs/J2/second_lane_state.json"
 RESULT_REL = "results/second_lane.json"
 SECOND_LANE_PREFIX = "cerberus_lane2_"
 DEFAULT_LANE_PREFIX = "cerberus_lane2_j3b"
@@ -42,7 +43,7 @@ def _write_json(path: Path, doc: dict[str, Any]) -> None:
 
 
 def state_path(work: Path) -> Path:
-    return work / STATE_REL
+    return work / os.environ.get("CERBERUS_LANE_STATE_REL", STATE_REL)
 
 
 def result_path(work: Path) -> Path:
@@ -430,6 +431,7 @@ class SecondLaneRunner:
                  stop_grace_s: float = 60.0, loss_limit: float = 0.20,
                  max_j3b_tries: int = 3, j3a_job: str = "J3a", j3h_job: str = "J3h",
                  j3c_job: str = "J3c", j4_job: str = "J4",
+                 halfway_pause: bool = True,
                  metrics_path: Path | None = None, j3b_metrics_path: Path | None = None,
                  j3b_result_path: Path | None = None, j3b_container: str = "",
                  gpu_interval_s: float = GPU_SAMPLE_INTERVAL_S,
@@ -453,6 +455,7 @@ class SecondLaneRunner:
         self.j3h_job = j3h_job
         self.j3c_job = j3c_job
         self.j4_job = j4_job
+        self.halfway_pause = bool(halfway_pause)
         self.metrics_path = metrics_path or (work / "runs" / j3a_job / "train" / "metrics.jsonl")
         self.j3b_metrics = j3b_metrics_path or (work / "runs" / "J3b" / "train" / "metrics.jsonl")
         self.j3b_result = j3b_result_path or (work / "results" / "J3b.json")
@@ -900,8 +903,9 @@ class SecondLaneRunner:
         }
         if slowdown:
             self._stop_j3b(reason="slowdown")
+            reason_text = f"j3_slowdown_gt_{int(round(self.loss_limit * 100)):d}pct"
             self._write_result(status="slowed_down", deferred=True,
-                               reason="j3_slowdown_gt_20pct",
+                               reason=reason_text,
                                j3b={"status": "stopped_slowdown", "gave_up": False,
                                     "tries": self.tries}, **base_update)
             self.log(f"J3 slowed by {loss}; stopped J3b and deferred it")
@@ -940,7 +944,7 @@ class SecondLaneRunner:
                                         "tries": self.tries})
                 self.log("J3c/J4 reached; stopped J3b before J4")
                 return 0
-            if self._j3h_stage() and not self.paused:
+            if self.halfway_pause and self._j3h_stage() and not self.paused:
                 if not self._pause_j3b():
                     self._write_result(status="stopped", reason="pause_failed",
                                        deferred=True,
@@ -948,7 +952,7 @@ class SecondLaneRunner:
                                             "gave_up": False, "tries": self.tries})
                     self.log("could not pause J3b; stopped lane and deferred it")
                     return 0
-            elif self._j3c_stage() and self.paused:
+            elif self.halfway_pause and self._j3c_stage() and self.paused:
                 if not self._resume_j3b():
                     self._write_result(status="stopped", reason="resume_failed",
                                        deferred=True,
@@ -1045,6 +1049,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--stop-grace-s", type=float, default=60.0)
     ap.add_argument("--loss-limit", type=float, default=0.20)
     ap.add_argument("--max-j3b-tries", type=int, default=3)
+    ap.add_argument("--disable-halfway-pause", action="store_true")
     return ap
 
 
@@ -1068,6 +1073,7 @@ def main(argv: list[str] | None = None) -> int:
         max_j3b_tries=args.max_j3b_tries,
         j3a_job=args.j3a_job, j3h_job=args.j3h_job,
         j3c_job=args.j3c_job, j4_job=args.j4_job,
+        halfway_pause=not args.disable_halfway_pause,
         metrics_path=Path(args.metrics_path) if args.metrics_path else None,
         j3b_metrics_path=Path(args.j3b_metrics_path) if args.j3b_metrics_path else None,
         j3b_result_path=Path(args.j3b_result_path) if args.j3b_result_path else None,

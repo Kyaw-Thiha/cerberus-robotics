@@ -1,0 +1,90 @@
+# Drawer skill demo scene, script expert and teacher-path follower (numbers only; pure helpers read it).
+schema: 1
+skill: drawer
+task: drawer
+scene_id: lab_cabinet_drawer
+control_dt_s: 0.02             # whole-body play env step dt (decimation 4 x sim dt 0.005)
+expert_every_k: 1
+record_every_k: 2              # record at 25 Hz (dt_record 0.04 s)
+cabinet:
+  prim_path: "{ENV_REGEX_NS}/Cabinet"
+  usd_path: "{ISAAC_NUCLEUS_DIR}/Props/Sektion_Cabinet/sektion_cabinet_instanceable.usd"
+  usd_path_env_var: CERBERUS_CABINET_USD
+  pos_env: [0.8, 0.0, 0.4]     # Lab cabinet env placement (env origin frame)
+  quat_xyzw: [0.0, 0.0, 1.0, 0.0]   # 180 deg yaw in Lab 3.0 xyzw
+  drawer_joint: drawer_top_joint
+  joint_names: [drawer_bottom_joint, drawer_top_joint, door_left_joint, door_right_joint]
+  joint_pos: {drawer_bottom_joint: 0.0, drawer_top_joint: 0.0, door_left_joint: 0.0, door_right_joint: 0.0}
+  actuators:
+    drawers: {joint_names_expr: [drawer_top_joint, drawer_bottom_joint], joint_effort_limit: 87.0, stiffness: 10.0, damping: 1.0}
+    doors: {joint_names_expr: [door_left_joint, door_right_joint], joint_effort_limit: 87.0, stiffness: 10.0, damping: 2.5}
+  frame_source_prim: "{ENV_REGEX_NS}/Cabinet/sektion"
+  handle_prim: "{ENV_REGEX_NS}/Cabinet/drawer_handle_top"
+  handle_offset_pos: [0.305, 0.0, 0.01]
+  handle_offset_quat_xyzw: [0.5, -0.5, -0.5, 0.5]   # Lab cabinet_frame offset, aligns with EE convention
+layout:
+  seed_offset: 404
+  robot_x_range_m: [-0.10, 0.10]
+  robot_y_range_m: [-0.10, 0.10]
+  robot_yaw_range_rad: [-0.2617993877991494, 0.2617993877991494]  # +/- 15 deg
+  setup_joint_tolerance_m: 0.01
+lidar:
+  mode_env_var: CERBERUS_DRAWER_LIDAR
+  default_mode: multi_mesh        # multi_mesh | ground_only (fallback)
+  status_file: drawer/lidar_status.json      # written by drawer_lidar_check; relative to the data dir
+  status_path_env_var: CERBERUS_DRAWER_LIDAR_STATUS
+  ground_prim: /World/ground
+  cabinet_body_prim: "{ENV_REGEX_NS}/Cabinet/sektion"
+  drawer_prim: "{ENV_REGEX_NS}/Cabinet/drawer_top"
+  drawer_handle_prim: "{ENV_REGEX_NS}/Cabinet/drawer_handle_top"
+script:
+  approach_offset_m: 0.10
+  grasp_offset_in_handle_frame_m: [0.0, 0.0, 0.0]
+  pull_target_fraction: 0.50
+  approach_speed_m_s: 0.12
+  pull_speed_m_s: 0.06
+  waypoint_tolerance_m: 0.02
+  close_steps: 25
+  hold_margin_s: 0.30
+  max_pull_m: 0.28
+  max_phase_steps: 500
+  max_path_step_m: 0.02
+  integral_gain_per_s: 1.5
+  max_integral_m: 0.05
+  drawer_axis_in_handle_frame: [0.0, 0.0, -1.0]
+  # eef_link orientation in the cabinet_frame target (handle) frame, xyzw: undo EE_FRAME_ROT
+  # (Lab ee_frame = eef_link * EE_FRAME_ROT). Hand x (out of gripper) points along +handle_z
+  # (into the drawer / approach); hand y (joint7/8 finger closing axis, go2_arx5_spec) is
+  # +handle_y = world up for the 180-deg cabinet, closing across the handle bar (bar runs
+  # along handle_x = world y from the drawer front plane and camera_check's 0.12 m bar).
+  hand_quat_in_handle_frame_xyzw: [0.0, -0.7071067811865476, 0.0, 0.7071067811865476]
+teacher_path:
+  default_file: drawer/teacher_hand_path.npz
+  path_env_var: CERBERUS_DRAWER_TEACHER_HAND_PATH
+  hold_margin_s: 0.30
+  max_phase_steps: 800
+  max_step_m: 0.05                 # refuse a recorded path with a larger per-sample hand jump
+  max_attempts: 5                  # seed attempts; save only after a succeeded roll-out
+collision:
+  # INFERRED CPU clearance geometry (no cabinet USD locally): cabinet front pane at x=0.50 from
+  # handle pose 0.4435 (protrudes ~5.6 cm) and Lab cabinet depth ~0.6 m; top drawer front z band
+  # [0.52, 0.80] from handle z 0.7272 and bottom drawer handle ~0.62 (S23 ledger). Robot: Go2
+  # trunk box const.xacro (0.3762 x 0.0935 x 0.114), front extent layout.GO2_FRONT_EXTENT_X=0.21,
+  # arm mount 0.07 (spec), arm base radius/height 0.06/0.06 (conservative).
+  drawer_range_m: 0.40
+  cabinet_center_x_m: 0.80
+  cabinet_front_x_closed_m: 0.50
+  handle_x_closed_m: 0.4435
+  handle_z_m: 0.7272
+  drawer_front_bottom_z_m: 0.52
+  drawer_front_top_z_m: 0.80
+  handle_half_extent_x_m: 0.015
+  handle_half_extent_z_m: 0.015
+  robot_front_extent_x_m: 0.21
+  robot_front_half_width_m: 0.04675
+  robot_trunk_half_height_m: 0.057
+  arm_mount_z_m: 0.07
+  arm_base_radius_m: 0.06
+  arm_base_height_m: 0.06
+  nominal_body_height_m: 0.38
+  max_body_height_m: 0.42

@@ -1822,3 +1822,62 @@ def test_v4_reach_keeps_policy_arm_control(env_ctx):
         env._arm_offset_nominal.unsqueeze(0) + env._arm_action_scale * actions[:, 12:]
     ).clamp(min=env._arm_soft_low, max=env._arm_soft_high)
     assert torch.allclose(env._arm_action.processed, expected, atol=1e-7, rtol=0.0)
+
+
+def test_set_body_command_holds_ik_pose_against_resampling_and_reset(env_ctx):
+    env = _make_env(env_ctx, n=3, config_name="separate_body_v2", terrain_names=["parkour_flat"] * 3)
+    env.reset()
+    cmd = torch.tensor([[0.12, -0.05, 0.31], [0.0, 0.0, 0.30], [0.0, 0.0, 0.30]])
+    env.set_body_command(cmd[0:1], env_ids=[0])
+    assert torch.allclose(env._body_cmd_current[0], cmd[0])
+    assert env._body_cmd_held.tolist() == [True, False, False]
+    # The leg policy's hidden goal columns carry the IK body pose for flat robots.
+    block = env._hand_block_obs()
+    assert torch.allclose(block[0, 0], cmd[0, 0])
+    assert torch.allclose(block[0, 1], cmd[0, 1])
+    assert torch.allclose(block[0, 2], cmd[0, 2] - env._nominal_height)
+    # Resampling due timers must not overwrite a held pose.
+    env._body_cmd_timer[0] = 1e6
+    env._body_cmd_wait[0] = 0.0
+    env._body_command_step(0.02)
+    assert torch.allclose(env._body_cmd_current[0], cmd[0])
+    # Reset keeps the held row and resamples only other reset rows.
+    env._body_cmd_timer[1] = 1e6
+    env._body_cmd_wait[1] = 0.0
+    env._reset_body_commands(torch.tensor([0, 1]))
+    assert torch.allclose(env._body_cmd_current[0], cmd[0])
+    assert not torch.equal(env._body_cmd_current[1], cmd[1]) or env._body_cmd_initialized[1]
+    env.clear_body_command([0])
+    assert env._body_cmd_held.tolist() == [False, False, False]
+    # External arm targets clear for the requested robots only; locked arms stay owned.
+    q = torch.zeros(3, 6)
+    q[:, 1] = 1.2
+    env.set_arm_joint_targets(q[0:2], env_ids=[0, 1])
+    assert env._arm_override_mask.tolist() == [True, True, False]
+    env._arm_lock_owned[1] = True
+    env._arm_override_mask[1] = True
+    env.clear_arm_joint_targets([0, 1])
+    assert env._arm_override_mask.tolist() == [False, True, False]
+
+
+def test_v4_flat_play_tests_use_flat_ground_and_reach_arm_like_v1(env_ctx):
+    tiles = ["parkour_flat"] * 3
+    env1 = _make_env(env_ctx, n=3, config_name="joint_body_v1", terrain_names=tiles)
+    env4 = _make_env(env_ctx, n=3, config_name="joint_body_v4", terrain_names=tiles)
+    env1.reset()
+    env4.reset()
+    # Play uses the flat generator even though v4's ground block has hard_share 0.5.
+    assert not bool(env1.hard_ground_mask.any()) and not bool(env4.hard_ground_mask.any())
+    # v4 inherits ground.arm_mode: lock, but flat rows are not hard ground: arm stays in reach.
+    assert env4._arm_mode == "lock"
+    assert not bool(env4.arm_lock_mask().any())
+    assert not bool(env4._arm_override_mask.any())
+    actions = torch.zeros(3, 18)
+    actions[:, 12] = 0.75
+    env1._pre_physics_step(actions)
+    env4._pre_physics_step(actions)
+    assert torch.allclose(env4._arm_action.processed, env1._arm_action.processed, atol=1e-6, rtol=0.0)
+    cfg1 = env_ctx.wb_config.load_config("joint_body_v1")
+    cfg4 = env_ctx.wb_config.load_config("joint_body_v4")
+    for key in ("switches", "observation", "robot", "commands", "disturbances"):
+        assert cfg4[key] == cfg1[key], f"v4 changed {key}"

@@ -1500,6 +1500,66 @@ def _quat_slerp_path(torch, q0: Any, q1: Any, alpha: Any) -> Any:
     return out / torch.linalg.norm(out, dim=-1, keepdim=True).clamp_min(1e-12)
 
 
+def card_env_config_name(card: Mapping[str, Any]) -> str:
+    """Whole-body env config declared by a body card; defaults to its task_config."""
+    name = (card.get("env_config") or card.get("task_config")) if isinstance(card, Mapping) else None
+    if not isinstance(name, str) or not name:
+        raise ValueError("body card needs a non-empty env_config or task_config for the env config name")
+    return name
+
+
+def apply_card_config(env_cfg: Any, card: Mapping[str, Any]) -> dict[str, Any]:
+    """Load the task config named by the body card into an existing WholeBodyEnvCfg."""
+    name = card_env_config_name(card)
+    body_cfg = task_config(name)
+    env_cfg.config_name = name
+    env_cfg.body_config = None
+    switches = body_cfg.get("switches") or {}
+    for key in (
+        "hand_goal_seen",
+        "hand_rewards",
+        "arm_driver",
+        "terrain_sensor",
+        "network",
+        "warm_start",
+        "reward_table",
+    ):
+        if hasattr(env_cfg, key) and key in switches:
+            setattr(env_cfg, key, switches[key])
+    return body_cfg
+
+
+def body_sensors(raw_env: Any, torch: Any, device: Any, num_envs: int, state: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Measured body roll/pitch/height and arm-lock mask for body backends that use them."""
+    if state is None:
+        state = _require_method(raw_env, "body_state")()
+    root_quat = state_value(torch, state, "root_quat_w", device, (num_envs, 4))
+    qx, qy, qz, qw = root_quat[:, 0], root_quat[:, 1], root_quat[:, 2], root_quat[:, 3]
+    pitch = torch.asin((2.0 * (qw * qy - qx * qz)).clamp(-1.0, 1.0))
+    roll = torch.atan2(2.0 * (qw * qx + qy * qz), 1.0 - 2.0 * (qx * qx + qy * qy))
+    if hasattr(raw_env, "_measured_base_height"):
+        height = disk_tensor(torch, raw_env._measured_base_height(), device).reshape(-1)[:num_envs].to(torch.float32)
+    else:
+        root_pos = state_value(torch, state, "root_pos_w", device, (num_envs, 3))
+        height = root_pos[:, 2]
+    locked = getattr(raw_env, "arm_lock_mask", None)
+    mask = locked() if callable(locked) else None
+    if mask is None:
+        arm_locked = torch.zeros(num_envs, dtype=torch.bool, device=device)
+    else:
+        arm_locked = disk_tensor(torch, mask, device).reshape(-1)[:num_envs] > 0.5
+    sensors = {
+        "body_roll": roll,
+        "body_pitch": pitch,
+        "body_height": height,
+        "arm_locked": arm_locked,
+    }
+    if isinstance(state, Mapping) and state.get("arm_joint_pos") is not None:
+        arm_q = disk_tensor(torch, state["arm_joint_pos"], device).reshape(num_envs, -1).to(torch.float32)
+        sensors["arm_joint_pos"] = arm_q
+    return sensors
+
+
 def run_eval_loop(
     env: Any,
     body: Any,
@@ -1748,6 +1808,10 @@ def run_eval_loop(
     initial_z = None
     env_fall_steps = 0
     body_obs = {"policy": policy_obs, "depth": depth} if depth is not None else policy_obs
+    record_body_command = bool(getattr(body, "drives_arm_directly", False))
+    body_command_path = (
+        torch.zeros((steps, num_envs, 3), dtype=torch.float32, device=device) if record_body_command else None
+    )
 
     try:
         with torch.no_grad():
@@ -1798,9 +1862,20 @@ def run_eval_loop(
                         )
                 command_tensor = torch.cat([hp_t, hq_t, base_lin_t, base_yaw_t], dim=-1)
 
-                targets = disk_tensor(torch, body.act(body_obs, command_tensor), device)
+                body_act_obs = body_obs
+                if getattr(body, "uses_body_sensors", False):
+                    body_act_obs = {"policy": policy_obs, "sensors": body_sensors(raw_env, torch, device, num_envs, state)}
+                    if depth is not None:
+                        body_act_obs["depth"] = depth
+                targets = disk_tensor(torch, body.act(body_act_obs, command_tensor), device)
                 if targets.shape != (num_envs, 18):
                     raise ValueError(f"body.act returned {tuple(targets.shape)}, expected ({num_envs}, 18)")
+                if record_body_command:
+                    _require_method(raw_env, "set_arm_joint_targets")(targets[:, 12:].clone(), env_ids=None)
+                    body_cmd = getattr(body, "body_command", None)
+                    if body_cmd is not None:
+                        _require_method(raw_env, "set_body_command")(body_cmd, env_ids=None)
+                        body_command_path[step] = body_cmd.to(device=device, dtype=torch.float32)
                 effective = targets.clone()
                 effective[:, 12:] = torch.minimum(torch.maximum(effective[:, 12:], arm_low), arm_high)
                 if arm_targets is not None:
@@ -1895,6 +1970,8 @@ def run_eval_loop(
                     if bool(done.any()):
                         ids = torch.nonzero(done, as_tuple=False).squeeze(-1)
                         body.reset(ids.tolist())
+                        if getattr(body, "drives_arm_directly", False):
+                            _require_method(raw_env, "clear_arm_joint_targets")(ids.tolist())
                         apply_leg_gains(raw_env, gains_spec, ids)
                         gains_seen = merge_gain_ranges(gains_seen, read_leg_gains(raw_env))
                 policy_obs = next_obs
@@ -1970,6 +2047,8 @@ def run_eval_loop(
         "log": log_info,
         "metrics": metrics,
     }
+    if body_command_path is not None:
+        result["body_command_path"] = body_command_path.detach().cpu().numpy()
     if restore_report is not None:
         result["restore_diffs"] = restore_report["diffs"]
         result["restore_mismatches"] = restore_report["mismatches"]

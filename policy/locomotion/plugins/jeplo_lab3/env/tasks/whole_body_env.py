@@ -411,6 +411,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
                 (self.num_envs,), self._body_cmd_resample[0], device=self.device
             )
             self._body_cmd_initialized = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
+            self._body_cmd_held = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
             self.body_roll_cmd = self._body_cmd_current[:, 0]
             self.body_pitch_cmd = self._body_cmd_current[:, 1]
             self.body_height_cmd = self._body_cmd_current[:, 2]
@@ -906,6 +907,12 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
     def _reset_body_commands(self, ids: torch.Tensor) -> None:
         if not self._body_cmd_enabled or ids.numel() == 0:
             return
+        # Externally held body commands (IK-driven bodies) survive env resets.
+        held = self._body_cmd_held[ids]
+        if bool(held.any()):
+            ids = ids[~held]
+            if ids.numel() == 0:
+                return
         n = ids.numel()
         values = self._body_command_values(ids)
         self._body_cmd_current[ids] = values
@@ -923,7 +930,7 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         if not self._body_cmd_enabled or float(dt) <= 0.0:
             return
         dt_f = float(dt)
-        active = self._body_cmd_initialized
+        active = self._body_cmd_initialized & ~self._body_cmd_held
         self._body_cmd_elapsed[active] += dt_f
         alpha = (self._body_cmd_elapsed / self._body_cmd_move_duration).clamp(0.0, 1.0)
         moving = self._body_cmd_start + alpha.unsqueeze(-1) * (
@@ -1836,6 +1843,45 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             self.reset()
         finally:
             self._suppress_curriculum_reset = False
+
+    def set_body_command(self, command, env_ids=None) -> None:
+        """Hold the body pose command (roll, pitch, height) until cleared; resampling skips it."""
+        if not self._body_cmd_enabled:
+            raise RuntimeError("set_body_command needs config.body_commands")
+        ids = self._env_ids(env_ids)
+        n = ids.numel()
+        if n == 0:
+            return
+        t = torch.as_tensor(command, dtype=torch.float32, device=self.device)
+        if t.ndim == 1:
+            t = t.reshape(1, 3)
+        if t.ndim != 2 or t.shape[1] != 3:
+            raise ValueError(f"body command must be (N,3), got {tuple(t.shape)}")
+        if t.shape[0] == 1 and n > 1:
+            t = t.expand(n, 3)
+        if t.shape[0] != n:
+            raise ValueError(f"body command has {t.shape[0]} rows for {n} envs")
+        bc = self._body_cmd_cfg
+        lo = torch.tensor([bc["roll_rad"][0], bc["pitch_rad"][0], bc["height_m"][0]], dtype=t.dtype, device=self.device)
+        hi = torch.tensor([bc["roll_rad"][1], bc["pitch_rad"][1], bc["height_m"][1]], dtype=t.dtype, device=self.device)
+        t = t.clamp(min=lo, max=hi)
+        self._body_cmd_current[ids] = t
+        self._body_cmd_start[ids] = t
+        self._body_cmd_goal[ids] = t
+        self._body_cmd_elapsed[ids] = self._body_cmd_move_duration
+        self._body_cmd_timer[ids] = 0.0
+        self._body_cmd_wait[ids] = 1e9
+        self._body_cmd_initialized[ids] = True
+        self._body_cmd_held[ids] = True
+
+    def clear_body_command(self, env_ids=None) -> None:
+        ids = self._env_ids(env_ids)
+        self._body_cmd_held[ids] = False
+
+    def clear_arm_joint_targets(self, env_ids=None) -> None:
+        """Drop external arm joint-target overrides for these envs (locked arms stay locked)."""
+        ids = self._env_ids(env_ids)
+        self._arm_override_mask[ids] = self._arm_lock_owned[ids]
 
     def set_command(
         self,

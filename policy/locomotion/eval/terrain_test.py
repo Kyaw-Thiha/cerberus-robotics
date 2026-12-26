@@ -175,8 +175,7 @@ def _load_scene_module(
 
     env_cfg.arm_mode = validate_arm_mode(arm_mode)
     if body_task_config:
-        env_cfg.config_name = str(body_task_config)
-        env_cfg.body_config = None
+        common.apply_card_config(env_cfg, {"task_config": str(body_task_config)})
     cfg = load_config()
     env_cfg.episode_length_s = float(cfg["episode_length_s"])
     if hasattr(env_cfg, "max_episode_length"):
@@ -191,8 +190,7 @@ def scene_configurer(cards: Sequence[dict[str, Any]]) -> Any:
     if len({mode for mode, _task in wanted}) != 1:
         raise ValueError("bodies with different arm modes need separate runs")
     mode, task = sorted(wanted, key=str)[0]
-    return lambda env_cfg: _load_scene_module(
-        env_cfg, arm_mode=mode, body_task_config=task if mode == "lock" else None)
+    return lambda env_cfg: _load_scene_module(env_cfg, arm_mode=mode, body_task_config=task)
 
 
 def body_arm_mode(card: dict[str, Any]) -> str:

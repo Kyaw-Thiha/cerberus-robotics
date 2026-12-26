@@ -1,0 +1,31 @@
+# Live whole-body IK numbers (control rate). Lengths in metres, angles in radians.
+schema: 1
+name: live_ik
+control_rate_hz: 50.0
+
+# Damped-least-squares solve.
+damping: 0.05
+rot_weight: 0.25
+body_prior_roll_pitch: 0.02
+body_prior_height: 0.02
+arm_posture_weight: 0.002
+iterations: 8
+iterations_cold: 10
+iterations_warm: 2
+iterations_arm: 3
+iterations_arm_cold: 4
+step_norm_rad: 0.35
+
+# Prefer a level body at nominal height; snap tiny deviations back.
+body_deadband_rad: 0.035
+body_deadband_m: 0.012
+
+# Limits and rates: joints stay inside the task soft limits by this margin, body within balance bounds.
+arm_limit_margin_rad: 0.02
+max_joint_speed_rad_s: 8.0
+max_roll_pitch_speed_rad_s: 1.5
+max_height_speed_m_per_s: 0.5
+converged_pos_m: 0.005
+converged_ori_rad: 0.05
+solved_pos_m: 0.02
+solved_ori_rad: 0.08726646259971647

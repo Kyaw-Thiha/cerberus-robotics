@@ -127,12 +127,14 @@ _REWARD_OPTIONAL_KEYS = {
     "level_body",
     "body_commands",
     "track_lin_vel_xy_narrow",
+    "body_height_tracking",
 }
 _NARROW_SPEED_KEYS = {"amplitude", "width_mps"}
 _HAND_POSITION_KEYS = {"wide_amplitude", "wide_scale_m", "narrow_amplitude", "narrow_scale_m"}
 _HAND_ANGLE_KEYS = {"wide_amplitude", "wide_scale_rad", "narrow_amplitude", "narrow_scale_rad"}
 _LEVEL_BODY_KEYS = {"off_when_standing_families"}
 _REWARD_BODY_COMMAND_KEYS = {"roll_pitch_std_rad"}
+_BODY_HEIGHT_TRACKING_KEYS = {"cap_m"}
 _PAPER_PARAM_KEYS = {
     "planar_vel_std",
     "yaw_rate_std",
@@ -436,6 +438,17 @@ def validate_config(config: Mapping[str, Any]) -> None:
         )
         unknown = sorted(set(families) - _FAMILIES)
         _require(not unknown, f"rewards.level_body has unknown families: {unknown}")
+    if "body_height_tracking" in rewards:
+        bht = rewards["body_height_tracking"]
+        _check_keys(bht, _BODY_HEIGHT_TRACKING_KEYS, "rewards.body_height_tracking")
+        cap = bht["cap_m"]
+        _require(
+            not isinstance(cap, bool)
+            and isinstance(cap, (int, float))
+            and float(cap) > 0.0
+            and float(cap) < float("inf"),
+            "rewards.body_height_tracking.cap_m must be a positive finite number",
+        )
     if "body_commands" in rewards:
         rbc = rewards["body_commands"]
         _check_keys(rbc, _REWARD_BODY_COMMAND_KEYS, "rewards.body_commands")

@@ -1147,16 +1147,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if pending:
             app = common.launch_app(args, enable_cameras=True)
-            configure = None
+            cards = [common.load_card(name) for name in args.body]
+            task_names = {common.card_env_config_name(card) for card in cards}
+            if len(task_names) != 1:
+                raise ValueError(f"body_videos needs one task_config per run, got {sorted(task_names)}")
             if any(bool(c.get("terrain", False)) for c in pending):
                 terrain_test_mod = _load("_body_videos_terrain_test", Path(__file__).with_name("terrain_test.py"))
-                configure = terrain_test_mod.scene_configurer([common.load_card(name) for name in args.body])
-            if configure is None:
-                env, _raw_env = common.setup_whole_body_play(args, int(cfg["max_envs"]), capture=True)
+                configure = terrain_test_mod.scene_configurer(cards)
             else:
-                env, _raw_env = common.setup_whole_body_play(
-                    args, int(cfg["max_envs"]), capture=True, configure_cfg=configure
-                )
+                configure = lambda env_cfg, card=cards[0]: common.apply_card_config(env_cfg, card)
+            env, _raw_env = common.setup_whole_body_play(
+                args, int(cfg["max_envs"]), capture=True, configure_cfg=configure
+            )
             bodies_loaded: dict[str, tuple[Any, Any]] = {}
             for body_name in args.body:
                 card = common.load_card(body_name)

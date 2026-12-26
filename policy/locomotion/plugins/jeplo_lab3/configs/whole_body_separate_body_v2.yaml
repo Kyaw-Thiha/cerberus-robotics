@@ -1,0 +1,6 @@
+extends: joint_body_v5
+
+meta:
+  schema: 1
+  name: whole_body_separate_body_v2
+task_config: separate_body_v2

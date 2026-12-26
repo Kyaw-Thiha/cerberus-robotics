@@ -193,11 +193,8 @@ def test_replay_resample_speed_and_static_poses(tmp_path):
 
 def test_cards_do_not_copy_joint_names_or_action_and_mapping_reads_sources():
     names = common.available_cards()
-    assert names == [
-        "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
-        "go2_arx5_joint_body_v3", "go2_arx5_joint_body_v4", "go2_arx5_locomotion_v2_1",
-        "go2_arx5_precise_practice_v1",
-    ]
+    assert names == sorted(p.stem for p in common.CARDS_DIR.glob("*.yaml"))
+    assert {"go2_arx5_joint_body_v1", "go2_arx5_joint_body_v4", "go2_arx5_precise_practice_v1"} <= set(names)
     precise = common.load_card("go2_arx5_precise_practice_v1")
     assert precise["command"]["spec"] == "precise_body_command" and precise["command"]["dim"] == 13
     assert precise["backend"].endswith("precise_body:PrecisePracticeBody")
@@ -275,11 +272,7 @@ def test_register_bodies():
     registry._reset_for_tests()
     try:
         assert registry.available_backends("body") == []
-        expected = [
-            "go2_arx5_joint_body_debug", "go2_arx5_joint_body_v1", "go2_arx5_joint_body_v2",
-            "go2_arx5_joint_body_v3", "go2_arx5_joint_body_v4", "go2_arx5_locomotion_v2_1",
-            "go2_arx5_precise_practice_v1",
-        ]
+        expected = sorted(p.stem for p in common.CARDS_DIR.glob("*.yaml"))
         assert bodies_pkg.register_bodies() == expected
         assert bodies_pkg.register_bodies() == expected
         assert registry.available_backends("body") == expected
@@ -723,9 +716,9 @@ def test_videos_reuses_one_env_and_writes_json_after_each_clip(tmp_path, monkeyp
     monkeypatch.setattr(
         videos.common,
         "setup_whole_body_play",
-        lambda args, num_envs, capture=False: (notifier.append(("setup",)) or env, object()),
+        lambda args, num_envs, capture=False, configure_cfg=None: (notifier.append(("setup",)) or env, object()),
     )
-    monkeypatch.setattr(videos.common, "load_card", lambda body_name: {"_path": str(tmp_path / "card.yaml"), "checkpoint_path": "mock.pt"})
+    monkeypatch.setattr(videos.common, "load_card", lambda body_name: {"_path": str(tmp_path / "card.yaml"), "checkpoint_path": "mock.pt", "task_config": "joint_body_v1"})
     monkeypatch.setattr(
         videos.common, "load_body_backend",
         lambda *args, **kwargs: notifier.append(("body",)) or SimpleNamespace(),
@@ -1034,10 +1027,10 @@ def _video_main_mocks(monkeypatch, tmp_path, name, *, record_clip=None, replay_b
     out_dir = tmp_path / "videos"
     monkeypatch.setattr(videos.common, "launch_app", lambda args, enable_cameras=True: _App())
     monkeypatch.setattr(
-        videos.common, "setup_whole_body_play", lambda args, num_envs, capture=False: (_Env(), object())
+        videos.common, "setup_whole_body_play", lambda args, num_envs, capture=False, configure_cfg=None: (_Env(), object())
     )
     monkeypatch.setattr(
-        videos.common, "load_card", lambda body_name: {"_path": str(tmp_path / "card.yaml"), "checkpoint_path": "mock.pt"}
+        videos.common, "load_card", lambda body_name: {"_path": str(tmp_path / "card.yaml"), "checkpoint_path": "mock.pt", "task_config": "joint_body_v1"}
     )
     monkeypatch.setattr(videos.common, "load_body_backend", lambda *a, **k: SimpleNamespace())
     monkeypatch.setattr(videos, "_make_markers", lambda cfg: {})

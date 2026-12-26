@@ -276,7 +276,11 @@ def added_reward_rates(
         # Body commands belong to flat robots; hard robots keep the joint body's penalties.
         flat = ~_hard_ground(inputs, standing)
         rp = torch.exp(-(torch.square(roll_err) + torch.square(pitch_err)) / (std * std))
-        height = torch.square(inputs["base_height"] - inputs["command_height"])
+        height_err = inputs["base_height"] - inputs["command_height"]
+        cap = (rewards_cfg.get("body_height_tracking") or {}).get("cap_m")
+        if cap is not None:
+            height_err = height_err.clamp(-float(cap), float(cap))
+        height = torch.square(height_err)
         rates["body_roll_pitch_tracking"] = torch.where(flat, rp, torch.zeros_like(rp))
         rates["body_height_tracking"] = torch.where(flat, height, torch.zeros_like(height))
     rates.update(

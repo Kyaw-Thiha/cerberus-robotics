@@ -148,8 +148,8 @@ def test_body_command_terms_flat_only_and_hard_keeps_jeplo_terms():
         "hip_pos_penalty_l1": torch.ones(n),
         "target_family": torch.zeros(n, dtype=torch.long),
     }
-    for name in ("separate_body_v1", "precise_body_v1"):
-        path = "separate_body_v1" if name == "separate_body_v1" else (
+    for name in ("separate_body_v1", "separate_body_v2", "precise_body_v1"):
+        path = name if name.startswith("separate_body_v") else (
             _REPO / "policy/locomotion/tasks/precise_body_v1/configs/precise_body_v1.yaml"
         )
         cfg = config.load_config(path)
@@ -179,7 +179,7 @@ def test_body_command_terms_flat_only_and_hard_keeps_jeplo_terms():
         table = cfg["rewards"]["tables"]["jeplo_plus_hand"]
         for key in ("base_height_l2", "level_roll_hard"):
             assert table[key] == joint["rewards"]["tables"]["jeplo_plus_hand"][key]
-        if name == "separate_body_v1":
+        if name.startswith("separate_body_v"):
             for key in ("track_lin_vel_xy_exp", "track_ang_vel_z_exp"):
                 assert table[key] == joint["rewards"]["tables"]["jeplo_plus_hand"][key]
         else:  # precise controller keeps the paper's decoupled-base velocity weights
@@ -187,3 +187,15 @@ def test_body_command_terms_flat_only_and_hard_keeps_jeplo_terms():
             assert table["track_ang_vel_z_exp"] == 0.75
         assert cfg["rewards"]["tables"]["jeplo_plus_hand"]["level_body"] == 0.0
         assert joint["rewards"]["tables"]["jeplo_plus_hand"]["level_body"] == -25.0
+    # v2 caps the height error at 10 cm; v1 has no cap and keeps the raw squared error.
+    big = {
+        **inputs,
+        "hard_ground": torch.zeros(n, dtype=torch.bool),
+        "base_height": torch.tensor([0.38, 0.35, 0.31, 0.20]),
+        "command_height": torch.tensor([0.38, 0.38, 0.38, 0.38]),
+    }
+    added_v2 = rw.added_reward_rates(big, config.load_config("separate_body_v2"))
+    expected = torch.tensor([0.0, 0.03, 0.07, 0.10]).square()
+    torch.testing.assert_close(added_v2["body_height_tracking"], expected)
+    added_v1 = rw.added_reward_rates(big, config.load_config("separate_body_v1"))
+    assert float(added_v1["body_height_tracking"][3]) == pytest.approx(0.18 ** 2)

@@ -2652,7 +2652,7 @@ def test_scene_configurer_passes_the_arm_mode_of_the_body(monkeypatch):
     v3, v4 = (common.load_card(f"go2_arx5_joint_body_{v}") for v in ("v3", "v4"))
     terrain_test.scene_configurer([v4])(None)
     terrain_test.scene_configurer([v3])(None)
-    assert seen == [("lock", "joint_body_v4"), ("reach", None)]
+    assert seen == [("lock", "joint_body_v4"), ("reach", "joint_body_v3")]
     with pytest.raises(ValueError, match="different arm modes"):
         terrain_test.scene_configurer([v3, v4])
 
@@ -2801,3 +2801,31 @@ def test_terrain_main_derives_v4_lock_and_policy_path_from_card_not_name(tmp_pat
     body = payload["bodies"]["renamed_body_with_lock"]
     assert body["arm_mode"] == "lock" and body["policy_path"] == "teacher"
     assert "speed_on_steps" in body["cells"]["box_20"]
+
+
+def test_v21_card_declares_default_whole_body_env_config_in_fake_env():
+    card = common.load_card("go2_arx5_locomotion_v2_1")
+    assert card["task_config"] == "arm_aware_v2"
+    assert card["env_config"] == "joint_body_v1"
+    assert common.card_env_config_name(card) == "joint_body_v1"
+    env_cfg = SimpleNamespace(
+        config_name="wrong",
+        body_config=object(),
+        hand_goal_seen=False,
+        hand_rewards=False,
+        arm_driver="random",
+        terrain_sensor="none",
+        network="shared_mlp",
+        warm_start=False,
+        reward_table="paper",
+    )
+    common.apply_card_config(env_cfg, card)
+    assert env_cfg.config_name == "joint_body_v1"
+    assert env_cfg.body_config is None
+    assert env_cfg.hand_goal_seen is True and env_cfg.arm_driver == "policy"
+    raw = FakeEnv(2, card)
+    wrapper = Wrapper(raw)
+    body = _body("go2_arx5_locomotion_v2_1")
+    body.reset([0, 1])
+    targets = body.act(raw.get_observations(), raw.command_tensor())
+    assert targets.shape == (2, 18) and bool(torch.isfinite(targets).all())

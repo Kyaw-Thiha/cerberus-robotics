@@ -855,6 +855,28 @@ def run_scenario(
         results_precise = command.get("precise_ik")
         if results_precise:
             result["precise_ik"] = results_precise
+    elif run.get("body_command_path") is not None:
+        cmd_path = np.asarray(run["body_command_path"], dtype=np.float64)[:, :n]
+        active_cmd = active
+
+        def _cmd_err_live(measured: np.ndarray, cmd: np.ndarray) -> dict[str, Any] | None:
+            if not bool(active_cmd.any()):
+                return None
+            vals = np.abs(np.asarray(measured, dtype=np.float64) - cmd)[active_cmd]
+            return {"median": float(np.median(vals)), "p90": float(np.percentile(vals, 90))}
+
+        result["body_command_errors"] = {
+            "body_roll_error_rad": _cmd_err_live(rolls, cmd_path[:, :, 0]),
+            "body_pitch_error_rad": _cmd_err_live(pitches, cmd_path[:, :, 1]),
+            "body_height_error_m": _cmd_err_live(heights, cmd_path[:, :, 2]),
+            "n_samples": n_samples,
+            "command_source": "hand target -> live whole-body IK (separate body)",
+            "definitions": {
+                "body_roll_error_rad": "|measured root roll - commanded body_roll|, rad, active samples",
+                "body_pitch_error_rad": "|measured root pitch - commanded body_pitch|, rad, active samples",
+                "body_height_error_m": "|measured base height (root z on flat) - commanded body_height|, m",
+            },
+        }
     if record_video and run.get("record_context") is not None:
         context = run["record_context"]
         if prechosen_episode_ids is not None:
@@ -1110,7 +1132,8 @@ def main(argv: list[str] | None = None) -> int:
             if pending:
                 card_body = card_by_body[body_name]
                 precise_env = _is_precise_card(card_body)
-                env_kind = "precise" if precise_env else "joint"
+                task_config = common.card_env_config_name(card_body)
+                env_kind = ("precise:" if precise_env else "joint:") + task_config
                 if env is not None and env_kind != getattr(args, "_env_kind", None):
                     env.close()
                     env = None
@@ -1126,8 +1149,8 @@ def main(argv: list[str] | None = None) -> int:
 
                         register_precise_play_task()
 
-                        def _configure_precise(env_cfg, task_config=str(card_body["task_config"])):
-                            env_cfg.config_name = task_config
+                        def _configure_precise(env_cfg, card=card_body):
+                            common.apply_card_config(env_cfg, card)
                             env_cfg.reference_shards = ()
 
                         env, _raw_env = common.setup_whole_body_play(
@@ -1137,7 +1160,12 @@ def main(argv: list[str] | None = None) -> int:
                             task_id=PRECISE_PLAY_TASK_ID,
                         )
                     else:
-                        env, _raw_env = common.setup_whole_body_play(args, env_count)
+                        def _configure_joint(env_cfg, card=card_body):
+                            common.apply_card_config(env_cfg, card)
+
+                        env, _raw_env = common.setup_whole_body_play(
+                            args, env_count, configure_cfg=_configure_joint
+                        )
                     args._env_kind = env_kind
                 device = str(env.device)
                 body = common.load_body_backend(

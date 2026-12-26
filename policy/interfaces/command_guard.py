@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from pathlib import Path
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -14,93 +15,66 @@ CONFIG_PATH = Path(__file__).resolve().parents[2] / "policy/locomotion/bodies/co
 
 
 @dataclass(frozen=True)
-class PoolBand:
-    """Radial bounds over height and azimuth for one band of the S24 low/high/floor target pool."""
+class CommandGuardConfig:
+    """One reachable table: least/greatest radius per height and heading direction, plus motion limits."""
 
     z_grid: np.ndarray
     psi_grid: np.ndarray
-    psi_limit_deg: np.ndarray
+    psi_min_deg: np.ndarray
+    psi_max_deg: np.ndarray
     r_min: np.ndarray
     r_max: np.ndarray
-
-
-@dataclass(frozen=True)
-class CommandGuardConfig:
-    """Reachable map: normal-family balls around the reachable pose set plus pool-band grids; motion limits."""
-
-    normal_centers: np.ndarray
-    normal_radius_m: float
-    normal_softmin_m: float
-    pool_bands: tuple[PoolBand, ...]
-    skill_boxes: tuple[tuple[str, np.ndarray], ...]
-    component_softmin_m: float
     max_hand_speed_mps: float
     max_turn_rate_rad_s: float
 
 
-def _band(raw: dict[str, Any], name: str) -> PoolBand:
-    z = np.asarray(raw["z_grid_m"], dtype=np.float64)
-    psi = np.asarray(raw["psi_grid_deg"], dtype=np.float64)
-    lim = np.asarray(raw["psi_limit_deg"], dtype=np.float64)
-    r_min = np.asarray(raw["r_min_m"], dtype=np.float64)
-    r_max = np.asarray(raw["r_max_m"], dtype=np.float64)
-    if z.ndim != 1 or z.size < 2 or np.any(np.diff(z) <= 0.0):
-        raise ValueError(f"pool band {name}: z_grid_m must be increasing with at least 2 nodes")
-    if psi.ndim != 1 or psi.size < 2 or np.any(np.diff(psi) <= 0.0) or psi[0] >= 0.0 or psi[-1] <= 0.0:
-        raise ValueError(f"pool band {name}: psi_grid_deg must straddle 0 and increase")
-    if lim.shape != z.shape or np.any(lim < 0.0) or np.any(lim > psi[-1] + 1e-9):
-        raise ValueError(f"pool band {name}: psi_limit_deg must be one value per z node within the psi grid")
-    shape = (z.size, psi.size)
-    if r_min.shape != shape or r_max.shape != shape:
-        raise ValueError(f"pool band {name}: r_min_m/r_max_m must be {shape}, got {r_min.shape}/{r_max.shape}")
-    if not (np.all(np.isfinite(r_min)) and np.all(np.isfinite(r_max))) or np.any(r_min > r_max):
-        raise ValueError(f"pool band {name}: radial bounds must be finite with min <= max")
-    return PoolBand(z_grid=z, psi_grid=psi, psi_limit_deg=lim, r_min=r_min, r_max=r_max)
-
-
 def load_config(path: str | Path | None = None) -> CommandGuardConfig:
-    """Load and validate the reach map and motion limits from YAML."""
+    """Load and validate the reach table and motion limits from YAML."""
     p = CONFIG_PATH if path is None else Path(path)
     with open(p, encoding="utf-8") as fh:
         raw = yaml.safe_load(fh)
     if not isinstance(raw, dict) or not isinstance(raw.get("reachable"), dict):
         raise ValueError(f"{p}: command guard config must be a mapping with a reachable section")
     reach = raw["reachable"]
-    limits = raw["limits"]
-    normal = reach["normal"]
-    centers = np.asarray(normal["centers_m"], dtype=np.float64)
-    if centers.ndim != 2 or centers.shape[1] != 3 or centers.shape[0] == 0 or not np.all(np.isfinite(centers)):
-        raise ValueError(f"{p}: normal.centers_m must be a non-empty finite (K, 3) array")
-    radius = float(normal["radius_m"])
-    softmin = float(normal["softmin_m"])
-    if not (math.isfinite(radius) and radius > 0.0):
-        raise ValueError(f"{p}: normal.radius_m must be > 0, got {radius}")
-    if not (math.isfinite(softmin) and softmin > 0.0):
-        raise ValueError(f"{p}: normal.softmin_m must be > 0, got {softmin}")
-    bands = tuple(_band(b, str(b.get("name", i))) for i, b in enumerate(reach.get("pool_bands") or []))
-    if not bands:
-        raise ValueError(f"{p}: reachable.pool_bands needs at least one band")
-    softmin_c = float(reach["component_softmin_m"])
-    if not (math.isfinite(softmin_c) and softmin_c > 0.0):
-        raise ValueError(f"{p}: reachable.component_softmin_m must be > 0, got {softmin_c}")
-    boxes = []
-    for box in reach.get("skill_boxes") or []:
-        lo = np.array([float(box["x_min_m"]), float(box["y_min_m"]), float(box["z_min_m"])])
-        hi = np.array([float(box["x_max_m"]), float(box["y_max_m"]), float(box["z_max_m"])])
-        if not (np.all(np.isfinite(lo)) and np.all(np.isfinite(hi)) and np.all(lo < hi)):
-            raise ValueError(f"{p}: skill box {box.get('name')!r} needs finite min < max on every axis")
-        boxes.append((str(box.get("name", len(boxes))), np.stack([lo, hi])))
+    limits = raw.get("limits")
+    if not isinstance(limits, Mapping):
+        raise ValueError(f"{p}: command guard config needs a limits mapping")
+    z = np.asarray(reach.get("z_grid_m"), dtype=np.float64)
+    psi = np.asarray(reach.get("psi_grid_deg"), dtype=np.float64)
+    if z.ndim != 1 or z.size < 2 or not np.all(np.isfinite(z)) or np.any(np.diff(z) <= 0.0):
+        raise ValueError(f"{p}: reachable.z_grid_m must be increasing with at least 2 finite nodes")
+    if psi.ndim != 1 or psi.size < 2 or not np.all(np.isfinite(psi)) or np.any(np.diff(psi) <= 0.0):
+        raise ValueError(f"{p}: reachable.psi_grid_deg must be increasing with at least 2 finite nodes")
+    if psi[0] > 0.0 or psi[-1] < 0.0:
+        raise ValueError(f"{p}: reachable.psi_grid_deg must straddle 0")
+    psi_min = np.asarray(reach.get("psi_min_deg"), dtype=np.float64)
+    psi_max = np.asarray(reach.get("psi_max_deg"), dtype=np.float64)
+    if psi_min.shape != (z.size,) or psi_max.shape != (z.size,):
+        raise ValueError(f"{p}: psi_min_deg/psi_max_deg must have one value per z node ({z.size},)")
+    if not (np.all(np.isfinite(psi_min)) and np.all(np.isfinite(psi_max))):
+        raise ValueError(f"{p}: direction limits must be finite")
+    if np.any(psi_min > psi_max) or np.any(psi_min < psi[0] - 1e-3) or np.any(psi_max > psi[-1] + 1e-3):
+        raise ValueError(f"{p}: direction limits must satisfy psi_grid[0] <= min <= max <= psi_grid[-1]")
+    shape = (z.size, psi.size)
+    r_min = np.asarray(reach.get("r_min_m"), dtype=np.float64)
+    r_max = np.asarray(reach.get("r_max_m"), dtype=np.float64)
+    if r_min.shape != shape or r_max.shape != shape:
+        raise ValueError(f"{p}: r_min_m/r_max_m must be {shape}, got {r_min.shape}/{r_max.shape}")
+    if not (np.all(np.isfinite(r_min)) and np.all(np.isfinite(r_max))):
+        raise ValueError(f"{p}: reachable radial bounds must be finite")
+    if np.any(r_min < 0.0) or np.any(r_min > r_max):
+        raise ValueError(f"{p}: reachable radial bounds must satisfy 0 <= r_min_m <= r_max_m")
     max_speed = float(limits["max_hand_speed_mps"])
     max_turn = float(limits["max_turn_rate_rad_s"])
     if not (math.isfinite(max_speed) and max_speed > 0.0) or not (math.isfinite(max_turn) and max_turn > 0.0):
         raise ValueError(f"{p}: hand speed and turn-rate limits must be > 0")
     return CommandGuardConfig(
-        normal_centers=centers,
-        normal_radius_m=radius,
-        normal_softmin_m=softmin,
-        pool_bands=bands,
-        skill_boxes=tuple(boxes),
-        component_softmin_m=softmin_c,
+        z_grid=z,
+        psi_grid=psi,
+        psi_min_deg=psi_min,
+        psi_max_deg=psi_max,
+        r_min=r_min,
+        r_max=r_max,
         max_hand_speed_mps=max_speed,
         max_turn_rate_rad_s=max_turn,
     )
@@ -153,66 +127,33 @@ def _bilinear(matrix: np.ndarray, z_grid: np.ndarray, psi_grid: np.ndarray,
     )
 
 
-def _pool_candidate(pos: np.ndarray, band: PoolBand) -> np.ndarray:
-    """Clamp to one pool band's (z, azimuth, radius) envelope; targets inside are unchanged."""
-    z = np.clip(pos[:, 2], band.z_grid[0], band.z_grid[-1])
-    radius = np.hypot(pos[:, 0], pos[:, 1])
-    psi = np.degrees(np.arctan2(pos[:, 1], pos[:, 0]))
-    limit = np.interp(z, band.z_grid, band.psi_limit_deg)
-    psi = np.clip(psi, -limit, limit)
-    lo = _bilinear(band.r_min, band.z_grid, band.psi_grid, z, psi)
-    hi = _bilinear(band.r_max, band.z_grid, band.psi_grid, z, psi)
-    clamped_radius = np.clip(radius, lo, hi)
-    angle = np.radians(psi)
-    return np.stack([clamped_radius * np.cos(angle), clamped_radius * np.sin(angle), z], axis=1)
-
-
-def _normal_candidate(pos: np.ndarray, centers: np.ndarray, radius: float, softmin: float) -> np.ndarray:
-    """Smooth push onto the union of radius balls around the reachable-pose centers; inside is unchanged."""
-    out = pos.copy()
-    target_sq = np.einsum("ij,ij->i", centers, centers)
-    pos_sq = np.einsum("ij,ij->i", pos, pos)
-    for start in range(0, pos.shape[0], 512):
-        chunk = pos[start:start + 512]
-        d2 = pos_sq[start:start + 512, None] + target_sq[None, :] - 2.0 * (chunk @ centers.T)
-        d = np.sqrt(np.maximum(d2, 0.0))
-        nearest = d.min(axis=1)
-        active = nearest > radius
-        if not np.any(active):
-            continue
-        p = chunk[active]
-        da = d[active]
-        mn = nearest[active]
-        # Softmin weights blend the outward directions across Voronoi creases (smooth push direction).
-        w = np.exp(-(da - mn[:, None]) / softmin)
-        w /= w.sum(axis=1, keepdims=True)
-        a = w / np.maximum(da, 1e-12)
-        vec = p * a.sum(axis=1)[:, None] - a @ centers
-        vn = np.linalg.norm(vec, axis=1)
-        mag = (mn - radius)[:, None]
-        push = np.where(vn[:, None] > 1e-12, vec / np.maximum(vn, 1e-12)[:, None] * mag, 0.0)
-        out[start:start + 512][active] = p - push
-    return out
-
-
-def _box_candidate(pos: np.ndarray, box: np.ndarray) -> np.ndarray:
-    return np.clip(pos, box[0], box[1])
-
 
 def _pull_reachable(pos: Any, cfg: CommandGuardConfig) -> np.ndarray:
-    """Nearest point in the reachable map (normal balls, pool bands, skill boxes); reachable targets are untouched."""
-    arr = np.asarray(pos, dtype=np.float64)
+    """Nearest point in the single reach table; targets inside are unchanged.
+
+    Cylindrical clamp: z into the height grid, azimuth into the direction grid, then radius
+    into the bilinearly interpolated least/greatest radius at that (z, azimuth).
+    """
+    if hasattr(pos, "detach"):
+        arr = pos.detach().cpu().numpy()
+    else:
+        arr = np.asarray(pos)
+    arr = np.asarray(arr, dtype=np.float64)
     single = arr.ndim == 1
     pts = np.atleast_2d(arr)
-    candidates = [_normal_candidate(pts, cfg.normal_centers, cfg.normal_radius_m, cfg.normal_softmin_m)]
-    candidates.extend(_pool_candidate(pts, band) for band in cfg.pool_bands)
-    candidates.extend(_box_candidate(pts, box) for _, box in cfg.skill_boxes)
-    displacements = np.stack([pts - cand for cand in candidates], axis=1)
-    dists = np.linalg.norm(displacements, axis=-1)
-    # Blend the component displacements by softmin so a target near two region boundaries moves smoothly.
-    weights = np.exp(-(dists - dists.min(axis=1, keepdims=True)) / cfg.component_softmin_m)
-    weights /= weights.sum(axis=1, keepdims=True)
-    out = pts - np.einsum("nc,nci->ni", weights, displacements)
+    if pts.ndim != 2 or pts.shape[1] != 3:
+        raise ValueError(f"hand_pos must be (N, 3) or (3,), got shape {arr.shape}")
+    z = np.clip(pts[:, 2], cfg.z_grid[0], cfg.z_grid[-1])
+    radius = np.hypot(pts[:, 0], pts[:, 1])
+    psi = np.degrees(np.arctan2(pts[:, 1], pts[:, 0]))
+    psi_lo = np.interp(z, cfg.z_grid, cfg.psi_min_deg)
+    psi_hi = np.interp(z, cfg.z_grid, cfg.psi_max_deg)
+    psi = np.clip(psi, psi_lo, psi_hi)
+    lo = _bilinear(cfg.r_min, cfg.z_grid, cfg.psi_grid, z, psi)
+    hi = _bilinear(cfg.r_max, cfg.z_grid, cfg.psi_grid, z, psi)
+    clamped = np.clip(radius, lo, hi)
+    angle = np.radians(psi)
+    out = np.stack([clamped * np.cos(angle), clamped * np.sin(angle), z], axis=1)
     return out[0] if single else out
 
 
@@ -335,6 +276,5 @@ __all__ = [
     "CONFIG_PATH",
     "CommandGuard",
     "CommandGuardConfig",
-    "PoolBand",
     "load_config",
 ]

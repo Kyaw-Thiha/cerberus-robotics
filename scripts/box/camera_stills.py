@@ -305,8 +305,11 @@ def write_png(path: str | Path, rgb: np.ndarray) -> None:
     )
 
 
-def draw_cross(rgb: np.ndarray, pixel_xy: list[float] | tuple[float, float] | None, *, radius: int = 4) -> np.ndarray:
-    """Return a copy of the RGB frame with a small red cross at the projected target pixel."""
+def draw_cross(
+    rgb: np.ndarray, pixel_xy: list[float] | tuple[float, float] | None, *,
+    radius: int = 4, color: tuple[int, int, int] = (255, 0, 0),
+) -> np.ndarray:
+    """Return a copy of the RGB frame with a small cross at the projected pixel."""
     out = np.asarray(rgb, dtype=np.uint8).copy()
     if pixel_xy is None:
         return out
@@ -317,10 +320,10 @@ def draw_cross(rgb: np.ndarray, pixel_xy: list[float] | tuple[float, float] | No
     h, w = out.shape[:2]
     if 0 <= y < h:
         for xx in range(max(0, x - radius), min(w, x + radius + 1)):
-            out[y, xx] = (255, 0, 0)
+            out[y, xx] = color
     if 0 <= x < w:
         for yy in range(max(0, y - radius), min(h, y + radius + 1)):
-            out[yy, x] = (255, 0, 0)
+            out[yy, x] = color
     return out
 
 

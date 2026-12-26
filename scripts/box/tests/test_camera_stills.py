@@ -360,6 +360,8 @@ def test_draw_cross_and_contact_sheet():
     assert tuple(marked[3, 2]) == (255, 0, 0)
     assert tuple(marked[5, 4]) == (255, 0, 0)
     assert tuple(marked[0, 0]) == (0, 0, 0)
+    colored = mod.draw_cross(rgb, (4.0, 3.0), radius=1, color=(0, 255, 0))
+    assert tuple(colored[3, 4]) == (0, 255, 0)
     images = {"a": {"look": np.zeros((8, 10, 3), dtype=np.uint8),
                     "grasp": np.full((8, 10, 3), 255, dtype=np.uint8)},
               "b": {"look": np.full((8, 10, 3), 10, dtype=np.uint8),

@@ -101,6 +101,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--body", default="")
     ap.add_argument("--checkpoint", default="")
     ap.add_argument("--episodes", type=int, default=50)
+    ap.add_argument("--max-steps", type=int, default=None,
+                    help="stop each episode after this many steps (default: episode max)")
     ap.add_argument("--seed-list", default="demos_smoke")
     ap.add_argument("--variant", default="default",
                     help="named script variant (see policy/manipulation/skills/object_lift/variants.yaml)")
@@ -126,6 +128,10 @@ def _inside_argv(args: argparse.Namespace) -> list[str]:
     return [
         "--run-inside", "--skill", str(args.skill), "--body", str(args.body),
         "--checkpoint", str(args.checkpoint), "--episodes", str(int(args.episodes)),
+        *(
+            ["--max-steps", str(int(args.max_steps))]
+            if getattr(args, "max_steps", None) is not None else []
+        ),
         "--seed-list", str(args.seed_list), "--variant", str(getattr(args, "variant", "default")),
         "--weight-estimator", str(getattr(args, "weight_estimator", "off")),
         "--command-guard", str(getattr(args, "command_guard", "off")),
@@ -236,6 +242,8 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
         chooser_cfg = variant_cfg["chooser"]
     env_cfg = skill_env_module().load_env_config()
     max_steps = int(env_cfg["max_episode_steps"])
+    if getattr(args, "max_steps", None) is not None:
+        max_steps = max(1, min(max_steps, int(args.max_steps)))
     write_every = max(1, round(float(env_cfg["record_write_interval_sim_s"]) / float(env.step_dt)))
 
     out = Path(args.out)
@@ -253,6 +261,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
         "object_mass_kg": (
             None if getattr(args, "object_mass_kg", None) is None else float(args.object_mass_kg)
         ),
+        "checkpoint": str(getattr(args, "checkpoint", "")),
         "seed_list": str(args.seed_list),
         "seeds": seeds,
         "setup_failures": [],
@@ -262,6 +271,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
     summary["step_dt_s"] = env.step_dt
     summary["recording_dt_s"] = env.recording_dt
     summary["num_envs"] = env.num_envs
+    summary["max_steps"] = int(max_steps)
     summary["object_bbox"] = None
     summary["status"] = "RUNNING"
     if skill == "drawer":
@@ -719,6 +729,7 @@ def run(args: argparse.Namespace) -> int:
             None if getattr(args, "object_mass_kg", None) is None else float(args.object_mass_kg)
         ),
         "episodes": int(args.episodes),
+        "max_steps": None if getattr(args, "max_steps", None) is None else int(args.max_steps),
         "seed_list": str(args.seed_list),
         "seeds": seeds[:5],
         "out": str(args.out),

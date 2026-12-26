@@ -1,0 +1,41 @@
+# Shared grasp chooser settings. All lengths in metres, angles in degrees unless named rad.
+grasp:
+  object_width_limit: 0.85      # max object width as a share of the gripper opening
+  approach_standoff_m: 0.12     # path starts this far behind the grasp point
+  approach_samples: 4           # clearance checks along the way in
+  closing_trigger_m: 0.02       # fingers stay open until the hand is this close to the grasp
+  fingers_between_margin_m: 0.01  # lateral slack for "object between the fingertips"
+  floor_clearance_m: 0.02       # never bring a finger or palm closer than this to the floor
+  reach_fraction: 0.85          # coarse chain-span reach prefilter (exact check is live IK below)
+  ik_top_k: 6                  # best candidates checked in one live-IK batch
+  ik_steps: 30                 # max 50 Hz live-IK steps to settle body and arm
+  min_reach_m: 0.10
+  height_pref: 0.5
+  tilt_pref_deg: 60.0
+  height_weight: 4.0
+  tilt_weight: 0.5
+  turn_weight: 0.6
+  base_rank_weight: 1.5
+  travel_weight: 0.5
+skills:
+  floor_pick:
+    yaw_mode: radial
+    pitch_deg: [60, 45, 75, 90]
+    height_frac: [0.5, 0.4, 0.6]
+    turn_offsets_deg: [0, 45, -45, 90, -90, 135, -135, 180]
+    height_pref: 0.5
+    tilt_pref_deg: 55.0
+  counter_pick:
+    yaw_mode: narrow_side
+    pitch_deg: [20, 10, 30, 0]
+    height_frac: [0.5, 0.4, 0.6, 0.3, 0.7]
+    turn_offsets_deg: [0, 15, -15]
+    height_pref: 0.5
+    tilt_pref_deg: 20.0
+  pick_place:
+    yaw_mode: radial
+    pitch_deg: [90, 75, 60]
+    height_frac: [0.5, 0.4, 0.6]
+    turn_offsets_deg: [0, 45, -45, 90, -90, 135, -135, 180]
+    height_pref: 0.5
+    tilt_pref_deg: 90.0

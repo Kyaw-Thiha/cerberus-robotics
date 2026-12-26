@@ -132,6 +132,32 @@ ARX5_FINGER_JOINT_ORIGINS_LINK6: dict[str, tuple[float, float, float]] = {
     "joint7": (0.08657, 0.024896, -0.0002436),
     "joint8": (0.08657, -0.0249, -0.00024366),
 }
+# Collision boxes derived from the X5A STL collision meshes (third_party/arx-model/X5/X5A/meshes)
+# in the TCP (eef_link) frame: TCP is link6 translated by GO2_ARX5_TCP_OFFSET_XYZ. Finger boxes
+# are at q=0; joint7 slides +y and joint8 -y by their prismatic joint value (GRIPPER_OPEN_M open).
+# Link5 is transformed to link6 at joint6=0 via the URDF joint6 origin/rpy (x -0.02895, y/z flipped).
+# Each entry is (center_xyz_m, half_extents_xyz_m). Source bounds:
+# link6 x[0,0.084] y[-0.087,0.087] z[-0.030,0.0303]; link7 x[-0.0186,0.071] y[-0.0764,0.0125]
+# z[-0.0303,0.0307] (split at x=0.015); link8 mirror; link5 x[-0.031,0.032] y[-0.0309,0.031]
+# z[0.002,0.1151].
+ARX5_GRIPPER_BOXES_TCP_M: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
+    # link6 split along x into mesh slices so the wide bracket does not widen the front face.
+    "palm_rear": ((-0.1402, 0.0, 0.0), (0.009, 0.0285, 0.0285)),
+    "palm_neck": ((-0.0962, 0.0, 0.0), (0.001, 0.022901, 0.02625)),
+    "palm_shoulder": ((-0.0922, 0.0, 0.000152), (0.001, 0.028793, 0.030152)),
+    "palm_bracket": ((-0.081561, 0.0, 0.000152), (0.007361, 0.087, 0.030152)),
+    "palm_bridge": ((-0.072615, -0.000002, 0.0), (0.001415, 0.085, 0.0095)),
+    "palm_mount": ((-0.0682, 0.0, 0.0), (0.002, 0.005, 0.0125)),
+    # link7 (joint7) split at mesh x slices; q=0 frame, slides +y with joint7.
+    "left_base_wide": ((-0.07543, -0.007057, 0.0), (0.0068, 0.044405, 0.0305)),
+    "left_base_mid": ((-0.058454, 0.022898, 0.0), (0.008376, 0.01445, 0.0305)),
+    "left_tip": ((-0.02013, 0.011287, -0.001125), (0.0275, 0.011289, 0.016625)),
+    # link8 (joint8) mirrored; slides -y with joint8.
+    "right_base_wide": ((-0.07543, 0.007054, 0.0), (0.0068, 0.044417, 0.0305)),
+    "right_base_mid": ((-0.058454, -0.022902, 0.0), (0.008376, 0.01445, 0.0305)),
+    "right_tip": ((-0.02013, -0.011291, -0.001125), (0.0275, 0.011289, 0.016625)),
+    "link5": ((-0.17865, -0.000046, 0.02795), (0.03145, 0.030952, 0.05655)),
+}
 ARX5_FINGER_PAD_DEPTH_M = 0.015
 
 # Stowed arm (same as LeggedManip_Lab's default; note joint2/joint3 lower limit is 0.0) with the gripper open.

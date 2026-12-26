@@ -1,0 +1,27 @@
+# Up to three script variants per skill. Name one on the runner command line with --variant.
+# Variant-picking tries (20 each) use the "variant_pick" seed list; the best variant's 50
+# counted tries use the disjoint "counted" seed list.
+skills:
+  floor_pick:
+    nominal:
+      expert: {}
+      chooser: {}
+    shallow:
+      chooser: {pitch_deg: [45, 60, 75, 90], tilt_pref_deg: 45.0}
+    deep:
+      expert: {good_zone_m: {floor_pick: [0.42, 0.68]}}
+      chooser: {height_pref: 0.45}
+  counter_pick:
+    side_20:
+      chooser: {}
+    side_10:
+      chooser: {pitch_deg: [10, 20, 0, 30], tilt_pref_deg: 10.0}
+    side_0:
+      chooser: {pitch_deg: [0, 10, 20, 30], tilt_pref_deg: 0.0}
+  pick_place:
+    topdown:
+      chooser: {}
+    angled:
+      chooser: {pitch_deg: [75, 90, 60], tilt_pref_deg: 75.0}
+    steep:
+      chooser: {pitch_deg: [60, 75, 90], tilt_pref_deg: 60.0}

@@ -13,14 +13,17 @@ import importlib.util
 import math
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import yaml
 
+from policy.manipulation.skills.object_lift import grasp_chooser as chooser
+
 EXPERT_YAML = Path(__file__).with_name("expert.yaml")
+VARIANTS_YAML = Path(__file__).with_name("variants.yaml")
 NOMINAL_BASE_HEIGHT_M = 0.38
 BODY_COMMON_PATH = (
     Path(__file__).resolve().parents[4] / "policy/locomotion/eval/body_common.py"
@@ -38,6 +41,8 @@ class ExpertCommand:
     success: bool = False
     failure_tag: str | None = None
     attempts: int = 1
+    base_lin_vel: np.ndarray = field(default_factory=lambda: np.zeros(2))
+    base_yaw_rate: float = 0.0
 
 
 def load_expert_config(path: str | Path | None = None) -> dict[str, Any]:
@@ -46,6 +51,42 @@ def load_expert_config(path: str | Path | None = None) -> dict[str, Any]:
     if not isinstance(data, Mapping):
         raise ValueError(f"{cfg_path}: expert config must be a mapping")
     return dict(data)
+
+
+def load_variants(skill: str, path: str | Path | None = None) -> dict[str, Any]:
+    """Named script variants for a skill (empty mapping when none are defined)."""
+    vpath = Path(path) if path is not None else VARIANTS_YAML
+    if not vpath.is_file():
+        return {}
+    data = yaml.safe_load(vpath.read_text(encoding="utf-8")) or {}
+    variants = (data.get("skills") or {}).get(skill) or {}
+    if not isinstance(variants, Mapping):
+        raise ValueError(f"{vpath}: variants for {skill!r} must be a mapping")
+    return dict(variants)
+
+
+def variant_names(skill: str) -> tuple[str, ...]:
+    return tuple(load_variants(skill))
+
+
+def load_variant_config(skill: str, variant: str = "default") -> dict[str, Any]:
+    """Expert and chooser config for one named variant; unknown names raise."""
+    expert_cfg = load_expert_config()
+    chooser_cfg = chooser.load_chooser_config()
+    variants = load_variants(skill)
+    if variant in ("", "default"):
+        variant = next(iter(variants), "default") if variants else "default"
+    if variants and variant not in variants:
+        raise ValueError(f"{skill}: unknown variant {variant!r}; known: {sorted(variants)}")
+    override = dict(variants.get(variant) or {})
+    expert_part = dict(override.get("expert") or {})
+    expert_cfg.update(expert_part)
+    chooser_part = dict(override.get("chooser") or {})
+    if chooser_part:
+        skill_cfg = dict(chooser_cfg["skills"][skill])
+        skill_cfg.update(chooser_part)
+        chooser_cfg = {**chooser_cfg, "skills": {**chooser_cfg["skills"], skill: skill_cfg}}
+    return {"skill": skill, "variant": variant, "expert": expert_cfg, "chooser": chooser_cfg}
 
 
 def _load_body_common():
@@ -165,16 +206,45 @@ class ObjectLiftExpert:
         seed: int = 0,
         object_yaw: float = 0.0,
         yaw_mode: str = "radial",
+        initial_object_pos: np.ndarray | None = None,
+        object_size: Any = None,
+        object_shape: str | None = None,
+        support_z: float | None = None,
+        obstacles: Any = (),
+        nominal_height: float = NOMINAL_BASE_HEIGHT_M,
+        skill: str | None = None,
+        chooser_cfg: Mapping[str, Any] | None = None,
     ) -> None:
         self.cfg = dict(expert_cfg)
         self.params = dict(success_params)
         self.rng = np.random.default_rng(int(seed) + 7919)
         self.object_yaw = float(object_yaw)
         self.yaw_mode = str(yaw_mode)
+        self.initial_object_pos = None if initial_object_pos is None else np.asarray(initial_object_pos, dtype=float)
+        self.skill = str(skill) if skill is not None else (
+            "counter_pick" if yaw_mode == "narrow_side" else "floor_pick"
+        )
+        self.object_size = np.asarray(
+            self.cfg["default_object_size_m"] if object_size is None else object_size, dtype=float
+        )
+        default_shape = (self.cfg.get("default_object_shape") or {}).get(self.skill, "box")
+        self.object_shape = str(default_shape if object_shape is None else object_shape)
+        self.nominal_height = float(nominal_height)
+        self.support_z = -self.nominal_height if support_z is None else float(support_z)
+        self.obstacles = tuple(obstacles)
+        self.chooser_cfg = dict(chooser.load_chooser_config() if chooser_cfg is None else chooser_cfg)
         self.reset()
 
     def reset(self) -> None:
-        self.phase = "approach"
+        zone = (self.cfg.get("good_zone_m") or {}).get(self.skill)
+        self.good_zone = None if zone is None else (float(zone[0]), float(zone[1]))
+        self.phase = "step" if self.good_zone is not None else "approach"
+        self.settle_steps_count = 0
+        self.stepped = False
+        self.reference_robot_yaw: float | None = None
+        self.grasp_offset: np.ndarray | None = None
+        self.frozen_grasp: np.ndarray | None = None
+        self.frozen_quat: np.ndarray | None = None
         self.phase_steps = 0
         self.attempts = 1
         self.close_count = 0
@@ -184,6 +254,9 @@ class ObjectLiftExpert:
         self.start_object_z: float | None = None
         self.lift_goal: np.ndarray | None = None
         self.target_quat = _quat_from_euler_xyz(0.0, 0.0, 0.0)
+        self.candidate: chooser.GraspCandidate | None = None
+        self.rejected_reasons: dict[str, int] = {}
+        self._last_command: np.ndarray | None = None
         self.done = False
         self.success = False
         self.failure_tag: str | None = None
@@ -198,6 +271,8 @@ class ObjectLiftExpert:
 
     def _speed(self, phase: str) -> float:
         table = {
+            "step": None,
+            "settle": None,
             "approach": "approach_speed_m_s",
             "descend": "descend_speed_m_s",
             "lift": "lift_speed_m_s",
@@ -207,6 +282,61 @@ class ObjectLiftExpert:
         key = table[phase]
         return 0.0 if key is None else float(self.cfg[key])
 
+    def _scene(self, object_pos: np.ndarray, actual: np.ndarray) -> chooser.SceneGeometry:
+        return chooser.scene_geometry(
+            object_pos,
+            self.object_yaw,
+            self.object_size,
+            object_shape=self.object_shape,
+            support_z=self.support_z,
+            nominal_height=self.nominal_height,
+            obstacles=self.obstacles,
+        )
+
+    def _robot_yaw(self, state: Mapping[str, Any]) -> float:
+        if "robot_yaw" in state:
+            return float(state["robot_yaw"])
+        quat = state.get("root_quat_world")
+        if quat is None:
+            return 0.0
+        x, y, z, w = (float(v) for v in quat)
+        return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+    def _choose(self, object_pos: np.ndarray, actual: np.ndarray, robot_yaw: float = 0.0) -> bool:
+        scene = self._scene(object_pos, actual)
+        choice = chooser.choose_grasp(
+            self.skill, scene, self.chooser_cfg, current_hand=actual, yaw_mode=None if self.skill != "counter_pick" else self.yaw_mode
+        )
+        self.candidate = choice.best
+        self.rejected_reasons = choice.rejected_reasons()
+        if choice.best is None:
+            return False
+        self.target_quat = choice.best.quat
+        self.reference_robot_yaw = float(robot_yaw)
+        self.grasp_offset = choice.best.grasp_pos - np.asarray(object_pos, dtype=float)
+        self.frozen_grasp = None
+        self.frozen_quat = None
+        return True
+
+    def _live_targets(self, state: Mapping[str, Any], object_pos: np.ndarray):
+        """Re-attach the chosen grasp height and approach direction to the live object pose."""
+        cand = self.candidate
+        assert cand is not None
+        ref = 0.0 if self.reference_robot_yaw is None else self.reference_robot_yaw
+        delta = self._wrap_delta(self._robot_yaw(state) - ref)
+        offset = np.zeros(3) if self.grasp_offset is None else self.grasp_offset
+        grasp = np.asarray(object_pos, dtype=float) + offset
+        yaw_q = _quat_from_euler_xyz(0.0, 0.0, -delta)
+        quat = _quat_mul(yaw_q, cand.quat)
+        rot = chooser.quat_to_matrix(yaw_q)
+        direction = rot @ cand.approach_dir
+        standoff = float(self.chooser_cfg["grasp"]["approach_standoff_m"])
+        return grasp, quat, grasp - direction * standoff, direction
+
+    @staticmethod
+    def _wrap_delta(angle: float) -> float:
+        return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
     def _grasp_ok(self, state: Mapping[str, Any]) -> bool:
         contact = np.asarray(state["finger_contact"], dtype=bool).reshape(-1)
         if contact.shape[0] != 2 or not bool(np.all(contact)):
@@ -214,25 +344,48 @@ class ObjectLiftExpert:
         dist = float(np.linalg.norm(np.asarray(state["object_pos"]) - np.asarray(state["ee_pos"])))
         return dist <= float(self.params["max_grasp_distance_m"])
 
+    def _object_between_fingertips(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> bool:
+        if self.candidate is None:
+            return False
+        quat = np.asarray(state.get("ee_quat", self.candidate.quat), dtype=float)
+        rot = chooser.quat_to_matrix(quat)
+        local = rot.T @ (object_pos - actual)
+        width = chooser.object_width_across(rot, self.object_yaw, self.object_size, self.object_shape)
+        lateral_allow = chooser.load_robot_geometry().open_half_m - 0.5 * width + float(
+            self.chooser_cfg["grasp"]["fingers_between_margin_m"]
+        )
+        forward_allow = chooser.load_robot_geometry().palm_offset_m
+        vertical_allow = 0.5 * float(self.object_size[2]) + 0.005
+        return (
+            abs(float(local[1])) <= max(lateral_allow, 0.0) + 1e-12
+            and abs(float(local[0])) <= forward_allow + 1e-12
+            and abs(float(local[2])) <= vertical_allow + 1e-12
+        )
+
     def _goal(self, state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         object_pos = np.asarray(state["object_pos"], dtype=float)
         if self.start_object_z is None:
             self.start_object_z = float(object_pos[2])
-        grasp_point, grasp_quat = _grasp_target(object_pos, self.object_yaw, self.cfg, self.yaw_mode)
-        if self.phase == "approach":
-            return self._approach_goal(grasp_point), grasp_quat
-        if self.phase in ("descend", "close"):
-            return grasp_point, grasp_quat
+        cand = self.candidate
+        if cand is None:
+            return object_pos, self.target_quat
+        if self.phase == "close" and self.frozen_grasp is not None and self.frozen_quat is not None:
+            return self.frozen_grasp, self.frozen_quat
+        grasp, quat, approach_start, _direction = self._live_targets(state, object_pos)
+        if self.phase in ("approach", "step", "settle"):
+            return approach_start, quat
+        if self.phase == "descend":
+            return grasp, quat
+        if self.phase == "close":
+            return grasp, quat
         if self.lift_goal is None:
             lift_height = float(self.params["lift_height_m"]) + float(self.cfg["lift_margin_m"])
+            xy = self.frozen_grasp[:2] if self.frozen_grasp is not None else grasp[:2]
             self.lift_goal = np.array(
-                [grasp_point[0], grasp_point[1], float(self.start_object_z) + lift_height],
+                [xy[0], xy[1], float(self.start_object_z) + lift_height],
                 dtype=float,
             )
-        return self.lift_goal, grasp_quat
-
-    def _approach_goal(self, grasp_point: np.ndarray) -> np.ndarray:
-        return grasp_point + np.array([0.0, 0.0, float(self.cfg["approach_height_m"])])
+        return self.lift_goal, quat
 
     def _noise_quat(self, base: np.ndarray) -> np.ndarray:
         sigma = float(self.cfg["noise_std_rad"])
@@ -246,12 +399,70 @@ class ObjectLiftExpert:
         noise = np.concatenate([axis * math.sin(half), [math.cos(half)]])
         return _quat_mul(base, noise)
 
+    def _timeout_tag(self) -> str:
+        if self.phase in ("lift", "hold"):
+            return "lift"
+        if self.phase == "close":
+            return "grasp"
+        return "reach"
+
     def step(self, state: Mapping[str, Any]) -> ExpertCommand:
         if self.done:
             raise RuntimeError("expert episode already finished; call reset()")
         self.phase_steps += 1
         dt = float(self.cfg["control_dt_s"])
         actual = np.asarray(state["ee_pos"], dtype=float)
+        object_pos = np.asarray(state["object_pos"], dtype=float)
+        if self.start_object_z is None:
+            self.start_object_z = float(object_pos[2])
+        base_lin_vel = np.zeros(2)
+        base_yaw_rate = 0.0
+
+        if bool(state.get("robot_fallen", False)):
+            return self._finish("fall", ExpertCommand(actual.copy(), self.target_quat, 1.0, "fall", attempts=self.attempts))
+        if self.phase_steps > int(self.cfg["max_phase_steps"]):
+            return self._finish(self._timeout_tag(), ExpertCommand(actual.copy(), self.target_quat, 1.0, self.phase, attempts=self.attempts))
+
+        robot_yaw = self._robot_yaw(state)
+        if self.phase == "step":
+            assert self.good_zone is not None
+            low, high = self.good_zone
+            dist = float(np.linalg.norm(object_pos[:2]))
+            if low <= dist <= high or self.phase_steps > int(self.cfg["max_step_steps"]):
+                if self.stepped:
+                    self._enter("settle", actual)
+                    self.settle_steps_count = 0
+                else:
+                    self._enter("approach", actual)
+                    if not self._choose(object_pos, actual, robot_yaw):
+                        return self._finish("reach", ExpertCommand(actual.copy(), self.target_quat, 1.0, "approach", attempts=self.attempts))
+            else:
+                # Small base steps bring an object outside the good arm zone back into it.
+                self.stepped = True
+                speed = float(self.cfg["step_speed_m_s"])
+                base_lin_vel = np.array([speed if dist > high else -speed, 0.0], dtype=float)
+                look_key = {"floor_pick": "floor_pick"}.get(self.skill, "pick")
+                hold_pos, hold_quat = look_pose_target(look_key)
+                return ExpertCommand(
+                    hold_pos, hold_quat, 1.0, "step", attempts=self.attempts, base_lin_vel=base_lin_vel
+                )
+        if self.phase == "settle":
+            # Stand still after stepping before choosing a grasp on the settled pose.
+            settle_count = max(1, round(float(self.cfg["post_step_settle_s"]) / dt))
+            look_key = {"floor_pick": "floor_pick"}.get(self.skill, "pick")
+            hold_pos, hold_quat = look_pose_target(look_key)
+            cmd = ExpertCommand(hold_pos, hold_quat, 1.0, "settle", attempts=self.attempts)
+            self.settle_steps_count += 1
+            if self.settle_steps_count >= settle_count:
+                self._enter("approach", actual)
+                # Carry on after the stepping limit only when a grasp exists.
+                if not self._choose(object_pos, actual, robot_yaw):
+                    return self._finish("reach", cmd)
+            return cmd
+
+        if self.candidate is None:
+            if not self._choose(object_pos, actual, robot_yaw):
+                return self._finish("reach", ExpertCommand(actual.copy(), self.target_quat, 1.0, self.phase, attempts=self.attempts))
         goal, quat = self._goal(state)
         self.target_quat = quat
         if self.path_point is None:
@@ -272,7 +483,7 @@ class ObjectLiftExpert:
             self.integral = self.integral * (max_integral / inorm)
         command = self.path_point + self.integral
         # Safety clip of the per-step command jump; it still leads the path point by the integral.
-        cmd_prev = getattr(self, "_last_command", None)
+        cmd_prev = self._last_command
         if cmd_prev is not None:
             jump = command - cmd_prev
             jnorm = float(np.linalg.norm(jump))
@@ -283,15 +494,13 @@ class ObjectLiftExpert:
         noise = self.rng.normal(0.0, float(self.cfg["noise_std_m"]), size=3)
         cmd_pos = command + noise
         cmd_quat = self._noise_quat(quat)
-        gripper = -1.0 if self.phase in ("close", "lift", "hold") else 1.0
-        base_cmd = ExpertCommand(cmd_pos, cmd_quat, gripper, self.phase, attempts=self.attempts)
+        gripper = self._gripper_for_phase(self.phase)
+        base_cmd = ExpertCommand(
+            cmd_pos, cmd_quat, gripper, self.phase, attempts=self.attempts,
+            base_lin_vel=base_lin_vel, base_yaw_rate=base_yaw_rate,
+        )
         goal_err = float(np.linalg.norm(goal - actual))
         path_done = float(np.linalg.norm(goal - self.path_point)) <= float(self.cfg["path_done_tol_m"])
-
-        if bool(state.get("robot_fallen", False)):
-            return self._finish("fall", base_cmd)
-        if self.phase_steps > int(self.cfg["max_phase_steps"]):
-            return self._finish("reach", base_cmd)
 
         if self.phase == "approach":
             if path_done and goal_err <= float(self.cfg["pos_tol_m"]):
@@ -299,7 +508,17 @@ class ObjectLiftExpert:
                 self.lift_goal = None
             return base_cmd
         if self.phase == "descend":
-            if path_done and goal_err <= float(self.cfg["fine_pos_tol_m"]):
+            grasp_live, quat_live, _start, _direction = self._live_targets(state, object_pos)
+            close_gap = float(np.linalg.norm(grasp_live - actual))
+            trigger = float(self.chooser_cfg["grasp"]["closing_trigger_m"])
+            if (
+                path_done
+                and goal_err <= float(self.cfg["fine_pos_tol_m"])
+                and close_gap <= trigger + 1e-12
+                and self._object_between_fingertips(state, actual, object_pos)
+            ):
+                self.frozen_grasp = grasp_live.copy()
+                self.frozen_quat = quat_live.copy()
                 self._enter("close", actual)
             return base_cmd
         if self.phase == "close":
@@ -309,17 +528,39 @@ class ObjectLiftExpert:
                     self._enter("lift", actual)
                 elif self.attempts <= int(self.cfg["retry_limit"]):
                     self.attempts += 1
+                    self.candidate = None
+                    self.frozen_grasp = None
+                    self.frozen_quat = None
                     self._enter("approach", actual)
                     self.lift_goal = None
-                    return ExpertCommand(self.path_point + self.integral, cmd_quat, 1.0, "approach", attempts=self.attempts)
+                    if not self._choose(object_pos, actual, robot_yaw):
+                        return self._finish("reach", base_cmd)
+                    return ExpertCommand(
+                        self.path_point + self.integral, cmd_quat, 1.0, "approach", attempts=self.attempts
+                    )
                 else:
                     return self._finish("grasp", base_cmd)
             return base_cmd
+        return self._step_after_grasp(state, actual, base_cmd, path_done, goal_err, object_pos)
+
+    def _gripper_for_phase(self, phase: str) -> float:
+        return -1.0 if phase in ("close", "lift", "hold") else 1.0
+
+    def _step_after_grasp(
+        self, state: Mapping[str, Any], actual: np.ndarray, base_cmd: ExpertCommand,
+        path_done: bool, goal_err: float, object_pos: np.ndarray,
+    ) -> ExpertCommand:
+        dt = float(self.cfg["control_dt_s"])
         if self.phase == "lift":
             if not self._grasp_ok(state):
                 return self._finish("drop", base_cmd)
-            if path_done and goal_err <= float(self.cfg["pos_tol_m"]):
+            lift_height = float(self.params["lift_height_m"])
+            lifted_enough = float(object_pos[2]) - float(self.start_object_z) >= lift_height - 1e-6
+            if path_done and (goal_err <= float(self.cfg["pos_tol_m"]) or lifted_enough):
                 self._enter("hold", actual)
+                if self.lift_goal is not None:
+                    # Keep pushing toward the lift goal so a steady tracking bias cannot sag it back.
+                    self.path_point = self.lift_goal.copy()
             return base_cmd
         if self.phase == "hold":
             if not self._grasp_ok(state):
@@ -344,4 +585,6 @@ class ObjectLiftExpert:
             success=success,
             failure_tag=tag,
             attempts=self.attempts,
+            base_lin_vel=command.base_lin_vel,
+            base_yaw_rate=command.base_yaw_rate,
         )

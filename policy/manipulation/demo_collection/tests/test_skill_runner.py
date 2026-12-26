@@ -213,3 +213,50 @@ def test_skill_env_pure_helpers_and_look_pose():
     assert cfg["object_rest_tolerance_m"] == 0.01
     assert cfg["finger_contact_force_n"] > 0.0
 
+
+
+def test_list_variants_prints_json_and_variant_names_are_valid():
+    from policy.manipulation.skills.object_lift import expert as expert_mod
+
+    for skill in scenes.SKILLS:
+        cmd = [
+            sys.executable, str(REPO / "scripts/box_g/run_skill_demos.py"),
+            "--skill", skill, "--list-variants",
+        ]
+        proc = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+        assert proc.returncode == 0, proc.stderr
+        names = json.loads(proc.stdout)
+        assert 1 <= len(names) <= 3
+        assert names == list(expert_mod.load_variants(skill))
+        for name in names:
+            cfg = expert_mod.load_variant_config(skill, name)
+            assert cfg["skill"] == skill
+    proc = subprocess.run(
+        [sys.executable, str(REPO / "scripts/box_g/run_skill_demos.py"),
+         "--skill", "floor_pick", "--list-variants"],
+        cwd=REPO, capture_output=True, text=True,
+    )
+    assert json.loads(proc.stdout)[0] == "nominal"
+
+
+def test_dry_run_plan_includes_estimator_guard_and_mass_flags(tmp_path):
+    out = tmp_path / "flags.hdf5"
+    cmd = [
+        sys.executable, str(REPO / "scripts/box_g/run_skill_demos.py"),
+        "--skill", "floor_pick", "--body", "go2_arx5_joint_body_v3",
+        "--checkpoint", "fake.pt", "--episodes", "5", "--seed-list", "variant_pick",
+        "--variant", "shallow", "--weight-estimator", "on", "--command-guard", "on",
+        "--object-mass-kg", "0.6", "--out", str(out), "--dry-run",
+    ]
+    proc = subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    plan = json.loads(proc.stdout)
+    assert plan["variant"] == "shallow"
+    assert plan["weight_estimator"] == "on"
+    assert plan["command_guard"] == "on"
+    assert plan["object_mass_kg"] == 0.6
+    joined = " ".join(plan["container_command"])
+    assert "--weight-estimator on" in joined
+    assert "--command-guard on" in joined
+    assert "--object-mass-kg 0.6" in joined
+    assert "--variant shallow" in joined

@@ -125,7 +125,21 @@ class FakeObject:
         for i in range(self.raw.num_envs):
             pos = pose[i, :3] + self.raw.setup_shift[i]
             self.raw.object_w[i] = pos
+            self.raw.object_quat[i] = pose[i, 3:7] / max(np.linalg.norm(pose[i, 3:7]), 1e-12)
             self.writes.append((i, pos.copy()))
+
+    def write_root_velocity_to_sim_index(self, root_velocity=None, env_ids=None):
+        pass
+
+
+class FakePlate:
+    def __init__(self, raw):
+        self.raw = raw
+        self.data = FakeRobotData()
+
+    def write_root_pose_to_sim_index(self, root_pose, env_ids=None):
+        pose = root_pose.detach().cpu().numpy()
+        self.raw.plate_w = pose[:, :3].astype(float).copy()
 
     def write_root_velocity_to_sim_index(self, root_velocity=None, env_ids=None):
         pass
@@ -160,6 +174,8 @@ class FakeCamera:
 
     def refresh(self):
         self.data.output = {"rgb": FakeProxy(self.rgb)}
+        self.data.pos_w = FakeProxy(self.raw.camera_pos_w)
+        self.data.quat_w_world = FakeProxy(self.raw.camera_quat_w)
 
 
 class FakeScene:
@@ -221,6 +237,12 @@ class FakeRawEnv:
         self.joint_pos = np.zeros((self.num_envs, 20), dtype=np.float32)
         self.joint_vel = np.zeros((self.num_envs, 20), dtype=np.float32)
         self.object_w = self.origins + np.array([0.4, 0.0, 0.2])
+        self.object_quat = np.tile([0.0, 0.0, 0.0, 1.0], (self.num_envs, 1))
+        self.plate_w = self.origins + np.array([0.36, -0.10, 0.305])
+        self.camera_pos_w = self.origins + np.array([0.10, 0.0, 0.45])
+        self.camera_quat_w = np.tile([0.0, 0.0, 0.0, 1.0], (self.num_envs, 1))
+        self.ever_attached = np.zeros(self.num_envs, dtype=bool)
+        self.released = np.zeros(self.num_envs, dtype=bool)
         self.hand_w = self.origins + np.array([0.0, 0.0, NOMINAL + 0.4])
         self.command_hp = np.zeros((self.num_envs, 3), dtype=np.float32)
         self.command_hq = np.tile([0.0, 0.0, 0.0, 1.0], (self.num_envs, 1)).astype(np.float32)
@@ -240,6 +262,7 @@ class FakeRawEnv:
         self.bias = bias
         self.robot = FakeRobot(self)
         self.object = FakeObject(self)
+        self.plate = FakePlate(self)
         self.rgb = np.zeros((self.num_envs, 224, 224, 3), dtype=np.uint8)
         for i in range(self.num_envs):
             self.rgb[i, :8, :8, :] = (10 + i) % 255
@@ -251,7 +274,7 @@ class FakeRawEnv:
         self.sensors = (FakeSensor(self), FakeSensor(self))
         self.scene._entities = {
             "robot": self.robot, "skill_object": self.object, "wrist_cam": self.camera,
-            "video_cam": self.video_cam, "counter_box": FakeCounter(),
+            "video_cam": self.video_cam, "counter_box": FakeCounter(), "plate": self.plate,
             "finger_left_sensor": self.sensors[0], "finger_right_sensor": self.sensors[1],
         }
         self._robot = self.robot
@@ -277,6 +300,11 @@ class FakeRawEnv:
         self.robot.data.joint_pos = FakeProxy(self.joint_pos)
         self.robot.data.joint_vel = FakeProxy(self.joint_vel)
         self.object.data.root_pos_w = FakeProxy(self.object_w.astype(np.float32))
+        self.object.data.root_quat_w = FakeProxy(self.object_quat.astype(np.float32))
+        self.plate.data.root_pos_w = FakeProxy(self.plate_w.astype(np.float32))
+        self.plate.data.root_quat_w = FakeProxy(
+            np.tile(np.array([0.0, 0.0, 0.0, 1.0]), (self.num_envs, 1)).astype(np.float32)
+        )
         self.camera.refresh()
         self.video_cam.refresh()
         for sensor in self.sensors:
@@ -288,6 +316,8 @@ class FakeRawEnv:
         self.joint_pos[:] = 0.0
         self.attached[:] = False
         self.slipped[:] = False
+        self.ever_attached[:] = False
+        self.released[:] = False
         yaw, origin = self._heading()
         look, _ = expert_mod.look_pose_target("floor_pick" if self._skill == "floor_pick" else "pick")
         self.hand_w = origin + np.array([look[0], look[1], look[2]])
@@ -344,14 +374,23 @@ class FakeRawEnv:
             gripper_closed = self.robot.finger_target[i, 0] < 0.02
             dist = float(np.linalg.norm(self.hand_w[i] - self.object_w[i]))
             if self.attached[i]:
-                if self.slip_env == i and self.object_w[i, 2] > self.origins[i, 2] + 0.20:
+                if not gripper_closed:
+                    self.attached[i] = False
+                    self.released[i] = True
+                    self.object_w[i] = self.plate_w[i] + np.array([0.0, 0.0, 0.025])
+                elif self.slip_env == i and self.object_w[i, 2] > self.origins[i, 2] + 0.20:
                     self.attached[i] = False
                     self.slipped[i] = True
                 else:
                     self.object_w[i] = self.hand_w[i]
             elif gripper_closed and not self.slipped[i] and dist <= 0.02:
                 self.attached[i] = True
+                self.ever_attached[i] = True
                 self.object_w[i] = self.hand_w[i]
+            elif self.ever_attached[i] and not gripper_closed and not self.released[i]:
+                # Released on the plate: settle at the rest pose (fake gravity).
+                self.released[i] = True
+                self.object_w[i] = self.plate_w[i] + np.array([0.0, 0.0, 0.025])
             if self.fall_env == i and self.step_count >= 60 and not self.slipped[i]:
                 # Robot falls, then DirectRLEnv auto-resets it (robot teleports, object stays).
                 self.slipped[i] = True
@@ -469,19 +508,25 @@ def _install_fake_isaaclab(monkeypatch):
         monkeypatch.setitem(sys.modules, name, mod)
 
 
-def _args(skill, episodes, out):
+def _args(skill, episodes, out, *, variant="default", seed_list="demos_smoke", body="fake_body",
+          weight_estimator="off", command_guard="off", object_mass_kg=None):
     return SimpleNamespace(
-        skill=skill, body="fake_body", checkpoint="", episodes=episodes,
-        seed_list="demos_smoke", out=str(out), device="cpu", seed=42,
+        skill=skill, body=body, checkpoint="", episodes=episodes,
+        seed_list=seed_list, variant=variant, out=str(out), device="cpu", seed=42,
+        weight_estimator=weight_estimator, command_guard=command_guard,
+        object_mass_kg=object_mass_kg,
     )
 
 
-def _run_skill(monkeypatch, skill, episodes, out, extra_envs=None):
+def _run_skill(monkeypatch, skill, episodes, out, extra_envs=None, *, variant="default", seed_list="demos_smoke", body="fake_body",
+               weight_estimator="off", command_guard="off", object_mass_kg=None):
     _install_fake_isaaclab(monkeypatch)
     fake_common = FakeCommon(extra_envs=extra_envs)
     monkeypatch.setattr(skill_env, "_load_body_common", lambda: fake_common)
-    args = _args(skill, episodes, out)
-    seeds = list(scenes.seed_list("demos_smoke")[:episodes])
+    args = _args(skill, episodes, out, variant=variant, seed_list=seed_list, body=body,
+                 weight_estimator=weight_estimator, command_guard=command_guard,
+                 object_mass_kg=object_mass_kg)
+    seeds = list(scenes.seed_list(seed_list)[:episodes])
     layouts = [scenes.sample_layout(skill, s) for s in seeds]
     expert_cfg = expert_mod.load_expert_config()
     env = skill_env.RealSkillEnv(args, skill, layouts, expert_cfg)
@@ -609,3 +654,129 @@ def test_e2e_video_error_does_not_lose_results(monkeypatch):
     finally:
         out.unlink(missing_ok=True)
         out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("skill", list(scenes.SKILLS))
+def test_e2e_all_variants_complete_with_fake_env(monkeypatch, skill):
+    for variant in expert_mod.load_variants(skill):
+        out = _scratch_path(f"e2e_{skill}_{variant}.hdf5")
+        final, _fake_common, _layouts, _seeds = _run_skill(
+            monkeypatch, skill, 2, out, variant=variant
+        )
+        try:
+            assert final["kept"] == 2, (skill, variant, final)
+            assert final["successes"] == 2, (skill, variant, final)
+        finally:
+            out.unlink(missing_ok=True)
+            out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+def test_e2e_pick_place_saves_per_step_poses_and_matches_predicate(monkeypatch):
+    out = _scratch_path("e2e_pick_place.hdf5")
+    final, fake_common, _layouts, _seeds = _run_skill(monkeypatch, "pick_place", 2, out)
+    try:
+        assert final["kept"] == 2, final
+        assert final["successes"] == 2, final
+        with h5py.File(str(out), "r") as f:
+            ep = f["data/demo_0"]
+            for key in ("camera_obs/wrist_cam_rgb", "states/articulation/robot/hand_pos",
+                        "states/articulation/robot/hand_quat", "states/camera/wrist_cam/pos_w",
+                        "states/camera/wrist_cam/quat_w", "states/rigid_object/skill_object/root_pos_w",
+                        "states/rigid_object/skill_object/root_quat_w"):
+                assert key in ep, key
+            t = ep["actions"].shape[0]
+            assert ep["states/articulation/robot/hand_pos"].shape == (t, 3)
+            assert ep["states/camera/wrist_cam/pos_w"].shape == (t, 3)
+            assert ep["states/rigid_object/skill_object/root_pos_w"].shape == (t, 3)
+    finally:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+@pytest.mark.parametrize("body", ["fake_joint_body", "fake_separate_body"])
+def test_e2e_runner_takes_any_body_name(monkeypatch, body):
+    out = _scratch_path(f"e2e_body_{body}.hdf5")
+    final, _fake_common, _layouts, _seeds = _run_skill(
+        monkeypatch, "floor_pick", 1, out, body=body
+    )
+    try:
+        assert final["kept"] == 1, final
+        assert final["body"] == body
+    finally:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+def test_e2e_weight_estimator_guard_and_object_mass_flags(monkeypatch):
+    out = _scratch_path("e2e_flags.hdf5")
+    final, fake_common, _layouts, _seeds = _run_skill(
+        monkeypatch, "floor_pick", 1, out,
+        weight_estimator="on", command_guard="on", object_mass_kg=0.6,
+    )
+    try:
+        assert final["kept"] == 1, final
+        assert final["weight_estimator"] == "on"
+        assert final["command_guard"] == "on"
+        assert final["object_mass_kg"] == 0.6
+        raw = fake_common.last_raw
+        assert raw._weight_estimator is not None
+        spawn = fake_common.last_cfg.scene.skill_object.kwargs["spawn"]
+        assert spawn.kwargs["mass_props"].kwargs["mass"] == 0.6
+        summary = json.loads(Path(final["summary"]).read_text())
+        assert summary["weight_estimator"] == "on"
+        assert summary["command_guard"] == "on"
+        assert summary["object_mass_kg"] == 0.6
+        # The object's mass never appears in the expert-facing state/summary seeds.
+        assert "mass" not in summary["episodes"][0]
+    finally:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+def test_pick_place_and_counter_complete_with_guard_estimator_and_mass(monkeypatch):
+    for skill in ("counter_pick", "pick_place"):
+        out = _scratch_path(f"e2e_flags_{skill}.hdf5")
+        final, fake_common, _layouts, _seeds = _run_skill(
+            monkeypatch, skill, 1, out,
+            weight_estimator="on", command_guard="on", object_mass_kg=0.6,
+        )
+        try:
+            assert final["kept"] == 1, (skill, final)
+            assert fake_common.last_raw._weight_estimator is not None
+        finally:
+            out.unlink(missing_ok=True)
+            out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+def test_command_guard_limits_a_large_hand_jump_and_can_be_off(monkeypatch):
+    out = _scratch_path("e2e_guard_limit.hdf5")
+    _install_fake_isaaclab(monkeypatch)
+    fake_common = FakeCommon()
+    monkeypatch.setattr(skill_env, "_load_body_common", lambda: fake_common)
+    args = _args("floor_pick", 1, out, command_guard="on")
+    seeds = list(scenes.seed_list("demos_smoke")[:1])
+    layouts = [scenes.sample_layout("floor_pick", s) for s in seeds]
+    env = skill_env.RealSkillEnv(args, "floor_pick", layouts, expert_mod.load_expert_config())
+    try:
+        states, _ok = env.reset_and_settle()
+        assert env.guard is not None
+        start = states[0]["ee_pos"].copy()
+        jump = SimpleNamespace(
+            hand_pos=start + np.array([0.8, 0.5, 0.4]),
+            hand_quat=states[0]["ee_quat"].copy(), gripper=1.0,
+        )
+        env.step([jump])
+        received = fake_common.last_raw.command_hp[0].astype(float)
+        moved = float(np.linalg.norm(received - start))
+        limit = env.guard.config.max_hand_speed_mps * env.step_dt
+        assert 0.0 < moved <= limit + 1e-4
+    finally:
+        env.close()
+        out.unlink(missing_ok=True)
+        out.with_suffix(".summary.json").unlink(missing_ok=True)
+    args_off = _args("floor_pick", 1, out, command_guard="off")
+    env_off = skill_env.RealSkillEnv(args_off, "floor_pick", layouts, expert_mod.load_expert_config())
+    try:
+        assert env_off.guard is None
+    finally:
+        env_off.close()

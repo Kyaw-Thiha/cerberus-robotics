@@ -167,8 +167,14 @@ def _write_state_tree(parent: Any, name: str, tree: Mapping[str, Any]) -> None:
         return
     top = parent.create_group(name) if name not in parent else parent[name]
     for container, assets in tree.items():
+        if not isinstance(assets, Mapping):
+            top.create_dataset(str(container), data=np.asarray(assets))
+            continue
         cgroup = top.create_group(str(container)) if str(container) not in top else top[str(container)]
         for asset, fields in assets.items():
+            if not isinstance(fields, Mapping):
+                cgroup.create_dataset(str(asset), data=np.asarray(fields))
+                continue
             agroup = cgroup.create_group(str(asset)) if str(asset) not in cgroup else cgroup[str(asset)]
             for field, value in fields.items():
                 agroup.create_dataset(str(field), data=np.asarray(value))

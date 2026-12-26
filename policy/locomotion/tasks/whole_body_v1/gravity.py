@@ -293,16 +293,49 @@ def _gravity_in_base(quat: torch.Tensor, gravity: float) -> torch.Tensor:
     return torch.stack((gx, gy, gz), dim=-1) * (-float(gravity))
 
 
+def gravity_ramp_scale(updates_done: float, ramp_updates: int) -> float:
+    """Linear 0-to-1 scale over ``ramp_updates`` training updates, then 1."""
+    if int(ramp_updates) <= 0:
+        return 1.0
+    return min(1.0, max(0.0, float(updates_done) / float(ramp_updates)))
+
+
+def gravity_ramp_scale_from_steps(steps_done: int, steps_per_update: int, ramp_updates: int) -> float:
+    """Ramp scale from training env steps; 1 outside training (no steps_per_update)."""
+    if int(steps_per_update) <= 0:
+        return 1.0
+    return gravity_ramp_scale(int(steps_done) / int(steps_per_update), ramp_updates)
+
+
+def gravity_ramp_steps_from_state(state) -> int:
+    """Completed ramp steps saved in a checkpoint; older or v4 checkpoints start at 0."""
+    return int(state.get("arm_gravity_train_steps", 0))
+
+
+def _row_param(value, name: str, n: int, dtype, device) -> torch.Tensor:
+    tensor = torch.as_tensor(value, dtype=dtype, device=device)
+    if tensor.numel() == 1:
+        tensor = tensor.reshape(1).expand(n)
+    elif tensor.ndim != 1 or tensor.shape[0] != n:
+        raise ValueError(f"{name} must be a scalar or ({n},), got {tuple(tensor.shape)}")
+    if bool((tensor < 0).any()):
+        raise ValueError(f"{name} must be non-negative")
+    return tensor
+
+
 def _kinematics_and_torques(
     model: _CompiledArm,
     arm_q: torch.Tensor,
     finger_q: torch.Tensor | None,
     quat: torch.Tensor,
     gravity: float,
-    payload_kg: float = 0.0,
+    payload_kg: float | torch.Tensor = 0.0,
+    scale: float | torch.Tensor = 1.0,
     clip_share: float | None = None,
 ) -> torch.Tensor:
     n = arm_q.shape[0]
+    payload = _row_param(payload_kg, "payload_kg", n, arm_q.dtype, arm_q.device)
+    scale_t = _row_param(scale, "scale", n, arm_q.dtype, arm_q.device)
     fingers = model.zero_finger.expand(n, len(GRIPPER_JOINT_NAMES)) if finger_q is None else finger_q
     link_rot = [model.eye.expand(n, 3, 3)]
     link_pos = [model.zero3.expand(n, 3)]
@@ -343,17 +376,17 @@ def _kinematics_and_torques(
         tau = -(model.desc_masses[j] * (g_b.unsqueeze(1) * cross).sum(dim=-1)).sum(dim=-1)
         torques.append(tau)
     tau_all = torch.stack(torques, dim=-1)
-    if payload_kg:
-        tcp_rot = link_rot[model.tcp_link_index]
-        tcp_pos = link_pos[model.tcp_link_index] + (tcp_rot @ model.tcp_offset)
-        payload_taus = []
-        for j in range(len(ARX5_ARM_JOINTS)):
-            origin = joint_origin[j]
-            axis = joint_axis[j]
-            r = tcp_pos - origin
-            cross = torch.linalg.cross(axis, r, dim=-1)
-            payload_taus.append(-float(payload_kg) * (g_b * cross).sum(dim=-1))
-        tau_all = tau_all + torch.stack(payload_taus, dim=-1)
+    tcp_rot = link_rot[model.tcp_link_index]
+    tcp_pos = link_pos[model.tcp_link_index] + (tcp_rot @ model.tcp_offset)
+    payload_taus = []
+    for j in range(len(ARX5_ARM_JOINTS)):
+        origin = joint_origin[j]
+        axis = joint_axis[j]
+        r = tcp_pos - origin
+        cross = torch.linalg.cross(axis, r, dim=-1)
+        payload_taus.append(-(g_b * cross).sum(dim=-1))
+    tau_all = tau_all + torch.stack(payload_taus, dim=-1) * payload.unsqueeze(-1)
+    tau_all = tau_all * scale_t.unsqueeze(-1)
     if clip_share is not None:
         limit = model.effort_limits * float(clip_share)
         tau_all = tau_all.clamp(min=-limit, max=limit)
@@ -389,6 +422,8 @@ def arm_gravity_torques(
     finger_q: torch.Tensor | None,
     base_quat: torch.Tensor,
     *,
+    payload_kg: float | torch.Tensor = 0.0,
+    scale: float | torch.Tensor = 1.0,
     cfg: ArmGravityCompensationCfg | None = None,
     urdf_path: str | Path = DEFAULT_URDF,
 ) -> torch.Tensor:
@@ -398,7 +433,14 @@ def arm_gravity_torques(
     quat, fingers = _prepare_inputs(arm_q, finger_q, base_quat)
     model = _compiled_model(str(Path(urdf_path).resolve()), str(arm_q.device), str(arm_q.dtype))
     return _kinematics_and_torques(
-        model, arm_q, fingers, quat, active.gravity_m_s2, payload_kg=0.0, clip_share=active.torque_share_max
+        model,
+        arm_q,
+        fingers,
+        quat,
+        active.gravity_m_s2,
+        payload_kg=payload_kg,
+        scale=scale,
+        clip_share=active.torque_share_max,
     )
 
 
@@ -477,11 +519,29 @@ def _write_effort_targets(robot, target: torch.Tensor, joint_ids: torch.Tensor, 
         )
 
 
+def _selected_param(value, name: str, rows: torch.Tensor | None, total_n: int, dtype, device) -> torch.Tensor:
+    n_rows = total_n if rows is None else int(rows.numel())
+    tensor = torch.as_tensor(value, dtype=dtype, device=device)
+    if tensor.numel() == 1:
+        tensor = tensor.reshape(1).expand(n_rows)
+    elif tensor.ndim != 1:
+        raise ValueError(f"{name} must be a scalar or a 1-D tensor, got {tuple(tensor.shape)}")
+    elif rows is not None and tensor.shape[0] == total_n and n_rows != total_n:
+        tensor = tensor[rows]
+    elif tensor.shape[0] != n_rows:
+        raise ValueError(f"{name} length {tensor.shape[0]} != {n_rows} rows")
+    if bool((tensor < 0).any()):
+        raise ValueError(f"{name} must be non-negative")
+    return tensor
+
+
 def apply_arm_gravity_compensation(
     robot,
     arm_joint_ids: Sequence[int] | torch.Tensor,
     *,
     env_ids: torch.Tensor | None = None,
+    payload_kg: float | torch.Tensor = 0.0,
+    scale: float | torch.Tensor = 1.0,
     cfg: ArmGravityCompensationCfg | None = None,
     urdf_path: str | Path = DEFAULT_URDF,
 ) -> None:
@@ -502,7 +562,11 @@ def apply_arm_gravity_compensation(
     joint_names = tuple(str(n) for n in robot.joint_names)
     finger_ids = _finger_ids(joint_names, str(joint_pos.device))
     finger_q = q_all[:, finger_ids].to(torch.float32) if finger_ids.numel() == len(GRIPPER_JOINT_NAMES) else None
-    tau = arm_gravity_torques(q_arm, finger_q, base_quat, cfg=active, urdf_path=urdf_path)
+    payload = _selected_param(payload_kg, "payload_kg", rows, joint_pos.shape[0], torch.float32, joint_pos.device)
+    ramp = _selected_param(scale, "scale", rows, joint_pos.shape[0], torch.float32, joint_pos.device)
+    tau = arm_gravity_torques(
+        q_arm, finger_q, base_quat, payload_kg=payload, scale=ramp, cfg=active, urdf_path=urdf_path
+    )
     _write_effort_targets(robot, tau, ids, None if rows is None else rows)
 
 
@@ -550,5 +614,8 @@ __all__ = [
     "arm_point_load_torques",
     "clear_arm_gravity_compensation",
     "effort_target_values",
+    "gravity_ramp_scale",
+    "gravity_ramp_scale_from_steps",
+    "gravity_ramp_steps_from_state",
     "has_effort_writer",
 ]

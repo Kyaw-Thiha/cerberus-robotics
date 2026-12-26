@@ -1,0 +1,8 @@
+extends: joint_body_v4
+
+meta:
+  schema: 1
+  name: whole_body_joint_body_v5
+task_config: joint_body_v5
+
+# Seed: --init from the v4 checkpoint (s25/checkpoints/go2_arx5_joint_body_v4_candidate/checkpoint/model_8554.pt).

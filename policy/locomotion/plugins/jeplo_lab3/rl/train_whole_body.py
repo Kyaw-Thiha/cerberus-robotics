@@ -104,6 +104,11 @@ def _validate_training_config(cfg: dict, path: Path) -> None:
                 raise ValueError(f"algorithm.action_noise_reset.{name} must be > 0")
 
 
+def configure_arm_gravity_ramp(env, train_cfg: dict) -> None:
+    """Tell the env how many control steps make one training update for the gravity ramp."""
+    env.unwrapped.configure_arm_gravity_training(int(train_cfg["training"]["num_steps_per_env"]))
+
+
 def load_training_config(config_arg: str | None) -> dict:
     import yaml
 
@@ -544,6 +549,7 @@ def _run_after_launch(args, train_cfg: dict, task_cfg: dict, task_name: str, log
 
     env = gym.make(WHOLE_BODY_TRAIN_TASK_ID, cfg=env_cfg, render_mode=None)
     env = RslRlVecEnvWrapper(env, clip_actions=None)
+    configure_arm_gravity_ramp(env, train_cfg)
     print_started(num_envs, device, task_name)
 
     params_dir = Path(log_dir) / "params"

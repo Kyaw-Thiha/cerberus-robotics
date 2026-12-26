@@ -216,6 +216,23 @@ def arm_gravity_compensation_active(
     return True
 
 
+def policy_arm_gravity_compensation(
+    task_cfg: Mapping[str, object], cfg: ArmGravityCompensationCfg | None = None
+) -> bool:
+    """True when a policy-driven task config opts into the arm gravity help."""
+    if not arm_gravity_compensation_enabled(cfg):
+        return False
+    switches = task_cfg.get("switches") or {}
+    if not isinstance(switches, Mapping):
+        raise TypeError("task_cfg['switches'] must be a mapping")
+    if switches.get("arm_driver", "policy") != "policy":
+        return False
+    value = switches.get("arm_gravity_compensation", False)
+    if not isinstance(value, bool):
+        raise TypeError("switches.arm_gravity_compensation must be a boolean")
+    return value
+
+
 @dataclass(frozen=True)
 class GripperActuatorGains:
     stiffness: float  # N/m

@@ -32,6 +32,8 @@ class JointBodyV1(_body_base.BodyBackend):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        if self._card_path is not None:
+            self.card_name = Path(self._card_path).stem
         self._policy = None
         self._estimator = None
         self._network = None
@@ -47,6 +49,7 @@ class JointBodyV1(_body_base.BodyBackend):
         self._soft_low = None
         self._soft_high = None
         self._pending_reset: set[int] | None = None
+        self.arm_gravity_compensation = False
 
     def _ensure_loaded(self) -> None:
         import torch
@@ -64,9 +67,10 @@ class JointBodyV1(_body_base.BodyBackend):
         self._soft_high = torch.as_tensor(mapping["arm_soft_high"], dtype=torch.float32, device=device)
 
         task_name = str(card.get("task_config", "joint_body_v1"))
-        task_path = common.REPO_ROOT / "policy/locomotion/tasks/whole_body_v1/configs" / f"{task_name}.yaml"
-        with open(task_path, encoding="utf-8") as fh:
-            task_cfg = yaml.safe_load(fh)
+        task_cfg = common.task_config(task_name)
+        from common.cerberus_description.go2_arx5_spec import policy_arm_gravity_compensation
+
+        self.arm_gravity_compensation = policy_arm_gravity_compensation(task_cfg)
         rl_path = common.REPO_ROOT / "policy/locomotion/plugins/jeplo_lab3/configs" / f"whole_body_{task_name}.yaml"
         with open(rl_path, encoding="utf-8") as fh:
             rl_cfg = yaml.safe_load(fh)

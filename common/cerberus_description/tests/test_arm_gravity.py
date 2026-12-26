@@ -249,7 +249,87 @@ def test_switch_is_read_live_from_robot_config_for_both_bodies(monkeypatch):
     pb = (_ROOT / "policy/locomotion/plugins/jeplo_lab3/env/tasks/precise_body_env.py").read_text()
     assert "arm_gravity_compensation_active(self._arm_driver)" in wb
     assert "if self._arm_gravity_active:" in wb
-    assert "arm_gravity.apply_arm_gravity_compensation(self._robot, self._arm_joint_ids_t)" in wb
+    assert "arm_gravity.apply_arm_gravity_compensation(" in wb
+    assert "self._arm_joint_ids_t" in wb
     assert "arm_gravity.clear_arm_gravity_compensation(" in wb
     assert "def _apply_action" not in pb  # PreciseBodyEnv inherits the whole-body hook
     assert "class PreciseBodyEnv(WholeBodyEnv)" in pb
+
+
+def test_payload_and_scale_match_unclipped_point_load_model():
+    arm, _, _, quat = _pose_batch(4)
+    fingers = torch.zeros((4, 2), dtype=torch.float64)
+    cfg = replace(spec.ARM_GRAVITY_COMPENSATION, arm_gravity_compensation="on")
+    limits = torch.tensor(
+        [spec.ARX5_ACTUATOR_GAINS[j].effort_limit for j in spec.ARX5_ARM_JOINTS], dtype=torch.float64
+    ) * cfg.torque_share_max
+    expected = gravity.arm_point_load_torques(arm, fingers, quat, 0.6).clamp(-limits, limits)
+    tau = gravity.arm_gravity_torques(arm, fingers, quat, payload_kg=0.6, cfg=cfg)
+    assert torch.allclose(tau, expected, atol=1e-6, rtol=1e-6)
+
+    scale = torch.tensor([0.0, 0.25, 0.5, 1.0], dtype=torch.float64)
+    expected_scaled = (gravity.arm_point_load_torques(arm, fingers, quat, 0.6) * scale.unsqueeze(-1)).clamp(
+        -limits, limits
+    )
+    tau_scaled = gravity.arm_gravity_torques(
+        arm, fingers, quat, payload_kg=0.6, scale=scale, cfg=cfg
+    )
+    assert torch.allclose(tau_scaled, expected_scaled, atol=1e-6, rtol=1e-6)
+    assert torch.count_nonzero(tau_scaled[0]) == 0
+
+
+def test_per_row_payload_and_invalid_values():
+    arm, _, _, quat = _pose_batch(4)
+    fingers = torch.zeros((4, 2), dtype=torch.float64)
+    cfg = replace(spec.ARM_GRAVITY_COMPENSATION, arm_gravity_compensation="on")
+    payloads = torch.tensor([0.0, 0.2, 0.4, 0.6], dtype=torch.float64)
+    tau = gravity.arm_gravity_torques(arm, fingers, quat, payload_kg=payloads, cfg=cfg)
+    for i, kg in enumerate(payloads.tolist()):
+        single = gravity.arm_gravity_torques(
+            arm[i : i + 1], fingers[i : i + 1], quat[i : i + 1], payload_kg=kg, cfg=cfg
+        )
+        assert torch.allclose(tau[i : i + 1], single, atol=1e-6, rtol=1e-6)
+    with pytest.raises(ValueError, match="payload_kg"):
+        gravity.arm_gravity_torques(arm, fingers, quat, payload_kg=-0.1, cfg=cfg)
+    with pytest.raises(ValueError, match="scale"):
+        gravity.arm_gravity_torques(arm, fingers, quat, scale=-1.0, cfg=cfg)
+    with pytest.raises(ValueError, match="payload_kg"):
+        gravity.arm_gravity_torques(arm, fingers, quat, payload_kg=torch.zeros(2), cfg=cfg)
+
+
+def test_apply_forwards_per_robot_payload_and_scale():
+    robot, target, arm_q = _fake_robot(3)
+    cfg = replace(spec.ARM_GRAVITY_COMPENSATION, arm_gravity_compensation="on")
+    ids = torch.tensor([12, 13, 14, 15, 16, 17], dtype=torch.long)
+    payload = torch.tensor([0.0, 0.3, 0.6], dtype=torch.float32)
+    scale = torch.tensor([1.0, 0.5, 0.0], dtype=torch.float32)
+    gravity.apply_arm_gravity_compensation(
+        robot, ids, payload_kg=payload, scale=scale, cfg=cfg
+    )
+    value = target.calls[-1]["value"]
+    expected = gravity.arm_gravity_torques(
+        arm_q.double(),
+        torch.zeros((3, 2), dtype=torch.float64),
+        torch.tensor([[0.0, 0.0, 0.0, 1.0]] * 3, dtype=torch.float64),
+        payload_kg=payload.double(),
+        scale=scale.double(),
+        cfg=cfg,
+    ).to(torch.float32)
+    assert torch.allclose(value, expected, atol=1e-5, rtol=1e-5)
+    assert torch.count_nonzero(value[2]) == 0
+
+
+def test_policy_arm_gravity_switch_defaults_off_and_opts_in_v5():
+    from policy.locomotion.tasks.whole_body_v1 import config as body_config
+
+    v4 = body_config.load_config("joint_body_v4")
+    v5 = body_config.load_config("joint_body_v5")
+    assert spec.policy_arm_gravity_compensation(v4) is False
+    assert spec.policy_arm_gravity_compensation(v5) is True
+    assert spec.policy_arm_gravity_compensation(
+        {"switches": {"arm_driver": "random", "arm_gravity_compensation": True}}
+    ) is False
+    off = replace(spec.ARM_GRAVITY_COMPENSATION, arm_gravity_compensation="off")
+    assert spec.policy_arm_gravity_compensation(v5, cfg=off) is False
+    with pytest.raises(TypeError):
+        spec.policy_arm_gravity_compensation({"switches": {"arm_gravity_compensation": "yes"}})

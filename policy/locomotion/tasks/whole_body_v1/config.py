@@ -25,7 +25,8 @@ _TOP = {
     "disturbances",
     "rewards",
 }
-_TOP_OPTIONAL_KEYS = {"ground", "body_commands"}
+_TOP_OPTIONAL_KEYS = {"ground", "body_commands", "arm_gravity"}
+_ARM_GRAVITY_KEYS = {"ramp_updates"}
 _GROUND_KEYS = {"hard_share", "hard_terrains", "flat_terrain", "stowed_jitter_rad"}
 _GROUND_OPTIONAL_KEYS = {"arm_mode"}
 _BODY_COMMAND_KEYS = {
@@ -43,6 +44,7 @@ _SWITCH_KEYS = {
     "network",
     "warm_start",
     "reward_table",
+    "arm_gravity_compensation",
 }
 _OBS_KEYS = {"nominal_base_height_m", "history_length"}
 _ROBOT_KEYS = {
@@ -262,9 +264,12 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _require(isinstance(config["name"], str) and config["name"], "config.name must be a non-empty string")
 
     switches = config["switches"]
-    _check_keys(switches, _SWITCH_KEYS, "switches")
-    for key in ("hand_goal_seen", "hand_rewards", "warm_start"):
-        _require(isinstance(switches[key], bool), f"switches.{key} must be a boolean")
+    _check_optional_keys(
+        switches, _SWITCH_KEYS - {"arm_gravity_compensation"}, {"arm_gravity_compensation"}, "switches"
+    )
+    for key in ("hand_goal_seen", "hand_rewards", "warm_start", "arm_gravity_compensation"):
+        if key in switches:
+            _require(isinstance(switches[key], bool), f"switches.{key} must be a boolean")
     _require(
         switches["arm_driver"] in ("policy", "random", "replay"),
         "switches.arm_driver must be policy, random or replay",
@@ -275,6 +280,17 @@ def validate_config(config: Mapping[str, Any]) -> None:
         switches["reward_table"] in ("jeplo_plus_hand", "paper"),
         "switches.reward_table must be jeplo_plus_hand or paper",
     )
+    if "arm_gravity" in config:
+        arm_gravity = config["arm_gravity"]
+        _check_keys(arm_gravity, _ARM_GRAVITY_KEYS, "arm_gravity")
+        ramp_updates = arm_gravity["ramp_updates"]
+        _require(
+            not isinstance(ramp_updates, bool)
+            and isinstance(ramp_updates, (int, float))
+            and float(ramp_updates).is_integer()
+            and ramp_updates >= 0,
+            "arm_gravity.ramp_updates must be a non-negative integer",
+        )
 
     obs = config["observation"]
     _check_keys(obs, _OBS_KEYS, "observation")

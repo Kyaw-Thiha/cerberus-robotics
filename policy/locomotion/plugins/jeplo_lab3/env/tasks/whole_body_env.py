@@ -23,6 +23,7 @@ from common.cerberus_description.go2_arx5_spec import (
     ARX5_BODY_NAMES,
     TCP_BODY_NAME,
     arm_gravity_compensation_active,
+    policy_arm_gravity_compensation,
 )
 from policy.interfaces.body_command import DEFAULT_ARM_MODE, HAND_POSE_BASE_VEL, arm_mode
 from policy.locomotion.jeplo_layout.whole_body_layout import joint_body_layout
@@ -237,22 +238,30 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         }
 
     def get_curriculum_state(self) -> dict:
+        state: dict[str, Any] = {}
+        if getattr(self, "_arm_gravity_ramp_updates", 0) > 0:
+            state["arm_gravity_train_steps"] = int(self._arm_gravity_train_steps)
         terrain = getattr(self, "_terrain", None)
         if terrain is None or not hasattr(terrain, "terrain_levels"):
-            return {}
+            return state
         names = getattr(self, "_env_terrain_names", None)
         tiles = (
             [str(v) for v in names[:, -1]]
             if names is not None
             else [self._flat_terrain_name] * self.num_envs
         )
-        return {
-            "common_step_counter": int(self.common_step_counter),
-            "terrain_levels": terrain.terrain_levels.detach().cpu(),
-            "terrain_names": tiles,
-        }
+        state.update(
+            {
+                "common_step_counter": int(self.common_step_counter),
+                "terrain_levels": terrain.terrain_levels.detach().cpu(),
+                "terrain_names": tiles,
+            }
+        )
+        return state
 
     def load_curriculum_state(self, state: dict) -> None:
+        # A checkpoint from before this config's ramp (or from v4) starts the ramp at 0.
+        self._arm_gravity_train_steps = arm_gravity.gravity_ramp_steps_from_state(state)
         saved_levels = state.get("terrain_levels")
         if saved_levels is None:
             return
@@ -299,6 +308,16 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             or self._body_cfg["switches"].get("arm_driver", "policy")
         )
         self._arm_gravity_active = arm_gravity_compensation_active(self._arm_driver)
+        # Policy arms opt into the help through the task config switch (v1-v4 leave it off).
+        if self._arm_driver == "policy" and policy_arm_gravity_compensation(self._body_cfg):
+            self._arm_gravity_active = True
+        self._arm_gravity_ramp_updates = int((self._body_cfg.get("arm_gravity") or {}).get("ramp_updates", 0))
+        self._arm_gravity_steps_per_update = 0
+        self._arm_gravity_train_steps = 0
+        self._arm_gravity_scale = 1.0
+        self._weight_estimator = None
+        self._weight_payload_kg = 0.0
+        self._weight_scale = 1.0
         if self._arm_driver == "replay" and not bool(getattr(self, "supports_arm_replay", False)):
             raise NotImplementedError(
                 "arm_driver=replay is not implemented in WholeBodyEnv; subclasses that drive the "
@@ -751,8 +770,30 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
         return None
 
     # ------------------------------------------------------------------ actions / physics hooks
+    def arm_gravity_scale(self) -> float:
+        """Gravity-help scale: ramped by training updates, always 1 outside training."""
+        return arm_gravity.gravity_ramp_scale_from_steps(
+            getattr(self, "_arm_gravity_train_steps", 0),
+            int(getattr(self, "_arm_gravity_steps_per_update", 0)),
+            int(getattr(self, "_arm_gravity_ramp_updates", 0)),
+        )
+
+    def configure_arm_gravity_training(self, steps_per_update: int) -> None:
+        """Enable the training-update ramp clock (training runner only; play envs leave it off)."""
+        if int(steps_per_update) <= 0:
+            raise ValueError(f"steps_per_update must be positive, got {steps_per_update}")
+        self._arm_gravity_steps_per_update = int(steps_per_update)
+
     def _pre_physics_step(self, actions: torch.Tensor):
         super()._pre_physics_step(actions)
+        if self._weight_estimator is not None:
+            self._weight_payload_kg, self._weight_scale = self._weight_estimator.update(
+                self._robot, self._arm_joint_ids_t, float(self.step_dt)
+            )
+        if self._arm_gravity_ramp_updates > 0:
+            self._arm_gravity_scale = self.arm_gravity_scale()
+            if self._arm_gravity_steps_per_update > 0 and not self._quick_active:
+                self._arm_gravity_train_steps += 1
 
     def _reset_speed(self, masks: torch.Tensor | None = None):
         ids = self._env_ids_from_mask(masks)
@@ -842,7 +883,12 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             self._robot.set_joint_position_target(joint_pos_target, joint_ids=self._leg_joint_ids)
         self._arm_apply_action()
         if self._arm_gravity_active:
-            arm_gravity.apply_arm_gravity_compensation(self._robot, self._arm_joint_ids_t)
+            arm_gravity.apply_arm_gravity_compensation(
+                self._robot,
+                self._arm_joint_ids_t,
+                payload_kg=self._weight_payload_kg,
+                scale=self._arm_gravity_scale * self._weight_scale,
+            )
 
     def _body_command_values(self, ids: torch.Tensor) -> torch.Tensor:
         cfg = self._body_cmd_cfg
@@ -1528,6 +1574,8 @@ class WholeBodyEnv(Go2LocoArmAwareEnv):
             arm_gravity.clear_arm_gravity_compensation(
                 self._robot, self._arm_joint_ids_t, env_ids=ids
             )
+        if getattr(self, "_weight_estimator", None) is not None:
+            self._weight_estimator.reset(ids)
         self._reset_episode(ids)
 
     def _family_names_for(self, ids: torch.Tensor) -> list[str]:

@@ -1,0 +1,134 @@
+diff --git a/policy/locomotion/eval/body_common.py b/policy/locomotion/eval/body_common.py
+index 7229ae6..ee12454 100644
+--- a/policy/locomotion/eval/body_common.py
++++ b/policy/locomotion/eval/body_common.py
+@@ -814,7 +814,7 @@ def _torch_quat_xyzw_from_matrix(rot: Any) -> Any:
+             q_s[sel, j] = (sub[..., j, i] + sub[..., i, j]) / (4.0 * r)
+             q_s[sel, k] = (sub[..., k, i] + sub[..., i, k]) / (4.0 * r)
+             q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
+-        q = torch.where(small.unsqueeze(-1), q_s, q)
++        q[small] = q_s  # q_s holds only the rows that need the fallback
+     return q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
+ 
+ 
+diff --git a/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py b/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py
+index 2bc55be..a0f82d7 100644
+--- a/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py
++++ b/policy/locomotion/plugins/jeplo_lab3/env/tasks/whole_body_env.py
+@@ -118,7 +118,7 @@ def _quat_from_matrix(rot: torch.Tensor) -> torch.Tensor:
+             q_s[sel, j] = (sub[..., j, i] + sub[..., i, j]) / (4.0 * r)
+             q_s[sel, k] = (sub[..., k, i] + sub[..., i, k]) / (4.0 * r)
+             q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
+-        q = torch.where(small.unsqueeze(-1), q_s, q)
++        q[small] = q_s  # q_s holds only the rows that need the fallback
+     return _normalize_quat(q)
+ 
+ 
+diff --git a/policy/locomotion/plugins/jeplo_lab3/env/tests/test_jenv_whole_body_env_cpu.py b/policy/locomotion/plugins/jeplo_lab3/env/tests/test_jenv_whole_body_env_cpu.py
+index b65c369..71bf6ae 100644
+--- a/policy/locomotion/plugins/jeplo_lab3/env/tests/test_jenv_whole_body_env_cpu.py
++++ b/policy/locomotion/plugins/jeplo_lab3/env/tests/test_jenv_whole_body_env_cpu.py
+@@ -1881,3 +1881,23 @@ def test_v4_flat_play_tests_use_flat_ground_and_reach_arm_like_v1(env_ctx):
+     cfg4 = env_ctx.wb_config.load_config("joint_body_v4")
+     for key in ("switches", "observation", "robot", "commands", "disturbances"):
+         assert cfg4[key] == cfg1[key], f"v4 changed {key}"
++
++
++def test_matrix_to_quaternion_handles_a_mixed_batch_near_180_degrees(env_ctx):
++    """Two or more near-180 degree rows in a larger batch crashed the separate body's tests (S26)."""
++    torch = pytest.importorskip("torch")
++    from policy.locomotion.eval import body_common
++    from policy.locomotion.tasks.precise_body_v1 import whole_body_ik
++
++    q = torch.randn(64, 4, generator=torch.Generator().manual_seed(0), dtype=torch.float64)
++    q[::3, 3] *= 1e-4
++    q = q / q.norm(dim=-1, keepdim=True)
++    rot = whole_body_ik._quat_matrix(q, torch)
++    near = rot.diagonal(dim1=1, dim2=2).sum(-1) < -0.99
++    assert 1 < int(near.sum()) < 64
++    for convert in (
++        env_ctx.mod._quat_from_matrix,
++        body_common._torch_quat_xyzw_from_matrix,
++        lambda m: whole_body_ik._quat_from_matrix(m, torch),
++    ):
++        assert float((1.0 - (convert(rot) * q).sum(-1).abs()).max()) < 1e-9
+diff --git a/policy/locomotion/tasks/precise_body_v1/whole_body_ik.py b/policy/locomotion/tasks/precise_body_v1/whole_body_ik.py
+index deb284f..625e3e7 100644
+--- a/policy/locomotion/tasks/precise_body_v1/whole_body_ik.py
++++ b/policy/locomotion/tasks/precise_body_v1/whole_body_ik.py
+@@ -81,7 +81,7 @@ def _quat_from_matrix(rot: Any, torch: Any) -> Any:
+             q_s[sel, j] = (sub[..., j, i] + sub[..., i, j]) / (4.0 * r)
+             q_s[sel, k] = (sub[..., k, i] + sub[..., i, k]) / (4.0 * r)
+             q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
+-        q = torch.where(small.unsqueeze(-1), q_s, q)
++        q[small] = q_s  # q_s holds only the rows that need the fallback
+     return q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
+ 
+ 
+diff --git a/policy/manipulation/demo_collection/skill_env.py b/policy/manipulation/demo_collection/skill_env.py
+index 2caecbe..8eb7ab4 100644
+--- a/policy/manipulation/demo_collection/skill_env.py
++++ b/policy/manipulation/demo_collection/skill_env.py
+@@ -726,21 +726,26 @@ class RealSkillEnv:
+         open_targets = torch.full(
+             (self.num_envs, 2), float(GRIPPER_OPEN_M), dtype=torch.float32, device=self.device
+         )
+-        for _ in range(settle_steps):
+-            self.raw_env.set_command(look_pos, look_quat, base_lin, base_yaw, env_ids=None)
+-            targets = self.body.act(self.body_obs, command)
+-            if getattr(self.body, "drives_arm_directly", False):
+-                self.raw_env.set_arm_joint_targets(targets[:, 12:].clone(), env_ids=None)
+-                body_cmd = getattr(self.body, "body_command", None)
+-                if body_cmd is not None:
+-                    self.raw_env.set_body_command(body_cmd, env_ids=None)
+-            actions = self._targets_to_actions(targets)
+-            self.robot.set_joint_position_target_index(
+-                target=open_targets, joint_ids=self.gripper_ids_t, env_ids=None
+-            )
+-            obs, *_ = self.raw_env.step(actions)
+-            self.body_obs = self._obs_to_body_obs(obs)
+-        # Textures load in the background; on a busy GPU the first frames can stay blank for a while.
++
++        def _stand(steps: int) -> None:
++            for _ in range(steps):
++                self.raw_env.set_command(look_pos, look_quat, base_lin, base_yaw, env_ids=None)
++                targets = self.body.act(self.body_obs, command)
++                if getattr(self.body, "drives_arm_directly", False):
++                    self.raw_env.set_arm_joint_targets(targets[:, 12:].clone(), env_ids=None)
++                    body_cmd = getattr(self.body, "body_command", None)
++                    if body_cmd is not None:
++                        self.raw_env.set_body_command(body_cmd, env_ids=None)
++                actions = self._targets_to_actions(targets)
++                self.robot.set_joint_position_target_index(
++                    target=open_targets, joint_ids=self.gripper_ids_t, env_ids=None
++                )
++                obs, *_ = self.raw_env.step(actions)
++                self.body_obs = self._obs_to_body_obs(obs)
++
++        _stand(settle_steps)
++        # On a busy GPU the first frames can be blank. Rendering again does not help while simulated time
++        # stands still (the camera drops those frames), so keep standing until a picture arrives.
+         deadline = time.monotonic() + float(self.env_cfg["camera_warmup_max_s"])
+         while True:
+             for _ in range(int(self.env_cfg["camera_warmup_renders"])):
+@@ -749,6 +754,7 @@ class RealSkillEnv:
+             state = self._read_state()
+             if any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]) or time.monotonic() > deadline:
+                 break
++            _stand(5)
+         if self.drawer is None:
+             self.object_bbox = self._measure_object_bbox()
+         tol = float(self.env_cfg["object_rest_tolerance_m"])
+diff --git a/policy/manipulation/demo_collection/skill_env.yaml b/policy/manipulation/demo_collection/skill_env.yaml
+index 62c6bf9..f696790 100644
+--- a/policy/manipulation/demo_collection/skill_env.yaml
++++ b/policy/manipulation/demo_collection/skill_env.yaml
+@@ -5,7 +5,7 @@ finger_contact_force_n: 0.5       # filtered finger-object force above this coun
+ record_write_interval_sim_s: 5.0  # flush summary + finished episodes this often in sim time
+ max_episode_steps: 900
+ camera_warmup_renders: 2
+-camera_warmup_max_s: 180         # keep rendering this long while every wrist frame is still blank
++camera_warmup_max_s: 40          # keep standing this long while every wrist frame is still blank
+ video:
+   enabled: true
+   width: 320                    # per-env TiledCamera, low resolution for all

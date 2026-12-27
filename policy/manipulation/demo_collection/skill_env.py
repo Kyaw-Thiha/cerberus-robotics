@@ -726,21 +726,26 @@ class RealSkillEnv:
         open_targets = torch.full(
             (self.num_envs, 2), float(GRIPPER_OPEN_M), dtype=torch.float32, device=self.device
         )
-        for _ in range(settle_steps):
-            self.raw_env.set_command(look_pos, look_quat, base_lin, base_yaw, env_ids=None)
-            targets = self.body.act(self.body_obs, command)
-            if getattr(self.body, "drives_arm_directly", False):
-                self.raw_env.set_arm_joint_targets(targets[:, 12:].clone(), env_ids=None)
-                body_cmd = getattr(self.body, "body_command", None)
-                if body_cmd is not None:
-                    self.raw_env.set_body_command(body_cmd, env_ids=None)
-            actions = self._targets_to_actions(targets)
-            self.robot.set_joint_position_target_index(
-                target=open_targets, joint_ids=self.gripper_ids_t, env_ids=None
-            )
-            obs, *_ = self.raw_env.step(actions)
-            self.body_obs = self._obs_to_body_obs(obs)
-        # Textures load in the background; on a busy GPU the first frames can stay blank for a while.
+
+        def _stand(steps: int) -> None:
+            for _ in range(steps):
+                self.raw_env.set_command(look_pos, look_quat, base_lin, base_yaw, env_ids=None)
+                targets = self.body.act(self.body_obs, command)
+                if getattr(self.body, "drives_arm_directly", False):
+                    self.raw_env.set_arm_joint_targets(targets[:, 12:].clone(), env_ids=None)
+                    body_cmd = getattr(self.body, "body_command", None)
+                    if body_cmd is not None:
+                        self.raw_env.set_body_command(body_cmd, env_ids=None)
+                actions = self._targets_to_actions(targets)
+                self.robot.set_joint_position_target_index(
+                    target=open_targets, joint_ids=self.gripper_ids_t, env_ids=None
+                )
+                obs, *_ = self.raw_env.step(actions)
+                self.body_obs = self._obs_to_body_obs(obs)
+
+        _stand(settle_steps)
+        # On a busy GPU the first frames can be blank. Rendering again does not help while simulated time
+        # stands still (the camera drops those frames), so keep standing until a picture arrives.
         deadline = time.monotonic() + float(self.env_cfg["camera_warmup_max_s"])
         while True:
             for _ in range(int(self.env_cfg["camera_warmup_renders"])):
@@ -749,6 +754,7 @@ class RealSkillEnv:
             state = self._read_state()
             if any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]) or time.monotonic() > deadline:
                 break
+            _stand(5)
         if self.drawer is None:
             self.object_bbox = self._measure_object_bbox()
         tol = float(self.env_cfg["object_rest_tolerance_m"])

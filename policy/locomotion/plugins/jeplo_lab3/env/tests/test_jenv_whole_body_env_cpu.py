@@ -1881,3 +1881,23 @@ def test_v4_flat_play_tests_use_flat_ground_and_reach_arm_like_v1(env_ctx):
     cfg4 = env_ctx.wb_config.load_config("joint_body_v4")
     for key in ("switches", "observation", "robot", "commands", "disturbances"):
         assert cfg4[key] == cfg1[key], f"v4 changed {key}"
+
+
+def test_matrix_to_quaternion_handles_a_mixed_batch_near_180_degrees(env_ctx):
+    """Two or more near-180 degree rows in a larger batch crashed the separate body's tests (S26)."""
+    torch = pytest.importorskip("torch")
+    from policy.locomotion.eval import body_common
+    from policy.locomotion.tasks.precise_body_v1 import whole_body_ik
+
+    q = torch.randn(64, 4, generator=torch.Generator().manual_seed(0), dtype=torch.float64)
+    q[::3, 3] *= 1e-4
+    q = q / q.norm(dim=-1, keepdim=True)
+    rot = whole_body_ik._quat_matrix(q, torch)
+    near = rot.diagonal(dim1=1, dim2=2).sum(-1) < -0.99
+    assert 1 < int(near.sum()) < 64
+    for convert in (
+        env_ctx.mod._quat_from_matrix,
+        body_common._torch_quat_xyzw_from_matrix,
+        lambda m: whole_body_ik._quat_from_matrix(m, torch),
+    ):
+        assert float((1.0 - (convert(rot) * q).sum(-1).abs()).max()) < 1e-9

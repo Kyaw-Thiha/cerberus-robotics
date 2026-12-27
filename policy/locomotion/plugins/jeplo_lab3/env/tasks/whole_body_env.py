@@ -118,7 +118,7 @@ def _quat_from_matrix(rot: torch.Tensor) -> torch.Tensor:
             q_s[sel, j] = (sub[..., j, i] + sub[..., i, j]) / (4.0 * r)
             q_s[sel, k] = (sub[..., k, i] + sub[..., i, k]) / (4.0 * r)
             q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
-        q = torch.where(small.unsqueeze(-1), q_s, q)
+        q[small] = q_s  # q_s holds only the rows that need the fallback
     return _normalize_quat(q)
 
 

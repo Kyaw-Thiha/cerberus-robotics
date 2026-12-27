@@ -81,7 +81,7 @@ def _quat_from_matrix(rot: Any, torch: Any) -> Any:
             q_s[sel, j] = (sub[..., j, i] + sub[..., i, j]) / (4.0 * r)
             q_s[sel, k] = (sub[..., k, i] + sub[..., i, k]) / (4.0 * r)
             q_s[sel, 3] = (sub[..., k, j] - sub[..., j, k]) / (4.0 * r)
-        q = torch.where(small.unsqueeze(-1), q_s, q)
+        q[small] = q_s  # q_s holds only the rows that need the fallback
     return q / torch.linalg.norm(q, dim=-1, keepdim=True).clamp_min(1e-12)
 
 

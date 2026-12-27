@@ -566,6 +566,9 @@ class ObjectLiftExpert:
         path_done: bool, goal_err: float, object_pos: np.ndarray,
     ) -> ExpertCommand:
         dt = float(self.cfg["control_dt_s"])
+        # Count an unbroken hold at full height, like the success test: it may start before the lift ends.
+        rise = float(object_pos[2]) - float(self.start_object_z)
+        self.held_s = self.held_s + dt if rise >= float(self.params["lift_height_m"]) else 0.0
         if self.phase == "lift":
             if not self._grasp_ok(state):
                 return self._finish("drop", base_cmd)
@@ -580,9 +583,6 @@ class ObjectLiftExpert:
         if self.phase == "hold":
             if not self._grasp_ok(state):
                 return self._finish("drop", base_cmd)
-            # Count only an unbroken hold at full height, like the success test.
-            rise = float(object_pos[2]) - float(self.start_object_z)
-            self.held_s = self.held_s + dt if rise >= float(self.params["lift_height_m"]) else 0.0
             if self.held_s >= float(self.params["hold_time_s"]) + float(self.cfg["hold_margin_s"]):
                 return self._finish(None, base_cmd, success=True)
             return base_cmd

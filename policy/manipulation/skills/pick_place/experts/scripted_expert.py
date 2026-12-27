@@ -113,7 +113,11 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
         if self.phase in ("move", "place_descend"):
             if not self._grasp_ok(state):
                 return self._finish("drop", base_cmd)
-            if path_done and goal_err <= pos_tol:
+            if self.phase == "move":
+                self.blocked_s = 0.0
+            elif path_done:
+                self.blocked_s += dt  # a tilted cube reaches the plate before the hand reaches its goal
+            if path_done and (goal_err <= pos_tol or self.blocked_s >= float(self.cfg["place_wait_s"])):
                 self._enter("place_descend" if self.phase == "move" else "open", actual)
             return base_cmd
         if self.phase == "open":

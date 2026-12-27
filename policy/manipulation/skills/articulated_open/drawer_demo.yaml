@@ -45,7 +45,7 @@ script:
   pull_speed_m_s: 0.06
   waypoint_tolerance_m: 0.02
   close_steps: 25
-  hold_margin_s: 0.30
+  hold_margin_s: 0.08
   max_pull_m: 0.28
   back_up_hand_x_m: 0.36          # step backwards while pulling when the hand is closer than this
   back_up_speed_m_s: 0.20          # below 0.2 m/s the body stands still instead of stepping

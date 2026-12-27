@@ -1,0 +1,68 @@
+diff --git a/policy/manipulation/skills/articulated_open/drawer_demo.yaml b/policy/manipulation/skills/articulated_open/drawer_demo.yaml
+index 5911d64..54521ca 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_demo.yaml
++++ b/policy/manipulation/skills/articulated_open/drawer_demo.yaml
+@@ -45,7 +45,7 @@ script:
+   pull_speed_m_s: 0.06
+   waypoint_tolerance_m: 0.02
+   close_steps: 25
+-  hold_margin_s: 0.30
++  hold_margin_s: 0.08
+   max_pull_m: 0.28
+   back_up_hand_x_m: 0.36          # step backwards while pulling when the hand is closer than this
+   back_up_speed_m_s: 0.20          # below 0.2 m/s the body stands still instead of stepping
+diff --git a/policy/manipulation/skills/object_lift/expert.py b/policy/manipulation/skills/object_lift/expert.py
+index b17b1c6..b9a46a9 100644
+--- a/policy/manipulation/skills/object_lift/expert.py
++++ b/policy/manipulation/skills/object_lift/expert.py
+@@ -566,6 +566,9 @@ class ObjectLiftExpert:
+         path_done: bool, goal_err: float, object_pos: np.ndarray,
+     ) -> ExpertCommand:
+         dt = float(self.cfg["control_dt_s"])
++        # Count an unbroken hold at full height, like the success test: it may start before the lift ends.
++        rise = float(object_pos[2]) - float(self.start_object_z)
++        self.held_s = self.held_s + dt if rise >= float(self.params["lift_height_m"]) else 0.0
+         if self.phase == "lift":
+             if not self._grasp_ok(state):
+                 return self._finish("drop", base_cmd)
+@@ -580,9 +583,6 @@ class ObjectLiftExpert:
+         if self.phase == "hold":
+             if not self._grasp_ok(state):
+                 return self._finish("drop", base_cmd)
+-            # Count only an unbroken hold at full height, like the success test.
+-            rise = float(object_pos[2]) - float(self.start_object_z)
+-            self.held_s = self.held_s + dt if rise >= float(self.params["lift_height_m"]) else 0.0
+             if self.held_s >= float(self.params["hold_time_s"]) + float(self.cfg["hold_margin_s"]):
+                 return self._finish(None, base_cmd, success=True)
+             return base_cmd
+diff --git a/policy/manipulation/skills/object_lift/expert.yaml b/policy/manipulation/skills/object_lift/expert.yaml
+index b42cdc4..803a2fe 100644
+--- a/policy/manipulation/skills/object_lift/expert.yaml
++++ b/policy/manipulation/skills/object_lift/expert.yaml
+@@ -21,7 +21,8 @@ fine_pos_tol_m: 0.008
+ close_steps: 30
+ min_early_close_depth_m: 0.02     # box depth that must be between the fingers to close on first contact
+ lift_margin_m: 0.07               # lift to lift_height_m + margin above the settled start height (inside guard reach map)
+-hold_margin_s: 0.2                # hold past hold_time_s so finite sampling still passes
++place_wait_s: 0.6                 # let go this long after the lowering path ends, even if the plate blocks the hand
++hold_margin_s: 0.08                # hold past hold_time_s so finite sampling still passes
+ noise_std_m: 0.003                # small added noise on the commanded hand position
+ noise_std_rad: 0.01               # small random rotation on the commanded quaternion
+ retry_limit: 1
+diff --git a/policy/manipulation/skills/pick_place/experts/scripted_expert.py b/policy/manipulation/skills/pick_place/experts/scripted_expert.py
+index 53aad00..27ee900 100644
+--- a/policy/manipulation/skills/pick_place/experts/scripted_expert.py
++++ b/policy/manipulation/skills/pick_place/experts/scripted_expert.py
+@@ -113,7 +113,11 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
+         if self.phase in ("move", "place_descend"):
+             if not self._grasp_ok(state):
+                 return self._finish("drop", base_cmd)
+-            if path_done and goal_err <= pos_tol:
++            if self.phase == "move":
++                self.blocked_s = 0.0
++            elif path_done:
++                self.blocked_s += dt  # a tilted cube reaches the plate before the hand reaches its goal
++            if path_done and (goal_err <= pos_tol or self.blocked_s >= float(self.cfg["place_wait_s"])):
+                 self._enter("place_descend" if self.phase == "move" else "open", actual)
+             return base_cmd
+         if self.phase == "open":

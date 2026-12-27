@@ -264,7 +264,6 @@ def test_skill_env_pure_helpers_and_look_pose():
     assert cfg["finger_contact_force_n"] > 0.0
 
 
-
 def test_list_variants_prints_json_and_variant_names_are_valid():
     from policy.manipulation.skills.object_lift import expert as expert_mod
 

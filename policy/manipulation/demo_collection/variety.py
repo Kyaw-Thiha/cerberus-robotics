@@ -1,9 +1,6 @@
-"""Variety generator for demo scenes (pure numpy). Nothing is recorded here.
+"""Variety generator for demo scenes (pure numpy; nothing is recorded here).
 
-Each episode draws its cell on the test-area grid (the scene list supplies the cells and
-the cell layout sampler), a robot start within 10 cm and 15 degrees, and simulator-only
-variation: weight, friction, mild light and table colour, and a small hand push in a third
-of episodes. The script-facing layout never contains the object's weight.
+Varies cell, robot start (10 cm, 15 deg) and simulator-only weight/friction/light/colour; layouts never hold weight.
 """
 
 from __future__ import annotations

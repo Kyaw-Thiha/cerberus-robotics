@@ -1254,6 +1254,7 @@ def test_probe_films_20_steps_writes_png_and_black_replay_is_flagged(tmp_path, m
     import policy.locomotion.core.script_utils as script_utils
 
     monkeypatch.setattr(script_utils, "point_viewport_at_env", lambda raw_env, env_index: None)
+    monkeypatch.setattr(script_utils, "wait_for_viewport", lambda raw_env: None)
     normal = np.tile(np.linspace(0, 255, 48, dtype=np.uint8)[None, :, None], (32, 1, 3))
     monkeypatch.setattr(script_utils, "capture_viewport_frame", lambda raw_env: normal.copy())
     clip = {"name": "standing_normal__ep0000__reached", "scenario": "standing_normal", "episode_id": 0}

@@ -828,17 +828,17 @@ def run_scenario(
         "body_height_m": body_height,
         "log": run["log"],
     }
+
+    def _cmd_err(measured: np.ndarray, cmd: np.ndarray) -> dict[str, Any] | None:
+        if not bool(active.any()):
+            return None
+        vals = np.abs(np.asarray(measured, dtype=np.float64) - cmd)[active]
+        return {"median": float(np.median(vals)), "p90": float(np.percentile(vals, 90))}
+
     if "body_roll_cmd" in command:
         cmd_roll = np.asarray(command["body_roll_cmd"], dtype=np.float64)[:, :n]
         cmd_pitch = np.asarray(command["body_pitch_cmd"], dtype=np.float64)[:, :n]
         cmd_height = np.asarray(command["body_height_cmd"], dtype=np.float64)[:, :n]
-        active_cmd = active
-
-        def _cmd_err(measured: np.ndarray, cmd: np.ndarray) -> dict[str, Any] | None:
-            if not bool(active_cmd.any()):
-                return None
-            vals = np.abs(np.asarray(measured, dtype=np.float64) - cmd)[active_cmd]
-            return {"median": float(np.median(vals)), "p90": float(np.percentile(vals, 90))}
 
         result["body_command_errors"] = {
             "body_roll_error_rad": _cmd_err(rolls, cmd_roll),
@@ -857,18 +857,10 @@ def run_scenario(
             result["precise_ik"] = results_precise
     elif run.get("body_command_path") is not None:
         cmd_path = np.asarray(run["body_command_path"], dtype=np.float64)[:, :n]
-        active_cmd = active
-
-        def _cmd_err_live(measured: np.ndarray, cmd: np.ndarray) -> dict[str, Any] | None:
-            if not bool(active_cmd.any()):
-                return None
-            vals = np.abs(np.asarray(measured, dtype=np.float64) - cmd)[active_cmd]
-            return {"median": float(np.median(vals)), "p90": float(np.percentile(vals, 90))}
-
         result["body_command_errors"] = {
-            "body_roll_error_rad": _cmd_err_live(rolls, cmd_path[:, :, 0]),
-            "body_pitch_error_rad": _cmd_err_live(pitches, cmd_path[:, :, 1]),
-            "body_height_error_m": _cmd_err_live(heights, cmd_path[:, :, 2]),
+            "body_roll_error_rad": _cmd_err(rolls, cmd_path[:, :, 0]),
+            "body_pitch_error_rad": _cmd_err(pitches, cmd_path[:, :, 1]),
+            "body_height_error_m": _cmd_err(heights, cmd_path[:, :, 2]),
             "n_samples": n_samples,
             "command_source": "hand target -> live whole-body IK (separate body)",
             "definitions": {

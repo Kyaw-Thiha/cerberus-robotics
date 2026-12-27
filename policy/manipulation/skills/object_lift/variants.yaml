@@ -1,6 +1,5 @@
-# Up to three script variants per skill. Name one on the runner command line with --variant.
-# Variant-picking tries (20 each) use the "variant_pick" seed list; the best variant's 50
-# counted tries use the disjoint "counted" seed list.
+# Up to three script variants per skill; pick one with --variant.
+# variant_pick tries (20 each) choose the variant; its 50 counted tries use the disjoint counted list.
 skills:
   floor_pick:
     nominal:

@@ -660,7 +660,7 @@ def _replay_body(
     def _capture(raw: Any, step: int) -> None:
         _update_scene(raw, env_id, markers, video_cfg)
         if not frames:
-            wait_for_viewport(raw)
+            wait_for_viewport(raw)  # textures load slowly; wait for a picture before the first capture
         frame = _frame_uint8(capture_viewport_frame(raw))
         frames.append(frame)
         capture_steps.append(int(step))

@@ -7,7 +7,7 @@ approach_speed_m_s: 0.25
 descend_speed_m_s: 0.08
 lift_speed_m_s: 0.08
 grasp_z_offset_m: 0.0             # candidate height is chosen by the grasp chooser
-# Retained for the S25 whole-body IK demo path and its table test.
+# Used by the whole-body IK demo path and its table test.
 grasp_pitch_table:
   - {max_distance_m: 0.45, pitch_deg: 60.0}
   - {max_distance_m: 0.80, pitch_deg: 45.0}

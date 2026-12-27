@@ -1,10 +1,6 @@
-"""Batched live whole-body IK at the control rate for the separate body.
+"""Batched live whole-body IK for the separate body; quaternions are xyzw.
 
-Inputs are the heading-frame hand target, the MEASURED body roll, pitch and height, and the stored
-last solution. Outputs are arm joint targets plus preferred body roll, pitch and height commands.
-Quaternions are xyzw. The arm is solved against the measured body so it compensates for legs that
-stand too low or lean; the body pose prefers level at nominal height and only crouches or leans
-when the arm alone cannot reach comfortably.
+The arm is solved against the MEASURED body; the body pose prefers level at nominal height.
 """
 
 from __future__ import annotations
@@ -196,6 +192,7 @@ class LiveBodyIK:
                     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
                     poses = data.get("look_poses") or {}
                     if isinstance(poses, Mapping):
+                        # One look pose is enough as an extra seed.
                         for values in poses.values():
                             if len(values) == len(self.arm_names):
                                 seeds.append(self._vec([float(v) for v in values]).clamp(min=self.soft_low, max=self.soft_high))
@@ -410,9 +407,6 @@ class LiveBodyIK:
         ori_err = _rotation_angle(target_rot, rot_b @ rot_arm)
         return pos_err, ori_err
 
-    def _near_limits(self, q: torch.Tensor) -> torch.Tensor:
-        return ((q < self.soft_low + self.margin) | (q > self.soft_high - self.margin)).any(dim=-1)
-
     # ---- public solve ------------------------------------------------------------------------
     def solve(
         self,
@@ -561,6 +555,7 @@ class LiveBodyIK:
                         torch.full_like(h_b, self.nominal_height),
                         h_b,
                     )
+                    # Refine bad solves warm; retry from seeds when the target jumped or the row is fresh.
                     bad = (pe_b > solved_tol_pos) | (ae_b > solved_tol_ori)
                     if bool(bad.any()):
                         bad_local = torch.nonzero(bad, as_tuple=False).squeeze(-1)

@@ -132,14 +132,8 @@ ARX5_FINGER_JOINT_ORIGINS_LINK6: dict[str, tuple[float, float, float]] = {
     "joint7": (0.08657, 0.024896, -0.0002436),
     "joint8": (0.08657, -0.0249, -0.00024366),
 }
-# Collision boxes derived from the X5A STL collision meshes (third_party/arx-model/X5/X5A/meshes)
-# in the TCP (eef_link) frame: TCP is link6 translated by GO2_ARX5_TCP_OFFSET_XYZ. Finger boxes
-# are at q=0; joint7 slides +y and joint8 -y by their prismatic joint value (GRIPPER_OPEN_M open).
-# Link5 is transformed to link6 at joint6=0 via the URDF joint6 origin/rpy (x -0.02895, y/z flipped).
-# Each entry is (center_xyz_m, half_extents_xyz_m). Source bounds:
-# link6 x[0,0.084] y[-0.087,0.087] z[-0.030,0.0303]; link7 x[-0.0186,0.071] y[-0.0764,0.0125]
-# z[-0.0303,0.0307] (split at x=0.015); link8 mirror; link5 x[-0.031,0.032] y[-0.0309,0.031]
-# z[0.002,0.1151].
+# Collision boxes (center_xyz_m, half_extents_xyz_m) in the TCP (eef_link) frame from the X5A STL meshes.
+# Source: third_party/arx-model/X5/X5A/meshes. Fingers at q=0 slide +-y with joint7/8; link5 at joint6=0.
 ARX5_GRIPPER_BOXES_TCP_M: dict[str, tuple[tuple[float, float, float], tuple[float, float, float]]] = {
     # link6 split along x into mesh slices so the wide bracket does not widen the front face.
     "palm_rear": ((-0.1402, 0.0, 0.0), (0.009, 0.0285, 0.0285)),

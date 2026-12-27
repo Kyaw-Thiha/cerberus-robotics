@@ -1,4 +1,4 @@
-"""Command guard: pulls hand targets into the S24 reachable map and limits target speed and turn rate."""
+"""Command guard: pulls hand targets into the reachable table and limits target speed and turn rate."""
 
 from __future__ import annotations
 
@@ -129,11 +129,7 @@ def _bilinear(matrix: np.ndarray, z_grid: np.ndarray, psi_grid: np.ndarray,
 
 
 def _pull_reachable(pos: Any, cfg: CommandGuardConfig) -> np.ndarray:
-    """Nearest point in the single reach table; targets inside are unchanged.
-
-    Cylindrical clamp: z into the height grid, azimuth into the direction grid, then radius
-    into the bilinearly interpolated least/greatest radius at that (z, azimuth).
-    """
+    """Nearest point in the single reach table: clamp z, azimuth and radius into the bounds."""
     if hasattr(pos, "detach"):
         arr = pos.detach().cpu().numpy()
     else:
@@ -240,6 +236,7 @@ class CommandGuard:
             raise ValueError(f"hand_pos batch {pos.shape[0]} != hand_quat batch {quat.shape[0]}")
         quat = _normalize_quat(quat.copy())
         n = pos.shape[0]
+        # Cache the reachable target so repeated identical commands skip the table lookup.
         if (self._want_cache is not None and self._want_cache[0].shape == pos.shape
                 and np.array_equal(self._want_cache[0], pos) and np.array_equal(self._want_cache[1], quat)):
             want_pos, want_quat = self._want_cache[2], self._want_cache[3]

@@ -379,13 +379,9 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         phases: dict[str, tuple[list[bool], list[float]]] = {
             "stand": ([], []), "crouch": ([], []), "slow_walk": ([], []),
         }
-        state = states[0]
-
         def _run(name: str, pos: np.ndarray, lin: np.ndarray | None, steps: int) -> None:
-            nonlocal state
             for _ in range(steps):
                 step_states, fallen = real_env.step([_cmd(pos, lin)] * MIN_ENVS)
-                state = step_states[0]
                 tilt = float(demo_env.tilt_deg_from_quat(np.asarray(step_states[0]["root_quat_world"], dtype=float)))
                 phases[name][0].append(bool(fallen[0]))
                 phases[name][1].append(tilt)

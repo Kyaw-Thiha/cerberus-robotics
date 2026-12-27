@@ -9,10 +9,10 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import sys
-import traceback
 import os
+import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -47,7 +47,7 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         card = common.load_card(name)
         bodies[name] = {
             "card": card["_path"],
-            "checkpoint": _checkpoint_for(args, name) or card["checkpoint_path"],
+            "checkpoint": videos.body_test_mod.checkpoint_for(args, name) or card["checkpoint_path"],
             "task_config": card.get("task_config"),
         }
     suffix = "side_by_side" if args.side_by_side and len(args.body) > 1 else None
@@ -71,20 +71,6 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         "outputs": outs,
         "markers": "asked target = red ball and target axes; real hand = hand axes (body_videos.py helpers)",
     }
-
-
-def _checkpoint_for(args: argparse.Namespace, body: str) -> str | None:
-    if not args.checkpoint:
-        return None
-    default = None
-    per_body: dict[str, str] = {}
-    for item in args.checkpoint:
-        if "=" in str(item):
-            name, path = str(item).split("=", 1)
-            per_body[name] = path
-        else:
-            default = str(item)
-    return per_body.get(body, default)
 
 
 def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
@@ -130,7 +116,7 @@ def _record_body(
     )
     body = common.load_body_backend(
         body_name,
-        checkpoint=_checkpoint_for(args, body_name),
+        checkpoint=videos.body_test_mod.checkpoint_for(args, body_name),
         device=str(env.device),
         random_init=args.random_init,
     )
@@ -163,7 +149,7 @@ def _record_body(
             return
         videos._update_scene(raw, 0, markers, video_cfg)
         if not frames:
-            wait_for_viewport(raw)
+            wait_for_viewport(raw)  # textures load slowly; wait for a picture before the first capture
         frame = videos._frame_uint8(capture_viewport_frame(raw))
         lines = [
             f"{body_name} 2 cm hand target jump",

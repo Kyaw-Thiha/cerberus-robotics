@@ -103,10 +103,7 @@ def _ids(value: Any, device: torch.device) -> torch.Tensor:
 
 
 class WeightEstimator:
-    """Holds one filtered payload estimate per robot; feed its output into the arm gravity help.
-
-    State is per robot and only the reset rows are cleared. With the switch off every output is zero.
-    """
+    """Per-robot filtered payload estimate for arm gravity help; zero outputs when off."""
 
     def __init__(self, config: WeightEstimatorConfig | None = None, *, urdf_path: str | Path | None = None) -> None:
         self.config = load_config() if config is None else config

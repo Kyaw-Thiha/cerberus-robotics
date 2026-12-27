@@ -1,8 +1,6 @@
-"""Drawer skill entry for the shared whole-body demo path (scene, script expert, teacher path).
+"""Drawer skill entry for the shared whole-body demo path (pure numpy helpers, script expert).
 
-Pure numpy helpers and the script follower are CPU-testable; Isaac Lab objects are built inside
-``configure_scene`` only. Frames: hand commands are in the whole-body heading frame (x forward,
-z up, quaternion xyzw). The handle pose comes from the Lab cabinet_frame offset frame.
+Hand commands are in the heading frame (x fwd, z up, xyzw); handle pose is in the Lab cabinet_frame.
 """
 
 from __future__ import annotations
@@ -140,7 +138,7 @@ def layout_cell(layout: Mapping[str, Any], path: str | Path | None = None) -> tu
     return row, col
 
 
-def env_local_layout(layout_in: Mapping[str, Any], path: str | Path | None = None) -> dict[str, Any]:
+def env_local_layout(layout_in: Mapping[str, Any]) -> dict[str, Any]:
     base = np.asarray(layout_in["robot_pos"], dtype=float)
     cab = np.asarray(layout_in["cabinet_pos"], dtype=float)
     return {
@@ -607,18 +605,6 @@ def _fraction(state: Mapping[str, Any], lower: Any, upper: Any) -> float:
     if span <= 0.0:
         raise ValueError(f"drawer joint upper ({hi}) must be > lower ({lo})")
     return (_scalar(state["drawer_joint_pos"]) - lo) / span
-
-
-def _handle_frame_pose(handle_pos: Any, handle_quat: Any, cfg: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    pos = np.asarray(handle_pos, dtype=float).reshape(3)
-    quat = quat_normalize(handle_quat)
-    h = quat_to_matrix(quat)
-    axis = np.asarray(cfg["drawer_axis_in_handle_frame"], dtype=float)
-    axis = axis / np.linalg.norm(axis)
-    outward = h @ axis
-    outward = outward / np.linalg.norm(outward)
-    hand_quat = quat_mul(quat, cfg["hand_quat_in_handle_frame_xyzw"])
-    return pos, outward, quat_normalize(hand_quat)
 
 
 class DrawerScriptExpert:

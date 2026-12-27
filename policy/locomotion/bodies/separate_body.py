@@ -1,9 +1,6 @@
 """Separate-body backend: leg policy + batched live whole-body IK for the arm and body pose.
 
-Same ``reset``/``act`` protocol as the joint body. Inputs are the policy observation (legs), the
-10-D hand-pose/base-velocity command and measured body pose sensors; outputs are 18 joint targets.
-The arm is driven directly by IK (``drives_arm_directly``), and the IK's preferred body pose is
-exposed as ``body_command`` for the env so the legs follow the IK's roll, pitch and height.
+Same protocol as the joint body; IK drives the arm and exposes its body pose as body_command.
 """
 
 from __future__ import annotations
@@ -116,6 +113,7 @@ class SeparateBody(_joint.JointBodyV1):
                 if aq_t.shape != (n, 6):
                     raise ValueError(f"arm_joint_pos sensor must be ({n},6), got {tuple(aq_t.shape)}")
                 arm_q = aq_t
+            # arm_locked wins; otherwise arm_mode from the sensors, then the card default.
             lock = sensor_map.get("arm_locked")
             if lock is not None:
                 lock_t = _as_tensor(lock).to(torch.long)
@@ -180,6 +178,7 @@ class SeparateBody(_joint.JointBodyV1):
         self.last_ik = out
         # Run the IK before the leg network and show the legs this step's IK body command.
         patched_policy_obs = self._write_body_command_obs(policy_obs_t, out)
+        # Keep the observation container shape; the leg policy reads the "policy" frame.
         if isinstance(obs, Mapping):
             patched_obs = dict(obs)
             patched_obs["policy"] = patched_policy_obs

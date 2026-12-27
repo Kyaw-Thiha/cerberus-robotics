@@ -134,7 +134,7 @@ def test_separate_training_config_differs_only_in_name_and_task_config():
         assert new == ALLOWED_TRAINING_DIFFS[key]
 
 
-# ---- S26: separate_body_v2 vs joint_body_v5 and the commanded-height weight --------------------
+# ---- separate_body_v2 vs joint_body_v5 and the commanded-height weight --------------------------
 ALLOWED_TASK_DIFFS_V2: dict[str, object] = {
     "name": "separate_body_v2",
     "switches.hand_goal_seen": False,
@@ -250,6 +250,7 @@ def test_height_weight_costs_7cm_as_much_as_025ms_speed_error():
     cap = float(v2["rewards"]["body_height_tracking"]["cap_m"])
     assert cap == pytest.approx(0.10)
     assert "body_height_tracking" not in v1["rewards"]
+    # Flat-ground reward ceiling per second; capped v2 penalties must stay below it.
     positive_ceiling = 7.45
     for err in (0.0, 0.03, 0.07, 0.10, 0.18):
         capped_cost = -w2 * (min(err, cap) ** 2)

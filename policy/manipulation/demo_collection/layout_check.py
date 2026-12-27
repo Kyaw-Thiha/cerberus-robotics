@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from policy.manipulation.demo_collection import scenes
+from policy.manipulation.eval.harness import wilson_interval
 from policy.manipulation.go2_arx5_stack import layout as layout_mod
 from policy.manipulation.skills.object_lift import grasp_chooser as chooser
 
@@ -17,14 +18,14 @@ ROBOT_BASE_RADIUS_M = 0.25
 Z_TOL_M = 0.002
 
 
-def _heading_pose(skill: str, lay: dict[str, Any]) -> tuple[np.ndarray, float, np.ndarray]:
+def _heading_pose(lay: dict[str, Any]) -> tuple[np.ndarray, float]:
     base = np.asarray(lay["robot_pos"], dtype=float)
     obj = np.asarray(lay["object_pos"], dtype=float)
     yaw = float(lay["robot_yaw"])
     c, s = math.cos(-yaw), math.sin(-yaw)
     dx, dy = obj[0] - base[0], obj[1] - base[1]
     obj_heading = np.array([c * dx - s * dy, s * dx + c * dy, obj[2] - NOMINAL_HEIGHT_M])
-    return obj_heading, yaw, base
+    return obj_heading, yaw
 
 
 def _boxes_overlap(ax: float, ay: float, ahx: float, ahy: float, bx: float, by: float, bhx: float, bhy: float) -> bool:
@@ -64,7 +65,7 @@ def check_scene(skill: str, lay: dict[str, Any]) -> dict[str, Any]:
                 scenes.PICK_PLACE_OBJECT_X_RANGE[0] - 1e-9 <= local_x <= scenes.PICK_PLACE_OBJECT_X_RANGE[1] + 1e-9
                 and scenes.PICK_PLACE_OBJECT_Y_RANGE[0] - 1e-9 <= local_y <= scenes.PICK_PLACE_OBJECT_Y_RANGE[1] + 1e-9
             )
-        # Object footprint must sit over the table top and should not overlap the robot base.
+        # Object footprint must sit over the table top (pick_place also rejects plate overlap).
         table_x = (layout_mod.TABLE_FRONT_X, layout_mod.TABLE_FRONT_X + layout_mod.TABLE_DEPTH_X)
         no_overlap = (
             float(obj[2]) - height / 2.0 >= support_z - Z_TOL_M
@@ -82,7 +83,7 @@ def check_scene(skill: str, lay: dict[str, Any]) -> dict[str, Any]:
             ):
                 no_overlap = False
 
-    obj_heading, robot_yaw, _base = _heading_pose(skill, lay)
+    obj_heading, robot_yaw = _heading_pose(lay)
     support_heading = support_z - NOMINAL_HEIGHT_M
     scene = chooser.scene_geometry(
         obj_heading,
@@ -105,21 +106,11 @@ def check_scene(skill: str, lay: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def wilson_interval(successes: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
-    if n <= 0:
-        return 0.0, 1.0
-    p = successes / n
-    denom = 1.0 + z * z / n
-    centre = (p + z * z / (2.0 * n)) / denom
-    half = z * math.sqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n)) / denom
-    return max(0.0, centre - half), min(1.0, centre + half)
-
-
 def check_skill(skill: str, layouts: Sequence[dict[str, Any]]) -> dict[str, Any]:
     rows = [check_scene(skill, lay) for lay in layouts]
     n = len(rows)
     counts = {key: sum(1 for r in rows if r[key]) for key in ("on_surface", "inside_area", "no_overlaps", "grasp_exists", "valid")}
-    lo, hi = wilson_interval(counts["grasp_exists"], n)
+    lo, hi = wilson_interval(counts["grasp_exists"], n, z=1.959963984540054)
     rejection_totals: dict[str, int] = {}
     cell_counts: dict[str, dict[str, int]] = {}
     for lay, row in zip(layouts, rows):

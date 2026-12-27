@@ -1,8 +1,7 @@
-"""Arm camera check on saved skill demo motions (CPU, no simulator).
+"""Arm camera check on saved skill demo HDF5 episodes (CPU, projection only, no occlusion).
 
-Reads the HDF5 episodes written by ``scripts/box_g/run_skill_demos.py`` and projects the target
-and both fingertips through the selected policy camera. Occlusion by the arm, gripper or scene
-is not modelled: this is a projection check from saved poses and camera optics.
+Projects the target and fingertips through the selected policy camera; reads episodes written by
+scripts/box_g/run_skill_demos.py.
 """
 
 from __future__ import annotations
@@ -32,6 +31,11 @@ from common.cerberus_description.sensors.arm_camera_config import (
 )
 from common.cerberus_eval.camera_rig import quat_from_matrix
 from policy.interfaces.arx5_kinematics import forward_kinematics, load_arx5_chain
+from policy.manipulation.datasets.obs_spec import (
+    quat_conjugate as quat_conj,
+    quat_mul,
+    quat_rotate as _obs_quat_rotate,
+)
 from policy.manipulation.demo_collection.skill_runner import camera_pose_frozen
 from policy.manipulation.eval.harness import wilson_interval
 from scripts.box import camera_stills
@@ -66,29 +70,6 @@ STRIP_LABELS = ("start", "halfway", "10cm", "grasp", "lift")
 FROZEN_CAMERA_STATUS = "INVALID: camera position frozen"
 
 
-def quat_mul(a: Any, b: Any) -> np.ndarray:
-    """Quaternion product xyzw, broadcasting over leading dimensions."""
-    a_arr = np.asarray(a, dtype=float)
-    b_arr = np.asarray(b, dtype=float)
-    ax, ay, az, aw = np.moveaxis(a_arr, -1, 0)
-    bx, by, bz, bw = np.moveaxis(b_arr, -1, 0)
-    return np.stack(
-        [
-            aw * bx + ax * bw + ay * bz - az * by,
-            aw * by - ax * bz + ay * bw + az * bx,
-            aw * bz + ax * by - ay * bx + az * bw,
-            aw * bw - ax * bx - ay * by - az * bz,
-        ],
-        axis=-1,
-    )
-
-
-def quat_conj(q: Any) -> np.ndarray:
-    arr = np.asarray(q, dtype=float).copy()
-    arr[..., :3] *= -1.0
-    return arr
-
-
 def quat_normalize(q: Any) -> np.ndarray:
     arr = np.asarray(q, dtype=float)
     norm = np.linalg.norm(arr, axis=-1, keepdims=True)
@@ -98,13 +79,8 @@ def quat_normalize(q: Any) -> np.ndarray:
 
 
 def quat_rotate(q: Any, v: Any) -> np.ndarray:
-    """Rotate vector(s) by quaternion(s) xyzw; leading dimensions broadcast."""
-    qn = quat_normalize(q)
-    vec = np.asarray(v, dtype=float)
-    q_xyz = qn[..., :3]
-    w = qn[..., 3:4]
-    t = 2.0 * np.cross(q_xyz, vec)
-    return vec + w * t + np.cross(q_xyz, t)
+    """Rotate vector(s) by xyzw quaternion(s) after normalizing."""
+    return _obs_quat_rotate(quat_normalize(q), np.asarray(v, dtype=float))
 
 
 def world_quat_to_ros(q: Any) -> np.ndarray:

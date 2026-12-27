@@ -1808,6 +1808,7 @@ def run_eval_loop(
     initial_z = None
     env_fall_steps = 0
     body_obs = {"policy": policy_obs, "depth": depth} if depth is not None else policy_obs
+    # Bodies that drive the arm directly also command the body pose; log it for eval.
     record_body_command = bool(getattr(body, "drives_arm_directly", False))
     body_command_path = (
         torch.zeros((steps, num_envs, 3), dtype=torch.float32, device=device) if record_body_command else None

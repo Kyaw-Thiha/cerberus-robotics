@@ -1,9 +1,7 @@
 extends: joint_body_v5
 
-# Separate-body control condition (design doc 6.3): the same whole-body task with the hand goal
-# hidden, hand rewards off, an independently moving arm and independently sampled body commands.
-# v2 keeps v5's arm gravity help and raises the commanded-height weight so 7 cm too low costs about
-# as much per second as a 0.25 m/s walking-speed error.
+# Separate-body condition (design doc 6.3): hidden hand goal, hand rewards off, independent body commands.
+# v2 keeps v5's arm gravity help and raises the height weight so 7 cm low ~ 0.25 m/s speed error.
 name: separate_body_v2
 
 switches:

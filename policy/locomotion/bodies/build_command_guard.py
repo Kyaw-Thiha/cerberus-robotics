@@ -1,15 +1,6 @@
-"""Build policy/locomotion/bodies/configs/command_guard.yaml (one training-based reach table).
+"""Build policy/locomotion/bodies/configs/command_guard.yaml, the training-based reach table.
 
-Run with the CPU torch venv (live-IK choices during skill support collection need torch):
-    PYTHONPATH=$PWD ~/.local/state/coordinate/cerberus-robotics-20261221-022641/scratch/venv_lr071/bin/python \
-        policy/locomotion/bodies/build_command_guard.py
-
-The table has least/greatest radius per height z and direction psi, plus per-height psi limits.
-It is built from TRAINING targets only: pool low/high/floor, reachable pose-set perturbation balls,
-look and stowed/zero poses. For each direction the gap between training height bands is linearly
-filled over z; nothing extends beyond the training height or direction range. Skill points that
-still fall outside are extended by their need and listed in the YAML header / report.
-The bounds are lightly smoothed (support-aware) so slow paths along edges have no jumps.
+Rebuild with the CPU torch venv: PYTHONPATH=$PWD <venv>/bin/python policy/locomotion/bodies/build_command_guard.py
 """
 from __future__ import annotations
 
@@ -60,6 +51,7 @@ def training_points() -> dict[str, np.ndarray]:
     keep = np.abs(poses[:, 0]) <= math.radians(float(reach["joint1_limit_deg"]))
     keep &= pos[:, 0] - radius > float(cfg["targets"]["x_min_m"])
     centers = pos[keep]
+    # Fibonacci-sphere directions around each reachable pose center.
     golden = math.pi * (3.0 - math.sqrt(5.0))
     dirs = []
     for k in range(128):

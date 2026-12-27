@@ -13,7 +13,7 @@ def _heading(layout):
     yaw = float(layout["robot_yaw"])
     c, s = math.cos(-yaw), math.sin(-yaw)
     dx, dy = obj[0] - base[0], obj[1] - base[1]
-    return np.array([c * dx - s * dy, s * dx + c * dy, obj[2] - 0.38])
+    return np.array([c * dx - s * dy, s * dx + c * dy, obj[2] - expert_mod.NOMINAL_BASE_HEIGHT_M])
 
 
 def _state(obj, ee, contact=(False, False), quat=None, fallen=False):
@@ -263,7 +263,7 @@ def test_pick_place_shares_grasp_phases_and_between_fingertips_check():
 
 
 def test_descend_closes_on_contact_only_for_a_deep_box():
-    """The sugar box stopped the hand 14 mm short and was pushed over; a round can slips out instead (S26)."""
+    """A deep box closes on first contact; a round can slips out instead."""
     obj = np.array([0.42, 0.0, 0.0])
     for skill, contact, phase in (
         ("counter_pick", (True, False), "close"),

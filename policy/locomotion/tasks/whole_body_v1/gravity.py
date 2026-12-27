@@ -520,19 +520,12 @@ def _write_effort_targets(robot, target: torch.Tensor, joint_ids: torch.Tensor, 
 
 
 def _selected_param(value, name: str, rows: torch.Tensor | None, total_n: int, dtype, device) -> torch.Tensor:
+    """Select the full-env vector down to `rows` before the per-row shape check."""
     n_rows = total_n if rows is None else int(rows.numel())
     tensor = torch.as_tensor(value, dtype=dtype, device=device)
-    if tensor.numel() == 1:
-        tensor = tensor.reshape(1).expand(n_rows)
-    elif tensor.ndim != 1:
-        raise ValueError(f"{name} must be a scalar or a 1-D tensor, got {tuple(tensor.shape)}")
-    elif rows is not None and tensor.shape[0] == total_n and n_rows != total_n:
+    if tensor.ndim == 1 and rows is not None and tensor.shape[0] == total_n and n_rows != total_n:
         tensor = tensor[rows]
-    elif tensor.shape[0] != n_rows:
-        raise ValueError(f"{name} length {tensor.shape[0]} != {n_rows} rows")
-    if bool((tensor < 0).any()):
-        raise ValueError(f"{name} must be non-negative")
-    return tensor
+    return _row_param(tensor, name, n_rows, dtype, device)
 
 
 def apply_arm_gravity_compensation(

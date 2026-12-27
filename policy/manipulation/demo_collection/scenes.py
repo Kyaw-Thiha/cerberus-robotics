@@ -14,11 +14,8 @@ import numpy as np
 
 from policy.manipulation.go2_arx5_stack import layout
 
-# YCB files lie down (height along y, thickness along z): upright_quat_xyzw stands them up.
-# Pick objects not used by drawer, pick_place or place. Both come from Arena's YCB library
-# (third_party/IsaacLab-Arena/isaaclab_arena/assets/object_library.py, ISAAC_NUCLEUS_DIR paths)
-# and fit the 0.088 m gripper opening across their narrow side. Dimensions are in the upright
-# frame; the runner prints the simulator's spawned bbox and flags >5 mm differences.
+# YCB objects from Arena's object_library (third_party/IsaacLab-Arena, ISAAC_NUCLEUS_DIR paths) lie
+# down; upright_quat_xyzw stands them up. Upright-frame sizes must fit the 0.088 m gripper opening.
 OBJECT_SPECS: dict[str, dict[str, Any]] = {
     "tomato_soup_can": {
         "usd_path": "{ISAAC_NUCLEUS_DIR}/Props/YCB/Axis_Aligned_Physics/005_tomato_soup_can.usd",
@@ -230,30 +227,30 @@ def shuffled_demo_seeds(skill: str) -> tuple[int, ...]:
     return tuple(int(DEMO_SEEDS[i]) for i in picked + rest)
 
 
-def layout_cell(skill: str, layout: dict[str, Any]) -> tuple[int, int]:
+def layout_cell(skill: str, lay: dict[str, Any]) -> tuple[int, int]:
     """(row, col) in the 5x5 area grid for a sampled layout (row-major bounds)."""
     if skill == "drawer":
-        return _drawer_demo().layout_cell(layout)
+        return _drawer_demo().layout_cell(lay)
     if skill == "floor_pick":
-        u = (float(layout["grasp_distance_m"]) - FLOOR_DISTANCE_RANGE_M[0]) / (
+        u = (float(lay["grasp_distance_m"]) - FLOOR_DISTANCE_RANGE_M[0]) / (
             FLOOR_DISTANCE_RANGE_M[1] - FLOOR_DISTANCE_RANGE_M[0]
         )
-        v = (float(layout["grasp_angle_deg"]) - FLOOR_ANGLE_RANGE_DEG[0]) / (
+        v = (float(lay["grasp_angle_deg"]) - FLOOR_ANGLE_RANGE_DEG[0]) / (
             FLOOR_ANGLE_RANGE_DEG[1] - FLOOR_ANGLE_RANGE_DEG[0]
         )
     elif skill == "counter_pick":
         base = COUNTER_ROBOT_XY
-        u = (float(layout["object_pos"][0]) - base[0] - layout_mod().CUBE_X_RANGE[0]) / (
-            layout_mod().CUBE_X_RANGE[1] - layout_mod().CUBE_X_RANGE[0]
+        u = (float(lay["object_pos"][0]) - base[0] - layout.CUBE_X_RANGE[0]) / (
+            layout.CUBE_X_RANGE[1] - layout.CUBE_X_RANGE[0]
         )
-        v = (float(layout["object_pos"][1]) - base[1] - layout_mod().CUBE_Y_RANGE[0]) / (
-            layout_mod().CUBE_Y_RANGE[1] - layout_mod().CUBE_Y_RANGE[0]
+        v = (float(lay["object_pos"][1]) - base[1] - layout.CUBE_Y_RANGE[0]) / (
+            layout.CUBE_Y_RANGE[1] - layout.CUBE_Y_RANGE[0]
         )
     elif skill == PICK_PLACE_SKILL:
-        u = (float(layout["object_pos"][0]) - PICK_PLACE_OBJECT_X_RANGE[0]) / (
+        u = (float(lay["object_pos"][0]) - PICK_PLACE_OBJECT_X_RANGE[0]) / (
             PICK_PLACE_OBJECT_X_RANGE[1] - PICK_PLACE_OBJECT_X_RANGE[0]
         )
-        v = (float(layout["object_pos"][1]) - PICK_PLACE_OBJECT_Y_RANGE[0]) / (
+        v = (float(lay["object_pos"][1]) - PICK_PLACE_OBJECT_Y_RANGE[0]) / (
             PICK_PLACE_OBJECT_Y_RANGE[1] - PICK_PLACE_OBJECT_Y_RANGE[0]
         )
     else:
@@ -261,12 +258,6 @@ def layout_cell(skill: str, layout: dict[str, Any]) -> tuple[int, int]:
     col = int(min(4, max(0, math.floor(u * 5))))
     row = int(min(4, max(0, math.floor(v * 5))))
     return row, col
-
-
-def layout_mod():
-    from policy.manipulation.go2_arx5_stack import layout as layout_mod
-
-    return layout_mod
 
 
 def nested_demo_subsets(skill: str) -> dict[int, tuple[int, ...]]:

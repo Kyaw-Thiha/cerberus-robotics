@@ -1,8 +1,6 @@
 """One grasp chooser for all manipulation skills (pure numpy).
 
-Candidates vary approach angle, turn around the object and grasp height. A candidate is
-rejected when the object is too wide for the gripper, a finger or palm would touch the object,
-table or floor on the way in, or the hand cannot reach it. The best valid candidate is returned.
+Candidates vary yaw, turn and height; the best valid one clears width, contacts, table/floor and reach.
 """
 
 from __future__ import annotations
@@ -111,6 +109,7 @@ def load_robot_geometry() -> RobotGeometry:
         mount_xyz=tuple(float(v) for v in GO2_ARX5_MOUNT_XYZ),
         chain_span_m=span,
     )
+
 
 def quat_from_yaw_pitch(yaw: float, pitch: float) -> np.ndarray:
     """Hand quaternion (xyzw) from yaw about z and downward pitch about hand y."""
@@ -275,8 +274,6 @@ def generate_candidates(
     mode = str(skill_cfg.get("yaw_mode") if yaw_mode is None else yaw_mode)
     object_pos = scene.object_pos
     bases = _yaw_bases(mode, object_pos, scene.object_yaw)
-    if mode == "narrow_side":
-        bases = _yaw_bases(mode, object_pos, scene.object_yaw)
     turns = [math.radians(float(v)) for v in skill_cfg["turn_offsets_deg"]]
     pitches = [float(v) for v in skill_cfg["pitch_deg"]]
     heights = [float(v) for v in skill_cfg["height_frac"]]
@@ -297,6 +294,7 @@ def generate_candidates(
                     grasp = np.asarray(object_pos, dtype=float).copy()
                     grasp[2] += (height_frac - 0.5) * height_obj
                     approach_start = grasp - approach_dir * standoff
+                    # Tilt error is normalised by 30 deg and turn by 90 deg.
                     score = (
                         float(weights["height_weight"]) * abs(height_frac - height_pref)
                         + float(weights["tilt_weight"]) * abs(pitch_deg - tilt_pref) / 30.0

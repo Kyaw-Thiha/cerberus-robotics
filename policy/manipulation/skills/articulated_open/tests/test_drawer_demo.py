@@ -243,7 +243,7 @@ def test_script_expert_fails_with_lift_tag_when_drawer_never_opens():
 
 
 def test_script_expert_backs_up_near_the_chest_and_waits_at_the_end_of_the_pull():
-    """Close robots stopped at 23-31% open: the hand had no room left and the script gave up (S26)."""
+    """Close robots pull to the chest: the body backs up and waits at the end of the pull."""
     cfg = dd.load_variant_config("script")
     expert = dd.DrawerScriptExpert(dd.sample_layout(40000), cfg, {"open_threshold": 0.33, "hold_time_s": 1.0})
     expert.step(_state([0.30, 0.0, 0.34]))
@@ -257,9 +257,8 @@ def test_script_expert_backs_up_near_the_chest_and_waits_at_the_end_of_the_pull(
     assert expert.step(_state([near - 0.05, 0.0, 0.34], q=0.136)).phase == "hold"  # 34% open
 
 
-def test_teacher_path_recording_is_relative_to_handle_and_followed():
-    tmp = Path("/home/kevin/.local/state/coordinate/cerberus-robotics-20261226-011710/scratch/drawer")
-    tmp.mkdir(parents=True, exist_ok=True)
+def test_teacher_path_recording_is_relative_to_handle_and_followed(tmp_path):
+    tmp = tmp_path
     handle0_w = np.array([HANDLE_X, 0.0, HANDLE_Z])
     handle0_q = HANDLE_QUAT_W
     handle0_mat = dd.quat_to_matrix(handle0_q)
@@ -268,11 +267,7 @@ def test_teacher_path_recording_is_relative_to_handle_and_followed():
     pos_rel = np.zeros((n_steps, 3))
     quat_rel = np.tile(dd.load_config()["script"]["hand_quat_in_handle_frame_xyzw"], (n_steps, 1))
     grip = np.ones(n_steps)
-    for t in range(n_steps):
-        pull = min(0.20, max(0.0, (t - 20) * 0.005))
-        pos_rel[t] = [-pull, 0.0, 0.0]  # -x is outward in the handle frame for this pose? use world outward below
-        if t >= 20:
-            grip[t] = -1.0
+    grip[20:] = -1.0
     # Use the actual outward axis in the handle frame: h^T * (-x world)
     handle_frame_out = handle0_mat.T @ np.array([-1.0, 0.0, 0.0])
     for t in range(n_steps):
@@ -405,10 +400,9 @@ def test_script_expert_tracks_live_handle_under_drift_and_turn():
         assert name in phases, (name, sorted(set(phases)))
 
 
-def test_teacher_path_stays_attached_to_handle_world_pose_under_drift_and_turn():
+def test_teacher_path_stays_attached_to_handle_world_pose_under_drift_and_turn(tmp_path):
     cfg = dd.load_variant_config("teacher_path")
-    tmp = Path("/home/kevin/.local/state/coordinate/cerberus-robotics-20261226-011710/scratch/drawer")
-    tmp.mkdir(parents=True, exist_ok=True)
+    tmp = tmp_path
     n = 12
     rel = np.zeros((n, 3))
     rel[:, 0] = -np.linspace(0.0, 0.11, n)  # 1 cm per sample, under 5 cm
@@ -552,7 +546,7 @@ def test_live_ik_solves_pregrasp_grasp_and_pull_poses_for_counted_seeds():
     from policy.ik.live_ik import LiveBodyIK
 
     poses, quats = _counted_seed_targets()
-    # Flatten (seed, pose) rows; scratch/coord/drawer.py runs the same 50 seeds and 80 warm steps.
+    # Flatten (seed, pose) rows; 80 warm IK steps per pose.
     pos = torch.tensor(poses.reshape(-1, 3), dtype=torch.float32)
     quat = torch.tensor(np.repeat(quats[:, None, :], 4, axis=1).reshape(-1, 4), dtype=torch.float32)
     ik = LiveBodyIK(task_config="separate_body_v2")
@@ -940,8 +934,6 @@ class FakeRawEnv:
         return out, quat
 
     def _refresh(self):
-        if not self.dirty_cabinet:
-            pass
         self.camera_pos_w = self.hand_w + np.array([0.10, 0.0, -0.23])
         self.robot.data.root_pos_w = FakeProxy(self.root_pos.astype(np.float32))
         self.robot.data.root_quat_w = FakeProxy(self.root_quat.astype(np.float32))

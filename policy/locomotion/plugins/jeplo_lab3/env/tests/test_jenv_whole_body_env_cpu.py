@@ -1884,7 +1884,7 @@ def test_v4_flat_play_tests_use_flat_ground_and_reach_arm_like_v1(env_ctx):
 
 
 def test_matrix_to_quaternion_handles_a_mixed_batch_near_180_degrees(env_ctx):
-    """Two or more near-180 degree rows in a larger batch crashed the separate body's tests (S26)."""
+    """Mixed batches with several near-180 degree rows must round-trip through each converter."""
     torch = pytest.importorskip("torch")
     from policy.locomotion.eval import body_common
     from policy.locomotion.tasks.precise_body_v1 import whole_body_ik

@@ -86,8 +86,6 @@ def test_layout_check_accepts_sampled_scenes_and_catches_bad_ones():
 
 
 def test_counter_uses_one_object_for_all_scenes_and_fallback_is_not_excluded():
-    from policy.manipulation.demo_collection import scenes
-
     objects = {scenes.sample_layout("counter_pick", seed)["object"] for seed in scenes.DEMO_SEEDS}
     assert len(objects) == 1
     assert scenes.COUNTER_FALLBACK_OBJECT not in objects or objects == {scenes.COUNTER_FALLBACK_OBJECT}

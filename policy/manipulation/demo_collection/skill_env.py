@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import importlib.util
 import math
-import time
 import sys
+import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any

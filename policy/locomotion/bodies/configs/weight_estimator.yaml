@@ -1,6 +1,5 @@
-# Weight estimator (unknown payload in the hand): off in training, on or off by test argument.
-# Finger joint travel is 0 (closed empty) .. 0.044 m (fully open); an object held between the fingers
-# leaves each finger at half the grasp width (0.019 m for the sugar box, 0.034 m for the can).
+# Weight estimator (unknown payload in the hand): off in training, on/off by test argument.
+# Finger travel 0..0.044 m (closed empty..open); held objects leave fingers at half grasp width (0.019/0.034 m box/can).
 schema: 1
 enabled: off
 max_kg: 0.8

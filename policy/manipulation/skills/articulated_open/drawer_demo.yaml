@@ -54,11 +54,8 @@ script:
   integral_gain_per_s: 1.5
   max_integral_m: 0.05
   drawer_axis_in_handle_frame: [0.0, 0.0, -1.0]
-  # eef_link orientation in the cabinet_frame target (handle) frame, xyzw: undo EE_FRAME_ROT
-  # (Lab ee_frame = eef_link * EE_FRAME_ROT). Hand x (out of gripper) points along +handle_z
-  # (into the drawer / approach); hand y (joint7/8 finger closing axis, go2_arx5_spec) is
-  # +handle_y = world up for the 180-deg cabinet, closing across the handle bar (bar runs
-  # along handle_x = world y from the drawer front plane and camera_check's 0.12 m bar).
+  # eef_link orientation in the cabinet_frame (handle) frame, xyzw: undo EE_FRAME_ROT.
+  # Hand x points along +handle_z (into the drawer); hand y (finger closing axis) along +handle_y = world up.
   hand_quat_in_handle_frame_xyzw: [0.0, -0.7071067811865476, 0.0, 0.7071067811865476]
 teacher_path:
   default_file: drawer/teacher_hand_path.npz
@@ -68,11 +65,8 @@ teacher_path:
   max_step_m: 0.05                 # refuse a recorded path with a larger per-sample hand jump
   max_attempts: 5                  # seed attempts; save only after a succeeded roll-out
 collision:
-  # INFERRED CPU clearance geometry (no cabinet USD locally): cabinet front pane at x=0.50 from
-  # handle pose 0.4435 (protrudes ~5.6 cm) and Lab cabinet depth ~0.6 m; top drawer front z band
-  # [0.52, 0.80] from handle z 0.7272 and bottom drawer handle ~0.62 (S23 ledger). Robot: Go2
-  # trunk box const.xacro (0.3762 x 0.0935 x 0.114), front extent layout.GO2_FRONT_EXTENT_X=0.21,
-  # arm mount 0.07 (spec), arm base radius/height 0.06/0.06 (conservative).
+  # INFERRED CPU clearance geometry (no cabinet USD locally): cabinet front x=0.50 from handle 0.4435,
+  # depth ~0.6 m; drawer front z [0.52, 0.80] from handle z 0.7272; robot Go2 trunk const.xacro + arm extents.
   drawer_range_m: 0.40
   cabinet_center_x_m: 0.80
   cabinet_front_x_closed_m: 0.50

@@ -1,10 +1,6 @@
-"""Closed-loop scripted expert for the floor_pick and counter_pick skills (pure numpy).
+"""Closed-loop scripted expert for floor_pick and counter_pick (pure numpy).
 
-All positions are in the shared heading frame (the same frame as whole-body hand targets and
-env.hand_state()). The expert reads the real hand and object state each control step, advances a
-path point at a constant speed from the phase start to the goal independent of the actual hand,
-adds a slow clamped integral correction (path point minus actual hand), and commands that pose.
-Phases: approach, descend, close, check the grasp, lift, hold; one retry if the grasp fails.
+Positions are in the heading frame; phases approach, descend, close, check, lift, hold with one retry.
 """
 
 from __future__ import annotations
@@ -142,18 +138,6 @@ def _quat_mul(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     return out / max(float(np.linalg.norm(out)), 1e-12)
 
 
-def _quat_rotate(quat: np.ndarray, vec: np.ndarray) -> np.ndarray:
-    x, y, z, w = (float(v) for v in quat)
-    rot = np.array(
-        [
-            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
-            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
-            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
-        ]
-    )
-    return rot @ vec
-
-
 def _wrap_angle(angle: float) -> float:
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
@@ -179,20 +163,6 @@ def grasp_pitch_deg(distance_m: float, cfg: Mapping[str, Any]) -> float:
         if float(distance_m) <= float(row["max_distance_m"]) + 1e-12:
             return float(row["pitch_deg"])
     return float(table[-1]["pitch_deg"])
-
-
-def _grasp_target(object_pos: np.ndarray, object_yaw: float, cfg: Mapping[str, Any], yaw_mode: str):
-    roll = 0.0
-    distance_m = math.hypot(float(object_pos[0]), float(object_pos[1]))
-    pitch = math.radians(grasp_pitch_deg(distance_m, cfg))
-    yaw = grasp_yaw(object_pos, object_yaw, yaw_mode)
-    quat = _quat_from_euler_xyz(roll, pitch, yaw)
-    target = np.asarray(object_pos, dtype=float) + np.array(
-        [0.0, 0.0, float(cfg["grasp_z_offset_m"])]
-    )
-    floor_z = -NOMINAL_BASE_HEIGHT_M
-    target[2] = max(target[2], floor_z + float(cfg["min_grasp_floor_clearance_m"]))
-    return target, quat
 
 
 class ObjectLiftExpert:
@@ -282,7 +252,7 @@ class ObjectLiftExpert:
         key = table[phase]
         return 0.0 if key is None else float(self.cfg[key])
 
-    def _scene(self, object_pos: np.ndarray, actual: np.ndarray) -> chooser.SceneGeometry:
+    def _scene(self, object_pos: np.ndarray) -> chooser.SceneGeometry:
         return chooser.scene_geometry(
             object_pos,
             self.object_yaw,
@@ -303,7 +273,7 @@ class ObjectLiftExpert:
         return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
 
     def _choose(self, object_pos: np.ndarray, actual: np.ndarray, robot_yaw: float = 0.0) -> bool:
-        scene = self._scene(object_pos, actual)
+        scene = self._scene(object_pos)
         choice = chooser.choose_grasp(
             self.skill, scene, self.chooser_cfg, current_hand=actual, yaw_mode=None if self.skill != "counter_pick" else self.yaw_mode
         )
@@ -323,7 +293,7 @@ class ObjectLiftExpert:
         cand = self.candidate
         assert cand is not None
         ref = 0.0 if self.reference_robot_yaw is None else self.reference_robot_yaw
-        delta = self._wrap_delta(self._robot_yaw(state) - ref)
+        delta = _wrap_angle(self._robot_yaw(state) - ref)
         offset = np.zeros(3) if self.grasp_offset is None else self.grasp_offset
         grasp = np.asarray(object_pos, dtype=float) + offset
         yaw_q = _quat_from_euler_xyz(0.0, 0.0, -delta)
@@ -332,10 +302,6 @@ class ObjectLiftExpert:
         direction = rot @ cand.approach_dir
         standoff = float(self.chooser_cfg["grasp"]["approach_standoff_m"])
         return grasp, quat, grasp - direction * standoff, direction
-
-    @staticmethod
-    def _wrap_delta(angle: float) -> float:
-        return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
     def _grasp_ok(self, state: Mapping[str, Any]) -> bool:
         contact = np.asarray(state["finger_contact"], dtype=bool).reshape(-1)
@@ -383,9 +349,7 @@ class ObjectLiftExpert:
         grasp, quat, approach_start, _direction = self._live_targets(state, object_pos)
         if self.phase in ("approach", "step", "settle"):
             return approach_start, quat
-        if self.phase == "descend":
-            return grasp, quat
-        if self.phase == "close":
+        if self.phase in ("descend", "close"):
             return grasp, quat
         if self.lift_goal is None:
             lift_height = float(self.params["lift_height_m"]) + float(self.cfg["lift_margin_m"])
@@ -451,16 +415,14 @@ class ObjectLiftExpert:
                 self.stepped = True
                 speed = float(self.cfg["step_speed_m_s"])
                 base_lin_vel = np.array([speed if dist > high else -speed, 0.0], dtype=float)
-                look_key = {"floor_pick": "floor_pick"}.get(self.skill, "pick")
-                hold_pos, hold_quat = look_pose_target(look_key)
+                hold_pos, hold_quat = look_pose_target("floor_pick" if self.skill == "floor_pick" else "pick")
                 return ExpertCommand(
                     hold_pos, hold_quat, 1.0, "step", attempts=self.attempts, base_lin_vel=base_lin_vel
                 )
         if self.phase == "settle":
             # Stand still after stepping before choosing a grasp on the settled pose.
             settle_count = max(1, round(float(self.cfg["post_step_settle_s"]) / dt))
-            look_key = {"floor_pick": "floor_pick"}.get(self.skill, "pick")
-            hold_pos, hold_quat = look_pose_target(look_key)
+            hold_pos, hold_quat = look_pose_target("floor_pick" if self.skill == "floor_pick" else "pick")
             cmd = ExpertCommand(hold_pos, hold_quat, 1.0, "settle", attempts=self.attempts)
             self.settle_steps_count += 1
             if self.settle_steps_count >= settle_count:

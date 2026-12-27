@@ -75,7 +75,7 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
         quat = self.frozen_quat if self.frozen_quat is not None else cand.quat
         plate = np.asarray(state["plate_center"], dtype=float)
         if self.place_goal is None:
-            release_clearance = 0.005
+            release_clearance = 0.005  # m above the object half-height
             self.place_goal = np.array(
                 [
                     plate[0], plate[1],
@@ -86,7 +86,7 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
         if self.phase == "move":
             return np.array([self.place_goal[0], self.place_goal[1], self.lift_goal[2]]), quat
         if self.phase == "retreat":
-            return self.place_goal + np.array([0.0, 0.0, 0.06]), quat
+            return self.place_goal + np.array([0.0, 0.0, 0.06]), quat  # 6 cm above release
         return self.place_goal, quat
 
     def _timeout_tag(self) -> str:

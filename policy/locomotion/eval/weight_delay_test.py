@@ -11,10 +11,10 @@ import copy
 import importlib.util
 import json
 import math
-import sys
-import traceback
 import os
+import sys
 import time
+import traceback
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -230,20 +230,17 @@ def _to_numpy(value: Any) -> np.ndarray:
     return np.asarray(value)
 
 
-def _finger_ids(raw_env: Any) -> Any:
-    import torch
-
-    names = [str(n) for n in raw_env._robot.joint_names]
-    ids = [names.index(str(n)) for n in ("joint7", "joint8")]
-    return torch.tensor(ids, dtype=torch.long, device=raw_env.device)
-
-
 def _set_fingers(raw_env: Any, open_m: float, n: int) -> None:
     import torch
+    from common.cerberus_description.go2_arx5_spec import GRIPPER_JOINT_NAMES
 
+    names = [str(n) for n in raw_env._robot.joint_names]
+    ids = [names.index(str(n)) for n in GRIPPER_JOINT_NAMES]
     device = raw_env.device
-    target = torch.full((n, 2), float(open_m), device=device, dtype=torch.float32)
-    raw_env._robot.set_joint_position_target_index(target=target, joint_ids=_finger_ids(raw_env))
+    target = torch.full((n, len(ids)), float(open_m), device=device, dtype=torch.float32)
+    raw_env._robot.set_joint_position_target_index(
+        target=target, joint_ids=torch.tensor(ids, dtype=torch.long, device=device)
+    )
 
 
 class _GuardBody:
@@ -260,7 +257,7 @@ class _GuardBody:
         else:
             ids = [int(v) for v in (env_ids.tolist() if hasattr(env_ids, "tolist") else env_ids)]
             if not ids:
-                return self._body.reset(env_ids)  # empty list clears none
+                return self._body.reset(env_ids)  # empty env_ids: no guard rows to clear
         pos, quat = _measured_hand_pose(self._raw_env)
         if pos is None:
             self._guard.reset(ids)

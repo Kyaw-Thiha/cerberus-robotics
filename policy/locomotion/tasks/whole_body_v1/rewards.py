@@ -277,6 +277,7 @@ def added_reward_rates(
         flat = ~_hard_ground(inputs, standing)
         rp = torch.exp(-(torch.square(roll_err) + torch.square(pitch_err)) / (std * std))
         height_err = inputs["base_height"] - inputs["command_height"]
+        # Optional cap on the height error so a deep crouch cannot outweigh a fall.
         cap = (rewards_cfg.get("body_height_tracking") or {}).get("cap_m")
         if cap is not None:
             height_err = height_err.clamp(-float(cap), float(cap))

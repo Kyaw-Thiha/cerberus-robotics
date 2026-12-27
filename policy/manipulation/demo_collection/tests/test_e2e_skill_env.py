@@ -684,6 +684,27 @@ def test_skill_env_wrist_camera_requests_updated_poses(monkeypatch):
     assert cfg.scene.wrist_cam.kwargs["update_latest_camera_pose"] is True
 
 
+def test_blank_first_pictures_keep_the_episode_timer_at_zero(monkeypatch):
+    reads = {"n": 0}
+    timers = []
+    real_read = skill_env.RealSkillEnv._read_state
+
+    def read_with_blank_start(self):
+        state = real_read(self)
+        reads["n"] += 1
+        if reads["n"] <= 3:
+            self.raw_env.episode_length_buf = torch.full((self.num_envs,), 1200)
+            state["wrist_cam_rgb"] = np.zeros_like(state["wrist_cam_rgb"])
+        elif reads["n"] == 4:
+            timers.append(int(self.raw_env.episode_length_buf.max()))
+        return state
+
+    monkeypatch.setattr(skill_env.RealSkillEnv, "_read_state", read_with_blank_start)
+    final, *_ = _run_skill(monkeypatch, "pick_place", 1, _scratch_path("e2e_blank_start.hdf5"))
+    assert timers == [0]
+    assert final["episodes"] == 1
+
+
 def test_e2e_pick_place_saves_per_step_poses_and_matches_predicate(monkeypatch):
     out = _scratch_path("e2e_pick_place.hdf5")
     final, fake_common, _layouts, _seeds = _run_skill(monkeypatch, "pick_place", 2, out)

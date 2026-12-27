@@ -757,6 +757,7 @@ class RealSkillEnv:
             if any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]) or time.monotonic() > deadline:
                 break
             _stand(5)
+            self.raw_env.episode_length_buf[:] = 0  # a long wait must not run into the episode time limit
         if self.drawer is None:
             self.object_bbox = self._measure_object_bbox()
         tol = float(self.env_cfg["object_rest_tolerance_m"])

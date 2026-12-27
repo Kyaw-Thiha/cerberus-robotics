@@ -36,3 +36,8 @@ Known 5 = `test_robot_visibility` + four `rosbag2_py` tests that need `AMENT_PRE
 - The four `rosbag2_py` / `AMENT_PREFIX_PATH` tests did not fail in this baseline run
   (no `rosbag2_py` failure appears in the log; the log reports 133 skipped, no AMENT_PREFIX_PATH
   error lines). MEASURED absence from the log.
+
+## Known since S26 (2026-12-27)
+
+- `policy/interfaces/tests/test_command_guard.py::test_all_skills_all_variants_and_50_counted_seeds_within_5mm`: a real script fault, not a test problem. The can grip was raised in S26, so some floor approach points lie 11 to 16 mm outside the command guard. Fix proposed (guard-aware approach), not applied yet.
+- `policy/manipulation/skills/tests/test_registry.py::test_registry_import_does_not_pull_heavy_libs`: fails only when run after tests that import torch; passes alone.

@@ -14,6 +14,7 @@ import math
 import os
 import re
 import sys
+import tempfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,9 +25,7 @@ torch = pytest.importorskip("torch")
 
 _REPO = Path(__file__).resolve().parents[6]
 _ENV = Path(__file__).resolve().parent.parent
-_SCRATCH = Path(
-    "/home/kevin/.local/state/coordinate/cerberus-robotics-20261223-024732/scratch/env"
-)
+_SCRATCH = Path(tempfile.gettempdir()) / "cerberus_jenv_integration"
 
 # Runtime articulation order: arm joint1 sits between thighs and calves.
 RUNTIME_JOINT_NAMES = (

@@ -203,8 +203,8 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
 | 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
-| 2 | Joint body: train, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 (S25, stairs goals met), v5 with gravity help (S26) |
-| 3 | Separate body with live IK: train, test alone | Section 6.4 no fall gates | Practice version in S26, final NOT RUN |
+| 2 | Joint body: train, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 (S25, stairs goals met), v5 with gravity help (S26, all goals met; 1 to 2 cm corrections 92 to 93% done in 0.5 s, delay 0.06 s) |
+| 3 | Separate body with live IK: train, test alone | Section 6.4 no fall gates | Practice version in S26 (1,000 updates): body and terrain goals met; 0.6 kg goal missed (sinks 2.7 cm with the estimator, goal 1.5 cm). Final NOT RUN |
 | 4 | Drawer skill, base free, arm camera | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
 | 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |
 | 5b | Train bodies 2 and 3 of each condition with frozen settings | Each passes the section 6.4 no fall gates | NOT RUN |
@@ -299,6 +299,9 @@ Kevin approved the first step (6a) in outline on 2026-12-23. Kevin topped up on 
 | 7 | Schedule for the final bodies | One clean run from `joint_body_v1_init`, 6,500 updates, planner agrees with the S25 report; Kevin confirms when he tops up | Kevin |
 | 8 | Skill commands | Hand pose and base velocity on both bodies, joint body used directly. Kevin agreed 2026-12-26 | closed |
 | 9 | Gravity help on the joint body too | Yes, Kevin agreed 2026-12-26 | closed |
+| 10 | Weight estimator in skill runs | On for both bodies (planner, 2026-12-27). All S26 skill scores are estimator off | closed |
+| 11 | Finger collision shape: sloped convex hulls push objects out (56 of 81 scored failures in S26 are grip losses) | Decide before the robot file is frozen | planner |
+| 12 | Slow walking: asked 0.20 m/s, v5 moves 0.06 and the separate body 0.02 m/s | Accept, or add slow commands to the final recipe | planner |
 
 ## 16. Rules for agents using this doc
 

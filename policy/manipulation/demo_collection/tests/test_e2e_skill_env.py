@@ -14,6 +14,7 @@ import json
 import math
 import shutil
 import sys
+import tempfile
 import types
 from pathlib import Path
 from types import SimpleNamespace
@@ -539,7 +540,7 @@ def _run_skill(monkeypatch, skill, episodes, out, extra_envs=None, *, variant="d
 
 
 def _scratch_path(name):
-    base = Path("/home/kevin/.local/state/coordinate/cerberus-robotics-20261224-232530/scratch/demos")
+    base = Path(tempfile.gettempdir()) / "cerberus_e2e_skill_env"
     base.mkdir(parents=True, exist_ok=True)
     return base / name
 

@@ -27,9 +27,9 @@ noise_std_rad: 0.01               # small random rotation on the commanded quate
 retry_limit: 1
 max_phase_steps: 600
 # Small base steps when an object is outside the arm's good distance zone.
-step_speed_m_s: 0.10             # inside the trained moving range (uniform 0..0.5 slow / 0..1.0 full)
+step_speed_m_s: 0.20             # inside the trained moving range (uniform 0..0.5 slow / 0..1.0 full)
 post_step_settle_s: 0.5           # stand still after stepping before choosing a grasp
-max_step_steps: 80
+max_step_steps: 250               # 5 s; at 80 steps the robot had barely started walking
 good_zone_m:
   floor_pick: [0.40, 0.66]
   counter_pick: [0.28, 0.55]

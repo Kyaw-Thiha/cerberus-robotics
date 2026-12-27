@@ -1,0 +1,81 @@
+diff --git a/policy/manipulation/skills/object_lift/expert.yaml b/policy/manipulation/skills/object_lift/expert.yaml
+index 29db6de..a835921 100644
+--- a/policy/manipulation/skills/object_lift/expert.yaml
++++ b/policy/manipulation/skills/object_lift/expert.yaml
+@@ -27,9 +27,9 @@ noise_std_rad: 0.01               # small random rotation on the commanded quate
+ retry_limit: 1
+ max_phase_steps: 600
+ # Small base steps when an object is outside the arm's good distance zone.
+-step_speed_m_s: 0.10             # inside the trained moving range (uniform 0..0.5 slow / 0..1.0 full)
++step_speed_m_s: 0.20             # inside the trained moving range (uniform 0..0.5 slow / 0..1.0 full)
+ post_step_settle_s: 0.5           # stand still after stepping before choosing a grasp
+-max_step_steps: 80
++max_step_steps: 250               # 5 s; at 80 steps the robot had barely started walking
+ good_zone_m:
+   floor_pick: [0.40, 0.66]
+   counter_pick: [0.28, 0.55]
+diff --git a/policy/manipulation/skills/object_lift/grasp_chooser.yaml b/policy/manipulation/skills/object_lift/grasp_chooser.yaml
+index d59122a..a869c46 100644
+--- a/policy/manipulation/skills/object_lift/grasp_chooser.yaml
++++ b/policy/manipulation/skills/object_lift/grasp_chooser.yaml
+@@ -21,9 +21,10 @@ skills:
+   floor_pick:
+     yaw_mode: radial
+     pitch_deg: [60, 45, 75, 90]
+-    height_frac: [0.5, 0.4, 0.6]
++    # Grip above the middle: lower down, the can's top edge meets the finger bases and tips the can.
++    height_frac: [0.7, 0.65, 0.6]
+     turn_offsets_deg: [0, 45, -45, 90, -90, 135, -135, 180]
+-    height_pref: 0.5
++    height_pref: 0.7
+     tilt_pref_deg: 55.0
+   counter_pick:
+     yaw_mode: narrow_side
+diff --git a/policy/manipulation/skills/object_lift/variants.yaml b/policy/manipulation/skills/object_lift/variants.yaml
+index f7fe3b0..50cf5c4 100644
+--- a/policy/manipulation/skills/object_lift/variants.yaml
++++ b/policy/manipulation/skills/object_lift/variants.yaml
+@@ -10,7 +10,7 @@ skills:
+       chooser: {pitch_deg: [45, 60, 75, 90], tilt_pref_deg: 45.0}
+     deep:
+       expert: {good_zone_m: {floor_pick: [0.42, 0.68]}}
+-      chooser: {height_pref: 0.45}
++      chooser: {height_pref: 0.6}
+   counter_pick:
+     side_20:
+       chooser: {}
+diff --git a/policy/manipulation/skills/tests/test_object_lift_expert.py b/policy/manipulation/skills/tests/test_object_lift_expert.py
+index 2fc57da..e639366 100644
+--- a/policy/manipulation/skills/tests/test_object_lift_expert.py
++++ b/policy/manipulation/skills/tests/test_object_lift_expert.py
+@@ -265,7 +265,7 @@ def test_first_order_lag_and_constant_bias_still_reach_grasp_within_1_cm_50_of_5
+         for _ in range(3000):
+             last = expert.step(sim.state())
+             if expert.phase in ("descend", "close"):
+-                min_descend_err = min(min_descend_err, float(np.linalg.norm(sim.ee_pos - obj)))
++                min_descend_err = min(min_descend_err, float(np.linalg.norm(sim.ee_pos - obj - expert.grasp_offset)))
+             if last.done:
+                 break
+             sim.step(last)
+diff --git a/policy/manipulation/skills/tests/test_skill_behaviours.py b/policy/manipulation/skills/tests/test_skill_behaviours.py
+index b902853..b72ffb7 100644
+--- a/policy/manipulation/skills/tests/test_skill_behaviours.py
++++ b/policy/manipulation/skills/tests/test_skill_behaviours.py
+@@ -37,7 +37,8 @@ def test_stepping_commands_small_base_steps_until_inside_good_zone():
+     expert = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0)
+     cmd = expert.step(_state(obj, ee))
+     assert cmd.phase == "step"
+-    assert cmd.base_lin_vel[0] > 0.0
++    # Slower than 0.2 m/s the body barely starts walking; the trained slow range ends at 0.5 m/s.
++    assert 0.2 <= cmd.base_lin_vel[0] <= 0.5
+     assert cmd.gripper > 0.0
+     expert.reset()
+     cmd = expert.step(_state(np.array([0.30, 0.0, -0.33]), ee))
+@@ -55,7 +56,6 @@ def test_stepping_commands_small_base_steps_until_inside_good_zone():
+     entered = expert.step(_state(np.array([0.52, 0.0, -0.33]), ee))
+     assert entered.phase == "approach"
+     assert np.allclose(entered.base_lin_vel, 0.0)
+-    assert abs(float(cfg["step_speed_m_s"]) - 0.10) < 1e-12
+ 
+ 
+ def test_stepping_gives_up_after_max_steps_and_tries_grasp():

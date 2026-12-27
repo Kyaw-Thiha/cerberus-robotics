@@ -37,7 +37,8 @@ def test_stepping_commands_small_base_steps_until_inside_good_zone():
     expert = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0)
     cmd = expert.step(_state(obj, ee))
     assert cmd.phase == "step"
-    assert cmd.base_lin_vel[0] > 0.0
+    # Slower than 0.2 m/s the body barely starts walking; the trained slow range ends at 0.5 m/s.
+    assert 0.2 <= cmd.base_lin_vel[0] <= 0.5
     assert cmd.gripper > 0.0
     expert.reset()
     cmd = expert.step(_state(np.array([0.30, 0.0, -0.33]), ee))
@@ -55,7 +56,6 @@ def test_stepping_commands_small_base_steps_until_inside_good_zone():
     entered = expert.step(_state(np.array([0.52, 0.0, -0.33]), ee))
     assert entered.phase == "approach"
     assert np.allclose(entered.base_lin_vel, 0.0)
-    assert abs(float(cfg["step_speed_m_s"]) - 0.10) < 1e-12
 
 
 def test_stepping_gives_up_after_max_steps_and_tries_grasp():

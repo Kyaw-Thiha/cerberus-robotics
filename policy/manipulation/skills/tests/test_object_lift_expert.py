@@ -265,7 +265,7 @@ def test_first_order_lag_and_constant_bias_still_reach_grasp_within_1_cm_50_of_5
         for _ in range(3000):
             last = expert.step(sim.state())
             if expert.phase in ("descend", "close"):
-                min_descend_err = min(min_descend_err, float(np.linalg.norm(sim.ee_pos - obj)))
+                min_descend_err = min(min_descend_err, float(np.linalg.norm(sim.ee_pos - obj - expert.grasp_offset)))
             if last.done:
                 break
             sim.step(last)

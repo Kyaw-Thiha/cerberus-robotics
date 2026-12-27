@@ -10,7 +10,7 @@ skills:
       chooser: {pitch_deg: [45, 60, 75, 90], tilt_pref_deg: 45.0}
     deep:
       expert: {good_zone_m: {floor_pick: [0.42, 0.68]}}
-      chooser: {height_pref: 0.45}
+      chooser: {height_pref: 0.6}
   counter_pick:
     side_20:
       chooser: {}

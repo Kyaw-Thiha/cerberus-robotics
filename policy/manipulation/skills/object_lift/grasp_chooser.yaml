@@ -21,9 +21,10 @@ skills:
   floor_pick:
     yaw_mode: radial
     pitch_deg: [60, 45, 75, 90]
-    height_frac: [0.5, 0.4, 0.6]
+    # Grip above the middle: lower down, the can's top edge meets the finger bases and tips the can.
+    height_frac: [0.7, 0.65, 0.6]
     turn_offsets_deg: [0, 45, -45, 90, -90, 135, -135, 180]
-    height_pref: 0.5
+    height_pref: 0.7
     tilt_pref_deg: 55.0
   counter_pick:
     yaw_mode: narrow_side

@@ -482,15 +482,17 @@ class RealSkillEnv:
         if stage is None:
             return None
         raw_path = str(self.object_asset.cfg.prim_path)
-        prim_path = raw_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
+        # The scene has already turned {ENV_REGEX_NS} into a regex, so keep only the object's own name.
+        prim_path = "/World/envs/env_0/" + raw_path.rsplit("/", 1)[-1]
         prim = stage.GetPrimAtPath(prim_path)
         if not prim or not prim.IsValid():
             raise RuntimeError(f"object prim not found for bbox check: {prim_path}")
         cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default"])
-        world_box = cache.ComputeWorldBound(prim).ComputeAlignedRange()
         local_box = cache.ComputeLocalBound(prim).ComputeAlignedRange()
-        world_size = np.abs(np.asarray(world_box.GetMax()) - np.asarray(world_box.GetMin()))
         local_size = np.abs(np.asarray(local_box.GetMax()) - np.asarray(local_box.GetMin()))
+        # The USD stage keeps the spawn pose, so turn the box with the simulated orientation instead.
+        quat = _proxy_numpy(self.object_asset.data.root_quat_w).astype(float)[0]
+        world_size = np.abs(_quat_matrix_xyzw(quat)) @ local_size
         report = object_bbox_check(
             str(self.layouts[0]["object"]), float(self.layouts[0]["object_yaw"]),
             local_size, world_size,

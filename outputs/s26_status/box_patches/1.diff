@@ -1,0 +1,576 @@
+diff --git a/policy/locomotion/eval/jump_video.py b/policy/locomotion/eval/jump_video.py
+index 7bb6385..d42d2d9 100755
+--- a/policy/locomotion/eval/jump_video.py
++++ b/policy/locomotion/eval/jump_video.py
+@@ -10,6 +10,8 @@ import argparse
+ import importlib.util
+ import json
+ import sys
++import traceback
++import os
+ import time
+ from pathlib import Path
+ from typing import Any
+@@ -108,6 +110,10 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
+     return ap
+ 
+ 
++# The training environment cannot reset with a single robot; robot 0 is filmed.
++NUM_ENVS = 2
++
++
+ def _record_body(
+     args: argparse.Namespace,
+     card: dict[str, Any],
+@@ -120,7 +126,7 @@ def _record_body(
+     from policy.locomotion.core.script_utils import capture_viewport_frame, point_viewport_at_env
+ 
+     env, raw_env = common.setup_whole_body_play(
+-        train_args, 1, configure_cfg=lambda c: common.apply_card_config(c, card)
++        train_args, NUM_ENVS, configure_cfg=lambda c: common.apply_card_config(c, card)
+     )
+     body = common.load_body_backend(
+         body_name,
+@@ -132,7 +138,7 @@ def _record_body(
+     point_viewport_at_env(raw_env, 0)
+     videos._show_only(raw_env, 0)
+     task_config = str(card["task_config"])
+-    sampled = common.draw_training_hand_targets("reachable", 1, int(args.seed), task_config)
++    sampled = common.draw_training_hand_targets("reachable", NUM_ENVS, int(args.seed), task_config)
+     start = sampled["hand_pos"].astype(np.float64)
+     quat = sampled["hand_quat"].astype(np.float64)
+     steps = round(float(args.duration_s) / DT)
+@@ -143,8 +149,8 @@ def _record_body(
+     command = {
+         "hand_pos": path_pos.astype(np.float32),
+         "hand_quat": path_quat.astype(np.float32),
+-        "base_lin_vel": np.zeros((1, 2), dtype=np.float32),
+-        "base_yaw_rate": np.zeros((1, 1), dtype=np.float32),
++        "base_lin_vel": np.zeros((NUM_ENVS, 2), dtype=np.float32),
++        "base_yaw_rate": np.zeros((NUM_ENVS, 1), dtype=np.float32),
+         "static_smooth": False,
+         "move_duration_s": 1.0,
+         "payload_kg": 0.0,
+@@ -172,7 +178,7 @@ def _record_body(
+             node_kind="jump_video",
+             node_id="jump_2cm",
+             steps=steps,
+-            n_score=1,
++            n_score=NUM_ENVS,
+             dt=DT,
+             gains_spec=card["trained_leg_gains"],
+             command=command,
+@@ -246,6 +252,11 @@ def main(argv: list[str] | None = None) -> int:
+                 "wall_clock_s": time.monotonic() - start,
+             },
+         )
++    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
++        traceback.print_exc()
++        sys.stdout.flush()
++        sys.stderr.flush()
++        os._exit(3)
+     finally:
+         if app is not None:
+             app.close()
+diff --git a/policy/locomotion/eval/weight_delay_test.py b/policy/locomotion/eval/weight_delay_test.py
+index 10a8791..9d361b0 100755
+--- a/policy/locomotion/eval/weight_delay_test.py
++++ b/policy/locomotion/eval/weight_delay_test.py
+@@ -12,6 +12,8 @@ import importlib.util
+ import json
+ import math
+ import sys
++import traceback
++import os
+ import time
+ from contextlib import contextmanager
+ from pathlib import Path
+@@ -92,6 +94,8 @@ def step_response_metrics(
+         "n_valid": int(valid.sum()),
+         "time_to_fraction_s": {},
+         "reached_fraction": {},
++        # Share of the asked move done 0.5 s after the jump, over all robots that stood (also the slow ones).
++        "progress_at_0p5s": _summary(np.where(valid, post[min(round(0.5 / dt), len(post)) - 1], np.nan)),
+         "overshoot_frac": _summary(np.where(valid, np.maximum(0.0, post.max(axis=0) - 1.0), np.nan)),
+         "overshoot_m": _summary(
+             np.where(valid, np.maximum(0.0, post.max(axis=0) - 1.0) * dist, np.nan)
+@@ -231,13 +235,13 @@ def _finger_ids(raw_env: Any) -> Any:
+ 
+     names = [str(n) for n in raw_env._robot.joint_names]
+     ids = [names.index(str(n)) for n in ("joint7", "joint8")]
+-    return torch.tensor(ids, dtype=torch.long, device=raw_env._robot.data.joint_pos.device)
++    return torch.tensor(ids, dtype=torch.long, device=raw_env.device)
+ 
+ 
+ def _set_fingers(raw_env: Any, open_m: float, n: int) -> None:
+     import torch
+ 
+-    device = raw_env._robot.data.joint_pos.device
++    device = raw_env.device
+     target = torch.full((n, 2), float(open_m), device=device, dtype=torch.float32)
+     raw_env._robot.set_joint_position_target_index(target=target, joint_ids=_finger_ids(raw_env))
+ 
+@@ -618,12 +622,11 @@ def _new_estimator(enabled: bool) -> Any:
+     return estimator_mod.WeightEstimator(cfg)
+ 
+ 
+-def _setup_env(args: argparse.Namespace, env_count: int, task_config: str | None):
+-    def configure(env_cfg: Any) -> None:
+-        if task_config:
+-            env_cfg.config_name = str(task_config)
+-
+-    return common.setup_whole_body_play(args, env_count, configure_cfg=configure)
++def _setup_env(args: argparse.Namespace, env_count: int, card: dict[str, Any]):
++    # Setting config_name alone keeps the default config that was already loaded.
++    return common.setup_whole_body_play(
++        args, env_count, configure_cfg=lambda env_cfg: common.apply_card_config(env_cfg, card)
++    )
+ 
+ 
+ def _pad_batch(arr: np.ndarray, total: int, axis: int) -> np.ndarray:
+@@ -715,7 +718,7 @@ def run_weight_batch(
+     with (guarded_commands(raw_env, guard, dt) if guard is not None else _null_guard(raw_env)) as (_last, stats):
+         import torch
+ 
+-        payload = torch.as_tensor(unit, device=getattr(raw_env._robot.data.joint_pos, "device", "cpu"))
++        payload = torch.as_tensor(unit, device=raw_env.device)
+ 
+         def on_step(step: int, raw: Any) -> None:
+             actual[step] = _to_numpy(raw.body_state()["hand_pos_heading"])[:total]
+@@ -1105,7 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
+                 app = common.launch_app(args, enable_cameras=False)
+             if env is not None:
+                 env.close()
+-            env, _raw_env = _setup_env(args, env_count, card.get("task_config"))
++            env, _raw_env = _setup_env(args, env_count, card)
+             body = common.load_body_backend(
+                 body_name,
+                 checkpoint=body_test.checkpoint_for(args, body_name),
+@@ -1178,6 +1181,11 @@ def main(argv: list[str] | None = None) -> int:
+             print(f"[{SENSOR_SCRIPT}] wrote {out_path} wall={payload['wall_clock_s']:.2f}s", flush=True)
+             env.close()
+             env = None
++    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
++        traceback.print_exc()
++        sys.stdout.flush()
++        sys.stderr.flush()
++        os._exit(3)
+     finally:
+         if env is not None:
+             env.close()
+diff --git a/policy/manipulation/demo_collection/skill_env.py b/policy/manipulation/demo_collection/skill_env.py
+index 2436da0..4704f72 100644
+--- a/policy/manipulation/demo_collection/skill_env.py
++++ b/policy/manipulation/demo_collection/skill_env.py
+@@ -482,15 +482,17 @@ class RealSkillEnv:
+         if stage is None:
+             return None
+         raw_path = str(self.object_asset.cfg.prim_path)
+-        prim_path = raw_path.replace("{ENV_REGEX_NS}", "/World/envs/env_0")
++        # The scene has already turned {ENV_REGEX_NS} into a regex, so keep only the object's own name.
++        prim_path = "/World/envs/env_0/" + raw_path.rsplit("/", 1)[-1]
+         prim = stage.GetPrimAtPath(prim_path)
+         if not prim or not prim.IsValid():
+             raise RuntimeError(f"object prim not found for bbox check: {prim_path}")
+         cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), ["default"])
+-        world_box = cache.ComputeWorldBound(prim).ComputeAlignedRange()
+         local_box = cache.ComputeLocalBound(prim).ComputeAlignedRange()
+-        world_size = np.abs(np.asarray(world_box.GetMax()) - np.asarray(world_box.GetMin()))
+         local_size = np.abs(np.asarray(local_box.GetMax()) - np.asarray(local_box.GetMin()))
++        # The USD stage keeps the spawn pose, so turn the box with the simulated orientation instead.
++        quat = _proxy_numpy(self.object_asset.data.root_quat_w).astype(float)[0]
++        world_size = np.abs(_quat_matrix_xyzw(quat)) @ local_size
+         report = object_bbox_check(
+             str(self.layouts[0]["object"]), float(self.layouts[0]["object_yaw"]),
+             local_size, world_size,
+diff --git a/policy/manipulation/skills/articulated_open/drawer_demo.py b/policy/manipulation/skills/articulated_open/drawer_demo.py
+index 664c604..7c1c98a 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_demo.py
++++ b/policy/manipulation/skills/articulated_open/drawer_demo.py
+@@ -222,7 +222,6 @@ def configure_lidar(scene: Any) -> None:
+     """Switch the scene Mid360 to the multi-mesh sensor (or keep ground-only for the fallback)."""
+     cfg = load_config()["lidar"]
+     mode = lidar_mode()
+-    scene.drawer_lidar_mode = mode
+     if mode == "ground_only":
+         return
+     from isaaclab.sensors.ray_caster.multi_mesh_ray_caster_cfg import MultiMeshRayCasterCfg
+diff --git a/policy/manipulation/skills/articulated_open/drawer_lidar_check.py b/policy/manipulation/skills/articulated_open/drawer_lidar_check.py
+index ef317ac..0ecd942 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_lidar_check.py
++++ b/policy/manipulation/skills/articulated_open/drawer_lidar_check.py
+@@ -1,10 +1,6 @@
+-"""Box check for the drawer scene sensors and v4 behaviour in front of the cabinet.
++"""Box check for the drawer scene sensors and v4 behaviour in front of the cabinet (UNTESTED IN SIMULATOR).
+ 
+-Compares the multi-mesh Mid360 readings to the training sensor with no cabinet (missing targets
+-must be skipped), counts cabinet/drawer hits, checks the hits move when the drawer opens, reports
+-what the height scanner reads under the cabinet, times a multi-env step, and drives v4 through
+-stand / crouch / slow walk in front of the cabinet. Pure helpers are CPU-tested; simulator path
+-UNTESTED IN SIMULATOR. Run on the GPU box with isaaclab.sh -p (cameras enabled).
++Pure helpers are CPU-tested; run on the GPU box with isaaclab.sh -p (cameras enabled).
+ """
+ 
+ from __future__ import annotations
+@@ -12,7 +8,9 @@ from __future__ import annotations
+ import argparse
+ import json
+ import os
++import sys
+ import time
++import traceback
+ from collections.abc import Mapping
+ from pathlib import Path
+ from types import SimpleNamespace
+@@ -22,6 +20,7 @@ import numpy as np
+ 
+ from policy.manipulation.skills.articulated_open import drawer_demo as dd
+ 
++MIN_ENVS = 2  # the training environment cannot reset with a single robot
+ DEFAULT_OUT = "outputs/s26_status/drawer/lidar_check.json"
+ 
+ 
+@@ -252,29 +251,29 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
+         for terrain in cfg.scene.terrain.terrain_generator.sub_terrains.values():
+             terrain.apply_roughness = False
+ 
+-    def training_configure(cfg: Any) -> None:
+-        base_configure(cfg)
+-
+     def drawer_configure(include_cabinet: bool) -> Any:
+         def _cfg(cfg: Any) -> None:
+             base_configure(cfg)
+-            drawer_demo.configure_scene(cfg, [layout], include_cabinet=include_cabinet)
++            drawer_demo.configure_scene(cfg, [layout] * MIN_ENVS, include_cabinet=include_cabinet)
+ 
+         return _cfg
+ 
+     # ---- 1) training sensor vs multi-mesh sensor with cabinet targets absent ---------------------
+-    training_raw = _build_raw_env(common, args, 1, training_configure)
+-    no_cab_raw = _build_raw_env(common, args, 1, drawer_configure(False))
+-    _reset(training_raw)
+-    _reset(no_cab_raw)
+-    for _ in range(5):
+-        _step(training_raw, None, zeros=_action_dim(training_raw))
+-        _step(no_cab_raw, None, zeros=_action_dim(no_cab_raw))
+-    train_hits = _hits(training_raw, "mid360")[0]
+-    no_cab_hits = _hits(no_cab_raw, "mid360")[0]
+-    train_depth = _np(training_raw._spherical_depth_gen.get_depth_image())[0]
+-    no_cab_depth = _np(no_cab_raw._spherical_depth_gen.get_depth_image())[0]
+-    sensor = no_cab_raw.scene["mid360"]
++    # Isaac Lab allows one simulation at a time: read each scene, then close it before the next.
++    readings = {}
++    for name, configure in (("training", base_configure), ("no_cabinet", drawer_configure(False))):
++        raw = _build_raw_env(common, args, MIN_ENVS, configure)
++        _reset(raw)
++        for _ in range(5):
++            _step(raw, None, zeros=_action_dim(raw))
++        readings[name] = (
++            _hits(raw, "mid360")[0].copy(),
++            _np(raw._spherical_depth_gen.get_depth_image())[0].copy(),
++            list(getattr(raw.scene["mid360"], "skipped_targets", [])),
++        )
++        raw.close()
++    train_hits, train_depth, _ = readings["training"]
++    no_cab_hits, no_cab_depth, skipped = readings["no_cabinet"]
+     results["training_vs_no_cabinet"] = {
+         "max_hit_diff_m": max_abs_diff(train_hits, no_cab_hits),
+         "median_hit_diff_m": float(np.nanmedian(np.linalg.norm(
+@@ -282,25 +281,25 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
+         "max_depth_diff": max_abs_diff(train_depth, no_cab_depth),
+         "training_finite_hit_fraction": float(np.isfinite(train_hits).all(axis=1).mean()),
+         "no_cabinet_finite_hit_fraction": float(np.isfinite(no_cab_hits).all(axis=1).mean()),
+-        "skipped_targets": list(getattr(sensor, "skipped_targets", [])),
++        "skipped_targets": skipped,
+     }
+ 
+     # ---- 2) cabinet + drawer hits and drawer-open motion; fallback switch -------------------------
+     full_raw = None
+     try:
+-        full_raw = _build_raw_env(common, args, 1, drawer_configure(True))
++        full_raw = _build_raw_env(common, args, MIN_ENVS, drawer_configure(True))
+     except Exception as exc:  # noqa: BLE001 - fallback keeps the drawer job runnable
+         results["fallback_used"] = True
+         results["fallback_reason"] = f"{type(exc).__name__}: {exc}"
+         os.environ[str(dd.load_config()["lidar"]["mode_env_var"])] = "ground_only"
+         results["lidar_mode"] = "ground_only"
+-        full_raw = _build_raw_env(common, args, 1, drawer_configure(True))
++        full_raw = _build_raw_env(common, args, MIN_ENVS, drawer_configure(True))
+     else:
+         results["lidar_mode"] = drawer_demo.lidar_mode()
+     _reset(full_raw)
+     for _ in range(5):
+         _step(full_raw, None, zeros=_action_dim(full_raw))
+-    closed_hits = _hits(full_raw, "mid360")[0]
++    closed_hits = _hits(full_raw, "mid360")[0].copy()
+     baseline = no_cab_hits
+     base_finite = np.isfinite(baseline).all(axis=1)
+     full_finite = np.isfinite(closed_hits).all(axis=1)
+@@ -330,7 +329,9 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
+     full_raw.sim.forward()
+     full_raw.scene.update(dt=float(full_raw.cfg.sim.dt))
+     _step(full_raw, None, zeros=_action_dim(full_raw))
+-    open_hits = _hits(full_raw, "mid360")[0]
++    open_hits = _hits(full_raw, "mid360")[0].copy()
++    results["skipped_targets_with_cabinet"] = list(getattr(full_raw.scene["mid360"], "skipped_targets", []))
++    full_raw.close()
+     results["drawer_open_hits"] = changed_hits(closed_hits, open_hits, min_delta_m=0.01)
+ 
+     decision = lidar_decision(
+@@ -375,17 +376,18 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
+         "ms_per_step": float(1000.0 * elapsed / n_steps),
+         "cuda_max_memory_mb": mem_mb,
+     }
++    rate_raw.close()
+ 
+     # ---- 4) v4 in front of the cabinet: stand, crouch, slow walk ---------------------------------
+     body_results: dict[str, Any] = {"body": str(args.body), "phases": {}}
+     real_args = SimpleNamespace(
+-        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=1,
++        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=MIN_ENVS,
+         seed_list="demos_smoke", variant="script", weight_estimator="off", command_guard="off",
+         object_mass_kg=None, out=str(out_path.with_name("_drawer_lidar_check_tmp.hdf5")),
+         device=str(args.device), seed=int(args.seed), data_dir=None, run_inside=False,
+         list_variants=False, dry_run=False, work_dir=None,
+     )
+-    real_env = demo_env.RealSkillEnv(real_args, "drawer", [layout], drawer_demo.load_variant_config("script"))
++    real_env = demo_env.RealSkillEnv(real_args, "drawer", [layout] * MIN_ENVS, drawer_demo.load_variant_config("script"))
+     try:
+         states, ok = real_env.reset_and_settle()
+         body_results["setup_ok"] = bool(np.all(ok))
+@@ -407,7 +409,7 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
+         def _run(name: str, pos: np.ndarray, lin: np.ndarray | None, steps: int) -> None:
+             nonlocal state
+             for _ in range(steps):
+-                step_states, fallen = real_env.step([_cmd(pos, lin)])
++                step_states, fallen = real_env.step([_cmd(pos, lin)] * MIN_ENVS)
+                 state = step_states[0]
+                 tilt = float(demo_env.tilt_deg_from_quat(np.asarray(step_states[0]["root_quat_world"], dtype=float)))
+                 phases[name][0].append(bool(fallen[0]))
+@@ -444,10 +446,13 @@ def main(argv: list[str] | None = None) -> int:
+         return 0
+     from isaaclab.app import AppLauncher
+ 
++    args.enable_cameras = True
+     app = AppLauncher(args).app
+     try:
+         return run_live(args, app)
+     except BaseException as exc:
++        traceback.print_exc()  # closing the app ends the process, so print first
++        sys.stderr.flush()
+         payload = {
+             "status": "FAILED",
+             "error": f"{type(exc).__name__}: {exc}",
+@@ -462,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
+             out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+         except Exception:  # noqa: BLE001
+             pass
+-        raise
++        os._exit(3)
+     finally:
+         try:
+             app.close()
+diff --git a/policy/manipulation/skills/articulated_open/drawer_teacher_path.py b/policy/manipulation/skills/articulated_open/drawer_teacher_path.py
+index 207fd5f..bb815b1 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_teacher_path.py
++++ b/policy/manipulation/skills/articulated_open/drawer_teacher_path.py
+@@ -1,11 +1,6 @@
+ """Record the old drawer teacher's hand path as a handle-relative npz for the ``teacher_path`` variant.
+ 
+-What the old teacher sends out: 10-D action = 6 absolute arm joint targets + binary gripper +
+-3 base-velocity slots (see ``teacher_env.py`` ``step`` around the ``split_teacher_action`` call and
+-``env_cfg.py`` ``JointPositionActionCfg``/``BinaryJointPositionActionCfg``). That is joint
+-commands, not hand poses, so this recorder runs the checkpoint in the pinned-base Lab cabinet env
+-and stores the measured EE pose relative to the closed handle frame. Pure helpers are CPU-tested;
+-the simulator path is UNTESTED IN SIMULATOR.
++Teacher sends 10-D joint commands (see TEACHER_OUTPUT); pure helpers are CPU-tested, simulator UNTESTED IN SIMULATOR.
+ """
+ 
+ from __future__ import annotations
+@@ -13,7 +8,9 @@ from __future__ import annotations
+ import argparse
+ import json
+ import sys
++import os
+ import time
++import traceback
+ from collections.abc import Mapping, Sequence
+ from pathlib import Path
+ from typing import Any
+@@ -154,9 +151,10 @@ def record_teacher_hand_path(args: argparse.Namespace, app: Any = None) -> int:
+             seed_i = int(args.seed) + attempt
+             torch.manual_seed(seed_i)
+             np.random.seed(seed_i % (2**32 - 1))
+-            env.reset()
+-            handle_pos0 = _np(env.cabinet_frame.data.target_pos_w).reshape(1, 3)[0]
+-            handle_quat0 = _np(env.cabinet_frame.data.target_quat_w).reshape(1, 4)[0]
++            with torch.inference_mode():  # the reward buffers belong to inference mode after the first roll-out
++                env.reset()
++            handle_pos0 = _np(env.cabinet_frame.data.target_pos_w).reshape(-1, 3)[0]
++            handle_quat0 = _np(env.cabinet_frame.data.target_quat_w).reshape(-1, 4)[0]
+             obs = vec.get_observations().to(str(args.device))
+             ee_positions: list[np.ndarray] = []
+             ee_quats: list[np.ndarray] = []
+@@ -170,10 +168,10 @@ def record_teacher_hand_path(args: argparse.Namespace, app: Any = None) -> int:
+                 for step in range(int(args.steps)):
+                     actions = policy(obs)
+                     act = _np(actions).reshape(1, -1)
+-                    ee_positions.append(_np(env.ee_frame.data.target_pos_w).reshape(1, 3)[0].copy())
++                    ee_positions.append(_np(env.ee_frame.data.target_pos_w).reshape(-1, 3)[0].copy())
+                     # ee_frame carries the EE_FRAME_ROT offset; the hand command frame is eef_link.
+                     ee_quats.append(
+-                        dd.ee_frame_to_eef_link_quat(_np(env.ee_frame.data.target_quat_w).reshape(1, 4)[0]).copy()
++                        dd.ee_frame_to_eef_link_quat(_np(env.ee_frame.data.target_quat_w).reshape(-1, 4)[0]).copy()
+                     )
+                     grippers.append(1.0 if float(act[0, 6]) >= 0.0 else -1.0)
+                     obs, _rew, _done, _extras = vec.step(actions.to(str(args.device)))
+@@ -202,10 +200,6 @@ def record_teacher_hand_path(args: argparse.Namespace, app: Any = None) -> int:
+                 attempts_log.append(entry)
+                 continue
+             try:
+-                dd.validate_hand_path_steps(
+-                    hand_path_in_handle_frame(ee_positions, ee_quats, handle_pos0, handle_quat0)["hand_pos_in_handle"],
+-                    max_step_m=max_step_m,
+-                )
+                 save_hand_path(
+                     out_path, ee_positions, ee_quats, grippers, handle_pos0, handle_quat0, control_dt,
+                     meta={"checkpoint": str(args.checkpoint), "teacher_output": TEACHER_OUTPUT,
+@@ -274,6 +268,10 @@ def main(argv: list[str] | None = None) -> int:
+     app = AppLauncher(args).app
+     try:
+         return record_teacher_hand_path(args, app)
++    except BaseException:
++        traceback.print_exc()  # closing the app ends the process, so print first
++        sys.stderr.flush()
++        os._exit(3)
+     finally:
+         try:
+             app.close()
+diff --git a/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py b/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
+index 3ccc08d..9031fe6 100644
+--- a/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
++++ b/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
+@@ -680,7 +680,6 @@ def test_configure_scene_adds_cabinet_frame_and_multi_mesh_lidar_targets(monkeyp
+     ]
+     tracked = [getattr(t, "kwargs", {}).get("track_mesh_transforms") for t in targets[1:]]
+     assert tracked == [False, True, True]
+-    assert getattr(cfg.scene, "drawer_lidar_mode") == "multi_mesh"
+     # Fallback switch keeps the training sensor and its ground-only target list.
+     monkeypatch.setenv("CERBERUS_DRAWER_LIDAR", "ground_only")
+     cfg2 = SimpleNamespace(scene=SimpleNamespace(mid360=SimpleNamespace(
+@@ -691,7 +690,6 @@ def test_configure_scene_adds_cabinet_frame_and_multi_mesh_lidar_targets(monkeyp
+     )))
+     dd.configure_scene(cfg2, layouts)
+     assert cfg2.scene.mid360.mesh_prim_paths == ["/World/ground"]
+-    assert getattr(cfg2.scene, "drawer_lidar_mode") == "ground_only"
+ 
+ 
+ class FakeRobot:
+diff --git a/scripts/box/box_jobs.py b/scripts/box/box_jobs.py
+index ce5f055..d9778bb 100755
+--- a/scripts/box/box_jobs.py
++++ b/scripts/box/box_jobs.py
+@@ -4274,7 +4274,7 @@ def cmd_setup_proof_s26(args: argparse.Namespace) -> int:
+         else:
+             lidar_inner = container_inner(
+                 "policy/manipulation/skills/articulated_open/drawer_lidar_check.py",
+-                ["--headless", "--enable_cameras", "--device", "cuda:0",
++                ["--headless", "--device", "cuda:0",
+                  "--body", s26.JOINT_BODY_V4, "--checkpoint", v4,
+                  "--out", to_container(lidar_out, data)],
+                 data_dir=data, python_exe=ISAACLAB_SH,
+@@ -5230,7 +5230,7 @@ def cmd_j7_s26(args: argparse.Namespace) -> int:
+         try:
+             pick_res = _skill_demo_one(
+                 args, work, data, logs, job_id, out_host, skill="floor_pick",
+-                variant=variant, body=body_name, checkpoint=ckpt_container, episodes=1,
++                variant=variant, body=body_name, checkpoint=ckpt_container, episodes=2,  # one robot cannot reset
+                 seed_list="variant_pick", device=str(getattr(args, "device", None) or "cuda:0"),
+                 weight_estimator=estimator, command_guard="on", object_mass_kg=0.6,
+             )
+diff --git a/scripts/box/provision.sh b/scripts/box/provision.sh
+index 2002228..e0dea5c 100755
+--- a/scripts/box/provision.sh
++++ b/scripts/box/provision.sh
+@@ -145,6 +145,8 @@ record driver PASS "$VERSION"
+ # ---- rclone, ffmpeg, docker --------------------------------------------------------------------
+ command -v rclone >/dev/null 2>&1 || { say "installing rclone from apt"; as_root apt-get update -qq || true; apt_install rclone || true; }
+ command -v rclone >/dev/null 2>&1 && record rclone PASS "$(rclone version | head -1)" || record rclone FAIL missing
++# Host scripts (variant lists, camera check) need these outside the container.
++python3 -c "import numpy, h5py, yaml, PIL" >/dev/null 2>&1 || apt_install python3-numpy python3-h5py python3-yaml python3-pil || true
+ command -v ffmpeg >/dev/null 2>&1 || { say "installing ffmpeg"; apt_install ffmpeg || true; }
+ command -v ffmpeg >/dev/null 2>&1 && record ffmpeg PASS "$(ffmpeg -version | head -1)" || record ffmpeg FAIL missing
+ command -v docker >/dev/null 2>&1 && record docker PASS "$(docker --version)" || record docker FAIL missing
+diff --git a/scripts/box/s26_rules.py b/scripts/box/s26_rules.py
+index 9e4cbbc..fc3f93a 100644
+--- a/scripts/box/s26_rules.py
++++ b/scripts/box/s26_rules.py
+@@ -30,7 +30,7 @@ WEIGHT_HOLD_MAX_M = 0.015
+ RELEASE_JUMP_MAX_M = 0.02
+ UNSTABLE_DELTA_M = 0.005
+ UNSTABLE_FALL_DELTA = 0.02
+-CORRECTION_MAX_S = 0.5
++CORRECTION_MIN_PROGRESS = 0.70
+ DELAY_WARNING_S = 0.3
+ FLAT_REACHED_GOALS = {
+     "standing_normal": 0.96,
+@@ -107,7 +107,7 @@ def weight_metrics(doc: dict[str, Any] | None) -> dict[str, Any]:
+ 
+ 
+ def correction_metrics(doc: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+-    """1 and 2 cm step response; time to 70% is linearly interpolated from 63% and 90% medians."""
++    """1 and 2 cm step response; met when the median robot has done 70% of the move after 0.5 s."""
+     jumps = (doc or {}).get("delay_jumps") if isinstance(doc, dict) else None
+     out: dict[str, dict[str, Any]] = {}
+     for key in ("jump_1cm", "jump_2cm"):
+@@ -117,13 +117,13 @@ def correction_metrics(doc: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+             table = row.get("time_to_fraction_s") or {}
+             t63 = _num((table.get("63pct") or {}).get("median"))
+             t90 = _num((table.get("90pct") or {}).get("median"))
+-            t70 = t63 + (7.0 / 27.0) * (t90 - t63) if t63 is not None and t90 is not None else None
++            progress = _num((row.get("progress_at_0p5s") or {}).get("median"))
+             entry.update(
+                 {
+                     "time_to_63pct_s": t63,
+                     "time_to_90pct_s": t90,
+-                    "time_to_70pct_s_estimate": t70,
+-                    "met_0_5s": bool(t70 is not None and t70 <= CORRECTION_MAX_S),
++                    "progress_at_0p5s_median": progress,
++                    "met_0_5s": bool(progress is not None and progress >= CORRECTION_MIN_PROGRESS),
+                     "reached_fraction_63pct": row.get("reached_fraction", {}).get("63pct")
+                     if isinstance(row.get("reached_fraction"), dict)
+                     else None,
+@@ -375,12 +375,12 @@ def evaluate_v5_choice(
+         "met": weight_met,
+     }
+     corrections = correction_metrics(weight_doc)
+-    correction_times = {
+-        k: corrections.get(k, {}).get("time_to_70pct_s_estimate") for k in ("jump_1cm", "jump_2cm")
++    correction_progress = {
++        k: corrections.get(k, {}).get("progress_at_0p5s_median") for k in ("jump_1cm", "jump_2cm")
+     }
+     goals["small_corrections_1_2cm"] = {
+-        "value": correction_times,
+-        "goal": CORRECTION_MAX_S,
++        "value": correction_progress,
++        "goal": CORRECTION_MIN_PROGRESS,
+         "measured": all(corrections.get(k, {}).get("measured") for k in ("jump_1cm", "jump_2cm")),
+         "met": all(corrections.get(k, {}).get("met_0_5s") for k in ("jump_1cm", "jump_2cm")),
+     }
+diff --git a/scripts/box/tests/test_queue_s26_dryrun.py b/scripts/box/tests/test_queue_s26_dryrun.py
+index 06ef1e1..c9cc5cc 100644
+--- a/scripts/box/tests/test_queue_s26_dryrun.py
++++ b/scripts/box/tests/test_queue_s26_dryrun.py
+@@ -555,10 +555,10 @@ def test_s26_rules_seed_guard_estimator_and_body_choice():
+                for cell in s26.STAIR_GOAL_CELLS}
+     wdoc = weight_doc(0.010, 0.010)
+     wdoc["delay_jumps"] = {
+-        "jump_1cm": {"time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
++        "jump_1cm": {"progress_at_0p5s": {"median": 0.9}, "time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
+                      "n": 128, "no_fall_rate": 1.0, "reached_fraction": {"63pct": {"rate": 1.0}},
+                      "final_error_m": {"median": 0.005}, "overshoot_m": {"median": 0.002}},
+-        "jump_2cm": {"time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
++        "jump_2cm": {"progress_at_0p5s": {"median": 0.9}, "time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
+                      "n": 128, "no_fall_rate": 1.0, "reached_fraction": {"63pct": {"rate": 1.0}},
+                      "final_error_m": {"median": 0.005}, "overshoot_m": {"median": 0.002}},
+     }

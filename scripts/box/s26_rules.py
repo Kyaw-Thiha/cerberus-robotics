@@ -30,7 +30,7 @@ WEIGHT_HOLD_MAX_M = 0.015
 RELEASE_JUMP_MAX_M = 0.02
 UNSTABLE_DELTA_M = 0.005
 UNSTABLE_FALL_DELTA = 0.02
-CORRECTION_MAX_S = 0.5
+CORRECTION_MIN_PROGRESS = 0.70
 DELAY_WARNING_S = 0.3
 FLAT_REACHED_GOALS = {
     "standing_normal": 0.96,
@@ -107,7 +107,7 @@ def weight_metrics(doc: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def correction_metrics(doc: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
-    """1 and 2 cm step response; time to 70% is linearly interpolated from 63% and 90% medians."""
+    """1 and 2 cm step response; met when the median robot has done 70% of the move after 0.5 s."""
     jumps = (doc or {}).get("delay_jumps") if isinstance(doc, dict) else None
     out: dict[str, dict[str, Any]] = {}
     for key in ("jump_1cm", "jump_2cm"):
@@ -117,13 +117,13 @@ def correction_metrics(doc: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
             table = row.get("time_to_fraction_s") or {}
             t63 = _num((table.get("63pct") or {}).get("median"))
             t90 = _num((table.get("90pct") or {}).get("median"))
-            t70 = t63 + (7.0 / 27.0) * (t90 - t63) if t63 is not None and t90 is not None else None
+            progress = _num((row.get("progress_at_0p5s") or {}).get("median"))
             entry.update(
                 {
                     "time_to_63pct_s": t63,
                     "time_to_90pct_s": t90,
-                    "time_to_70pct_s_estimate": t70,
-                    "met_0_5s": bool(t70 is not None and t70 <= CORRECTION_MAX_S),
+                    "progress_at_0p5s_median": progress,
+                    "met_0_5s": bool(progress is not None and progress >= CORRECTION_MIN_PROGRESS),
                     "reached_fraction_63pct": row.get("reached_fraction", {}).get("63pct")
                     if isinstance(row.get("reached_fraction"), dict)
                     else None,
@@ -375,12 +375,12 @@ def evaluate_v5_choice(
         "met": weight_met,
     }
     corrections = correction_metrics(weight_doc)
-    correction_times = {
-        k: corrections.get(k, {}).get("time_to_70pct_s_estimate") for k in ("jump_1cm", "jump_2cm")
+    correction_progress = {
+        k: corrections.get(k, {}).get("progress_at_0p5s_median") for k in ("jump_1cm", "jump_2cm")
     }
     goals["small_corrections_1_2cm"] = {
-        "value": correction_times,
-        "goal": CORRECTION_MAX_S,
+        "value": correction_progress,
+        "goal": CORRECTION_MIN_PROGRESS,
         "measured": all(corrections.get(k, {}).get("measured") for k in ("jump_1cm", "jump_2cm")),
         "met": all(corrections.get(k, {}).get("met_0_5s") for k in ("jump_1cm", "jump_2cm")),
     }

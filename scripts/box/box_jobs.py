@@ -4274,7 +4274,7 @@ def cmd_setup_proof_s26(args: argparse.Namespace) -> int:
         else:
             lidar_inner = container_inner(
                 "policy/manipulation/skills/articulated_open/drawer_lidar_check.py",
-                ["--headless", "--enable_cameras", "--device", "cuda:0",
+                ["--headless", "--device", "cuda:0",
                  "--body", s26.JOINT_BODY_V4, "--checkpoint", v4,
                  "--out", to_container(lidar_out, data)],
                 data_dir=data, python_exe=ISAACLAB_SH,
@@ -5230,7 +5230,7 @@ def cmd_j7_s26(args: argparse.Namespace) -> int:
         try:
             pick_res = _skill_demo_one(
                 args, work, data, logs, job_id, out_host, skill="floor_pick",
-                variant=variant, body=body_name, checkpoint=ckpt_container, episodes=1,
+                variant=variant, body=body_name, checkpoint=ckpt_container, episodes=2,  # one robot cannot reset
                 seed_list="variant_pick", device=str(getattr(args, "device", None) or "cuda:0"),
                 weight_estimator=estimator, command_guard="on", object_mass_kg=0.6,
             )

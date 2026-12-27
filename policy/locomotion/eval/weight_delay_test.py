@@ -12,6 +12,8 @@ import importlib.util
 import json
 import math
 import sys
+import traceback
+import os
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -92,6 +94,8 @@ def step_response_metrics(
         "n_valid": int(valid.sum()),
         "time_to_fraction_s": {},
         "reached_fraction": {},
+        # Share of the asked move done 0.5 s after the jump, over all robots that stood (also the slow ones).
+        "progress_at_0p5s": _summary(np.where(valid, post[min(round(0.5 / dt), len(post)) - 1], np.nan)),
         "overshoot_frac": _summary(np.where(valid, np.maximum(0.0, post.max(axis=0) - 1.0), np.nan)),
         "overshoot_m": _summary(
             np.where(valid, np.maximum(0.0, post.max(axis=0) - 1.0) * dist, np.nan)
@@ -231,13 +235,13 @@ def _finger_ids(raw_env: Any) -> Any:
 
     names = [str(n) for n in raw_env._robot.joint_names]
     ids = [names.index(str(n)) for n in ("joint7", "joint8")]
-    return torch.tensor(ids, dtype=torch.long, device=raw_env._robot.data.joint_pos.device)
+    return torch.tensor(ids, dtype=torch.long, device=raw_env.device)
 
 
 def _set_fingers(raw_env: Any, open_m: float, n: int) -> None:
     import torch
 
-    device = raw_env._robot.data.joint_pos.device
+    device = raw_env.device
     target = torch.full((n, 2), float(open_m), device=device, dtype=torch.float32)
     raw_env._robot.set_joint_position_target_index(target=target, joint_ids=_finger_ids(raw_env))
 
@@ -618,12 +622,11 @@ def _new_estimator(enabled: bool) -> Any:
     return estimator_mod.WeightEstimator(cfg)
 
 
-def _setup_env(args: argparse.Namespace, env_count: int, task_config: str | None):
-    def configure(env_cfg: Any) -> None:
-        if task_config:
-            env_cfg.config_name = str(task_config)
-
-    return common.setup_whole_body_play(args, env_count, configure_cfg=configure)
+def _setup_env(args: argparse.Namespace, env_count: int, card: dict[str, Any]):
+    # Setting config_name alone keeps the default config that was already loaded.
+    return common.setup_whole_body_play(
+        args, env_count, configure_cfg=lambda env_cfg: common.apply_card_config(env_cfg, card)
+    )
 
 
 def _pad_batch(arr: np.ndarray, total: int, axis: int) -> np.ndarray:
@@ -715,7 +718,7 @@ def run_weight_batch(
     with (guarded_commands(raw_env, guard, dt) if guard is not None else _null_guard(raw_env)) as (_last, stats):
         import torch
 
-        payload = torch.as_tensor(unit, device=getattr(raw_env._robot.data.joint_pos, "device", "cpu"))
+        payload = torch.as_tensor(unit, device=raw_env.device)
 
         def on_step(step: int, raw: Any) -> None:
             actual[step] = _to_numpy(raw.body_state()["hand_pos_heading"])[:total]
@@ -1105,7 +1108,7 @@ def main(argv: list[str] | None = None) -> int:
                 app = common.launch_app(args, enable_cameras=False)
             if env is not None:
                 env.close()
-            env, _raw_env = _setup_env(args, env_count, card.get("task_config"))
+            env, _raw_env = _setup_env(args, env_count, card)
             body = common.load_body_backend(
                 body_name,
                 checkpoint=body_test.checkpoint_for(args, body_name),
@@ -1178,6 +1181,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"[{SENSOR_SCRIPT}] wrote {out_path} wall={payload['wall_clock_s']:.2f}s", flush=True)
             env.close()
             env = None
+    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         if env is not None:
             env.close()

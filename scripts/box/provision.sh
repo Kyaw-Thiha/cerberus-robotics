@@ -145,6 +145,8 @@ record driver PASS "$VERSION"
 # ---- rclone, ffmpeg, docker --------------------------------------------------------------------
 command -v rclone >/dev/null 2>&1 || { say "installing rclone from apt"; as_root apt-get update -qq || true; apt_install rclone || true; }
 command -v rclone >/dev/null 2>&1 && record rclone PASS "$(rclone version | head -1)" || record rclone FAIL missing
+# Host scripts (variant lists, camera check) need these outside the container.
+python3 -c "import numpy, h5py, yaml, PIL" >/dev/null 2>&1 || apt_install python3-numpy python3-h5py python3-yaml python3-pil || true
 command -v ffmpeg >/dev/null 2>&1 || { say "installing ffmpeg"; apt_install ffmpeg || true; }
 command -v ffmpeg >/dev/null 2>&1 && record ffmpeg PASS "$(ffmpeg -version | head -1)" || record ffmpeg FAIL missing
 command -v docker >/dev/null 2>&1 && record docker PASS "$(docker --version)" || record docker FAIL missing

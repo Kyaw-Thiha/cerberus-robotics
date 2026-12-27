@@ -222,7 +222,6 @@ def configure_lidar(scene: Any) -> None:
     """Switch the scene Mid360 to the multi-mesh sensor (or keep ground-only for the fallback)."""
     cfg = load_config()["lidar"]
     mode = lidar_mode()
-    scene.drawer_lidar_mode = mode
     if mode == "ground_only":
         return
     from isaaclab.sensors.ray_caster.multi_mesh_ray_caster_cfg import MultiMeshRayCasterCfg

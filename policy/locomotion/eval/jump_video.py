@@ -10,6 +10,8 @@ import argparse
 import importlib.util
 import json
 import sys
+import traceback
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -108,6 +110,10 @@ def build_parser(add_launcher: bool = False) -> argparse.ArgumentParser:
     return ap
 
 
+# The training environment cannot reset with a single robot; robot 0 is filmed.
+NUM_ENVS = 2
+
+
 def _record_body(
     args: argparse.Namespace,
     card: dict[str, Any],
@@ -120,7 +126,7 @@ def _record_body(
     from policy.locomotion.core.script_utils import capture_viewport_frame, point_viewport_at_env
 
     env, raw_env = common.setup_whole_body_play(
-        train_args, 1, configure_cfg=lambda c: common.apply_card_config(c, card)
+        train_args, NUM_ENVS, configure_cfg=lambda c: common.apply_card_config(c, card)
     )
     body = common.load_body_backend(
         body_name,
@@ -132,7 +138,7 @@ def _record_body(
     point_viewport_at_env(raw_env, 0)
     videos._show_only(raw_env, 0)
     task_config = str(card["task_config"])
-    sampled = common.draw_training_hand_targets("reachable", 1, int(args.seed), task_config)
+    sampled = common.draw_training_hand_targets("reachable", NUM_ENVS, int(args.seed), task_config)
     start = sampled["hand_pos"].astype(np.float64)
     quat = sampled["hand_quat"].astype(np.float64)
     steps = round(float(args.duration_s) / DT)
@@ -143,8 +149,8 @@ def _record_body(
     command = {
         "hand_pos": path_pos.astype(np.float32),
         "hand_quat": path_quat.astype(np.float32),
-        "base_lin_vel": np.zeros((1, 2), dtype=np.float32),
-        "base_yaw_rate": np.zeros((1, 1), dtype=np.float32),
+        "base_lin_vel": np.zeros((NUM_ENVS, 2), dtype=np.float32),
+        "base_yaw_rate": np.zeros((NUM_ENVS, 1), dtype=np.float32),
         "static_smooth": False,
         "move_duration_s": 1.0,
         "payload_kg": 0.0,
@@ -172,7 +178,7 @@ def _record_body(
             node_kind="jump_video",
             node_id="jump_2cm",
             steps=steps,
-            n_score=1,
+            n_score=NUM_ENVS,
             dt=DT,
             gains_spec=card["trained_leg_gains"],
             command=command,
@@ -246,6 +252,11 @@ def main(argv: list[str] | None = None) -> int:
                 "wall_clock_s": time.monotonic() - start,
             },
         )
+    except BaseException:  # noqa: BLE001 - Kit close exits 0 and swallows the traceback
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         if app is not None:
             app.close()

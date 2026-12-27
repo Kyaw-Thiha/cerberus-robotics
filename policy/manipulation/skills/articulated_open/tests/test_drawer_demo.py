@@ -680,7 +680,6 @@ def test_configure_scene_adds_cabinet_frame_and_multi_mesh_lidar_targets(monkeyp
     ]
     tracked = [getattr(t, "kwargs", {}).get("track_mesh_transforms") for t in targets[1:]]
     assert tracked == [False, True, True]
-    assert getattr(cfg.scene, "drawer_lidar_mode") == "multi_mesh"
     # Fallback switch keeps the training sensor and its ground-only target list.
     monkeypatch.setenv("CERBERUS_DRAWER_LIDAR", "ground_only")
     cfg2 = SimpleNamespace(scene=SimpleNamespace(mid360=SimpleNamespace(
@@ -691,7 +690,6 @@ def test_configure_scene_adds_cabinet_frame_and_multi_mesh_lidar_targets(monkeyp
     )))
     dd.configure_scene(cfg2, layouts)
     assert cfg2.scene.mid360.mesh_prim_paths == ["/World/ground"]
-    assert getattr(cfg2.scene, "drawer_lidar_mode") == "ground_only"
 
 
 class FakeRobot:

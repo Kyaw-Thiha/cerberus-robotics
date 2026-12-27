@@ -1,10 +1,6 @@
-"""Box check for the drawer scene sensors and v4 behaviour in front of the cabinet.
+"""Box check for the drawer scene sensors and v4 behaviour in front of the cabinet (UNTESTED IN SIMULATOR).
 
-Compares the multi-mesh Mid360 readings to the training sensor with no cabinet (missing targets
-must be skipped), counts cabinet/drawer hits, checks the hits move when the drawer opens, reports
-what the height scanner reads under the cabinet, times a multi-env step, and drives v4 through
-stand / crouch / slow walk in front of the cabinet. Pure helpers are CPU-tested; simulator path
-UNTESTED IN SIMULATOR. Run on the GPU box with isaaclab.sh -p (cameras enabled).
+Pure helpers are CPU-tested; run on the GPU box with isaaclab.sh -p (cameras enabled).
 """
 
 from __future__ import annotations
@@ -12,7 +8,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import time
+import traceback
 from collections.abc import Mapping
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +20,7 @@ import numpy as np
 
 from policy.manipulation.skills.articulated_open import drawer_demo as dd
 
+MIN_ENVS = 2  # the training environment cannot reset with a single robot
 DEFAULT_OUT = "outputs/s26_status/drawer/lidar_check.json"
 
 
@@ -252,29 +251,29 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         for terrain in cfg.scene.terrain.terrain_generator.sub_terrains.values():
             terrain.apply_roughness = False
 
-    def training_configure(cfg: Any) -> None:
-        base_configure(cfg)
-
     def drawer_configure(include_cabinet: bool) -> Any:
         def _cfg(cfg: Any) -> None:
             base_configure(cfg)
-            drawer_demo.configure_scene(cfg, [layout], include_cabinet=include_cabinet)
+            drawer_demo.configure_scene(cfg, [layout] * MIN_ENVS, include_cabinet=include_cabinet)
 
         return _cfg
 
     # ---- 1) training sensor vs multi-mesh sensor with cabinet targets absent ---------------------
-    training_raw = _build_raw_env(common, args, 1, training_configure)
-    no_cab_raw = _build_raw_env(common, args, 1, drawer_configure(False))
-    _reset(training_raw)
-    _reset(no_cab_raw)
-    for _ in range(5):
-        _step(training_raw, None, zeros=_action_dim(training_raw))
-        _step(no_cab_raw, None, zeros=_action_dim(no_cab_raw))
-    train_hits = _hits(training_raw, "mid360")[0]
-    no_cab_hits = _hits(no_cab_raw, "mid360")[0]
-    train_depth = _np(training_raw._spherical_depth_gen.get_depth_image())[0]
-    no_cab_depth = _np(no_cab_raw._spherical_depth_gen.get_depth_image())[0]
-    sensor = no_cab_raw.scene["mid360"]
+    # Isaac Lab allows one simulation at a time: read each scene, then close it before the next.
+    readings = {}
+    for name, configure in (("training", base_configure), ("no_cabinet", drawer_configure(False))):
+        raw = _build_raw_env(common, args, MIN_ENVS, configure)
+        _reset(raw)
+        for _ in range(5):
+            _step(raw, None, zeros=_action_dim(raw))
+        readings[name] = (
+            _hits(raw, "mid360")[0].copy(),
+            _np(raw._spherical_depth_gen.get_depth_image())[0].copy(),
+            list(getattr(raw.scene["mid360"], "skipped_targets", [])),
+        )
+        raw.close()
+    train_hits, train_depth, _ = readings["training"]
+    no_cab_hits, no_cab_depth, skipped = readings["no_cabinet"]
     results["training_vs_no_cabinet"] = {
         "max_hit_diff_m": max_abs_diff(train_hits, no_cab_hits),
         "median_hit_diff_m": float(np.nanmedian(np.linalg.norm(
@@ -282,25 +281,25 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         "max_depth_diff": max_abs_diff(train_depth, no_cab_depth),
         "training_finite_hit_fraction": float(np.isfinite(train_hits).all(axis=1).mean()),
         "no_cabinet_finite_hit_fraction": float(np.isfinite(no_cab_hits).all(axis=1).mean()),
-        "skipped_targets": list(getattr(sensor, "skipped_targets", [])),
+        "skipped_targets": skipped,
     }
 
     # ---- 2) cabinet + drawer hits and drawer-open motion; fallback switch -------------------------
     full_raw = None
     try:
-        full_raw = _build_raw_env(common, args, 1, drawer_configure(True))
+        full_raw = _build_raw_env(common, args, MIN_ENVS, drawer_configure(True))
     except Exception as exc:  # noqa: BLE001 - fallback keeps the drawer job runnable
         results["fallback_used"] = True
         results["fallback_reason"] = f"{type(exc).__name__}: {exc}"
         os.environ[str(dd.load_config()["lidar"]["mode_env_var"])] = "ground_only"
         results["lidar_mode"] = "ground_only"
-        full_raw = _build_raw_env(common, args, 1, drawer_configure(True))
+        full_raw = _build_raw_env(common, args, MIN_ENVS, drawer_configure(True))
     else:
         results["lidar_mode"] = drawer_demo.lidar_mode()
     _reset(full_raw)
     for _ in range(5):
         _step(full_raw, None, zeros=_action_dim(full_raw))
-    closed_hits = _hits(full_raw, "mid360")[0]
+    closed_hits = _hits(full_raw, "mid360")[0].copy()
     baseline = no_cab_hits
     base_finite = np.isfinite(baseline).all(axis=1)
     full_finite = np.isfinite(closed_hits).all(axis=1)
@@ -330,7 +329,9 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
     full_raw.sim.forward()
     full_raw.scene.update(dt=float(full_raw.cfg.sim.dt))
     _step(full_raw, None, zeros=_action_dim(full_raw))
-    open_hits = _hits(full_raw, "mid360")[0]
+    open_hits = _hits(full_raw, "mid360")[0].copy()
+    results["skipped_targets_with_cabinet"] = list(getattr(full_raw.scene["mid360"], "skipped_targets", []))
+    full_raw.close()
     results["drawer_open_hits"] = changed_hits(closed_hits, open_hits, min_delta_m=0.01)
 
     decision = lidar_decision(
@@ -375,17 +376,18 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         "ms_per_step": float(1000.0 * elapsed / n_steps),
         "cuda_max_memory_mb": mem_mb,
     }
+    rate_raw.close()
 
     # ---- 4) v4 in front of the cabinet: stand, crouch, slow walk ---------------------------------
     body_results: dict[str, Any] = {"body": str(args.body), "phases": {}}
     real_args = SimpleNamespace(
-        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=1,
+        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=MIN_ENVS,
         seed_list="demos_smoke", variant="script", weight_estimator="off", command_guard="off",
         object_mass_kg=None, out=str(out_path.with_name("_drawer_lidar_check_tmp.hdf5")),
         device=str(args.device), seed=int(args.seed), data_dir=None, run_inside=False,
         list_variants=False, dry_run=False, work_dir=None,
     )
-    real_env = demo_env.RealSkillEnv(real_args, "drawer", [layout], drawer_demo.load_variant_config("script"))
+    real_env = demo_env.RealSkillEnv(real_args, "drawer", [layout] * MIN_ENVS, drawer_demo.load_variant_config("script"))
     try:
         states, ok = real_env.reset_and_settle()
         body_results["setup_ok"] = bool(np.all(ok))
@@ -407,7 +409,7 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         def _run(name: str, pos: np.ndarray, lin: np.ndarray | None, steps: int) -> None:
             nonlocal state
             for _ in range(steps):
-                step_states, fallen = real_env.step([_cmd(pos, lin)])
+                step_states, fallen = real_env.step([_cmd(pos, lin)] * MIN_ENVS)
                 state = step_states[0]
                 tilt = float(demo_env.tilt_deg_from_quat(np.asarray(step_states[0]["root_quat_world"], dtype=float)))
                 phases[name][0].append(bool(fallen[0]))
@@ -444,10 +446,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     from isaaclab.app import AppLauncher
 
+    args.enable_cameras = True
     app = AppLauncher(args).app
     try:
         return run_live(args, app)
     except BaseException as exc:
+        traceback.print_exc()  # closing the app ends the process, so print first
+        sys.stderr.flush()
         payload = {
             "status": "FAILED",
             "error": f"{type(exc).__name__}: {exc}",
@@ -462,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
             out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
-        raise
+        os._exit(3)
     finally:
         try:
             app.close()

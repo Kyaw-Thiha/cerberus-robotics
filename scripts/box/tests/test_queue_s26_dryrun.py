@@ -555,10 +555,10 @@ def test_s26_rules_seed_guard_estimator_and_body_choice():
                for cell in s26.STAIR_GOAL_CELLS}
     wdoc = weight_doc(0.010, 0.010)
     wdoc["delay_jumps"] = {
-        "jump_1cm": {"time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
+        "jump_1cm": {"progress_at_0p5s": {"median": 0.9}, "time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
                      "n": 128, "no_fall_rate": 1.0, "reached_fraction": {"63pct": {"rate": 1.0}},
                      "final_error_m": {"median": 0.005}, "overshoot_m": {"median": 0.002}},
-        "jump_2cm": {"time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
+        "jump_2cm": {"progress_at_0p5s": {"median": 0.9}, "time_to_fraction_s": {"63pct": {"median": 0.2}, "90pct": {"median": 0.4}},
                      "n": 128, "no_fall_rate": 1.0, "reached_fraction": {"63pct": {"rate": 1.0}},
                      "final_error_m": {"median": 0.005}, "overshoot_m": {"median": 0.002}},
     }

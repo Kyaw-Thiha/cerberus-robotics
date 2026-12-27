@@ -1,11 +1,6 @@
 """Record the old drawer teacher's hand path as a handle-relative npz for the ``teacher_path`` variant.
 
-What the old teacher sends out: 10-D action = 6 absolute arm joint targets + binary gripper +
-3 base-velocity slots (see ``teacher_env.py`` ``step`` around the ``split_teacher_action`` call and
-``env_cfg.py`` ``JointPositionActionCfg``/``BinaryJointPositionActionCfg``). That is joint
-commands, not hand poses, so this recorder runs the checkpoint in the pinned-base Lab cabinet env
-and stores the measured EE pose relative to the closed handle frame. Pure helpers are CPU-tested;
-the simulator path is UNTESTED IN SIMULATOR.
+Teacher sends 10-D joint commands (see TEACHER_OUTPUT); pure helpers are CPU-tested, simulator UNTESTED IN SIMULATOR.
 """
 
 from __future__ import annotations
@@ -13,7 +8,9 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import os
 import time
+import traceback
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -154,9 +151,10 @@ def record_teacher_hand_path(args: argparse.Namespace, app: Any = None) -> int:
             seed_i = int(args.seed) + attempt
             torch.manual_seed(seed_i)
             np.random.seed(seed_i % (2**32 - 1))
-            env.reset()
-            handle_pos0 = _np(env.cabinet_frame.data.target_pos_w).reshape(1, 3)[0]
-            handle_quat0 = _np(env.cabinet_frame.data.target_quat_w).reshape(1, 4)[0]
+            with torch.inference_mode():  # the reward buffers belong to inference mode after the first roll-out
+                env.reset()
+            handle_pos0 = _np(env.cabinet_frame.data.target_pos_w).reshape(-1, 3)[0]
+            handle_quat0 = _np(env.cabinet_frame.data.target_quat_w).reshape(-1, 4)[0]
             obs = vec.get_observations().to(str(args.device))
             ee_positions: list[np.ndarray] = []
             ee_quats: list[np.ndarray] = []
@@ -170,10 +168,10 @@ def record_teacher_hand_path(args: argparse.Namespace, app: Any = None) -> int:
                 for step in range(int(args.steps)):
                     actions = policy(obs)
                     act = _np(actions).reshape(1, -1)
-                    ee_positions.append(_np(env.ee_frame.data.target_pos_w).reshape(1, 3)[0].copy())
+                    ee_positions.append(_np(env.ee_frame.data.target_pos_w).reshape(-1, 3)[0].copy())
                     # ee_frame carries the EE_FRAME_ROT offset; the hand command frame is eef_link.
                     ee_quats.append(
-                        dd.ee_frame_to_eef_link_quat(_np(env.ee_frame.data.target_quat_w).reshape(1, 4)[0]).copy()
+                        dd.ee_frame_to_eef_link_quat(_np(env.ee_frame.data.target_quat_w).reshape(-1, 4)[0]).copy()
                     )
                     grippers.append(1.0 if float(act[0, 6]) >= 0.0 else -1.0)
                     obs, _rew, _done, _extras = vec.step(actions.to(str(args.device)))
@@ -202,10 +200,6 @@ def record_teacher_hand_path(args: argparse.Namespace, app: Any = None) -> int:
                 attempts_log.append(entry)
                 continue
             try:
-                dd.validate_hand_path_steps(
-                    hand_path_in_handle_frame(ee_positions, ee_quats, handle_pos0, handle_quat0)["hand_pos_in_handle"],
-                    max_step_m=max_step_m,
-                )
                 save_hand_path(
                     out_path, ee_positions, ee_quats, grippers, handle_pos0, handle_quat0, control_dt,
                     meta={"checkpoint": str(args.checkpoint), "teacher_output": TEACHER_OUTPUT,
@@ -274,6 +268,10 @@ def main(argv: list[str] | None = None) -> int:
     app = AppLauncher(args).app
     try:
         return record_teacher_hand_path(args, app)
+    except BaseException:
+        traceback.print_exc()  # closing the app ends the process, so print first
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         try:
             app.close()

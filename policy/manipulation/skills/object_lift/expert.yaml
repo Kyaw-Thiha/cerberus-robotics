@@ -20,7 +20,7 @@ pos_tol_m: 0.01                   # phase advance when the actual hand is this c
 fine_pos_tol_m: 0.008
 close_steps: 30
 min_early_close_depth_m: 0.02     # box depth that must be between the fingers to close on first contact
-lift_margin_m: 0.04               # lift to lift_height_m + margin above the settled start height (inside guard reach map)
+lift_margin_m: 0.07               # lift to lift_height_m + margin above the settled start height (inside guard reach map)
 hold_margin_s: 0.2                # hold past hold_time_s so finite sampling still passes
 noise_std_m: 0.003                # small added noise on the commanded hand position
 noise_std_rad: 0.01               # small random rotation on the commanded quaternion
@@ -31,7 +31,7 @@ step_speed_m_s: 0.20             # inside the trained moving range (uniform 0..0
 post_step_settle_s: 0.5           # stand still after stepping before choosing a grasp
 max_step_steps: 250               # 5 s; at 80 steps the robot had barely started walking
 good_zone_m:
-  floor_pick: [0.40, 0.66]
+  floor_pick: [0.40, 0.58]        # the body leans back when it crouches, so start closer
   counter_pick: [0.28, 0.55]
   pick_place: [0.28, 0.55]
 # Used only when an expert is built without an object spec (unit tests of the state machine).

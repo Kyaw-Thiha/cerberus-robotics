@@ -9,8 +9,8 @@ skills:
     shallow:
       chooser: {pitch_deg: [45, 60, 75, 90], tilt_pref_deg: 45.0}
     deep:
-      expert: {good_zone_m: {floor_pick: [0.42, 0.68]}}
-      chooser: {height_pref: 0.6}
+      expert: {good_zone_m: {floor_pick: [0.42, 0.60]}}
+      chooser: {pitch_deg: [45, 30, 60], tilt_pref_deg: 45.0, height_pref: 0.6}
   counter_pick:
     side_20:
       chooser: {}

@@ -40,7 +40,7 @@ lidar:
 script:
   approach_offset_m: 0.10
   grasp_offset_in_handle_frame_m: [0.0, 0.0, 0.0]
-  pull_target_fraction: 0.50
+  pull_target_fraction: 0.42
   approach_speed_m_s: 0.12
   pull_speed_m_s: 0.06
   waypoint_tolerance_m: 0.02
@@ -48,7 +48,7 @@ script:
   hold_margin_s: 0.30
   max_pull_m: 0.28
   back_up_hand_x_m: 0.36          # step backwards while pulling when the hand is closer than this
-  back_up_speed_m_s: 0.08
+  back_up_speed_m_s: 0.20          # below 0.2 m/s the body stands still instead of stepping
   max_phase_steps: 500
   max_path_step_m: 0.02
   integral_gain_per_s: 1.5

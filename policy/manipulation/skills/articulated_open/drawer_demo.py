@@ -785,7 +785,6 @@ class DrawerScriptExpert:
                 if fraction >= (self.open_threshold if at_end else float(cfg["pull_target_fraction"])) - 1e-9:
                     self.phase = "hold"
                     self._phase_steps = 0
-                    self._hold_count = 0
                 elif not at_end:  # at the end the hand gets until max_phase_steps to catch up
                     self._pull_distance += float(cfg["pull_speed_m_s"]) * dt
             elif self.phase == "hold":
@@ -793,17 +792,15 @@ class DrawerScriptExpert:
                 pull_pos, pull_quat = self._pull_target(state)
                 self._path_pos = pull_pos
                 cmd_quat = pull_quat
-                if fraction >= self.open_threshold - 1e-9:
-                    self._hold_count += 1
-                else:
-                    self._hold_count = 0
-                need = math.ceil((self.hold_time_s + float(cfg["hold_margin_s"])) / dt) + 2
-                if self._hold_count >= need:
+            elif not self.done:
+                self._fail("lift")
+            if not self.done and self.phase in ("pull", "hold"):
+                # Same rule as the success test: open far enough for one unbroken second, also while pulling.
+                self._hold_count = self._hold_count + 1 if fraction >= self.open_threshold - 1e-9 else 0
+                if self._hold_count >= math.ceil((self.hold_time_s + float(cfg["hold_margin_s"])) / dt) + 2:
                     self.done = True
                     self.success = True
                     self.failure_tag = None
-            elif not self.done:
-                self._fail("lift")
         elif self.phase in ("pull", "hold"):
             pull_pos, pull_quat = self._pull_target(state)
             self._path_pos = pull_pos

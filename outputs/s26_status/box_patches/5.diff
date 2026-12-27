@@ -1,0 +1,95 @@
+diff --git a/policy/manipulation/skills/articulated_open/drawer_demo.py b/policy/manipulation/skills/articulated_open/drawer_demo.py
+index d99734b..b6326b5 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_demo.py
++++ b/policy/manipulation/skills/articulated_open/drawer_demo.py
+@@ -785,7 +785,6 @@ class DrawerScriptExpert:
+                 if fraction >= (self.open_threshold if at_end else float(cfg["pull_target_fraction"])) - 1e-9:
+                     self.phase = "hold"
+                     self._phase_steps = 0
+-                    self._hold_count = 0
+                 elif not at_end:  # at the end the hand gets until max_phase_steps to catch up
+                     self._pull_distance += float(cfg["pull_speed_m_s"]) * dt
+             elif self.phase == "hold":
+@@ -793,17 +792,15 @@ class DrawerScriptExpert:
+                 pull_pos, pull_quat = self._pull_target(state)
+                 self._path_pos = pull_pos
+                 cmd_quat = pull_quat
+-                if fraction >= self.open_threshold - 1e-9:
+-                    self._hold_count += 1
+-                else:
+-                    self._hold_count = 0
+-                need = math.ceil((self.hold_time_s + float(cfg["hold_margin_s"])) / dt) + 2
+-                if self._hold_count >= need:
++            elif not self.done:
++                self._fail("lift")
++            if not self.done and self.phase in ("pull", "hold"):
++                # Same rule as the success test: open far enough for one unbroken second, also while pulling.
++                self._hold_count = self._hold_count + 1 if fraction >= self.open_threshold - 1e-9 else 0
++                if self._hold_count >= math.ceil((self.hold_time_s + float(cfg["hold_margin_s"])) / dt) + 2:
+                     self.done = True
+                     self.success = True
+                     self.failure_tag = None
+-            elif not self.done:
+-                self._fail("lift")
+         elif self.phase in ("pull", "hold"):
+             pull_pos, pull_quat = self._pull_target(state)
+             self._path_pos = pull_pos
+diff --git a/policy/manipulation/skills/articulated_open/drawer_demo.yaml b/policy/manipulation/skills/articulated_open/drawer_demo.yaml
+index 29024d9..5911d64 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_demo.yaml
++++ b/policy/manipulation/skills/articulated_open/drawer_demo.yaml
+@@ -40,7 +40,7 @@ lidar:
+ script:
+   approach_offset_m: 0.10
+   grasp_offset_in_handle_frame_m: [0.0, 0.0, 0.0]
+-  pull_target_fraction: 0.50
++  pull_target_fraction: 0.42
+   approach_speed_m_s: 0.12
+   pull_speed_m_s: 0.06
+   waypoint_tolerance_m: 0.02
+@@ -48,7 +48,7 @@ script:
+   hold_margin_s: 0.30
+   max_pull_m: 0.28
+   back_up_hand_x_m: 0.36          # step backwards while pulling when the hand is closer than this
+-  back_up_speed_m_s: 0.08
++  back_up_speed_m_s: 0.20          # below 0.2 m/s the body stands still instead of stepping
+   max_phase_steps: 500
+   max_path_step_m: 0.02
+   integral_gain_per_s: 1.5
+diff --git a/policy/manipulation/skills/object_lift/expert.yaml b/policy/manipulation/skills/object_lift/expert.yaml
+index a835921..b42cdc4 100644
+--- a/policy/manipulation/skills/object_lift/expert.yaml
++++ b/policy/manipulation/skills/object_lift/expert.yaml
+@@ -20,7 +20,7 @@ pos_tol_m: 0.01                   # phase advance when the actual hand is this c
+ fine_pos_tol_m: 0.008
+ close_steps: 30
+ min_early_close_depth_m: 0.02     # box depth that must be between the fingers to close on first contact
+-lift_margin_m: 0.04               # lift to lift_height_m + margin above the settled start height (inside guard reach map)
++lift_margin_m: 0.07               # lift to lift_height_m + margin above the settled start height (inside guard reach map)
+ hold_margin_s: 0.2                # hold past hold_time_s so finite sampling still passes
+ noise_std_m: 0.003                # small added noise on the commanded hand position
+ noise_std_rad: 0.01               # small random rotation on the commanded quaternion
+@@ -31,7 +31,7 @@ step_speed_m_s: 0.20             # inside the trained moving range (uniform 0..0
+ post_step_settle_s: 0.5           # stand still after stepping before choosing a grasp
+ max_step_steps: 250               # 5 s; at 80 steps the robot had barely started walking
+ good_zone_m:
+-  floor_pick: [0.40, 0.66]
++  floor_pick: [0.40, 0.58]        # the body leans back when it crouches, so start closer
+   counter_pick: [0.28, 0.55]
+   pick_place: [0.28, 0.55]
+ # Used only when an expert is built without an object spec (unit tests of the state machine).
+diff --git a/policy/manipulation/skills/object_lift/variants.yaml b/policy/manipulation/skills/object_lift/variants.yaml
+index 50cf5c4..32f2db8 100644
+--- a/policy/manipulation/skills/object_lift/variants.yaml
++++ b/policy/manipulation/skills/object_lift/variants.yaml
+@@ -9,8 +9,8 @@ skills:
+     shallow:
+       chooser: {pitch_deg: [45, 60, 75, 90], tilt_pref_deg: 45.0}
+     deep:
+-      expert: {good_zone_m: {floor_pick: [0.42, 0.68]}}
+-      chooser: {height_pref: 0.6}
++      expert: {good_zone_m: {floor_pick: [0.42, 0.60]}}
++      chooser: {pitch_deg: [45, 30, 60], tilt_pref_deg: 45.0, height_pref: 0.6}
+   counter_pick:
+     side_20:
+       chooser: {}

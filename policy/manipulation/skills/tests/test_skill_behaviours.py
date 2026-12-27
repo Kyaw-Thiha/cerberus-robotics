@@ -260,3 +260,26 @@ def test_pick_place_shares_grasp_phases_and_between_fingertips_check():
     assert issubclass(PickPlaceExpert, expert_mod.ObjectLiftExpert)
     assert PickPlaceExpert._object_between_fingertips is expert_mod.ObjectLiftExpert._object_between_fingertips
     assert PickPlaceExpert.step is expert_mod.ObjectLiftExpert.step
+
+
+def test_descend_closes_on_contact_only_for_a_deep_box():
+    """The sugar box stopped the hand 14 mm short and was pushed over; a round can slips out instead (S26)."""
+    obj = np.array([0.42, 0.0, 0.0])
+    for skill, contact, phase in (
+        ("counter_pick", (True, False), "close"),
+        ("counter_pick", (False, False), "descend"),
+        ("floor_pick", (True, False), "descend"),
+    ):
+        spec = scenes.OBJECT_SPECS[scenes.SKILL_OBJECTS[skill]]
+        expert = expert_mod.ObjectLiftExpert(
+            expert_mod.load_expert_config(), floor_success.load_strict_success(), seed=0, object_yaw=0.0,
+            yaw_mode=spec["grasp_yaw_mode"], skill=skill, object_size=spec["size_m"],
+            object_shape=spec["shape"], support_z=-0.5 * spec["size_m"][2],
+        )
+        assert expert._choose(obj, obj + np.array([-0.10, 0.0, 0.10]))
+        hand = expert.candidate.grasp_pos - 0.014 * expert.candidate.approach_dir
+        expert._enter("descend", hand)
+        expert.step(_state(obj, hand, contact=contact, quat=expert.candidate.quat))
+        assert expert.phase == phase, (skill, contact)
+        if phase == "close":
+            np.testing.assert_allclose(expert.frozen_grasp, hand)

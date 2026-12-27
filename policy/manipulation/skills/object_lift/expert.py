@@ -362,6 +362,15 @@ class ObjectLiftExpert:
             and abs(float(local[2])) <= vertical_allow + 1e-12
         )
 
+    def _box_depth_ahead(self) -> float:
+        """Centre-to-surface distance of a box along the approach; 0 for round objects, which slip out."""
+        if self.object_shape != "box" or self.candidate is None:
+            return 0.0
+        c, s = math.cos(self.object_yaw), math.sin(self.object_yaw)
+        x, y, z = (float(v) for v in self.candidate.approach_dir)
+        along = np.abs([c * x + s * y, -s * x + c * y, z])
+        return float(np.min(0.5 * np.asarray(self.object_size, dtype=float) / np.maximum(along, 1e-9)))
+
     def _goal(self, state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         object_pos = np.asarray(state["object_pos"], dtype=float)
         if self.start_object_z is None:
@@ -380,9 +389,10 @@ class ObjectLiftExpert:
             return grasp, quat
         if self.lift_goal is None:
             lift_height = float(self.params["lift_height_m"]) + float(self.cfg["lift_margin_m"])
-            xy = self.frozen_grasp[:2] if self.frozen_grasp is not None else grasp[:2]
+            held = self.frozen_grasp if self.frozen_grasp is not None else grasp
+            # The hand may hold the object above its middle, so rise from where it gripped.
             self.lift_goal = np.array(
-                [xy[0], xy[1], float(self.start_object_z) + lift_height],
+                [held[0], held[1], max(float(self.start_object_z), float(held[2])) + lift_height],
                 dtype=float,
             )
         return self.lift_goal, quat
@@ -511,13 +521,18 @@ class ObjectLiftExpert:
             grasp_live, quat_live, _start, _direction = self._live_targets(state, object_pos)
             close_gap = float(np.linalg.norm(grasp_live - actual))
             trigger = float(self.chooser_cfg["grasp"]["closing_trigger_m"])
+            arrived = path_done and goal_err <= float(self.cfg["fine_pos_tol_m"])
+            # A finger already touching a deep box blocks the last bit: close here, do not push it over.
+            touching = (
+                bool(np.any(np.asarray(state["finger_contact"], dtype=bool)))
+                and self._box_depth_ahead() - close_gap >= float(self.cfg["min_early_close_depth_m"])
+            )
             if (
-                path_done
-                and goal_err <= float(self.cfg["fine_pos_tol_m"])
+                (arrived or touching)
                 and close_gap <= trigger + 1e-12
                 and self._object_between_fingertips(state, actual, object_pos)
             ):
-                self.frozen_grasp = grasp_live.copy()
+                self.frozen_grasp = (grasp_live if arrived else actual).copy()
                 self.frozen_quat = quat_live.copy()
                 self._enter("close", actual)
             return base_cmd
@@ -565,7 +580,9 @@ class ObjectLiftExpert:
         if self.phase == "hold":
             if not self._grasp_ok(state):
                 return self._finish("drop", base_cmd)
-            self.held_s += dt
+            # Count only an unbroken hold at full height, like the success test.
+            rise = float(object_pos[2]) - float(self.start_object_z)
+            self.held_s = self.held_s + dt if rise >= float(self.params["lift_height_m"]) else 0.0
             if self.held_s >= float(self.params["hold_time_s"]) + float(self.cfg["hold_margin_s"]):
                 return self._finish(None, base_cmd, success=True)
             return base_cmd

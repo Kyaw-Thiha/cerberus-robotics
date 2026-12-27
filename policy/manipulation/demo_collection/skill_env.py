@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import time
 import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -69,7 +70,7 @@ def object_bbox_check(
     size = np.asarray(spec["size_m"], dtype=float)
     upright = np.asarray(spec["upright_quat_xyzw"], dtype=float)
     r_up = _quat_matrix_xyzw(upright)
-    expected_local = np.abs(r_up) @ size
+    expected_local = np.abs(r_up).T @ size  # world to object frame
     c, s = math.cos(float(object_yaw)), math.sin(float(object_yaw))
     r_yaw = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
     expected_world = np.abs(r_yaw) @ size
@@ -238,6 +239,7 @@ def configure_scene_cfg(
             init_state=RigidObjectCfg.InitialStateCfg(pos=(0.0, 0.0, 1.0), rot=(0.0, 0.0, 0.0, 1.0)),
             spawn=sim_utils.UsdFileCfg(
                 usd_path=usd_path,
+                scale=(float(spec["scale"]),) * 3 if "scale" in spec else None,
                 rigid_props=sim_utils.RigidBodyPropertiesCfg(
                     disable_gravity=False,
                     solver_position_iteration_count=16,
@@ -563,11 +565,13 @@ class RealSkillEnv:
             camera_pos = _proxy_numpy(cam_data.pos_w).astype(float).reshape(self.num_envs, 3)
             camera_quat = _proxy_numpy(cam_data.quat_w_world).astype(float).reshape(self.num_envs, 4)
         plate_center = np.zeros((self.num_envs, 3), dtype=float)
+        plate_center_world = np.zeros((self.num_envs, 3), dtype=float)
         plate_half = np.zeros((self.num_envs, 2), dtype=float)
         if self.plate_asset is not None:
             plate_w = _proxy_numpy(self.plate_asset.data.root_pos_w).astype(float)
             plate_center = np.einsum("nji,nj->ni", rot_yaw_np, plate_w - origin_np)
             plate_center[:, 2] += 0.5 * scenes.PICK_PLACE_PLATE_SIZE_M[2]
+            plate_center_world = plate_w + np.array([0.0, 0.0, 0.5 * scenes.PICK_PLACE_PLATE_SIZE_M[2]])
             plate_half[:] = [0.5 * scenes.PICK_PLACE_PLATE_SIZE_M[0], 0.5 * scenes.PICK_PLACE_PLATE_SIZE_M[1]]
         grip = jp[:, [int(i) for i in self.gripper_ids]]
         rgb_proxy = self.camera.data.output["rgb"]
@@ -598,6 +602,7 @@ class RealSkillEnv:
             "camera_pos_world": camera_pos,
             "camera_quat_world": camera_quat,
             "plate_center_heading": plate_center,
+            "plate_center_world": plate_center_world,
             "plate_half_extents": plate_half,
             "wrist_cam_rgb": rgb,
             **extra,
@@ -735,10 +740,15 @@ class RealSkillEnv:
             )
             obs, *_ = self.raw_env.step(actions)
             self.body_obs = self._obs_to_body_obs(obs)
-        for _ in range(int(self.env_cfg["camera_warmup_renders"])):
-            self.raw_env.sim.render()
-        self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))
-        state = self._read_state()
+        # Textures load in the background; on a busy GPU the first frames can stay blank for a while.
+        deadline = time.monotonic() + float(self.env_cfg["camera_warmup_max_s"])
+        while True:
+            for _ in range(int(self.env_cfg["camera_warmup_renders"])):
+                self.raw_env.sim.render()
+            self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))
+            state = self._read_state()
+            if any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]) or time.monotonic() > deadline:
+                break
         if self.drawer is None:
             self.object_bbox = self._measure_object_bbox()
         tol = float(self.env_cfg["object_rest_tolerance_m"])
@@ -787,6 +797,7 @@ class RealSkillEnv:
             "camera_pos_world": state["camera_pos_world"][i].copy(),
             "camera_quat_world": state["camera_quat_world"][i].copy(),
             "plate_center": state["plate_center_heading"][i].copy(),
+            "plate_center_world": state["plate_center_world"][i].copy(),
             "plate_half_extents": state["plate_half_extents"][i].copy(),
             **({"video_rgb": state["video_rgb"][i]} if "video_rgb" in state and i in state["video_rgb"] else {}),
         }

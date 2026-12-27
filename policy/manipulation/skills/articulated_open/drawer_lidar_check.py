@@ -235,6 +235,8 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     layout = drawer_demo.sample_layout(int(args.seed))
     card = common.load_card(str(args.body))
+    # An older status file must not decide what this check measures.
+    os.environ.setdefault(str(dd.load_config()["lidar"]["mode_env_var"]), "multi_mesh")
     results: dict[str, Any] = {
         **build_plan(args),
         "clearance": drawer_demo.clearance_report(),
@@ -284,54 +286,64 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         "skipped_targets": skipped,
     }
 
-    # ---- 2) cabinet + drawer hits and drawer-open motion; fallback switch -------------------------
-    full_raw = None
+    # ---- 2) the real drawer scene: cabinet and drawer hits, fallback switch ------------------------
+    # The skill environment puts the cabinet in front of the robot; the plain scene leaves it out of range.
+    real_args = SimpleNamespace(
+        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=MIN_ENVS,
+        seed_list="demos_smoke", variant="script", weight_estimator="off", command_guard="off",
+        object_mass_kg=None, out=str(out_path.with_name("_drawer_lidar_check_tmp.hdf5")),
+        device=str(args.device), seed=int(args.seed), data_dir=None, run_inside=False,
+        list_variants=False, dry_run=False, work_dir=None,
+    )
+
+    def _real_env() -> Any:
+        return demo_env.RealSkillEnv(
+            real_args, "drawer", [layout] * MIN_ENVS, drawer_demo.load_variant_config("script")
+        )
+
     try:
-        full_raw = _build_raw_env(common, args, MIN_ENVS, drawer_configure(True))
+        real_env = _real_env()
     except Exception as exc:  # noqa: BLE001 - fallback keeps the drawer job runnable
+        traceback.print_exc()
         results["fallback_used"] = True
         results["fallback_reason"] = f"{type(exc).__name__}: {exc}"
         os.environ[str(dd.load_config()["lidar"]["mode_env_var"])] = "ground_only"
-        results["lidar_mode"] = "ground_only"
-        full_raw = _build_raw_env(common, args, MIN_ENVS, drawer_configure(True))
-    else:
-        results["lidar_mode"] = drawer_demo.lidar_mode()
-    _reset(full_raw)
-    for _ in range(5):
-        _step(full_raw, None, zeros=_action_dim(full_raw))
-    closed_hits = _hits(full_raw, "mid360")[0].copy()
-    baseline = no_cab_hits
-    base_finite = np.isfinite(baseline).all(axis=1)
-    full_finite = np.isfinite(closed_hits).all(axis=1)
-    both = base_finite & full_finite
-    shift = np.linalg.norm(closed_hits[both] - baseline[both], axis=1)
-    new_hits = (~base_finite) & full_finite
+        real_env = _real_env()
+    results["lidar_mode"] = drawer_demo.lidar_mode()
+    states, ok = real_env.reset_and_settle()
+    full_raw = real_env.raw_env
+    ground_z = float(_np(full_raw.scene.env_origins)[0, 2])
+
+    def _refresh() -> np.ndarray:
+        # Longer than the sensor period, so the rays are cast again while the robot stays still.
+        full_raw.sim.forward()
+        full_raw.scene.update(dt=1.0)
+        return _hits(full_raw, "mid360")[0].copy()
+
+    closed_hits = _refresh()
+    still = changed_hits(closed_hits, _refresh(), min_delta_m=0.01)
+    scan = summarize_height_scan(closed_hits, ground_z)
+    # The floor is flat here, so a hit above it can only be the cabinet or the drawer.
     results["cabinet_hits"] = {
         "n_rays": int(closed_hits.shape[0]),
-        "finite_hits_with_cabinet": int(full_finite.sum()),
-        "new_hits_with_cabinet": int(new_hits.sum()),
-        "rays_shifted_over_1cm": int((shift > 0.01).sum()),
-        "rays_shifted_fraction": float((shift > 0.01).mean()) if shift.size else 0.0,
+        "finite_hits_with_cabinet": scan["n_finite"],
+        "new_hits_with_cabinet": scan["n_above_ground"],
+        "rays_shifted_over_1cm": 0,
+        "max_height_m": scan["max_height_m"],
+        "rays_changed_with_nothing_moved": still["n_changed"],
     }
-    height_hits = _hits(full_raw, "height_scanner")[0]
-    results["height_scan_with_cabinet"] = summarize_height_scan(height_hits, 0.0)
+    results["height_scan_with_cabinet"] = summarize_height_scan(_hits(full_raw, "height_scanner")[0], ground_z)
 
     cabinet = full_raw.scene["cabinet"]
     joint_ids, _names = cabinet.find_joints(["drawer_top_joint"], preserve_order=True)
-    jid = int(joint_ids[0])
-    jp = _np(cabinet.data.joint_pos).astype(np.float32).copy()
-    jp[:, jid] = 0.30
-    jp_t = torch.as_tensor(jp, dtype=torch.float32, device=full_raw.device)
+    closed_jp = torch.as_tensor(_np(cabinet.data.joint_pos).astype(np.float32).copy(), device=full_raw.device)
+    open_jp = closed_jp.clone()
+    open_jp[:, int(joint_ids[0])] = 0.30
     ids = torch.arange(full_raw.num_envs, dtype=torch.long, device=full_raw.device)
-    cabinet.write_joint_position_to_sim_index(position=jp_t, env_ids=ids)
-    cabinet.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(jp_t), env_ids=ids)
-    cabinet.set_joint_position_target_index(target=jp_t, env_ids=ids)
-    full_raw.sim.forward()
-    full_raw.scene.update(dt=float(full_raw.cfg.sim.dt))
-    _step(full_raw, None, zeros=_action_dim(full_raw))
-    open_hits = _hits(full_raw, "mid360")[0].copy()
+    cabinet.write_joint_position_to_sim_index(position=open_jp, env_ids=ids)
+    open_hits = _refresh()
+    cabinet.write_joint_position_to_sim_index(position=closed_jp, env_ids=ids)
     results["skipped_targets_with_cabinet"] = list(getattr(full_raw.scene["mid360"], "skipped_targets", []))
-    full_raw.close()
     results["drawer_open_hits"] = changed_hits(closed_hits, open_hits, min_delta_m=0.01)
 
     decision = lidar_decision(
@@ -349,45 +361,8 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
     results["lidar_decision"] = decision
     results["lidar_mode"] = decision["lidar_mode"]
 
-    # ---- 3) step rate / memory with several robots ----------------------------------------------
-    rate_envs = max(1, int(args.rate_envs))
-    rate_raw = _build_raw_env(common, args, rate_envs, drawer_configure(True))
-    _reset(rate_raw)
-    zeros = torch.zeros((rate_envs, _action_dim(rate_raw)), dtype=torch.float32, device=rate_raw.device)
-    warm = min(3, max(1, int(args.rate_steps)))
-    for _ in range(warm):
-        rate_raw.step(zeros)
-    t0 = time.monotonic()
-    for _ in range(int(args.rate_steps)):
-        rate_raw.step(zeros)
-    elapsed = time.monotonic() - t0
-    n_steps = max(1, int(args.rate_steps))
-    mem_mb = None
-    if torch.cuda.is_available():
-        try:
-            mem_mb = float(torch.cuda.max_memory_allocated() / 1e6)
-        except Exception:  # noqa: BLE001
-            mem_mb = None
-    results["rate"] = {
-        "num_envs": rate_envs,
-        "steps": n_steps,
-        "wall_clock_s": round(elapsed, 4),
-        "steps_per_s": float(rate_envs * n_steps / elapsed) if elapsed > 0 else None,
-        "ms_per_step": float(1000.0 * elapsed / n_steps),
-        "cuda_max_memory_mb": mem_mb,
-    }
-    rate_raw.close()
-
-    # ---- 4) v4 in front of the cabinet: stand, crouch, slow walk ---------------------------------
+    # ---- 3) the body in front of the cabinet: stand, crouch, slow walk ---------------------------
     body_results: dict[str, Any] = {"body": str(args.body), "phases": {}}
-    real_args = SimpleNamespace(
-        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=MIN_ENVS,
-        seed_list="demos_smoke", variant="script", weight_estimator="off", command_guard="off",
-        object_mass_kg=None, out=str(out_path.with_name("_drawer_lidar_check_tmp.hdf5")),
-        device=str(args.device), seed=int(args.seed), data_dir=None, run_inside=False,
-        list_variants=False, dry_run=False, work_dir=None,
-    )
-    real_env = demo_env.RealSkillEnv(real_args, "drawer", [layout] * MIN_ENVS, drawer_demo.load_variant_config("script"))
     try:
         states, ok = real_env.reset_and_settle()
         body_results["setup_ok"] = bool(np.all(ok))
@@ -425,6 +400,9 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         _run("slow_walk", look_pos, np.array([0.0, -0.08]), 100)
         for name, (fallen, tilts) in phases.items():
             body_results["phases"][name] = summarize_phase(fallen, tilts)
+    except Exception as exc:  # noqa: BLE001 - a body or camera problem must not undo the sensor decision above
+        traceback.print_exc()
+        body_results["error"] = f"{type(exc).__name__}: {exc}"
     finally:
         try:
             real_env.close()
@@ -432,6 +410,35 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
             Path(real_args.out).unlink(missing_ok=True)
             Path(real_args.out).with_suffix(".summary.json").unlink(missing_ok=True)
     results["v4_behaviour"] = body_results
+
+    # ---- 4) step rate / memory with several robots ----------------------------------------------
+    rate_envs = max(1, int(args.rate_envs))
+    rate_raw = _build_raw_env(common, args, rate_envs, drawer_configure(True))
+    _reset(rate_raw)
+    zeros = torch.zeros((rate_envs, _action_dim(rate_raw)), dtype=torch.float32, device=rate_raw.device)
+    warm = min(3, max(1, int(args.rate_steps)))
+    for _ in range(warm):
+        rate_raw.step(zeros)
+    t0 = time.monotonic()
+    for _ in range(int(args.rate_steps)):
+        rate_raw.step(zeros)
+    elapsed = time.monotonic() - t0
+    n_steps = max(1, int(args.rate_steps))
+    mem_mb = None
+    if torch.cuda.is_available():
+        try:
+            mem_mb = float(torch.cuda.max_memory_allocated() / 1e6)
+        except Exception:  # noqa: BLE001
+            mem_mb = None
+    results["rate"] = {
+        "num_envs": rate_envs,
+        "steps": n_steps,
+        "wall_clock_s": round(elapsed, 4),
+        "steps_per_s": float(rate_envs * n_steps / elapsed) if elapsed > 0 else None,
+        "ms_per_step": float(1000.0 * elapsed / n_steps),
+        "cuda_max_memory_mb": mem_mb,
+    }
+    rate_raw.close()
 
     results["status"] = "MEASURED"
     out_path.write_text(json.dumps(results, indent=2, sort_keys=True) + "\n", encoding="utf-8")

@@ -9,6 +9,7 @@ can't live under this package -- see that file's docstring.)
 from __future__ import annotations
 
 import os
+import time
 from datetime import datetime
 
 
@@ -107,6 +108,18 @@ def capture_viewport_frame(raw_env):
     if frame is None:
         raise RuntimeError("viewport capture returned no frame (rendering is not producing images)")
     return frame
+
+
+def wait_for_viewport(raw_env, max_s: float = 180.0, flat_std: float = 1.0) -> bool:
+    """Keep rendering until the viewport shows a picture; textures load slowly on a busy GPU."""
+    import numpy as np
+
+    deadline = time.monotonic() + max_s
+    while float(np.std(capture_viewport_frame(raw_env))) <= flat_std:
+        if time.monotonic() > deadline:
+            return False
+        raw_env.sim.render()
+    return True
 
 
 def maybe_record_video(env, args_cli, log_dir: str, phase: str, native: bool = False):

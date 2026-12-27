@@ -315,10 +315,11 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
         ]
         drawer_lowers = [np.asarray(states[i].get("drawer_joint_lower", []), dtype=float) for i in range(len(layouts))]
         drawer_uppers = [np.asarray(states[i].get("drawer_joint_upper", []), dtype=float) for i in range(len(layouts))]
-        plate_centers = [np.asarray(states[i].get("plate_center", np.zeros(3)), dtype=float) for i in range(len(layouts))]
+        plate_centers = [np.asarray(states[i].get("plate_center_world", np.zeros(3)), dtype=float) for i in range(len(layouts))]
         plate_halves = [np.asarray(states[i].get("plate_half_extents", np.zeros(2)), dtype=float) for i in range(len(layouts))]
         obs_rows: list[list[dict[str, np.ndarray]]] = [[] for _ in layouts]
         actions_full: list[list[np.ndarray]] = [[] for _ in layouts]
+        phases: list[list[str]] = [[] for _ in layouts]
         cameras: list[list[np.ndarray]] = [[] for _ in layouts]
         videos: dict[int, list[np.ndarray]] = {}
         first_video: dict[str, Any] = {"success": None, "failure": None}
@@ -344,11 +345,14 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 pred = predicate(traj, params) if jp_arr.shape[0] >= 2 else None
             elif skill == "pick_place":
                 if objp.shape[0] >= 2:
-                    vel = np.gradient(objp, env.recording_dt, axis=0)
+                    # World frame: in the heading frame a resting cube "moves" whenever the robot sways.
+                    cube_w = np.asarray(trajectories[i]["object_pos_world"], dtype=float)
+                    vel = np.gradient(cube_w, env.recording_dt, axis=0)
                     contact_any = np.all(contact, axis=1) if contact.ndim == 2 else contact
                     traj = {
-                        "cube_pos": objp, "cube_vel": vel, "gripper_closed": closed,
-                        "gripper_contact": contact_any, "ee_pos": eep,
+                        "cube_pos": cube_w, "cube_vel": vel, "gripper_closed": closed,
+                        # The predicate uses the hand only for its distance to the cube.
+                        "gripper_contact": contact_any, "ee_pos": cube_w + (eep - objp),
                         "plate_center": plate_centers[i], "plate_half_extents": plate_halves[i],
                         "dt": env.recording_dt,
                     }
@@ -397,6 +401,15 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                     "reason": "" if success else str(getattr(pred, "reason", "")) if pred is not None else "too few samples",
                 }
             )
+            if not success and objp.shape[0]:
+                trace_dir = h5_path.parent / "traces"
+                trace_dir.mkdir(parents=True, exist_ok=True)
+                np.savez_compressed(
+                    trace_dir / f"{skill}_seed{seeds[i]}.npz", object_pos=objp, ee_pos=eep,
+                    ee_quat=np.asarray(trajectories[i]["ee_quat"]), asked=np.asarray(actions_full[i]),
+                    finger_contact=contact, object_quat_world=np.asarray(trajectories[i]["object_quat_world"]),
+                    phase=np.asarray(phases[i]),
+                )
             frames_i = videos.get(i)
             if frames_i:
                 if success and first_video["success"] is None:
@@ -545,6 +558,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                                 trajectories[i][key].append(np.asarray(st[key], dtype=float).copy())
                         obs_rows[i].append(_state_obs(st))
                         actions_full[i].append(_action_full(cmd))
+                        phases[i].append(str(getattr(cmd, "phase", "")))
                         cameras[i].append(np.asarray(st["wrist_cam_rgb"], dtype=np.uint8))
                         if "video_rgb" in st:
                             videos.setdefault(i, []).append(np.asarray(st["video_rgb"], dtype=np.uint8).copy())

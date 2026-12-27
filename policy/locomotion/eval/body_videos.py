@@ -616,7 +616,7 @@ def _replay_body(
     max_steps: int | None = None,
     probe_png: str | Path | None = None,
 ) -> dict[str, Any]:
-    from policy.locomotion.core.script_utils import capture_viewport_frame, point_viewport_at_env
+    from policy.locomotion.core.script_utils import capture_viewport_frame, point_viewport_at_env, wait_for_viewport
 
     video_cfg = cfg["video"]
     num_envs = int(env.num_envs)
@@ -659,6 +659,8 @@ def _replay_body(
 
     def _capture(raw: Any, step: int) -> None:
         _update_scene(raw, env_id, markers, video_cfg)
+        if not frames:
+            wait_for_viewport(raw)
         frame = _frame_uint8(capture_viewport_frame(raw))
         frames.append(frame)
         capture_steps.append(int(step))

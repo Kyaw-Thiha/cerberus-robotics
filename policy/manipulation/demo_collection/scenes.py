@@ -32,10 +32,10 @@ OBJECT_SPECS: dict[str, dict[str, Any]] = {
     },
     "sugar_box": {
         "usd_path": "{ISAAC_NUCLEUS_DIR}/Props/YCB/Axis_Aligned_Physics/004_sugar_box.usd",
-        "height_m": 0.175,
-        "size_m": (0.038, 0.089, 0.175),  # YCB sugar box ~38 x 89 x 175 mm
+        "height_m": 0.1763,
+        "size_m": (0.0451, 0.0927, 0.1763),  # measured mesh bounds (nominal YCB box: 38 x 89 x 175 mm)
         "shape": "box",
-        "grasp_width_m": 0.038,  # thickness, grasped upright across the narrow side
+        "grasp_width_m": 0.0451,  # thickness, grasped upright across the narrow side
         "upright_quat_xyzw": (-0.5, -0.5, 0.5, 0.5),  # narrow side along x, as the expert expects
         "mass_kg": 0.51,
         "grasp_yaw_mode": "narrow_side",  # align finger closing axis (TCP y) with the narrow box side
@@ -53,6 +53,7 @@ OBJECT_SPECS["cracker_box"] = {
 }
 OBJECT_SPECS["dex_cube"] = {
     "usd_path": "{ISAAC_NUCLEUS_DIR}/Props/Blocks/DexCube/dex_cube_instanceable.usd",
+    "scale": layout.CUBE_SIZE / 0.06,  # the mesh is a 6 cm cube
     "height_m": layout.CUBE_SIZE,
     "size_m": (layout.CUBE_SIZE,) * 3,
     "shape": "box",

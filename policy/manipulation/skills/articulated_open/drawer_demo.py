@@ -740,6 +740,7 @@ class DrawerScriptExpert:
         tol = float(cfg["waypoint_tolerance_m"])
         gripper = 1.0
         cmd_quat = self._hand_quat.copy()
+        base_lin_vel = np.zeros(2)
         if self.phase in ("pregrasp", "approach", "close"):
             live_pregrasp, live_grasp, _outward, live_quat = self._live_targets(state)
         if not self.done:
@@ -777,13 +778,15 @@ class DrawerScriptExpert:
                 pull_pos, pull_quat = self._pull_target(state)
                 self._path_pos = pull_pos
                 cmd_quat = pull_quat
-                if fraction >= float(cfg["pull_target_fraction"]) - 1e-9:
+                if float(ee_pos[0]) < float(cfg["back_up_hand_x_m"]):
+                    # The arm cannot pull further once the hand is at the chest, so the body backs away.
+                    base_lin_vel[0] = -float(cfg["back_up_speed_m_s"])
+                at_end = self._pull_distance >= float(cfg["max_pull_m"]) - 1e-9
+                if fraction >= (self.open_threshold if at_end else float(cfg["pull_target_fraction"])) - 1e-9:
                     self.phase = "hold"
                     self._phase_steps = 0
                     self._hold_count = 0
-                elif self._pull_distance >= float(cfg["max_pull_m"]) - 1e-9:
-                    self._fail("lift")
-                else:
+                elif not at_end:  # at the end the hand gets until max_phase_steps to catch up
                     self._pull_distance += float(cfg["pull_speed_m_s"]) * dt
             elif self.phase == "hold":
                 gripper = -1.0
@@ -817,6 +820,7 @@ class DrawerScriptExpert:
             done=self.done,
             success=self.success,
             failure_tag=self.failure_tag,
+            base_lin_vel=base_lin_vel,
         )
 
 

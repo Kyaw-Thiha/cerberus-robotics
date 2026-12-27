@@ -242,6 +242,21 @@ def test_script_expert_fails_with_lift_tag_when_drawer_never_opens():
     assert phases[-1] == "failed"
 
 
+def test_script_expert_backs_up_near_the_chest_and_waits_at_the_end_of_the_pull():
+    """Close robots stopped at 23-31% open: the hand had no room left and the script gave up (S26)."""
+    cfg = dd.load_variant_config("script")
+    expert = dd.DrawerScriptExpert(dd.sample_layout(40000), cfg, {"open_threshold": 0.33, "hold_time_s": 1.0})
+    expert.step(_state([0.30, 0.0, 0.34]))
+    expert.phase = "pull"
+    near = float(cfg["script"]["back_up_hand_x_m"])
+    assert expert.step(_state([near - 0.05, 0.0, 0.34], q=0.05)).base_lin_vel[0] < 0.0
+    assert expert.step(_state([near + 0.05, 0.0, 0.34], q=0.05)).base_lin_vel[0] == 0.0
+    expert._pull_distance = float(cfg["script"]["max_pull_m"])
+    cmd = expert.step(_state([near - 0.05, 0.0, 0.34], q=0.12))  # 30% open: still catching up
+    assert not cmd.done and cmd.phase == "pull"
+    assert expert.step(_state([near - 0.05, 0.0, 0.34], q=0.136)).phase == "hold"  # 34% open
+
+
 def test_teacher_path_recording_is_relative_to_handle_and_followed():
     tmp = Path("/home/kevin/.local/state/coordinate/cerberus-robotics-20261226-011710/scratch/drawer")
     tmp.mkdir(parents=True, exist_ok=True)

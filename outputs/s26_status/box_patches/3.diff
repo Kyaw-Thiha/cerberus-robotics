@@ -1,0 +1,79 @@
+diff --git a/policy/manipulation/skills/articulated_open/drawer_demo.py b/policy/manipulation/skills/articulated_open/drawer_demo.py
+index 7c1c98a..d99734b 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_demo.py
++++ b/policy/manipulation/skills/articulated_open/drawer_demo.py
+@@ -740,6 +740,7 @@ class DrawerScriptExpert:
+         tol = float(cfg["waypoint_tolerance_m"])
+         gripper = 1.0
+         cmd_quat = self._hand_quat.copy()
++        base_lin_vel = np.zeros(2)
+         if self.phase in ("pregrasp", "approach", "close"):
+             live_pregrasp, live_grasp, _outward, live_quat = self._live_targets(state)
+         if not self.done:
+@@ -777,13 +778,15 @@ class DrawerScriptExpert:
+                 pull_pos, pull_quat = self._pull_target(state)
+                 self._path_pos = pull_pos
+                 cmd_quat = pull_quat
+-                if fraction >= float(cfg["pull_target_fraction"]) - 1e-9:
++                if float(ee_pos[0]) < float(cfg["back_up_hand_x_m"]):
++                    # The arm cannot pull further once the hand is at the chest, so the body backs away.
++                    base_lin_vel[0] = -float(cfg["back_up_speed_m_s"])
++                at_end = self._pull_distance >= float(cfg["max_pull_m"]) - 1e-9
++                if fraction >= (self.open_threshold if at_end else float(cfg["pull_target_fraction"])) - 1e-9:
+                     self.phase = "hold"
+                     self._phase_steps = 0
+                     self._hold_count = 0
+-                elif self._pull_distance >= float(cfg["max_pull_m"]) - 1e-9:
+-                    self._fail("lift")
+-                else:
++                elif not at_end:  # at the end the hand gets until max_phase_steps to catch up
+                     self._pull_distance += float(cfg["pull_speed_m_s"]) * dt
+             elif self.phase == "hold":
+                 gripper = -1.0
+@@ -817,6 +820,7 @@ class DrawerScriptExpert:
+             done=self.done,
+             success=self.success,
+             failure_tag=self.failure_tag,
++            base_lin_vel=base_lin_vel,
+         )
+ 
+ 
+diff --git a/policy/manipulation/skills/articulated_open/drawer_demo.yaml b/policy/manipulation/skills/articulated_open/drawer_demo.yaml
+index c76e7e5..29024d9 100644
+--- a/policy/manipulation/skills/articulated_open/drawer_demo.yaml
++++ b/policy/manipulation/skills/articulated_open/drawer_demo.yaml
+@@ -47,6 +47,8 @@ script:
+   close_steps: 25
+   hold_margin_s: 0.30
+   max_pull_m: 0.28
++  back_up_hand_x_m: 0.36          # step backwards while pulling when the hand is closer than this
++  back_up_speed_m_s: 0.08
+   max_phase_steps: 500
+   max_path_step_m: 0.02
+   integral_gain_per_s: 1.5
+diff --git a/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py b/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
+index 9031fe6..82eee51 100644
+--- a/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
++++ b/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
+@@ -242,6 +242,21 @@ def test_script_expert_fails_with_lift_tag_when_drawer_never_opens():
+     assert phases[-1] == "failed"
+ 
+ 
++def test_script_expert_backs_up_near_the_chest_and_waits_at_the_end_of_the_pull():
++    """Close robots stopped at 23-31% open: the hand had no room left and the script gave up (S26)."""
++    cfg = dd.load_variant_config("script")
++    expert = dd.DrawerScriptExpert(dd.sample_layout(40000), cfg, {"open_threshold": 0.33, "hold_time_s": 1.0})
++    expert.step(_state([0.30, 0.0, 0.34]))
++    expert.phase = "pull"
++    near = float(cfg["script"]["back_up_hand_x_m"])
++    assert expert.step(_state([near - 0.05, 0.0, 0.34], q=0.05)).base_lin_vel[0] < 0.0
++    assert expert.step(_state([near + 0.05, 0.0, 0.34], q=0.05)).base_lin_vel[0] == 0.0
++    expert._pull_distance = float(cfg["script"]["max_pull_m"])
++    cmd = expert.step(_state([near - 0.05, 0.0, 0.34], q=0.12))  # 30% open: still catching up
++    assert not cmd.done and cmd.phase == "pull"
++    assert expert.step(_state([near - 0.05, 0.0, 0.34], q=0.136)).phase == "hold"  # 34% open
++
++
+ def test_teacher_path_recording_is_relative_to_handle_and_followed():
+     tmp = Path("/home/kevin/.local/state/coordinate/cerberus-robotics-20261226-011710/scratch/drawer")
+     tmp.mkdir(parents=True, exist_ok=True)

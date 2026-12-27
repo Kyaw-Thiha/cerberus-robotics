@@ -115,7 +115,7 @@ def test_unreachable_hand_is_rejected():
     assert gc.rejection_reason(cand, scene, cfg) == "unreachable"
 
 
-def test_best_grasp_is_valid_and_aims_at_the_middle():
+def test_best_grasp_is_valid_and_aims_at_the_wanted_height():
     cfg = _cfg()
     for skill in scenes.SKILLS:
         for seed in scenes.TEST_SEEDS[:5]:
@@ -123,7 +123,9 @@ def test_best_grasp_is_valid_and_aims_at_the_middle():
             scene = _scene(skill, layout)
             choice = gc.choose_grasp(skill, scene, cfg)
             assert choice.best is not None, (skill, seed, choice.rejected_reasons())
-            assert abs(choice.best.height_frac - 0.5) <= 0.11
+            # The can is gripped above its middle to keep the fingers off the floor.
+            wanted = 0.7 if skill == "floor_pick" else 0.5
+            assert abs(choice.best.height_frac - wanted) <= 0.11
             if skill == "counter_pick":
                 assert 0.0 <= choice.best.pitch_deg <= 30.0
             if skill == "floor_pick":

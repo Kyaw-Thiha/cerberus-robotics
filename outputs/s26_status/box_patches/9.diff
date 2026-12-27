@@ -1,0 +1,452 @@
+diff --git a/policy/manipulation/demo_collection/skill_env.py b/policy/manipulation/demo_collection/skill_env.py
+index 8eb7ab4..3216711 100644
+--- a/policy/manipulation/demo_collection/skill_env.py
++++ b/policy/manipulation/demo_collection/skill_env.py
+@@ -288,6 +288,8 @@ def configure_scene_cfg(
+     cfg.scene.wrist_cam = TiledCameraCfg(
+         prim_path=str(cam["prim_path"]),
+         update_period=0.0,
++        # Off by default in Isaac Lab, which then keeps reporting the camera's spawn position.
++        update_latest_camera_pose=True,
+         height=int(cam["height"]),
+         width=int(cam["width"]),
+         data_types=list(cam["data_types"]),
+@@ -545,14 +547,13 @@ class RealSkillEnv:
+             obj_w = np.zeros((self.num_envs, 3), dtype=float)
+             obj_quat_w = self.initial_object_quats.copy()
+             obj_h = np.zeros((self.num_envs, 3), dtype=float)
+-        contacts = []
++        forces = []
+         for sensor in self.finger_sensors:
+             force = _proxy_numpy(sensor.data.force_matrix_w).astype(float)
+             if force.ndim == 4:
+                 force = force[:, 0, :, :]
+-            force_mag = np.linalg.norm(force, axis=-1).max(axis=-1)
+-            contacts.append(force_mag > self.contact_threshold)
+-        finger_contact = np.stack(contacts, axis=1)
++            forces.append(np.linalg.norm(force, axis=-1).max(axis=-1))
++        finger_force = np.stack(forces, axis=1)
+         tilt = np.array([tilt_deg_from_quat(q) for q in root_quat])
+         env_fall = _proxy_numpy(self.raw_env.fall_mask()).astype(bool).reshape(-1)
+         fallen = (tilt > self.tilt_deg) | env_fall
+@@ -594,7 +595,8 @@ class RealSkillEnv:
+             "root_quat_world": root_quat,
+             "ee_pos_heading": hand_pos_h,
+             "ee_quat_heading": hand_quat_h,
+-            "finger_contact": finger_contact,
++            "finger_contact": finger_force > self.contact_threshold,
++            "finger_force_n": finger_force,
+             "fallen": fallen,
+             "gripper_pos": grip,
+             "joint_pos": jp,
+@@ -791,6 +793,7 @@ class RealSkillEnv:
+             "ee_pos": state["ee_pos_heading"][i].copy(),
+             "ee_quat": state["ee_quat_heading"][i].copy(),
+             "finger_contact": state["finger_contact"][i].copy(),
++            "finger_force_n": state["finger_force_n"][i].copy(),
+             "robot_fallen": bool(state["fallen"][i]),
+             "gripper_pos": state["gripper_pos"][i].copy(),
+             "joint_pos": state["joint_pos"][i].copy(),
+diff --git a/policy/manipulation/demo_collection/skill_runner.py b/policy/manipulation/demo_collection/skill_runner.py
+index c289181..1a6cc66 100644
+--- a/policy/manipulation/demo_collection/skill_runner.py
++++ b/policy/manipulation/demo_collection/skill_runner.py
+@@ -18,6 +18,8 @@ FAILURE_TAGS: tuple[str, ...] = ("reach", "grasp", "lift", "drop", "fall")
+ ACTION_DIM = 7
+ ACTION_FULL_DIM = 10
+ OBS_KEYS: tuple[str, ...] = ("joint_pos", "joint_vel", "eef_pos", "eef_quat", "gripper_pos")
++HAND_MOVE_MIN_M = 0.02
++CAMERA_MOVE_MAX_M = 0.001
+ 
+ 
+ def selected_camera_resolution() -> int:
+@@ -41,6 +43,21 @@ class EpisodeResult:
+     payload: dict[str, Any] | None = None
+ 
+ 
++def camera_pose_frozen(hand_pos: Any, camera_pos: Any) -> bool:
++    """True when the hand moved > 2 cm while the camera position moved < 1 mm."""
++    hand = np.asarray(hand_pos, dtype=float)
++    cam = np.asarray(camera_pos, dtype=float)
++    if (
++        hand.ndim != 2 or cam.ndim != 2
++        or hand.shape[0] != cam.shape[0] or hand.shape[1] != 3 or cam.shape[1] != 3
++        or hand.shape[0] < 2
++    ):
++        return False
++    hand_move = float(np.linalg.norm(hand - hand[0], axis=1).max())
++    cam_move = float(np.linalg.norm(cam - cam[0], axis=1).max())
++    return hand_move > HAND_MOVE_MIN_M and cam_move < CAMERA_MOVE_MAX_M
++
++
+ def _to_np(value: Any, dtype: Any = None) -> np.ndarray:
+     if hasattr(value, "detach"):
+         value = value.detach().cpu().numpy()
+@@ -190,6 +207,17 @@ def write_episode_group(
+     control_dt_s: float = 0.05,
+ ) -> dict[str, Any]:
+     """Write one episode in the pick_place HDF5 layout."""
++    states = payload.get("states") or {}
++    try:
++        hand_pos = states["articulation"]["robot"]["hand_pos"]
++        camera_pos = states["camera"]["wrist_cam"]["pos_w"]
++    except (KeyError, TypeError):
++        hand_pos = camera_pos = None
++    if hand_pos is not None and camera_pos is not None and camera_pose_frozen(hand_pos, camera_pos):
++        raise ValueError(
++            "wrist_cam pos_w stayed still (< 1 mm) while the hand moved > 2 cm; "
++            "likely CameraCfg.update_latest_camera_pose is False in the env config"
++        )
+     data = file_obj["data"] if "data" in file_obj else file_obj.create_group("data")
+     if episode_key in data:
+         del data[episode_key]
+diff --git a/policy/manipulation/demo_collection/tests/test_e2e_skill_env.py b/policy/manipulation/demo_collection/tests/test_e2e_skill_env.py
+index 5e316ce..cd39a0b 100644
+--- a/policy/manipulation/demo_collection/tests/test_e2e_skill_env.py
++++ b/policy/manipulation/demo_collection/tests/test_e2e_skill_env.py
+@@ -295,6 +295,7 @@ class FakeRawEnv:
+         return yaw, origin
+ 
+     def _refresh(self):
++        self.camera_pos_w = self.hand_w + np.array([0.10, 0.0, -0.33])
+         self.robot.data.root_pos_w = FakeProxy(self.root_pos.astype(np.float32))
+         self.robot.data.root_quat_w = FakeProxy(self.root_quat.astype(np.float32))
+         self.robot.data.joint_pos = FakeProxy(self.joint_pos)
+@@ -372,7 +373,10 @@ class FakeRawEnv:
+             target_w = origin[i] + _rot_z(yaw[i]) @ self.command_hp[i]
+             self.hand_w[i] += (target_w + self.bias[i] - self.hand_w[i]) * alpha
+             gripper_closed = self.robot.finger_target[i, 0] < 0.02
+-            dist = float(np.linalg.norm(self.hand_w[i] - self.object_w[i]))
++            horizontal = float(np.linalg.norm((self.hand_w[i] - self.object_w[i])[:2]))
++            vertical = abs(float(self.hand_w[i, 2] - self.object_w[i, 2]))
++            # Fingers grip the object's side anywhere along its height, not only at its centre.
++            grasped = horizontal <= 0.02 and vertical <= 0.06
+             if self.attached[i]:
+                 if not gripper_closed:
+                     self.attached[i] = False
+@@ -383,7 +387,7 @@ class FakeRawEnv:
+                     self.slipped[i] = True
+                 else:
+                     self.object_w[i] = self.hand_w[i]
+-            elif gripper_closed and not self.slipped[i] and dist <= 0.02:
++            elif gripper_closed and not self.slipped[i] and grasped:
+                 self.attached[i] = True
+                 self.ever_attached[i] = True
+                 self.object_w[i] = self.hand_w[i]
+@@ -671,6 +675,14 @@ def test_e2e_all_variants_complete_with_fake_env(monkeypatch, skill):
+             out.with_suffix(".summary.json").unlink(missing_ok=True)
+ 
+ 
++def test_skill_env_wrist_camera_requests_updated_poses(monkeypatch):
++    _install_fake_isaaclab(monkeypatch)
++    cfg = SimpleNamespace(scene=SimpleNamespace())
++    layouts = [scenes.sample_layout("floor_pick", scenes.seed_list("demos_smoke")[0])]
++    skill_env.configure_scene_cfg(cfg, "floor_pick", layouts, camera_resolution=224)
++    assert cfg.scene.wrist_cam.kwargs["update_latest_camera_pose"] is True
++
++
+ def test_e2e_pick_place_saves_per_step_poses_and_matches_predicate(monkeypatch):
+     out = _scratch_path("e2e_pick_place.hdf5")
+     final, fake_common, _layouts, _seeds = _run_skill(monkeypatch, "pick_place", 2, out)
+diff --git a/policy/manipulation/demo_collection/tests/test_skill_runner.py b/policy/manipulation/demo_collection/tests/test_skill_runner.py
+index 2b6ffc1..0c674c3 100644
+--- a/policy/manipulation/demo_collection/tests/test_skill_runner.py
++++ b/policy/manipulation/demo_collection/tests/test_skill_runner.py
+@@ -198,6 +198,56 @@ def test_skill_runner_writes_labelled_hdf5_with_fake_lab_types(tmp_path):
+         assert ep["camera_obs/wrist_cam_rgb"].shape[1:] == (224, 224, 3)
+ 
+ 
++def _write_payload(hand_pos, camera_pos, T=4):
++    image_shape = skill_runner.IMAGE_SHAPE
++    return {
++        "actions": np.zeros((T, skill_runner.ACTION_DIM), dtype=np.float32),
++        "actions_full": np.zeros((T, skill_runner.ACTION_FULL_DIM), dtype=np.float32),
++        "obs": {key: np.zeros((T, 3), dtype=np.float32) for key in skill_runner.OBS_KEYS},
++        "camera_obs": {"wrist_cam_rgb": np.zeros((T, *image_shape), dtype=np.uint8)},
++        "initial_state": {},
++        "states": {
++            "articulation": {"robot": {"hand_pos": np.asarray(hand_pos, dtype=np.float32)}},
++            "camera": {"wrist_cam": {"pos_w": np.asarray(camera_pos, dtype=np.float32)}},
++        },
++        "predicate_version": "floor_pick_v1",
++        "skill": "floor_pick",
++    }
++
++
++def test_skill_runner_rejects_frozen_camera_while_hand_moves(tmp_path):
++    hand = np.array([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5], [0.25, 0.0, 0.5], [0.4, 0.0, 0.5]])
++    camera = np.tile([0.1, 0.0, 0.6], (4, 1))
++    out = tmp_path / "frozen.hdf5"
++    with h5py.File(str(out), "w") as f, pytest.raises(ValueError, match="update_latest_camera_pose"):
++        skill_runner.write_episode_group(
++            f, "demo_0", _write_payload(hand, camera), seed=1, env_id="cerberus_floor_pick_v1"
++        )
++    with h5py.File(str(out), "r") as f:
++        assert "data" not in f
++
++
++def test_skill_runner_accepts_moving_camera_and_still_hand(tmp_path):
++    T = 4
++    hand = np.array([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5], [0.25, 0.0, 0.5], [0.4, 0.0, 0.5]])
++    moving_camera = np.array([[0.1, 0.0, 0.6], [0.1, 0.0, 0.6], [0.3, 0.0, 0.6], [0.4, 0.0, 0.6]])
++    still_hand = np.tile([0.0, 0.0, 0.5], (T, 1))
++    still_camera = np.tile([0.1, 0.0, 0.6], (T, 1))
++    out = tmp_path / "ok.hdf5"
++    with h5py.File(str(out), "w") as f:
++        skill_runner.write_episode_group(
++            f, "demo_0", _write_payload(hand, moving_camera), seed=1,
++            env_id="cerberus_floor_pick_v1",
++        )
++        skill_runner.write_episode_group(
++            f, "demo_1", _write_payload(still_hand, still_camera), seed=2,
++            env_id="cerberus_floor_pick_v1",
++        )
++    with h5py.File(str(out), "r") as f:
++        assert f["data/demo_0/states/camera/wrist_cam/pos_w"].shape == (T, 3)
++        assert f["data/demo_1/states/camera/wrist_cam/pos_w"].shape == (T, 3)
++
++
+ def test_skill_env_pure_helpers_and_look_pose():
+     lay = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
+     local = skill_env.env_local_layout("floor_pick", lay)
+diff --git a/policy/manipulation/eval/camera_check.py b/policy/manipulation/eval/camera_check.py
+index 3619e6d..ca341c0 100644
+--- a/policy/manipulation/eval/camera_check.py
++++ b/policy/manipulation/eval/camera_check.py
+@@ -32,6 +32,7 @@ from common.cerberus_description.sensors.arm_camera_config import (
+ )
+ from common.cerberus_eval.camera_rig import quat_from_matrix
+ from policy.interfaces.arx5_kinematics import forward_kinematics, load_arx5_chain
++from policy.manipulation.demo_collection.skill_runner import camera_pose_frozen
+ from policy.manipulation.eval.harness import wilson_interval
+ from scripts.box import camera_stills
+ 
+@@ -62,6 +63,7 @@ DRAWER_HANDLE_SIZE_M = (0.12, 0.03, 0.03)
+ LOOK_POSE_J1_OFFSETS = (-0.8, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 0.8)
+ LOOK_POSE_PITCH_OFFSETS = (-0.2, 0.0, 0.2)
+ STRIP_LABELS = ("start", "halfway", "10cm", "grasp", "lift")
++FROZEN_CAMERA_STATUS = "INVALID: camera position frozen"
+ 
+ 
+ def quat_mul(a: Any, b: Any) -> np.ndarray:
+@@ -299,6 +301,7 @@ def _episode_geometry(
+ ) -> dict[str, Any]:
+     pos_w = _read(group, "states/camera/wrist_cam/pos_w")
+     quat_w = _read(group, "states/camera/wrist_cam/quat_w")
++    hand_pos = _read(group, "states/articulation/robot/hand_pos")
+     target_pos = _read(group, "states/rigid_object/skill_object/root_pos_w")
+     target_quat = _read(group, "states/rigid_object/skill_object/root_quat_w")
+     joint_pos = _read(group, "states/articulation/robot/joint_position")
+@@ -307,18 +310,27 @@ def _episode_geometry(
+         raise KeyError("missing dataset camera_obs/wrist_cam_rgb")
+     for name, arr, width in (
+         ("camera pos_w", pos_w, 3), ("camera quat_w", quat_w, 4),
++        ("hand_pos", hand_pos, 3),
+         ("target root_pos_w", target_pos, 3), ("target root_quat_w", target_quat, 4),
+     ):
+         if arr.ndim != 2 or arr.shape[1] != width:
+             raise ValueError(f"{name} must be (T,{width}), got {arr.shape}")
+-    if not all(np.all(np.isfinite(arr)) for arr in (pos_w, quat_w, target_pos, target_quat, joint_pos)):
++    if not all(np.all(np.isfinite(arr)) for arr in (pos_w, quat_w, hand_pos, target_pos, target_quat, joint_pos)):
+         raise ValueError("saved poses or joint_position contain non-finite values")
+     T = int(pos_w.shape[0])
+     if T < 1:
+         raise ValueError("episode has no steps")
+-    for name, arr in (("quat_w", quat_w), ("root_quat_w", target_quat), ("joint_position", joint_pos)):
++    for name, arr in (
++        ("quat_w", quat_w), ("hand_pos", hand_pos), ("root_quat_w", target_quat),
++        ("joint_position", joint_pos),
++    ):
+         if arr.shape[0] != T:
+             raise ValueError(f"{name} has {arr.shape[0]} steps, expected {T}")
++    if camera_pose_frozen(hand_pos, pos_w):
++        raise ValueError(
++            f"{FROZEN_CAMERA_STATUS}: hand moved > 2 cm while wrist_cam pos_w stayed < 1 mm; "
++            "likely CameraCfg.update_latest_camera_pose is False in the env config"
++        )
+     if len(rgb_shape) != 4 or rgb_shape[0] != T or rgb_shape[3] != 3 or rgb_shape[1] != rgb_shape[2]:
+         raise ValueError(f"camera_obs/wrist_cam_rgb must be (T,H,H,3), got {rgb_shape}")
+     resolution = int(rgb_shape[1])
+@@ -793,9 +805,10 @@ def evaluate_skill_body(
+                         strip_path = _write_strip(group, geo, out_dir / "strips" / strip_name, spec["optics"])
+         if totals_all["episodes"] == 0:
+             raise ValueError("no episodes found in the saved HDF5 files")
+-    except Exception as exc:  # noqa: BLE001 - a bad/missing dataset marks the cell NOT RUN, never crashes
++    except Exception as exc:  # noqa: BLE001 - a bad/missing dataset marks the cell invalid/NOT RUN, never crashes
++        status = FROZEN_CAMERA_STATUS if str(exc).startswith(FROZEN_CAMERA_STATUS) else "NOT RUN"
+         return {
+-            "status": "NOT RUN",
++            "status": status,
+             "reason": f"{type(exc).__name__}: {exc}",
+             "paths": [str(p) for p in paths],
+         }
+@@ -884,7 +897,7 @@ def _markdown_table(doc: Mapping[str, Any]) -> str:
+     for body, skills in doc["table"].items():
+         for skill, cell in skills.items():
+             if cell["status"] != "OK":
+-                lines.append(f"| {body} | {skill} | NOT RUN | - | - | - | - | - | - |")
++                lines.append(f"| {body} | {skill} | {cell['status']} | - | - | - | - | - | - |")
+                 continue
+             lines.append(
+                 _markdown_row(
+@@ -982,7 +995,7 @@ def run_check(
+             if cell["status"] == "OK":
+                 print(f"[camera_check] {body} {skill}: pass={cell['pass']} missed={cell['missed_goals']}")
+             else:
+-                print(f"[camera_check] {body} {skill}: NOT RUN ({cell['reason']})")
++                print(f"[camera_check] {body} {skill}: {cell['status']} ({cell['reason']})")
+     return doc
+ 
+ 
+diff --git a/policy/manipulation/eval/tests/test_camera_check.py b/policy/manipulation/eval/tests/test_camera_check.py
+index b8bc224..175b42e 100644
+--- a/policy/manipulation/eval/tests/test_camera_check.py
++++ b/policy/manipulation/eval/tests/test_camera_check.py
+@@ -35,7 +35,7 @@ def _joint_row(look, q7=0.02, q8=0.02):
+ 
+ def _episode(
+     skill, seed, *, look, cam_pos, cam_quat_ros, target_pos, res=224, T=8,
+-    gripper_command=None, drawer_joint=None, success=True,
++    gripper_command=None, drawer_joint=None, success=True, hand_pos=None,
+ ):
+     target_pos = np.asarray(target_pos, dtype=np.float32)
+     cam_pos = np.asarray(cam_pos, dtype=np.float32)
+@@ -57,6 +57,7 @@ def _episode(
+         "joint_position": np.tile(row, (T, 1)),
+         "cam_pos": cam_pos,
+         "cam_quat_w": quat_w,
++        "hand_pos": hand_pos,
+         "target_pos": target_pos,
+         "target_quat": np.tile(np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32), (T, 1)),
+         "actions_full": actions_full,
+@@ -79,8 +80,11 @@ def _write_skill_file(path: Path, skill: str, body: str, episodes, res=224, summ
+             group.attrs["seed"] = int(ep["seed"])
+             group.attrs["success"] = bool(ep.get("success", True))
+             group.create_dataset("states/articulation/robot/joint_position", data=ep["joint_position"])
++            hand_pos = ep.get("hand_pos")
++            if hand_pos is None:
++                hand_pos = np.zeros((len(ep["rgb"]), 3), np.float32)
+             group.create_dataset(
+-                "states/articulation/robot/hand_pos", data=np.zeros((len(ep["rgb"]), 3), np.float32)
++                "states/articulation/robot/hand_pos", data=hand_pos
+             )
+             group.create_dataset(
+                 "states/articulation/robot/hand_quat",
+@@ -386,6 +390,32 @@ def test_success_only_files_say_failures_are_excluded_in_table(tmp_path):
+     assert "summary.json failure counts" in md
+ 
+ 
++def test_frozen_camera_episode_is_invalid_not_zero_visibility(tmp_path):
++    spec = cc.camera_spec()
++    look = [float(v) for v in spec["cfg"]["look_poses"]["floor_pick"]]
++    cpos, cquat = camera_stills.camera_world_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), spec["mount"])
++    T = 8
++    hand = np.zeros((T, 3), dtype=np.float32)
++    hand[:, 0] = np.linspace(0.0, 0.4, T)
++    episode = _episode(
++        "floor_pick", 0, look=look,
++        cam_pos=np.tile(cpos, (T, 1)),
++        cam_quat_ros=np.tile(np.asarray(cquat), (T, 1)),
++        target_pos=np.tile(cpos, (T, 1)),
++        T=T, hand_pos=hand,
++    )
++    path = tmp_path / "runs" / "skills" / "floor_pick" / "nominal" / "counted" / "floor_pick.hdf5"
++    _write_skill_file(path, "floor_pick", _BODY, [episode])
++    out = tmp_path / "out"
++    doc = cc.run_check([tmp_path / "runs"], out, [_BODY])
++    cell = doc["table"][_BODY]["floor_pick"]
++    assert cell["status"] == cc.FROZEN_CAMERA_STATUS
++    assert "metrics" not in cell
++    md = (out / "camera_check.md").read_text(encoding="utf-8")
++    assert cc.FROZEN_CAMERA_STATUS in md
++    assert "%" not in md
++
++
+ def test_missed_goal_proposes_a_look_pose_on_saved_start_frames(tmp_path):
+     spec = cc.camera_spec()
+     chain = cc.load_arx5_chain()
+diff --git a/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py b/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
+index 82eee51..343cc54 100644
+--- a/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
++++ b/policy/manipulation/skills/articulated_open/tests/test_drawer_demo.py
+@@ -942,6 +942,7 @@ class FakeRawEnv:
+     def _refresh(self):
+         if not self.dirty_cabinet:
+             pass
++        self.camera_pos_w = self.hand_w + np.array([0.10, 0.0, -0.23])
+         self.robot.data.root_pos_w = FakeProxy(self.root_pos.astype(np.float32))
+         self.robot.data.root_quat_w = FakeProxy(self.root_quat.astype(np.float32))
+         self.robot.data.joint_pos = FakeProxy(self.joint_pos)
+diff --git a/policy/manipulation/skills/tests/test_grasp_chooser.py b/policy/manipulation/skills/tests/test_grasp_chooser.py
+index baf0862..2c262e3 100644
+--- a/policy/manipulation/skills/tests/test_grasp_chooser.py
++++ b/policy/manipulation/skills/tests/test_grasp_chooser.py
+@@ -115,7 +115,7 @@ def test_unreachable_hand_is_rejected():
+     assert gc.rejection_reason(cand, scene, cfg) == "unreachable"
+ 
+ 
+-def test_best_grasp_is_valid_and_aims_at_the_middle():
++def test_best_grasp_is_valid_and_aims_at_the_wanted_height():
+     cfg = _cfg()
+     for skill in scenes.SKILLS:
+         for seed in scenes.TEST_SEEDS[:5]:
+@@ -123,7 +123,9 @@ def test_best_grasp_is_valid_and_aims_at_the_middle():
+             scene = _scene(skill, layout)
+             choice = gc.choose_grasp(skill, scene, cfg)
+             assert choice.best is not None, (skill, seed, choice.rejected_reasons())
+-            assert abs(choice.best.height_frac - 0.5) <= 0.11
++            # The can is gripped above its middle to keep the fingers off the floor.
++            wanted = 0.7 if skill == "floor_pick" else 0.5
++            assert abs(choice.best.height_frac - wanted) <= 0.11
+             if skill == "counter_pick":
+                 assert 0.0 <= choice.best.pitch_deg <= 30.0
+             if skill == "floor_pick":
+diff --git a/scripts/box_g/run_skill_demos.py b/scripts/box_g/run_skill_demos.py
+index c2cd338..3f722a1 100644
+--- a/scripts/box_g/run_skill_demos.py
++++ b/scripts/box_g/run_skill_demos.py
+@@ -30,6 +30,8 @@ SKILL_PREDICATES = {
+     "counter_pick": (counter_success.counter_pick_success, counter_success.load_strict_success),
+     "pick_place": (pick_place_success.pick_place_success, pick_place_success.load_strict_success),
+ }
++# Extra per-step values saved in every trace, so failures can be explained without a rerun.
++TRACE_KEYS = ("finger_force_n", "gripper_pos", "root_pos_world", "root_quat_world")
+ DRAWER_TRAJ_KEYS = (
+     "drawer_joint_pos", "handle_pos", "handle_quat", "handle_pos_world",
+     "handle_quat_world", "cabinet_pos_world", "cabinet_quat_world",
+@@ -309,6 +311,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts:
+                 "object_pos": [], "ee_pos": [], "ee_quat": [], "object_pos_world": [],
+                 "object_quat_world": [], "camera_pos_world": [], "camera_quat_world": [],
+                 "finger_contact": [], "gripper_closed": [], "fallen": [],
++                **{key: [] for key in TRACE_KEYS},
+                 **({key: [] for key in DRAWER_TRAJ_KEYS} if skill == "drawer" else {}),
+             }
+             for _ in layouts
+@@ -401,14 +404,16 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts:
+                     "reason": "" if success else str(getattr(pred, "reason", "")) if pred is not None else "too few samples",
+                 }
+             )
+-            if not success and objp.shape[0]:
++            if objp.shape[0]:
+                 trace_dir = h5_path.parent / "traces"
+                 trace_dir.mkdir(parents=True, exist_ok=True)
+                 np.savez_compressed(
+                     trace_dir / f"{skill}_seed{seeds[i]}.npz", object_pos=objp, ee_pos=eep,
+                     ee_quat=np.asarray(trajectories[i]["ee_quat"]), asked=np.asarray(actions_full[i]),
+                     finger_contact=contact, object_quat_world=np.asarray(trajectories[i]["object_quat_world"]),
+-                    phase=np.asarray(phases[i]),
++                    phase=np.asarray(phases[i]), success=success,
++                    **{key: np.asarray(trajectories[i][key]) for key in TRACE_KEYS},
++                    **({key: np.asarray(trajectories[i][key]) for key in DRAWER_TRAJ_KEYS} if skill == "drawer" else {}),
+                 )
+             frames_i = videos.get(i)
+             if frames_i:
+@@ -548,6 +553,8 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts:
+                             np.asarray(st.get("camera_quat_world", [0.0, 0.0, 0.0, 1.0]), dtype=float)
+                         )
+                         trajectories[i]["finger_contact"].append(np.asarray(st["finger_contact"], dtype=bool))
++                        for key in TRACE_KEYS:
++                            trajectories[i][key].append(np.asarray(st[key], dtype=float).copy())
+                         trajectories[i]["gripper_closed"].append(bool(cmd is not None and cmd.gripper < 0.0))
+                         trajectories[i]["fallen"].append(bool(st["robot_fallen"]))
+                         if skill == "drawer":

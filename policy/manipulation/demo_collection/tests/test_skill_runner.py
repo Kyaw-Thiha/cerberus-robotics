@@ -198,6 +198,56 @@ def test_skill_runner_writes_labelled_hdf5_with_fake_lab_types(tmp_path):
         assert ep["camera_obs/wrist_cam_rgb"].shape[1:] == (224, 224, 3)
 
 
+def _write_payload(hand_pos, camera_pos, T=4):
+    image_shape = skill_runner.IMAGE_SHAPE
+    return {
+        "actions": np.zeros((T, skill_runner.ACTION_DIM), dtype=np.float32),
+        "actions_full": np.zeros((T, skill_runner.ACTION_FULL_DIM), dtype=np.float32),
+        "obs": {key: np.zeros((T, 3), dtype=np.float32) for key in skill_runner.OBS_KEYS},
+        "camera_obs": {"wrist_cam_rgb": np.zeros((T, *image_shape), dtype=np.uint8)},
+        "initial_state": {},
+        "states": {
+            "articulation": {"robot": {"hand_pos": np.asarray(hand_pos, dtype=np.float32)}},
+            "camera": {"wrist_cam": {"pos_w": np.asarray(camera_pos, dtype=np.float32)}},
+        },
+        "predicate_version": "floor_pick_v1",
+        "skill": "floor_pick",
+    }
+
+
+def test_skill_runner_rejects_frozen_camera_while_hand_moves(tmp_path):
+    hand = np.array([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5], [0.25, 0.0, 0.5], [0.4, 0.0, 0.5]])
+    camera = np.tile([0.1, 0.0, 0.6], (4, 1))
+    out = tmp_path / "frozen.hdf5"
+    with h5py.File(str(out), "w") as f, pytest.raises(ValueError, match="update_latest_camera_pose"):
+        skill_runner.write_episode_group(
+            f, "demo_0", _write_payload(hand, camera), seed=1, env_id="cerberus_floor_pick_v1"
+        )
+    with h5py.File(str(out), "r") as f:
+        assert "data" not in f
+
+
+def test_skill_runner_accepts_moving_camera_and_still_hand(tmp_path):
+    T = 4
+    hand = np.array([[0.0, 0.0, 0.5], [0.0, 0.0, 0.5], [0.25, 0.0, 0.5], [0.4, 0.0, 0.5]])
+    moving_camera = np.array([[0.1, 0.0, 0.6], [0.1, 0.0, 0.6], [0.3, 0.0, 0.6], [0.4, 0.0, 0.6]])
+    still_hand = np.tile([0.0, 0.0, 0.5], (T, 1))
+    still_camera = np.tile([0.1, 0.0, 0.6], (T, 1))
+    out = tmp_path / "ok.hdf5"
+    with h5py.File(str(out), "w") as f:
+        skill_runner.write_episode_group(
+            f, "demo_0", _write_payload(hand, moving_camera), seed=1,
+            env_id="cerberus_floor_pick_v1",
+        )
+        skill_runner.write_episode_group(
+            f, "demo_1", _write_payload(still_hand, still_camera), seed=2,
+            env_id="cerberus_floor_pick_v1",
+        )
+    with h5py.File(str(out), "r") as f:
+        assert f["data/demo_0/states/camera/wrist_cam/pos_w"].shape == (T, 3)
+        assert f["data/demo_1/states/camera/wrist_cam/pos_w"].shape == (T, 3)
+
+
 def test_skill_env_pure_helpers_and_look_pose():
     lay = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
     local = skill_env.env_local_layout("floor_pick", lay)

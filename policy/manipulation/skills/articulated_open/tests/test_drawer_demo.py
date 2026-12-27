@@ -942,6 +942,7 @@ class FakeRawEnv:
     def _refresh(self):
         if not self.dirty_cabinet:
             pass
+        self.camera_pos_w = self.hand_w + np.array([0.10, 0.0, -0.23])
         self.robot.data.root_pos_w = FakeProxy(self.root_pos.astype(np.float32))
         self.robot.data.root_quat_w = FakeProxy(self.root_quat.astype(np.float32))
         self.robot.data.joint_pos = FakeProxy(self.joint_pos)

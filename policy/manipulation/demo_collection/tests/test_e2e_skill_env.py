@@ -295,6 +295,7 @@ class FakeRawEnv:
         return yaw, origin
 
     def _refresh(self):
+        self.camera_pos_w = self.hand_w + np.array([0.10, 0.0, -0.33])
         self.robot.data.root_pos_w = FakeProxy(self.root_pos.astype(np.float32))
         self.robot.data.root_quat_w = FakeProxy(self.root_quat.astype(np.float32))
         self.robot.data.joint_pos = FakeProxy(self.joint_pos)
@@ -372,7 +373,10 @@ class FakeRawEnv:
             target_w = origin[i] + _rot_z(yaw[i]) @ self.command_hp[i]
             self.hand_w[i] += (target_w + self.bias[i] - self.hand_w[i]) * alpha
             gripper_closed = self.robot.finger_target[i, 0] < 0.02
-            dist = float(np.linalg.norm(self.hand_w[i] - self.object_w[i]))
+            horizontal = float(np.linalg.norm((self.hand_w[i] - self.object_w[i])[:2]))
+            vertical = abs(float(self.hand_w[i, 2] - self.object_w[i, 2]))
+            # Fingers grip the object's side anywhere along its height, not only at its centre.
+            grasped = horizontal <= 0.02 and vertical <= 0.06
             if self.attached[i]:
                 if not gripper_closed:
                     self.attached[i] = False
@@ -383,7 +387,7 @@ class FakeRawEnv:
                     self.slipped[i] = True
                 else:
                     self.object_w[i] = self.hand_w[i]
-            elif gripper_closed and not self.slipped[i] and dist <= 0.02:
+            elif gripper_closed and not self.slipped[i] and grasped:
                 self.attached[i] = True
                 self.ever_attached[i] = True
                 self.object_w[i] = self.hand_w[i]
@@ -669,6 +673,14 @@ def test_e2e_all_variants_complete_with_fake_env(monkeypatch, skill):
         finally:
             out.unlink(missing_ok=True)
             out.with_suffix(".summary.json").unlink(missing_ok=True)
+
+
+def test_skill_env_wrist_camera_requests_updated_poses(monkeypatch):
+    _install_fake_isaaclab(monkeypatch)
+    cfg = SimpleNamespace(scene=SimpleNamespace())
+    layouts = [scenes.sample_layout("floor_pick", scenes.seed_list("demos_smoke")[0])]
+    skill_env.configure_scene_cfg(cfg, "floor_pick", layouts, camera_resolution=224)
+    assert cfg.scene.wrist_cam.kwargs["update_latest_camera_pose"] is True
 
 
 def test_e2e_pick_place_saves_per_step_poses_and_matches_predicate(monkeypatch):

@@ -18,6 +18,8 @@ FAILURE_TAGS: tuple[str, ...] = ("reach", "grasp", "lift", "drop", "fall")
 ACTION_DIM = 7
 ACTION_FULL_DIM = 10
 OBS_KEYS: tuple[str, ...] = ("joint_pos", "joint_vel", "eef_pos", "eef_quat", "gripper_pos")
+HAND_MOVE_MIN_M = 0.02
+CAMERA_MOVE_MAX_M = 0.001
 
 
 def selected_camera_resolution() -> int:
@@ -39,6 +41,21 @@ class EpisodeResult:
     expert_success: bool
     predicate_reason: str
     payload: dict[str, Any] | None = None
+
+
+def camera_pose_frozen(hand_pos: Any, camera_pos: Any) -> bool:
+    """True when the hand moved > 2 cm while the camera position moved < 1 mm."""
+    hand = np.asarray(hand_pos, dtype=float)
+    cam = np.asarray(camera_pos, dtype=float)
+    if (
+        hand.ndim != 2 or cam.ndim != 2
+        or hand.shape[0] != cam.shape[0] or hand.shape[1] != 3 or cam.shape[1] != 3
+        or hand.shape[0] < 2
+    ):
+        return False
+    hand_move = float(np.linalg.norm(hand - hand[0], axis=1).max())
+    cam_move = float(np.linalg.norm(cam - cam[0], axis=1).max())
+    return hand_move > HAND_MOVE_MIN_M and cam_move < CAMERA_MOVE_MAX_M
 
 
 def _to_np(value: Any, dtype: Any = None) -> np.ndarray:
@@ -190,6 +207,17 @@ def write_episode_group(
     control_dt_s: float = 0.05,
 ) -> dict[str, Any]:
     """Write one episode in the pick_place HDF5 layout."""
+    states = payload.get("states") or {}
+    try:
+        hand_pos = states["articulation"]["robot"]["hand_pos"]
+        camera_pos = states["camera"]["wrist_cam"]["pos_w"]
+    except (KeyError, TypeError):
+        hand_pos = camera_pos = None
+    if hand_pos is not None and camera_pos is not None and camera_pose_frozen(hand_pos, camera_pos):
+        raise ValueError(
+            "wrist_cam pos_w stayed still (< 1 mm) while the hand moved > 2 cm; "
+            "likely CameraCfg.update_latest_camera_pose is False in the env config"
+        )
     data = file_obj["data"] if "data" in file_obj else file_obj.create_group("data")
     if episode_key in data:
         del data[episode_key]

@@ -30,6 +30,8 @@ SKILL_PREDICATES = {
     "counter_pick": (counter_success.counter_pick_success, counter_success.load_strict_success),
     "pick_place": (pick_place_success.pick_place_success, pick_place_success.load_strict_success),
 }
+# Extra per-step values saved in every trace, so failures can be explained without a rerun.
+TRACE_KEYS = ("finger_force_n", "gripper_pos", "root_pos_world", "root_quat_world")
 DRAWER_TRAJ_KEYS = (
     "drawer_joint_pos", "handle_pos", "handle_quat", "handle_pos_world",
     "handle_quat_world", "cabinet_pos_world", "cabinet_quat_world",
@@ -309,6 +311,7 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                 "object_pos": [], "ee_pos": [], "ee_quat": [], "object_pos_world": [],
                 "object_quat_world": [], "camera_pos_world": [], "camera_quat_world": [],
                 "finger_contact": [], "gripper_closed": [], "fallen": [],
+                **{key: [] for key in TRACE_KEYS},
                 **({key: [] for key in DRAWER_TRAJ_KEYS} if skill == "drawer" else {}),
             }
             for _ in layouts
@@ -401,14 +404,16 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                     "reason": "" if success else str(getattr(pred, "reason", "")) if pred is not None else "too few samples",
                 }
             )
-            if not success and objp.shape[0]:
+            if objp.shape[0]:
                 trace_dir = h5_path.parent / "traces"
                 trace_dir.mkdir(parents=True, exist_ok=True)
                 np.savez_compressed(
                     trace_dir / f"{skill}_seed{seeds[i]}.npz", object_pos=objp, ee_pos=eep,
                     ee_quat=np.asarray(trajectories[i]["ee_quat"]), asked=np.asarray(actions_full[i]),
                     finger_contact=contact, object_quat_world=np.asarray(trajectories[i]["object_quat_world"]),
-                    phase=np.asarray(phases[i]),
+                    phase=np.asarray(phases[i]), success=success,
+                    **{key: np.asarray(trajectories[i][key]) for key in TRACE_KEYS},
+                    **({key: np.asarray(trajectories[i][key]) for key in DRAWER_TRAJ_KEYS} if skill == "drawer" else {}),
                 )
             frames_i = videos.get(i)
             if frames_i:
@@ -548,6 +553,8 @@ def execute_loop(args: argparse.Namespace, env: Any, seeds: list[int], layouts: 
                             np.asarray(st.get("camera_quat_world", [0.0, 0.0, 0.0, 1.0]), dtype=float)
                         )
                         trajectories[i]["finger_contact"].append(np.asarray(st["finger_contact"], dtype=bool))
+                        for key in TRACE_KEYS:
+                            trajectories[i][key].append(np.asarray(st[key], dtype=float).copy())
                         trajectories[i]["gripper_closed"].append(bool(cmd is not None and cmd.gripper < 0.0))
                         trajectories[i]["fallen"].append(bool(st["robot_fallen"]))
                         if skill == "drawer":

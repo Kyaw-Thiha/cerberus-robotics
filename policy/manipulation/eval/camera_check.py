@@ -32,6 +32,7 @@ from common.cerberus_description.sensors.arm_camera_config import (
 )
 from common.cerberus_eval.camera_rig import quat_from_matrix
 from policy.interfaces.arx5_kinematics import forward_kinematics, load_arx5_chain
+from policy.manipulation.demo_collection.skill_runner import camera_pose_frozen
 from policy.manipulation.eval.harness import wilson_interval
 from scripts.box import camera_stills
 
@@ -62,6 +63,7 @@ DRAWER_HANDLE_SIZE_M = (0.12, 0.03, 0.03)
 LOOK_POSE_J1_OFFSETS = (-0.8, -0.6, -0.4, -0.2, 0.2, 0.4, 0.6, 0.8)
 LOOK_POSE_PITCH_OFFSETS = (-0.2, 0.0, 0.2)
 STRIP_LABELS = ("start", "halfway", "10cm", "grasp", "lift")
+FROZEN_CAMERA_STATUS = "INVALID: camera position frozen"
 
 
 def quat_mul(a: Any, b: Any) -> np.ndarray:
@@ -299,6 +301,7 @@ def _episode_geometry(
 ) -> dict[str, Any]:
     pos_w = _read(group, "states/camera/wrist_cam/pos_w")
     quat_w = _read(group, "states/camera/wrist_cam/quat_w")
+    hand_pos = _read(group, "states/articulation/robot/hand_pos")
     target_pos = _read(group, "states/rigid_object/skill_object/root_pos_w")
     target_quat = _read(group, "states/rigid_object/skill_object/root_quat_w")
     joint_pos = _read(group, "states/articulation/robot/joint_position")
@@ -307,18 +310,27 @@ def _episode_geometry(
         raise KeyError("missing dataset camera_obs/wrist_cam_rgb")
     for name, arr, width in (
         ("camera pos_w", pos_w, 3), ("camera quat_w", quat_w, 4),
+        ("hand_pos", hand_pos, 3),
         ("target root_pos_w", target_pos, 3), ("target root_quat_w", target_quat, 4),
     ):
         if arr.ndim != 2 or arr.shape[1] != width:
             raise ValueError(f"{name} must be (T,{width}), got {arr.shape}")
-    if not all(np.all(np.isfinite(arr)) for arr in (pos_w, quat_w, target_pos, target_quat, joint_pos)):
+    if not all(np.all(np.isfinite(arr)) for arr in (pos_w, quat_w, hand_pos, target_pos, target_quat, joint_pos)):
         raise ValueError("saved poses or joint_position contain non-finite values")
     T = int(pos_w.shape[0])
     if T < 1:
         raise ValueError("episode has no steps")
-    for name, arr in (("quat_w", quat_w), ("root_quat_w", target_quat), ("joint_position", joint_pos)):
+    for name, arr in (
+        ("quat_w", quat_w), ("hand_pos", hand_pos), ("root_quat_w", target_quat),
+        ("joint_position", joint_pos),
+    ):
         if arr.shape[0] != T:
             raise ValueError(f"{name} has {arr.shape[0]} steps, expected {T}")
+    if camera_pose_frozen(hand_pos, pos_w):
+        raise ValueError(
+            f"{FROZEN_CAMERA_STATUS}: hand moved > 2 cm while wrist_cam pos_w stayed < 1 mm; "
+            "likely CameraCfg.update_latest_camera_pose is False in the env config"
+        )
     if len(rgb_shape) != 4 or rgb_shape[0] != T or rgb_shape[3] != 3 or rgb_shape[1] != rgb_shape[2]:
         raise ValueError(f"camera_obs/wrist_cam_rgb must be (T,H,H,3), got {rgb_shape}")
     resolution = int(rgb_shape[1])
@@ -793,9 +805,10 @@ def evaluate_skill_body(
                         strip_path = _write_strip(group, geo, out_dir / "strips" / strip_name, spec["optics"])
         if totals_all["episodes"] == 0:
             raise ValueError("no episodes found in the saved HDF5 files")
-    except Exception as exc:  # noqa: BLE001 - a bad/missing dataset marks the cell NOT RUN, never crashes
+    except Exception as exc:  # noqa: BLE001 - a bad/missing dataset marks the cell invalid/NOT RUN, never crashes
+        status = FROZEN_CAMERA_STATUS if str(exc).startswith(FROZEN_CAMERA_STATUS) else "NOT RUN"
         return {
-            "status": "NOT RUN",
+            "status": status,
             "reason": f"{type(exc).__name__}: {exc}",
             "paths": [str(p) for p in paths],
         }
@@ -884,7 +897,7 @@ def _markdown_table(doc: Mapping[str, Any]) -> str:
     for body, skills in doc["table"].items():
         for skill, cell in skills.items():
             if cell["status"] != "OK":
-                lines.append(f"| {body} | {skill} | NOT RUN | - | - | - | - | - | - |")
+                lines.append(f"| {body} | {skill} | {cell['status']} | - | - | - | - | - | - |")
                 continue
             lines.append(
                 _markdown_row(
@@ -982,7 +995,7 @@ def run_check(
             if cell["status"] == "OK":
                 print(f"[camera_check] {body} {skill}: pass={cell['pass']} missed={cell['missed_goals']}")
             else:
-                print(f"[camera_check] {body} {skill}: NOT RUN ({cell['reason']})")
+                print(f"[camera_check] {body} {skill}: {cell['status']} ({cell['reason']})")
     return doc
 
 

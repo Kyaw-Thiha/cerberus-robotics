@@ -35,7 +35,7 @@ def _joint_row(look, q7=0.02, q8=0.02):
 
 def _episode(
     skill, seed, *, look, cam_pos, cam_quat_ros, target_pos, res=224, T=8,
-    gripper_command=None, drawer_joint=None, success=True,
+    gripper_command=None, drawer_joint=None, success=True, hand_pos=None,
 ):
     target_pos = np.asarray(target_pos, dtype=np.float32)
     cam_pos = np.asarray(cam_pos, dtype=np.float32)
@@ -57,6 +57,7 @@ def _episode(
         "joint_position": np.tile(row, (T, 1)),
         "cam_pos": cam_pos,
         "cam_quat_w": quat_w,
+        "hand_pos": hand_pos,
         "target_pos": target_pos,
         "target_quat": np.tile(np.array([0.0, 0.0, 0.0, 1.0], dtype=np.float32), (T, 1)),
         "actions_full": actions_full,
@@ -79,8 +80,11 @@ def _write_skill_file(path: Path, skill: str, body: str, episodes, res=224, summ
             group.attrs["seed"] = int(ep["seed"])
             group.attrs["success"] = bool(ep.get("success", True))
             group.create_dataset("states/articulation/robot/joint_position", data=ep["joint_position"])
+            hand_pos = ep.get("hand_pos")
+            if hand_pos is None:
+                hand_pos = np.zeros((len(ep["rgb"]), 3), np.float32)
             group.create_dataset(
-                "states/articulation/robot/hand_pos", data=np.zeros((len(ep["rgb"]), 3), np.float32)
+                "states/articulation/robot/hand_pos", data=hand_pos
             )
             group.create_dataset(
                 "states/articulation/robot/hand_quat",
@@ -384,6 +388,32 @@ def test_success_only_files_say_failures_are_excluded_in_table(tmp_path):
     md = (tmp_path / "out" / "camera_check.md").read_text(encoding="utf-8")
     assert "successes only" in md
     assert "summary.json failure counts" in md
+
+
+def test_frozen_camera_episode_is_invalid_not_zero_visibility(tmp_path):
+    spec = cc.camera_spec()
+    look = [float(v) for v in spec["cfg"]["look_poses"]["floor_pick"]]
+    cpos, cquat = camera_stills.camera_world_pose((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), spec["mount"])
+    T = 8
+    hand = np.zeros((T, 3), dtype=np.float32)
+    hand[:, 0] = np.linspace(0.0, 0.4, T)
+    episode = _episode(
+        "floor_pick", 0, look=look,
+        cam_pos=np.tile(cpos, (T, 1)),
+        cam_quat_ros=np.tile(np.asarray(cquat), (T, 1)),
+        target_pos=np.tile(cpos, (T, 1)),
+        T=T, hand_pos=hand,
+    )
+    path = tmp_path / "runs" / "skills" / "floor_pick" / "nominal" / "counted" / "floor_pick.hdf5"
+    _write_skill_file(path, "floor_pick", _BODY, [episode])
+    out = tmp_path / "out"
+    doc = cc.run_check([tmp_path / "runs"], out, [_BODY])
+    cell = doc["table"][_BODY]["floor_pick"]
+    assert cell["status"] == cc.FROZEN_CAMERA_STATUS
+    assert "metrics" not in cell
+    md = (out / "camera_check.md").read_text(encoding="utf-8")
+    assert cc.FROZEN_CAMERA_STATUS in md
+    assert "%" not in md
 
 
 def test_missed_goal_proposes_a_look_pose_on_saved_start_frames(tmp_path):

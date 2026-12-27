@@ -288,6 +288,8 @@ def configure_scene_cfg(
     cfg.scene.wrist_cam = TiledCameraCfg(
         prim_path=str(cam["prim_path"]),
         update_period=0.0,
+        # Off by default in Isaac Lab, which then keeps reporting the camera's spawn position.
+        update_latest_camera_pose=True,
         height=int(cam["height"]),
         width=int(cam["width"]),
         data_types=list(cam["data_types"]),
@@ -545,14 +547,13 @@ class RealSkillEnv:
             obj_w = np.zeros((self.num_envs, 3), dtype=float)
             obj_quat_w = self.initial_object_quats.copy()
             obj_h = np.zeros((self.num_envs, 3), dtype=float)
-        contacts = []
+        forces = []
         for sensor in self.finger_sensors:
             force = _proxy_numpy(sensor.data.force_matrix_w).astype(float)
             if force.ndim == 4:
                 force = force[:, 0, :, :]
-            force_mag = np.linalg.norm(force, axis=-1).max(axis=-1)
-            contacts.append(force_mag > self.contact_threshold)
-        finger_contact = np.stack(contacts, axis=1)
+            forces.append(np.linalg.norm(force, axis=-1).max(axis=-1))
+        finger_force = np.stack(forces, axis=1)
         tilt = np.array([tilt_deg_from_quat(q) for q in root_quat])
         env_fall = _proxy_numpy(self.raw_env.fall_mask()).astype(bool).reshape(-1)
         fallen = (tilt > self.tilt_deg) | env_fall
@@ -594,7 +595,8 @@ class RealSkillEnv:
             "root_quat_world": root_quat,
             "ee_pos_heading": hand_pos_h,
             "ee_quat_heading": hand_quat_h,
-            "finger_contact": finger_contact,
+            "finger_contact": finger_force > self.contact_threshold,
+            "finger_force_n": finger_force,
             "fallen": fallen,
             "gripper_pos": grip,
             "joint_pos": jp,
@@ -791,6 +793,7 @@ class RealSkillEnv:
             "ee_pos": state["ee_pos_heading"][i].copy(),
             "ee_quat": state["ee_quat_heading"][i].copy(),
             "finger_contact": state["finger_contact"][i].copy(),
+            "finger_force_n": state["finger_force_n"][i].copy(),
             "robot_fallen": bool(state["fallen"][i]),
             "gripper_pos": state["gripper_pos"][i].copy(),
             "joint_pos": state["joint_pos"][i].copy(),

@@ -5,7 +5,7 @@ finger_contact_force_n: 0.5       # filtered finger-object force above this coun
 record_write_interval_sim_s: 5.0  # flush summary + finished episodes this often in sim time
 max_episode_steps: 900
 camera_warmup_renders: 2
-camera_warmup_max_s: 40          # keep standing this long while every wrist frame is still blank
+camera_warmup_max_s: 240         # keep standing this long while every wrist frame is still blank
 video:
   enabled: true
   width: 320                    # per-env TiledCamera, low resolution for all

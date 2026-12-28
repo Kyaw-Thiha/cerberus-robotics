@@ -206,7 +206,7 @@ def evaluate_step(step: str, records: Sequence[Mapping[str, Any]], config: Mappi
 def evaluate_setting_rules(setting_records: Sequence[Sequence[Mapping[str, Any]]],
                            rules: Sequence[Mapping[str, Any]],
                            config: Mapping[str, Any]) -> dict[str, Any]:
-    """Apply ordered setting rules: a gate rule must pass, a final rule stops early on failure."""
+    """Apply ordered setting rules: a gate must pass, a report-only rule never stops, the last rule stops early."""
     rules = [dict(r) for r in rules]
     if not rules:
         return {"outcomes": [], "executed": list(range(len(setting_records))), "skipped": {},
@@ -229,10 +229,10 @@ def evaluate_setting_rules(setting_records: Sequence[Sequence[Mapping[str, Any]]
         end_of_rule = ((next_start is not None and idx + 1 >= next_start)
                        or (next_start is None and idx == len(setting_records) - 1))
         decision = evaluate_step(str(rule["step"]), rule_records, config, int(rule["total"]))
-        if bool(rule.get("gate")):
+        if bool(rule.get("gate")) or bool(rule.get("report_only")):
             if end_of_rule:
                 outcomes.append({"rule": rule_idx, **decision})
-                if decision["status"] == "passed":
+                if decision["status"] == "passed" or bool(rule.get("report_only")):
                     rule_idx += 1
                     rule_records = []
                 else:

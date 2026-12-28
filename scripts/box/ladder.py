@@ -949,7 +949,8 @@ def _run_speed_test(args: argparse.Namespace, config: Mapping[str, Any], work: P
 
     ckpt = box_jobs.to_container(ckpt_host, data)
     done = _read_json(out_path)
-    if (isinstance(done, dict) and done.get("status") == "MEASURED" and done.get("checkpoint") == ckpt
+    if (isinstance(done, dict) and done.get("status") == "MEASURED"
+            and done.get("body") == str(lane["card"]) and done.get("checkpoint") == ckpt
             and done.get("robots_per_cell") == int(config["b1"]["robots_per_cell"])):
         return {"rc": 0, "doc": done, "reused": True}  # a retried job keeps the finished test
     argv = [

@@ -121,6 +121,8 @@ def test_setting_rules_gate_and_early_stop():
     batch0 = [_rec() for _ in range(9)] + [_rec(success=False, deep=False)]
     batch1 = [_rec(success=False, deep=False) for _ in range(5)] + [_rec() for _ in range(5)]
     batches = [batch0, batch1, pass5 + pass5, pass5 + pass5, pass5 + pass5]
+    report_only = [{**rules_b2[0], "gate": False, "report_only": True}, *rules_b2[1:]]
+    assert rules.evaluate_setting_rules([fail2, pass5, pass5, pass5, pass5, pass5], report_only, cfg)["skipped"] == {}
     out2 = rules.evaluate_setting_rules(batches, scored_rule, cfg)
     assert out2["executed"] == [0, 1]
     assert set(out2["skipped"]) == {2, 3, 4}

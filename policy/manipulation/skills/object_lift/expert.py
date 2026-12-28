@@ -474,6 +474,7 @@ class ObjectLiftExpert:
             return None
         self._enter("step", actual)
         self.stepped = False
+        self._last_command = None  # the robot frame moves while walking; the step limit must not refer to the old one
         return ExpertCommand(actual.copy(), self.target_quat, 1.0, "step", attempts=self.attempts)
 
     def _retry_after_grasp_failure(

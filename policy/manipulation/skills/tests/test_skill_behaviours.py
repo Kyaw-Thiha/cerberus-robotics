@@ -306,3 +306,23 @@ def test_retry_steps_closer_again_when_the_object_was_pushed_away():
     again = expert._step_again(ee, np.array([0.33, -0.51, -0.33]))
     assert again is not None and expert.phase == "step"
     assert expert.step(_state(np.array([0.33, -0.51, -0.33]), ee)).base_lin_vel[1] < 0.0
+
+
+def test_first_reach_after_stepping_again_starts_at_the_hand():
+    cfg = expert_mod.load_expert_config()
+    cfg["noise_std_m"] = 0.0
+    expert = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0)
+    ee = np.array([0.36, 0.0, 0.25])
+    near, far = np.array([0.50, 0.0, -0.33]), np.array([0.75, 0.0, -0.33])
+    for _ in range(5):
+        expert.step(_state(near, ee))
+    assert expert._step_again(ee, far) is not None
+    look = expert_mod.look_pose_target("floor_pick")[0]
+    command = expert.step(_state(far, ee))
+    for _ in range(200):
+        command = expert.step(_state(near, look))
+        if command.phase == "approach":
+            break
+    command = expert.step(_state(near, look))
+    assert command.phase == "approach"
+    assert np.linalg.norm(command.hand_pos - look) < 0.03

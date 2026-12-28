@@ -34,7 +34,9 @@ SKILL_PREDICATES = {
     "pick_place": (pick_place_success.pick_place_success, pick_place_success.load_strict_success),
 }
 # Extra per-step values saved in every trace, so failures can be explained without a rerun.
-TRACE_KEYS = ("finger_force_n", "gripper_pos", "root_pos_world", "root_quat_world")
+TRACE_KEYS = (
+    "finger_force_n", "gripper_pos", "root_pos_world", "root_quat_world", "root_lin_vel_b", "root_ang_vel_b",
+)
 DRAWER_TRAJ_KEYS = (
     "drawer_joint_pos", "handle_pos", "handle_quat", "handle_pos_world",
     "handle_quat_world", "cabinet_pos_world", "cabinet_quat_world",
@@ -716,6 +718,12 @@ def _execute_one(args: argparse.Namespace, env: Any, seeds: list[int],
                         "joint_velocity": np.stack([row["joint_vel"] for row in obs_rows[i]]),
                         "hand_pos": np.asarray(trajectories[i]["ee_pos"], dtype=np.float32),
                         "hand_quat": np.asarray(trajectories[i]["ee_quat"], dtype=np.float32),
+                        # Body height, tilt and speed are policy inputs, so every step needs its own pose.
+                        "root_pose": np.concatenate(
+                            [trajectories[i]["root_pos_world"], trajectories[i]["root_quat_world"]], axis=1
+                        ).astype(np.float32),
+                        "root_lin_vel_b": np.asarray(trajectories[i]["root_lin_vel_b"], dtype=np.float32),
+                        "root_ang_vel_b": np.asarray(trajectories[i]["root_ang_vel_b"], dtype=np.float32),
                     }},
                     "camera": {"wrist_cam": {
                         "pos_w": np.asarray(trajectories[i]["camera_pos_world"], dtype=np.float32),

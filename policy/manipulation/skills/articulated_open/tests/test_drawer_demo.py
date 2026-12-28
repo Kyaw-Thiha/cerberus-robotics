@@ -706,6 +706,8 @@ class FakeRobot:
     def __init__(self, raw):
         self.raw = raw
         self.data = FakeRobotData()
+        self.data.root_lin_vel_b = FakeProxy(np.zeros((raw.num_envs, 3), dtype=np.float32))
+        self.data.root_ang_vel_b = FakeProxy(np.zeros((raw.num_envs, 3), dtype=np.float32))
         self.data.default_root_pose = FakeProxy(
             np.tile([0.0, 0.0, NOMINAL, 0.0, 0.0, 0.0, 1.0], (raw.num_envs, 1)).astype(np.float32)
         )
@@ -1130,6 +1132,8 @@ def test_full_fake_episode_both_bodies(monkeypatch, tmp_path, body):
             ep = f["data/demo_0"]
             for key in (
                 "camera_obs/wrist_cam_rgb", "states/articulation/robot/hand_pos",
+                "states/articulation/robot/root_pose", "states/articulation/robot/root_lin_vel_b",
+                "states/articulation/robot/root_ang_vel_b",
                 "states/articulation/robot/hand_quat", "states/camera/wrist_cam/pos_w",
                 "states/camera/wrist_cam/quat_w", "states/rigid_object/skill_object/root_pos_w",
                 "states/rigid_object/skill_object/root_quat_w", "states/articulation/cabinet/joint_position",

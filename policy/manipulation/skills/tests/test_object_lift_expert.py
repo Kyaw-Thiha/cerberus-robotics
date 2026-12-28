@@ -230,7 +230,7 @@ def test_look_pose_height_matches_body_common_fk():
 
 
 def test_hand_yaw_points_at_object_and_box_side_fits_gripper():
-    obj_pos = np.array([0.45, 0.30, 0.05 - NOMINAL])
+    obj_pos = np.array([0.45, 0.20, 0.05 - NOMINAL])
     cfg = expert_mod.load_expert_config()
     cfg["noise_std_rad"] = 0.0
     cfg["noise_std_m"] = 0.0

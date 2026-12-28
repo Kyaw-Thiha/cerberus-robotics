@@ -72,6 +72,8 @@ class FakeRobot:
         self.raw = raw
         self.data = FakeRobotData()
         self.data.joint_names = list(JOINT_NAMES)
+        self.data.root_lin_vel_b = FakeProxy(np.zeros((raw.num_envs, 3), dtype=np.float32))
+        self.data.root_ang_vel_b = FakeProxy(np.zeros((raw.num_envs, 3), dtype=np.float32))
         self.data.default_root_pose = FakeProxy(np.tile([0.0, 0.0, NOMINAL, 0.0, 0.0, 0.0, 1.0], (raw.num_envs, 1)).astype(np.float32))
         self.data.default_joint_pos = FakeProxy(np.zeros((raw.num_envs, 20), dtype=np.float32))
         self._targets_full = None

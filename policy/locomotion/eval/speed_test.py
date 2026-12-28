@@ -216,7 +216,8 @@ def main(argv: list[str] | None = None) -> int:
     n_speed = len(cells) * robots
     dt = float(cfg["step_dt_s"])
     settle_s, measure_s, standing_s = float(cfg["settle_s"]), float(cfg["measure_s"]), float(cfg["standing_s"])
-    steps = round(max(settle_s + measure_s, standing_s) / dt)
+    steps = round((settle_s + max(measure_s, standing_s)) / dt)
+    measure_end = round((settle_s + measure_s) / dt)
     settle_step = round(settle_s / dt)
     card = common.load_card(args.body)
     checkpoint = _checkpoint_for(args, args.body) or card["checkpoint_path"]
@@ -264,19 +265,15 @@ def main(argv: list[str] | None = None) -> int:
         stand_slice = slice(n_speed, n_speed + robots)
         device_t = torch.device(device)
 
-        def _on_reset(raw_env: Any) -> None:
-            state = raw_env.body_state()
-            pos = common.state_value(torch, state, "root_pos_w", device_t, (total, 3))
-            stand_start[:] = pos[stand_slice].detach().cpu().numpy()
-
         def _on_step(step: int, raw_env: Any) -> None:
             state = raw_env.body_state()
             lin = common.state_value(torch, state, "root_lin_vel_b", device_t, (total, 3))
             proj = (lin[:n_speed, :2].detach().cpu().numpy() * dir_xy).sum(axis=-1)
             velocity[step] = proj
-            if step == steps - 1:
+            if step in (settle_step, steps - 1):
+                # Drift counts from the end of settling, so the drop after the reset is left out.
                 pos = common.state_value(torch, state, "root_pos_w", device_t, (total, 3))
-                stand_end[:] = pos[stand_slice].detach().cpu().numpy()
+                (stand_start if step == settle_step else stand_end)[:] = pos[stand_slice].detach().cpu().numpy()
 
         command = {
             "hand_pos": hand_pos,
@@ -302,14 +299,13 @@ def main(argv: list[str] | None = None) -> int:
             tilt_deg=float(cfg["fall_thresholds"]["tilt_deg"]),
             drop_m=float(cfg["fall_thresholds"]["drop_m"]),
             drop_is_fall=False,
-            on_reset=_on_reset,
             on_step=_on_step,
         )
         fall_step = run["fall_step_all"]
         cell_payload: dict[str, Any] = {}
         for cell in cells:
             sl = slice(cell["start"], cell["start"] + cell["n"])
-            s = summarize_speed(velocity[:, sl], fall_step[sl], settle_step=settle_step)
+            s = summarize_speed(velocity[:measure_end, sl], fall_step[sl], settle_step=settle_step)
             cell_payload[cell["key"]] = {
                 "direction": cell["direction"],
                 "asked": float(cell["asked"]),

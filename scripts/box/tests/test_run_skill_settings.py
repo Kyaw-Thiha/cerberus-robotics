@@ -662,3 +662,20 @@ def test_apply_object_physics_resets_carried_over_values_on_next_setting(monkeyp
     assert second_summary["object_mass_source"] == "catalogue"
     assert second_summary["object_friction_source"] == "base"
     assert env.calls[-1] == ([catalogue], [0.7])
+
+
+def test_run_settings_launches_one_container_per_scene(tmp_path, monkeypatch):
+    from scripts.box import box_jobs
+    from scripts.box_g import run_skill_demos as rsd
+
+    launched = []
+    monkeypatch.setattr(box_jobs, "run_inner", lambda name, inner, log, **kw: launched.append((name, log)) or (0, log))
+    settings = tmp_path / "settings.json"
+    settings.write_text(json.dumps({"settings": [
+        {"skill": "grip_test", "layout_skill": "floor_pick", "seeds": [60005], "object_mass_kg": 0.1},
+        {"skill": "grip_test", "layout_skill": "floor_pick", "seeds": [60006], "object_mass_kg": 0.6},
+    ]}), encoding="utf-8")
+    rc = rsd.main(["--settings-file", str(settings), "--skill", "", "--body", "go2_arx5_joint_body_v5",
+                   "--checkpoint", "/workspace/x.pt", "--out", str(tmp_path / "out"),
+                   "--work-dir", str(tmp_path / "work"), "--data-dir", str(tmp_path / "data")])
+    assert rc == 0 and len(launched) == 1

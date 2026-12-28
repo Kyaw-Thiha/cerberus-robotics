@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import pytest
 import os
 import subprocess
 import sys
@@ -112,3 +113,21 @@ def test_missing_env_reports_names_not_values(tmp_path):
     assert proc.returncode == 1
     assert "R2_SECRET_ACCESS_KEY" in proc.stderr
     assert "acct-should-not-print" not in proc.stderr + proc.stdout
+
+
+def test_rclone_timeout_is_configurable_and_reported_as_r2_error(monkeypatch, tmp_path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("_r2_transfer_timeout", _HELPER)
+    r2 = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r2)
+    seen: list[float] = []
+
+    def fake_run(cmd, **kwargs):
+        seen.append(float(kwargs["timeout"]))
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(r2.subprocess, "run", fake_run)
+    with pytest.raises(r2.R2Error, match="timed out"):
+        r2._run_rclone(tmp_path / "c.conf", {}, ["copy", "a", "b"], label="upload", timeout_s=7.5)
+    assert seen == [7.5]

@@ -631,3 +631,16 @@ def test_every_queue_command_is_accepted_by_the_real_script_parser(tmp_path, mon
             assert args.body == [box_jobs.JOINT_BODY, box_jobs.V21_BODY]
         elif script.endswith("body_videos.py"):
             assert args.body == [box_jobs.JOINT_BODY_DEBUG] and args.standing_only
+
+
+def test_run_inner_passes_cache_suffix_in_launch_env_only(tmp_path, monkeypatch):
+    monkeypatch.setattr(box_jobs, "host_command", lambda inner: ["bash", "-c", inner])
+    monkeypatch.delenv("CERBERUS_CACHE_SUFFIX", raising=False)
+    out = tmp_path / "suffix.txt"
+    rc, _ = box_jobs.run_inner(
+        "suffixtest", f"printf %s \"$CERBERUS_CACHE_SUFFIX\" > {shlex.quote(str(out))}",
+        tmp_path / "suffix.log", retries=1, cache_suffix="-slot3",
+    )
+    assert rc == 0
+    assert out.read_text(encoding="utf-8") == "-slot3"
+    assert "CERBERUS_CACHE_SUFFIX" not in os.environ

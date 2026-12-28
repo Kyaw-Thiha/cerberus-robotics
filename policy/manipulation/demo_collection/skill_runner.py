@@ -65,7 +65,8 @@ def summary_try_records(summary: Mapping[str, Any], setting: Mapping[str, Any],
         ep = by_seed.get(seed)
         if ep is None and index < len(episodes) and isinstance(episodes[index], Mapping):
             ep = episodes[index]
-        ep = ep if isinstance(ep, Mapping) else {}
+        if not isinstance(ep, Mapping):
+            continue
         layout = scenes.sample_layout(layout_skill, int(seed))
         cell = None
         try:

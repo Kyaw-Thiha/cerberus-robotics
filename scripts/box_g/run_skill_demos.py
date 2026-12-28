@@ -228,17 +228,11 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
-def _robot_env_extra(data: Any) -> dict[str, str] | None:
-    """Map the host robot USD override to its container path for the simulator container."""
-    raw = os.environ.get("CERBERUS_GO2_ARX5_USD")
-    if not raw:
-        return None
+def _robot_env_extra(data: Any) -> dict[str, str]:
+    """Map the configured host robot USD to its container path for the simulator container."""
     from scripts.box import box_jobs
 
-    host = Path(raw)
-    if not host.is_absolute():
-        host = (Path.cwd() / host).resolve()
-    return {"CERBERUS_GO2_ARX5_USD": box_jobs.to_container(host, data)}
+    return box_jobs._robot_usd_extra_env(data)
 
 
 def _inside_argv(args: argparse.Namespace) -> list[str]:
@@ -361,22 +355,32 @@ def _apply_object_physics(args: argparse.Namespace, env: Any,
     catalogue = None if spec is None else float(spec["mass_kg"])
     setting_mass = getattr(args, "object_mass_kg", None)
     setting_friction = getattr(args, "object_friction", None)
+    layout_override = any(
+        layout.get("object_mass_kg") is not None or layout.get("object_friction") is not None
+        for layout in layouts
+    )
+    any_override = setting_mass is not None or setting_friction is not None or layout_override
+    settings_launch = bool(getattr(args, "_settings_launch", False))
+    apply = settings_launch or (any_override and (layout_override or setting_friction is not None))
+    base = env.base_object_physics() if apply and hasattr(env, "base_object_physics") else {}
+    base_masses = list(base.get("mass_kg") or [])
+    base_frictions = list(base.get("friction") or [])
     masses: list[float | None] = []
     frictions: list[float | None] = []
-    layout_override = False
-    for layout in layouts:
+    for index, layout in enumerate(layouts):
         lay_mass = layout.get("object_mass_kg")
         lay_friction = layout.get("object_friction")
-        if lay_mass is not None or lay_friction is not None:
-            layout_override = True
+        fallback_mass = catalogue if catalogue is not None else (
+            base_masses[index] if index < len(base_masses) else None)
+        fallback_friction = base_frictions[index] if index < len(base_frictions) else None
         mass = setting_mass if setting_mass is not None else (
-            lay_mass if lay_mass is not None else catalogue)
-        friction = setting_friction if setting_friction is not None else lay_friction
+            lay_mass if lay_mass is not None else fallback_mass)
+        friction = setting_friction if setting_friction is not None else (
+            lay_friction if lay_friction is not None else fallback_friction)
         masses.append(None if mass is None else float(mass))
         frictions.append(None if friction is None else float(friction))
-    any_override = setting_mass is not None or setting_friction is not None or layout_override
-    if any_override and (layout_override or setting_friction is not None
-                         or bool(getattr(args, "_settings_launch", False))):
+    if apply:
+        # Every settings launch re-applies explicit values so nothing carries over from the last setting.
         env.set_object_physics(masses=masses, frictions=frictions)
         readback = env.read_object_physics()
         summary["applied_object_mass_kg"] = readback["mass_kg"][: len(layouts)]
@@ -1265,6 +1269,7 @@ def run_settings(args: argparse.Namespace) -> int:
             f"run_skill_demos_{_safe_token(plan['log_path'].stem)}",
             plan["_inner"], Path(plan["log_path"]), retries=2,
             container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+            cache_suffix=os.environ.get("CERBERUS_CACHE_SUFFIX"),
         )
         print(json.dumps({"scene": plan["scene"], "body": str(args.body), "rc": int(rc),
                           "log": plan["log_path"]}, sort_keys=True), flush=True)
@@ -1329,6 +1334,7 @@ def run(args: argparse.Namespace) -> int:
     rc, _out = box_jobs.run_inner(
         f"run_skill_demos_{args.skill}", inner, log_path, retries=2,
         container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+        cache_suffix=os.environ.get("CERBERUS_CACHE_SUFFIX"),
     )
     print(json.dumps({"skill": str(args.skill), "body": str(args.body), "rc": int(rc),
                       "log": str(log_path)}, sort_keys=True), flush=True)

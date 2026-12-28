@@ -155,6 +155,7 @@ def test_lidar_decision_switches_to_ground_only_on_bad_sensor():
     for kwargs in (
         {"cabinet_hits": {"n_rays": 891, "rays_hitting_cabinet": 599}},
         {"cabinet_hits": {"n_rays": 890, "rays_hitting_cabinet": 850}},
+        {"drawer_open_hits": {"n_changed": 0}},
         {"body_checks": bad_body},
         {"body_checks": drift_body},
         {"body_checks": None},

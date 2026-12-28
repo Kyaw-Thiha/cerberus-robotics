@@ -192,6 +192,7 @@ def run_inner(
     container_prefix: str = "",
     dry_run: bool = False,
     timeout_s: float | None = None,
+    cache_suffix: str | None = None,
 ) -> tuple[int, str]:
     """Run one container command, retrying crashes up to `retries` and cleaning leftovers between tries."""
     # kit_retry writes the simulator output here; one folder per launch label keeps it for the R2 sync.
@@ -209,6 +210,8 @@ def run_inner(
         name = f"{names[:100]}_{attempt}"
         env = os.environ.copy()
         env["CERBERUS_CONTAINER_NAME"] = name
+        if cache_suffix is not None:
+            env["CERBERUS_CACHE_SUFFIX"] = str(cache_suffix)
         start_offset = log_path.stat().st_size if log_path.exists() else 0
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(f"[box_jobs {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] "
@@ -968,21 +971,36 @@ def evaluate_change_rule(rule: dict[str, Any], values: dict[str, dict[str, Any]]
     }
 
 
-def _robot_usd_extra_env(data: Path) -> dict[str, str] | None:
-    """Pass the host robot USD override into a simulator container when it is set."""
+def configured_robot_usd() -> Path:
+    """Host robot USD path: CERBERUS_GO2_ARX5_USD if set, else ladder.yaml robot_usd; must exist."""
     raw = os.environ.get("CERBERUS_GO2_ARX5_USD")
     if not raw:
-        return None
+        import yaml
+
+        config_path = Path(__file__).with_name("ladder.yaml")
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        raw = str(config.get("robot_usd") or "")
+        if not raw:
+            raise RuntimeError(f"robot_usd missing from {config_path}")
     host = Path(raw)
     if not host.is_absolute():
-        host = (Path.cwd() / host).resolve()
-    return {"CERBERUS_GO2_ARX5_USD": to_container(host, data)}
+        host = Path(__file__).resolve().parents[2] / host
+    host = host.resolve()
+    if not host.is_file():
+        raise RuntimeError(f"robot USD file missing: {host}")
+    return host
+
+
+def _robot_usd_extra_env(data: Path) -> dict[str, str]:
+    """Pass the configured robot USD into a simulator container."""
+    return {"CERBERUS_GO2_ARX5_USD": to_container(configured_robot_usd(), data)}
 
 
 def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
                    out_dir: Path, bodies: list[str], checkpoints: dict[str, str],
                    *, extra: list[str] | None = None, replay_raw: str | None = None,
-                   label: str | None = None, container_prefix: str | None = None) -> tuple[int, Path]:
+                   label: str | None = None, container_prefix: str | None = None,
+                   cache_suffix: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     # data:REL or host path, defaulting to the packaged replay arm.
     replay = resolve_data_path(replay_raw, data) if replay_raw else data_rel(REPLAY_ARM_REL, data)
@@ -999,7 +1017,7 @@ def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path,
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
                       container_prefix=(container_prefix if container_prefix is not None
                                         else os.environ.get("QUEUE_CONTAINER_NAME", "")),
-                      dry_run=args.dry_run)
+                      dry_run=args.dry_run, cache_suffix=cache_suffix)
     return rc, out_dir
 
 
@@ -1044,7 +1062,8 @@ def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Pa
                       time_multiplier: float | None = None,
                       extra: list[str] | None = None,
                       label: str | None = None,
-                      container_prefix: str | None = None) -> tuple[int, Path]:
+                      container_prefix: str | None = None,
+                      cache_suffix: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     argv = ["--body", *bodies, "--out-dir", to_container(out_dir, data)]
     for name in bodies:
@@ -1066,7 +1085,7 @@ def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Pa
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
                       container_prefix=(container_prefix if container_prefix is not None
                                         else os.environ.get("QUEUE_CONTAINER_NAME", "")),
-                      dry_run=args.dry_run)
+                      dry_run=args.dry_run, cache_suffix=cache_suffix)
     return rc, out_dir
 
 
@@ -3910,7 +3929,8 @@ def _run_weight_delay(args: argparse.Namespace, work: Path, data: Path, logs: Pa
                       checks: str = "all", weight_estimator: str = "off",
                       command_guard: str = "off", extra: list[str] | None = None,
                       label: str | None = None,
-                      container_prefix: str | None = None) -> tuple[int, Path]:
+                      container_prefix: str | None = None,
+                      cache_suffix: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     replay_raw = getattr(args, "replay_arm", None) or f"data:{S24_REPLAY_ARM_REL}"
     replay = resolve_data_path(replay_raw, data)
@@ -3932,7 +3952,7 @@ def _run_weight_delay(args: argparse.Namespace, work: Path, data: Path, logs: Pa
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
                       container_prefix=(container_prefix if container_prefix is not None
                                         else os.environ.get("QUEUE_CONTAINER_NAME", "")),
-                      dry_run=args.dry_run)
+                      dry_run=args.dry_run, cache_suffix=cache_suffix)
     return rc, out_dir
 
 

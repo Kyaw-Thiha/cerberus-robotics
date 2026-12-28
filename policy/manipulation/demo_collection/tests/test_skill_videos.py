@@ -195,3 +195,22 @@ def test_configure_scene_cfg_video_modes(monkeypatch):
     skill_env.configure_scene_cfg(cfg_small, "floor_pick", layouts, video_mode="small")
     assert cfg_small.scene.video_cam.kwargs["width"] == 320
     assert cfg_small.scene.video_cam.kwargs["height"] == 180
+
+
+def test_big_video_warmup_needs_both_cameras_for_every_filmed_robot():
+    import numpy as np
+
+    from policy.manipulation.demo_collection import skill_env
+
+    cams = {"robot": object(), "hand": object()}
+    ready = {"robot": np.zeros((4, 4, 3), dtype=np.uint8), "hand": np.zeros((4, 4, 3), dtype=np.uint8)}
+    ready["robot"][0, 0, 0] = 10
+    ready["hand"][0, 0, 0] = 20
+    blank = {"robot": np.zeros((4, 4, 3), dtype=np.uint8), "hand": ready["hand"]}
+    assert skill_env._video_frames_ready(cams, [0], {}) is False
+    assert skill_env._video_frames_ready(cams, [0], {0: {"robot": ready["robot"]}}) is False
+    assert skill_env._video_frames_ready(cams, [0], {0: {"robot": ready["robot"], "hand": blank["hand"]}}) is True
+    assert skill_env._video_frames_ready(cams, [0], {0: blank}) is False
+    assert skill_env._video_frames_ready(cams, [0, 1], {0: ready, 1: ready}) is True
+    assert skill_env._video_frames_ready(cams, [0, 1], {0: ready, 2: ready}) is False
+    assert skill_env._video_frames_ready(cams, [0, 1], {0: ready, 1: {}}) is False

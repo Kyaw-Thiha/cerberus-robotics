@@ -428,7 +428,7 @@ def test_sync_checkpoints_15min_rest_30min_and_job_end(tmp_path):
     runner = _runner(tmp_path, q, checkpoint_dirs=[ckpt], checkpoint_sync_interval_s=900.0,
                      sync_interval_s=1800.0)
     calls: list[tuple[str, str, bool]] = []
-    runner._upload_dir = lambda local, remote, check=False: calls.append(
+    runner._upload_dir = lambda local, remote, check=False, **k: calls.append(
         (Path(local).name, remote, bool(check)))
     now = [1000.0]
     runner.clock = lambda: now[0]
@@ -457,7 +457,7 @@ def test_queue_done_uploaded_last_with_every_job_result(tmp_path):
     q = _queue(tmp_path, [_job("A", cmds[0]), _job("B", cmds[1], needs=["A"])])
     runner = _runner(tmp_path, q)
     uploads: list[tuple[str, str, bool]] = []
-    runner._upload_dir = lambda local, remote, check=False: uploads.append(
+    runner._upload_dir = lambda local, remote, check=False, **k: uploads.append(
         (Path(local).name, remote, bool(check)))
     assert runner.run() == 0
     done = json.loads((runner.work_dir / "QUEUE_DONE").read_text(encoding="utf-8"))
@@ -593,7 +593,7 @@ def test_upload_check_patches_queue_ok_and_failure_does_not_lose_job(tmp_path):
     q = _queue(tmp_path, [_job("J0", cmd)])
     runner = _runner(tmp_path, q)
     seen = []
-    runner._upload_dir = lambda local, remote, check=False: seen.append((remote, check))
+    runner._upload_dir = lambda local, remote, check=False, **k: seen.append((remote, check))
     assert runner.run() == 0
     doc = json.loads((runner.results_dir / "J0.json").read_text(encoding="utf-8"))
     assert doc["queue_ok"] is True
@@ -787,3 +787,86 @@ def test_crash_retry_resumes_own_checkpoint_with_remaining_minutes(tmp_path):
     assert doc["resumed"] is True
     assert runner.state["J4"]["attempts"] == 2 and runner.state["J4"]["retries"] == 1
     assert float(doc["max_minutes"]) <= 57.0
+
+
+# ---- QUEUE_DONE is always written/uploaded and R2 calls stay bounded -------------------
+def test_queue_done_upload_retries_with_short_waits(tmp_path):
+    q = _queue(tmp_path, [_job("A", _ok_job_cmd(tmp_path, "a"))])
+    sleeps: list[float] = []
+    runner = _runner(tmp_path, q, done_upload_retries=3, done_upload_retry_wait_s=2.0,
+                     sleep=sleeps.append)
+    attempts: list[tuple[str, float | None]] = []
+
+    def flaky(local, remote, check=False, timeout_s=None):
+        attempts.append((remote, timeout_s))
+        if remote.endswith("QUEUE_DONE") and sum(1 for r, _ in attempts if r.endswith("QUEUE_DONE")) < 3:
+            raise RuntimeError("r2 stalled")
+        return True
+
+    runner._upload_dir = flaky
+    assert runner.run() == 0
+    done_uploads = [r for r, _ in attempts if r.endswith("QUEUE_DONE")]
+    assert len(done_uploads) == 3
+    assert [s for s in sleeps if s == 2.0] == [2.0, 2.0]
+    assert (runner.work_dir / "QUEUE_DONE").is_file()
+    assert runner._last_sync_ok is True
+
+
+def test_queue_done_written_and_uploaded_on_interrupt(tmp_path):
+    q = _queue(tmp_path, [_job("A", _ok_job_cmd(tmp_path, "a"))])
+    runner = _runner(tmp_path, q, sleep=lambda *_a: None)
+    uploads: list[str] = []
+    runner._upload_dir = lambda local, remote, check=False, **k: (
+        uploads.append(remote) or True)
+
+    def interrupt(**_kwargs):
+        raise KeyboardInterrupt()
+
+    runner._sync_to_r2 = interrupt
+    assert runner.run() == 130
+    assert (runner.work_dir / "QUEUE_DONE").is_file()
+    assert any(r.endswith("QUEUE_DONE") for r in uploads)
+
+
+def test_queue_done_written_and_uploaded_on_unexpected_exception(tmp_path):
+    q = _queue(tmp_path, [_job("A", _ok_job_cmd(tmp_path, "a"))])
+    runner = _runner(tmp_path, q, sleep=lambda *_a: None)
+    uploads: list[str] = []
+    runner._upload_dir = lambda local, remote, check=False, **k: (
+        uploads.append(remote) or True)
+
+    def boom(**_kwargs):
+        raise RuntimeError("unexpected boom")
+
+    runner._sync_to_r2 = boom
+    with pytest.raises(RuntimeError, match="unexpected boom"):
+        runner.run()
+    assert (runner.work_dir / "QUEUE_DONE").is_file()
+    assert any(r.endswith("QUEUE_DONE") for r in uploads)
+
+
+def test_r2_calls_clamped_before_stop_hour_and_done_uses_short_timeout(tmp_path):
+    q = _queue(tmp_path, [_job("A", _ok_job_cmd(tmp_path, "a"))])
+    runner = _runner(tmp_path, q, r2_timeout_s=600.0, r2_done_timeout_s=60.0)
+    now = [1000.0]
+    runner.clock = lambda: now[0]
+    runner.box_start_epoch = now[0]
+    runner.stop_all_box_hour = 1.0
+    seen: list[tuple[str, float]] = []
+    runner._upload_dir = lambda local, remote, check=False, timeout_s=None: (
+        seen.append((remote, timeout_s)) or True)
+    runner.results_dir.mkdir(parents=True, exist_ok=True)
+    (runner.results_dir / "a.json").write_text("{}", encoding="utf-8")
+
+    # 30 s before the stop hour: a 600 s call is cut to 30 s.
+    now[0] = runner.box_start_epoch + 3600.0 - 30.0
+    assert runner._sync_to_r2(full=True, force=True) is True
+    assert seen and all(t is not None and 0.0 < t <= 30.0 for _, t in seen)
+
+    # Past the stop hour the normal sync skips calls; QUEUE_DONE still uploads with its 60 s cap.
+    seen.clear()
+    now[0] = runner.box_start_epoch + 3600.0 + 5.0
+    assert runner._sync_to_r2(full=True, force=True) is False
+    assert seen == []
+    runner._write_done()
+    assert seen and seen[-1][0].endswith("QUEUE_DONE") and seen[-1][1] == pytest.approx(60.0)

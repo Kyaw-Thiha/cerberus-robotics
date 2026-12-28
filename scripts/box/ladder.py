@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextvars
 import json
 import os
 import statistics
@@ -267,7 +268,8 @@ def _fake_records_for_setting(step: str, setting: Mapping[str, Any], config: Map
 
 def _run_launch(args: argparse.Namespace, config: Mapping[str, Any],
                 settings: Sequence[dict[str, Any]], step_rules: Sequence[Mapping[str, Any]],
-                out_dir: Path, body: Mapping[str, str], *, dry_run: bool, simulate: str | None) -> dict[str, Any]:
+                out_dir: Path, body: Mapping[str, str], *, dry_run: bool, simulate: str | None,
+                cache_suffix: str | None = None) -> dict[str, Any]:
     """Run one settings launch (or simulate it) and return executed records, skipped settings and videos."""
     if dry_run:
         mode = simulate or "pass"
@@ -287,7 +289,7 @@ def _run_launch(args: argparse.Namespace, config: Mapping[str, Any],
         videos = [str(out_dir / "clips" / "good_success.mp4"),
                   str(out_dir / "clips" / "bad_failure.mp4")]
         return {"records": records, "skipped": skipped, "videos": videos,
-                "outcomes": evaluation["outcomes"]}
+                "outcomes": evaluation["outcomes"], "partial": False}
     from scripts.box import box_jobs
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -308,6 +310,8 @@ def _run_launch(args: argparse.Namespace, config: Mapping[str, Any],
     env = dict(os.environ)
     env["QUEUE_CONTAINER_NAME"] = _launch_prefix(
         f"{out_dir.parent.name}_{out_dir.name}_{body['card']}")
+    if cache_suffix is not None:
+        env["CERBERUS_CACHE_SUFFIX"] = str(cache_suffix)
     proc = subprocess.run(cmd, cwd=str(_REPO_ROOT), env=env, capture_output=True, text=True,
                           check=False)
     error = None
@@ -318,6 +322,7 @@ def _run_launch(args: argparse.Namespace, config: Mapping[str, Any],
     records: list[dict[str, Any]] = []
     skipped: dict[str, str] = {}
     videos: list[str] = []
+    partial = False
     for setting in settings:
         out_name = Path(str(setting.get("out") or "s0.hdf5"))
         summary_path = (out_dir / out_name).with_suffix(".summary.json")
@@ -329,11 +334,22 @@ def _run_launch(args: argparse.Namespace, config: Mapping[str, Any],
         if summary.get("status") == "SKIPPED":
             skipped[out_name.stem] = str(summary.get("reason") or "skipped")
             continue
+        if summary.get("status") == "RUNNING":
+            partial = True
         from policy.manipulation.demo_collection import skill_runner
         records.extend(skill_runner.summary_try_records(summary, setting, config))
         for raw in summary.get("videos") or []:
             videos.append(str(raw))
-    return {"records": records, "skipped": skipped, "videos": videos, "error": error}
+    return {"records": records, "skipped": skipped, "videos": videos, "error": error,
+            "partial": partial}
+
+
+_CACHE_SLOT = contextvars.ContextVar("cerberus_cache_slot", default=None)
+
+
+def _slot_cache_suffix() -> str | None:
+    slot = _CACHE_SLOT.get()
+    return None if slot is None else f"-slot{slot}"
 
 
 def _run_parallel(tasks: Sequence[tuple[str, Any]], parallel: int, stagger_s: float) -> dict[str, tuple[bool, Any]]:
@@ -341,28 +357,40 @@ def _run_parallel(tasks: Sequence[tuple[str, Any]], parallel: int, stagger_s: fl
     results: dict[str, tuple[bool, Any]] = {}
     lock = threading.Lock()
     pending = list(tasks)
+    slots = [False] * max(1, int(parallel))
 
-    def worker(key: str, fn: Any) -> None:
+    def worker(key: str, fn: Any, slot: int) -> None:
+        token = _CACHE_SLOT.set(slot)
         try:
             value = fn()
             outcome = (True, value)
         except Exception as exc:  # noqa: BLE001 - one launch failure must not block others
             outcome = (False, f"{type(exc).__name__}: {exc}")
+        finally:
+            _CACHE_SLOT.reset(token)
         with lock:
             results[key] = outcome
 
-    running: list[threading.Thread] = []
+    running: list[tuple[threading.Thread, int]] = []
     last_start = -1e9
     while pending or running:
         now = time.monotonic()
         if pending and len(running) < int(parallel) and (not running or now - last_start >= stagger_s):
             key, fn = pending.pop(0)
-            thread = threading.Thread(target=worker, args=(key, fn), daemon=True)
+            slot = slots.index(False)
+            slots[slot] = True
+            thread = threading.Thread(target=worker, args=(key, fn, slot), daemon=True)
             thread.start()
-            running.append(thread)
+            running.append((thread, slot))
             last_start = time.monotonic()
             continue
-        running = [t for t in running if t.is_alive()]
+        alive = []
+        for thread, slot in running:
+            if thread.is_alive():
+                alive.append((thread, slot))
+            else:
+                slots[slot] = False
+        running = alive
         if pending and not running:
             continue
         if running or pending:
@@ -430,6 +458,8 @@ def _skill_report(step: str, records: Sequence[Mapping[str, Any]], decision: Map
                            for r in records if not r.get("success"))
     depths = [float(r["hold_depth_m"]) for r in records
               if isinstance(r.get("hold_depth_m"), (int, float)) and not isinstance(r.get("hold_depth_m"), bool)]
+    slips = [float(r["slip_m"]) for r in records
+             if isinstance(r.get("slip_m"), (int, float)) and not isinstance(r["slip_m"], bool)]
     good_clip = next((p for p in videos if "success" in Path(p).name), None)
     bad_clip = next((p for p in videos if "failure" in Path(p).name or "fail" in Path(p).name), None)
     if dry_run:
@@ -453,6 +483,10 @@ def _skill_report(step: str, records: Sequence[Mapping[str, Any]], decision: Map
                  "slip_m": r.get("slip_m"), "deep": r.get("deep")}
                 for r in records
             ],
+        },
+        "slip": {
+            "n": len(slips),
+            "median_m": statistics.median(slips) if slips else None,
         },
         "position_map": {"rows": rows, "text": "\n".join(rows)},
         "clips": {"good": good_clip or "", "bad": bad_clip or ""},
@@ -504,7 +538,8 @@ def run_step_internal(args: argparse.Namespace, config: Mapping[str, Any], step:
             task_meta[key] = {"skill": skill, "card": card, "out_dir": out_dir, "rules": rules,
                               "settings": settings}
             tasks.append((key, lambda settings=settings, rules=rules, out_dir=out_dir, body=body: _run_launch(
-                args, config, settings, rules, out_dir, body, dry_run=dry_run, simulate=simulate)))
+                args, config, settings, rules, out_dir, body, dry_run=dry_run, simulate=simulate,
+                cache_suffix=_slot_cache_suffix())))
     stagger = 0.0 if dry_run else float(config.get("launch_stagger_s", 0.0))
     parallel = int(getattr(args, "parallel", None) or config.get("parallel", 2))
     outcomes = _run_parallel(tasks, parallel, stagger)
@@ -521,15 +556,24 @@ def run_step_internal(args: argparse.Namespace, config: Mapping[str, Any], step:
             skill_rep["skipped_settings"] = result["skipped"]
         if result.get("error"):
             skill_rep["error"] = str(result["error"])
+        if result.get("partial"):
+            skill_rep["partial"] = True
+        step_passed = (
+            decision["status"] == "passed" and not result.get("error")
+            and not result.get("partial") and len(records) >= total
+        )
+        skill_rep["all_tries_present"] = len(records) >= total
+        skill_rep["passed"] = step_passed
         if step == s27_rules.STEP_GRIP:
             skill_rep["friction_pairs"] = _friction_pairs(records, config)
         report["skills"][key] = skill_rep
-        if decision["status"] == "passed" and not result.get("error") and persist_state and not dry_run:
+        if step_passed and persist_state and not dry_run:
             _record_passed(state, meta["card"], meta["skill"], step)
     if persist_state and not dry_run:
         _write_json(state_path, state)
     report["passed"] = bool(report["skills"]) and not report["refused"] and all(
-        isinstance(v, Mapping) and v.get("status") == "passed" for v in report["skills"].values()
+        isinstance(v, Mapping) and v.get("status") == "passed" and v.get("passed") is True
+        for v in report["skills"].values()
     )
     return report
 
@@ -564,9 +608,35 @@ def cmd_run(args: argparse.Namespace) -> int:
         persist_state=True,
     )
     out.mkdir(parents=True, exist_ok=True)
-    _write_json(out / "report.json", report)
-    print(json.dumps(report, indent=2, sort_keys=True))
+    report_path = out / "report.json"
+    _write_json(report_path, report)
+    if step in (s27_rules.STEP_GRIP, s27_rules.STEP_QUICK, s27_rules.STEP_HARD):
+        _print_step_summary(report, report_path)
+    else:
+        print(json.dumps(report, indent=2, sort_keys=True))
     return 0 if (report.get("passed") or all("refused" in v for v in report["skills"].values())) else 1
+
+
+def _print_step_summary(report: Mapping[str, Any], report_path: Path) -> None:
+    for key, entry in (report.get("skills") or {}).items():
+        if not isinstance(entry, Mapping):
+            continue
+        if "refused" in entry:
+            print(f"{key}: refused: {entry['refused']}")
+            continue
+        if "tries" not in entry:
+            print(f"{key}: error: {entry.get('error', 'no result')}")
+            continue
+        fails = ", ".join(f"{name}:{count}" for name, count in sorted(
+            (entry.get("fail_reasons") or {}).items())) or "none"
+        depth = (entry.get("hold_depth") or {}).get("median_m")
+        slip = (entry.get("slip") or {}).get("median_m")
+        clips = entry.get("clips") or {}
+        print(f"{key}: {entry.get('report')} | tries={entry.get('tries')} successes={entry.get('successes')} "
+              f"fails={fails} median_depth_m={None if depth is None else round(float(depth), 5)} "
+              f"median_slip_m={None if slip is None else round(float(slip), 5)}")
+        print(f"  clips good={clips.get('good', '')} bad={clips.get('bad', '')}")
+    print(f"full report: {report_path}")
 
 
 def cmd_fix(args: argparse.Namespace) -> int:
@@ -655,6 +725,7 @@ def cmd_phase_a_train(args: argparse.Namespace) -> int:
         log.parent.mkdir(parents=True, exist_ok=True)
         env = training_env(os.environ)
         env["QUEUE_CONTAINER_NAME"] = lane["container_prefix"]
+        env["CERBERUS_CACHE_SUFFIX"] = {"joint": "-lane1", "separate": "-lane2"}[lane["kind"]]
         with log.open("a", encoding="utf-8") as fh:
             proc = subprocess.Popen(lane["command"], cwd=str(_REPO_ROOT), env=env,
                                     stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT,
@@ -774,7 +845,7 @@ def cmd_phase_a_watch(args: argparse.Namespace) -> int:
             inner = box_jobs.container_inner("policy/locomotion/eval/speed_test.py", argv,
                                              data_dir=data, extra_env=_robot_extra_env(data))
             rc, _ = box_jobs.run_inner(f"watch_{kind}", inner, work / "logs" / f"watch_{kind}.log",
-                                       retries=1)
+                                       retries=1, cache_suffix="-watch")
             if rc != 0:
                 results[kind] = {"action": "go_on", "reason": f"speed test rc={rc}",
                                  "checkpoint": str(ckpt)}
@@ -848,15 +919,10 @@ def cmd_phase_a_watch(args: argparse.Namespace) -> int:
 
 
 # ---- phase B ------------------------------------------------------------------------------------
-def _robot_extra_env(data: Path) -> dict[str, str] | None:
-    raw = os.environ.get("CERBERUS_GO2_ARX5_USD")
-    if not raw:
-        return None
+def _robot_extra_env(data: Path) -> dict[str, str]:
     from scripts.box import box_jobs
 
-    host = Path(raw)
-    host = host if host.is_absolute() else (Path.cwd() / host).resolve()
-    return {"CERBERUS_GO2_ARX5_USD": box_jobs.to_container(host, data)}
+    return box_jobs._robot_usd_extra_env(data)
 
 
 def _load_go_file(args: argparse.Namespace, config: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -889,7 +955,7 @@ def _box_args(args: argparse.Namespace) -> Any:
 
 def _run_speed_test(args: argparse.Namespace, config: Mapping[str, Any], work: Path, data: Path,
                     logs: Path, job_id: str, kind: str, lane: Mapping[str, Any],
-                    ckpt_host: Path, out_path: Path) -> dict[str, Any]:
+                    ckpt_host: Path, out_path: Path, cache_suffix: str | None = None) -> dict[str, Any]:
     from scripts.box import box_jobs
 
     argv = [
@@ -903,7 +969,8 @@ def _run_speed_test(args: argparse.Namespace, config: Mapping[str, Any], work: P
                                      extra_env=_robot_extra_env(data))
     rc, _ = box_jobs.run_inner(f"{job_id}_speed_{kind}", inner, logs / f"{job_id}_speed_{kind}.log",
                                container_prefix=_launch_prefix(f"{job_id}_speed_{kind}"),
-                               dry_run=bool(getattr(args, "dry_run", False)))
+                               dry_run=bool(getattr(args, "dry_run", False)),
+                               cache_suffix=cache_suffix)
     return {"rc": rc, "doc": _read_json(out_path) if not getattr(args, "dry_run", False) else None}
 
 
@@ -965,7 +1032,8 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
     stage_tasks("speed", {
         kind: (lambda kind=kind: {**_run_speed_test(
             args, config, work, data, logs, "B1", kind, go_val["bodies"][kind]["candidate"],
-            Path(body_candidates[kind]["checkpoint"]), body_candidates[kind]["speed_path"]),
+            Path(body_candidates[kind]["checkpoint"]), body_candidates[kind]["speed_path"],
+            cache_suffix=_slot_cache_suffix()),
             "ok": True})
         for kind in s27_rules.BODY_KINDS
     })
@@ -977,6 +1045,7 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
                 {body_candidates[kind]["card"]: body_candidates[kind]["container"]},
                 replay_raw=f"data:{box_jobs.S24_REPLAY_ARM_REL}",
                 label=f"B1_{kind}_body", container_prefix=_launch_prefix(f"B1_{kind}_body"),
+                cache_suffix=_slot_cache_suffix(),
             )[0]})
         for kind in s27_rules.BODY_KINDS
     })
@@ -991,6 +1060,7 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
                 checks="all", weight_estimator="off", command_guard="off",
                 label=f"B1_{kind}_weight_delay",
                 container_prefix=_launch_prefix(f"B1_{kind}_weight"),
+                cache_suffix=_slot_cache_suffix(),
             )[0]})
         for kind in s27_rules.BODY_KINDS
     })
@@ -1011,6 +1081,7 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
                     {body_candidates[kind]["card"]: body_candidates[kind]["container"]},
                     label=f"B1_{kind}_terrain",
                     container_prefix=_launch_prefix(f"B1_{kind}_terrain"),
+                    cache_suffix=_slot_cache_suffix(),
                 )[0]})
             for kind in s27_rules.BODY_KINDS
         })
@@ -1079,8 +1150,10 @@ def _b2_launch_task(args: argparse.Namespace, config: Mapping[str, Any], work: P
     rules = _b2_rules(config)
     body_spec = {"card": str(body["card"]), "checkpoint": str(body["checkpoint"])}
     launch = _run_launch(args, config, settings, rules, out_dir, body_spec,
-                         dry_run=dry_run, simulate=simulate)
+                         dry_run=dry_run, simulate=simulate,
+                         cache_suffix=_slot_cache_suffix())
     launch_error = launch.get("error")
+    partial = bool(launch.get("partial"))
     records = launch["records"]
     step2_records: list[dict[str, Any]] = []
     scored_records: list[dict[str, Any]] = []
@@ -1107,6 +1180,8 @@ def _b2_launch_task(args: argparse.Namespace, config: Mapping[str, Any], work: P
             summary = _read_json((out_dir / Path(str(setting["out"]))).with_suffix(".summary.json"))
             if not isinstance(summary, dict) or summary.get("status") == "SKIPPED":
                 continue
+            if summary.get("status") == "RUNNING":
+                partial = True
             from policy.manipulation.demo_collection import skill_runner
             recs = skill_runner.summary_try_records(summary, setting, config)
             if str(setting["out"]) == "step2.hdf5":
@@ -1129,11 +1204,28 @@ def _b2_launch_task(args: argparse.Namespace, config: Mapping[str, Any], work: P
                                    launch.get("videos") or [], out_dir, dry_run=dry_run)
         if launch.get("skipped"):
             scored_rep["skipped_settings"] = launch["skipped"]
+    step2_total = int(config["step2"]["tries"])
+    scored_total = int(config["scored"]["tries"])
+    step2_rep["all_tries_present"] = len(step2_records) >= step2_total
+    step2_rep["passed"] = (
+        step2_decision["status"] == "passed" and not launch_error and not partial
+        and step2_rep["all_tries_present"]
+    )
+    if partial:
+        step2_rep["partial"] = True
+    if isinstance(scored_rep, Mapping) and "status" in scored_rep:
+        scored_rep["all_tries_present"] = len(scored_records) >= scored_total
+        scored_rep["passed"] = (
+            scored_rep["status"] == "passed" and not launch_error and not partial
+            and scored_rep["all_tries_present"]
+        )
+        if partial:
+            scored_rep["partial"] = True
     if launch_error:
         step2_rep["error"] = str(launch_error)
         if isinstance(scored_rep, dict):
             scored_rep["error"] = str(launch_error)
-    return {"step2": step2_rep, "scored": scored_rep}
+    return {"step2": step2_rep, "scored": scored_rep, "partial": partial}
 
 
 def cmd_phase_b_b2(args: argparse.Namespace) -> int:
@@ -1196,7 +1288,7 @@ def cmd_phase_b_b2(args: argparse.Namespace) -> int:
         if ok:
             out_report["bodies"][kind]["skills"][skill] = value
             step2 = value.get("step2") or {}
-            if step2.get("status") == "passed" and not dry_run:
+            if step2.get("passed") is True and not dry_run:
                 _record_passed(state, str(chosen_by_kind[kind]["card"]), skill, s27_rules.STEP_QUICK)
         else:
             out_report["bodies"][kind]["skills"][skill] = {"error": str(value)}
@@ -1217,7 +1309,8 @@ def cmd_phase_b_b2(args: argparse.Namespace) -> int:
 
 def _run_lerobot_check(args: argparse.Namespace, config: Mapping[str, Any], work: Path, data: Path,
                        logs: Path, job_id: str, kind: str, hdf5_paths: list[Path],
-                       dataset_root: Path, proof_path: Path) -> dict[str, Any]:
+                       dataset_root: Path, proof_path: Path,
+                       cache_suffix: str | None = None) -> dict[str, Any]:
     from scripts.box import box_jobs
 
     argv = ["lerobot-check", "--hdf5", *[box_jobs.to_container(p, data) for p in hdf5_paths],
@@ -1227,7 +1320,8 @@ def _run_lerobot_check(args: argparse.Namespace, config: Mapping[str, Any], work
                                      python_exe=box_jobs.ISAACLAB_SH)
     rc, _ = box_jobs.run_inner(f"B3_lerobot_{kind}_{job_id}", inner,
                                logs / f"B3_lerobot_{kind}.log",
-                               container_prefix=_launch_prefix(f"B3_lerobot_{kind}"))
+                               container_prefix=_launch_prefix(f"B3_lerobot_{kind}"),
+                               cache_suffix=cache_suffix)
     proof = _read_json(proof_path) or {}
     return {"ok": bool(rc == 0 and proof.get("ok")), "rc": rc, "proof": proof}
 
@@ -1261,7 +1355,8 @@ def _run_floor_pick_demo_task(args: argparse.Namespace, config: Mapping[str, Any
             }
             try:
                 launch = _run_launch(args, config, [setting], [], out_dir, body,
-                                     dry_run=dry_run, simulate=simulate)
+                                     dry_run=dry_run, simulate=simulate,
+                                     cache_suffix=_slot_cache_suffix())
                 recs = launch["records"]
                 if launch.get("error"):
                     attempts.append({"seeds": chunk, "error": str(launch["error"]),
@@ -1281,7 +1376,8 @@ def _run_floor_pick_demo_task(args: argparse.Namespace, config: Mapping[str, Any
         paths = [Path(p) for p in collected_files if Path(p).is_file()]
         lerobot = _run_lerobot_check(args, config, work, Path(args.data_dir), work / "logs",
                                      "B3", kind, paths, base / "lerobot_floor_pick",
-                                     base / "lerobot_proof.json")
+                                     base / "lerobot_proof.json",
+                                     cache_suffix=_slot_cache_suffix())
     elif not dry_run:
         lerobot = {"ok": False, "reason": f"only {successes} of {target} successful demos"}
     return {"hdf5": collected_files, "successes": successes, "attempts": attempts,
@@ -1306,6 +1402,8 @@ def _run_skill_video_task(args: argparse.Namespace, work: Path, kind: str, skill
     ]
     env = dict(os.environ)
     env["QUEUE_CONTAINER_NAME"] = _launch_prefix(f"B3_video_{kind}_{skill}")
+    if _slot_cache_suffix() is not None:
+        env["CERBERUS_CACHE_SUFFIX"] = _slot_cache_suffix()
     proc = subprocess.run(argv, cwd=str(_REPO_ROOT), env=env, capture_output=True, text=True,
                           check=False, timeout=float(args.b3_video_timeout_s))
     log = work / "logs" / f"B3_video_{kind}_{skill}.log"

@@ -1173,3 +1173,19 @@ def test_drawer_not_run_reports_reason_without_crash(monkeypatch, tmp_path):
     summary = json.loads(Path(args.out).with_suffix(".summary.json").read_text())
     assert summary["status"] == "NOT_RUN" and "teacher hand path" in summary["reason"]
     assert summary["episodes"] == []
+
+
+def test_script_expert_hold_resumes_pull_when_drawer_falls_below_goal():
+    cfg = dd.load_variant_config("script")
+    expert = dd.DrawerScriptExpert(dd.sample_layout(40000), cfg,
+                                   {"open_threshold": 0.33, "hold_time_s": 1.0})
+    start = _state([0.30, 0.0, 0.34], q=0.2)
+    expert.reset(start)
+    expert.phase = "hold"
+    expert._pull_stage = "pull"
+    expert._pull_distance = 0.1
+    cmd = expert.step(_state([0.30, 0.0, 0.34], q=0.05))  # 12.5% open, handle still held
+    assert not cmd.done and cmd.failure_tag is None
+    assert cmd.phase == "pull"
+    assert cmd.gripper < 0.0
+    assert expert._pull_distance >= 0.1

@@ -954,6 +954,12 @@ class DrawerScriptExpert:
                 cmd_quat = pull_quat
                 rel = self._current_relative(state, ee_pos)
                 gripper, _ = self._creep_update(rel, gripper)
+                if (not self.done and fraction < self.open_threshold - 1e-9
+                        and self._pull_distance < float(cfg["max_pull_m"]) - 1e-9):
+                    # Drawer slipped back while still held: resume pulling instead of timing out.
+                    self.phase = "pull"
+                    self._pull_stage = "pull"
+                    self._phase_steps = 0
             elif not self.done:
                 self._fail("lift")
             if not self.done and self.phase in ("pull", "hold"):

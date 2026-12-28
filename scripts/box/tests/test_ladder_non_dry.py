@@ -325,3 +325,82 @@ def test_b2_partial_launch_failure_keeps_finished_step2_and_first_batch(tmp_path
         assert entry["scored"]["tries"] == 10
         assert "launch crashed" in entry["step2"]["error"]
         assert "launch crashed" in entry["scored"]["error"]
+
+
+def test_running_partial_summary_reports_finished_tries_and_never_passes(tmp_path, monkeypatch):
+    ladder = _ladder()
+    work = tmp_path / "work"
+    monkeypatch.setenv("CERBERUS_GO2_ARX5_USD", str(ROBOT))
+
+    def fake_run(cmd, **kwargs):
+        payload = json.loads(Path(_arg(cmd, "--settings-file")).read_text())
+        out_dir = Path(_arg(cmd, "--out"))
+        first = payload["settings"][0]
+        finished = (first.get("seeds") or [])[:2]
+        _write_json(out_dir / Path(first["out"]).name.replace(".hdf5", ".summary.json"), {
+            "status": "RUNNING", "seeds": first.get("seeds") or [],
+            "episodes": _episodes(finished, True), "videos": [],
+        })
+        return subprocess.CompletedProcess(cmd, 75, "", "killed mid-run")
+
+    monkeypatch.setattr(ladder.subprocess, "run", fake_run)
+    out = tmp_path / "out"
+    state = tmp_path / "state.json"
+    args = ladder.build_parser().parse_args([
+        "run", "--step", "1", "--skills", "floor_pick",
+        "--bodies", "go2_arx5_joint_body_v5=data:s26/box_a/checkpoints/runs/J2/train/model_8977.pt,"
+                    "go2_arx5_separate_body_practice=data:s26/box_a/checkpoints/runs/J2b/train/model_1000.pt",
+        "--out", str(out), "--state-file", str(state), "--work-dir", str(work),
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert ladder.cmd_run(args) == 1
+    report = json.loads((out / "report.json").read_text())
+    assert report["passed"] is False
+    for entry in report["skills"].values():
+        assert entry["tries"] == 2 and entry["successes"] == 2
+        assert entry["status"] == "running"
+        assert entry["partial"] is True and entry["all_tries_present"] is False
+        assert entry["passed"] is False
+        assert "killed mid-run" in entry["error"]
+    assert json.loads(state.read_text())["passed"] == {}
+
+
+def test_all_tries_present_with_launch_error_is_never_passed_or_recorded(tmp_path, monkeypatch):
+    ladder = _ladder()
+    work = tmp_path / "work"
+    monkeypatch.setenv("CERBERUS_GO2_ARX5_USD", str(ROBOT))
+    state = tmp_path / "state.json"
+    _write_json(state, {"schema": 1, "passed": {
+        "go2_arx5_joint_body_v5|drawer": ["1"],
+        "go2_arx5_separate_body_practice|drawer": ["1"],
+    }})
+
+    def fake_run(cmd, **kwargs):
+        payload = json.loads(Path(_arg(cmd, "--settings-file")).read_text())
+        out_dir = Path(_arg(cmd, "--out"))
+        for item in payload["settings"]:
+            seeds = item.get("seeds") or []
+            _write_json(out_dir / Path(item["out"]).name.replace(".hdf5", ".summary.json"), {
+                "status": "OK", "seeds": seeds, "episodes": _episodes(seeds, True), "videos": [],
+            })
+        return subprocess.CompletedProcess(cmd, 75, "", "crash after finish")
+
+    monkeypatch.setattr(ladder.subprocess, "run", fake_run)
+    out = tmp_path / "out"
+    args = ladder.build_parser().parse_args([
+        "run", "--step", "2", "--skills", "drawer",
+        "--bodies", "go2_arx5_joint_body_v5=data:s26/box_a/checkpoints/runs/J2/train/model_8977.pt,"
+                    "go2_arx5_separate_body_practice=data:s26/box_a/checkpoints/runs/J2b/train/model_1000.pt",
+        "--out", str(out), "--state-file", str(state), "--work-dir", str(work),
+        "--data-dir", str(tmp_path / "data"),
+    ])
+    assert ladder.cmd_run(args) == 1
+    report = json.loads((out / "report.json").read_text())
+    assert report["passed"] is False
+    for entry in report["skills"].values():
+        assert entry["status"] == "passed"
+        assert entry["all_tries_present"] is True
+        assert entry["passed"] is False
+        assert "crash after finish" in entry["error"]
+    doc = json.loads(state.read_text())
+    assert all(v == ["1"] for v in doc["passed"].values())

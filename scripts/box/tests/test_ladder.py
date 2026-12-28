@@ -43,7 +43,11 @@ def test_dry_run_step1_pass_reports_required_fields(tmp_path):
         "--dry-run", "--simulate", "pass",
     ])
     assert proc.returncode == 0, proc.stderr
-    report = json.loads(proc.stdout)
+    report = json.loads((out / "report.json").read_text(encoding="utf-8"))
+    assert not proc.stdout.lstrip().startswith("{")
+    assert "floor_pick|go2_arx5_joint_body_v5" in proc.stdout
+    assert "fails=none" in proc.stdout and "median_depth_m=" in proc.stdout
+    assert "median_slip_m=" in proc.stdout and "clips good=" in proc.stdout
     assert report["settings"]["weight_estimator"] == "on"
     assert report["settings"]["command_guard"] == "on"
     assert report["settings"]["same_for_both_bodies"] is True
@@ -71,7 +75,8 @@ def test_dry_run_step1_fail_stops_at_first_failure(tmp_path):
         "--dry-run", "--simulate", "fail",
     ])
     assert proc.returncode == 1
-    report = json.loads(proc.stdout)
+    report = json.loads((tmp_path / "out" / "report.json").read_text(encoding="utf-8"))
+    assert "stopped at 5 of 20" in proc.stdout and "fails=slip:" in proc.stdout
     for entry in report["skills"].values():
         assert entry["status"] == "stopped"
         assert entry["report"].startswith("stopped at 5 of 20")
@@ -86,8 +91,9 @@ def test_step2_requires_step1_state_and_fail_stops_at_two_of_five(tmp_path):
         "--out", str(tmp_path / "out0"), "--state-file", str(_state(tmp_path)),
         "--dry-run", "--simulate", "pass",
     ])
-    report0 = json.loads(refused.stdout)
+    report0 = json.loads((tmp_path / "out0" / "report.json").read_text(encoding="utf-8"))
     assert all("refused" in v and "step 1" in v["refused"] for v in report0["skills"].values())
+    assert "refused" in refused.stdout and "step 1" in refused.stdout
 
     state = _state(tmp_path, {
         "go2_arx5_joint_body_v5|floor_pick": ["1"],
@@ -99,7 +105,8 @@ def test_step2_requires_step1_state_and_fail_stops_at_two_of_five(tmp_path):
         "--dry-run", "--simulate", "fail",
     ])
     assert fail.returncode == 1
-    report = json.loads(fail.stdout)
+    report = json.loads((tmp_path / "out1" / "report.json").read_text(encoding="utf-8"))
+    assert "fails=slip:2" in fail.stdout
     for entry in report["skills"].values():
         assert entry["status"] == "failed"
         assert entry["report"].startswith("failed 3 of 5")
@@ -327,14 +334,18 @@ def test_phase_a_watch_uses_64_robots_start_time_stopped_lane_and_last_good(tmp_
         (speed_dir / f"speed_{kind}.json").write_text(json.dumps({
             "cells": {"forward_0p2": {"mean": 0.16}}, "standing_drift": {"mean_m": 0.0},
             "reach": {"share": 0.97, "n": 64, "falls": 0}}), encoding="utf-8")
-    seen = {"argv": [], "stopped": []}
+    seen = {"argv": [], "stopped": [], "run_kwargs": []}
 
     def fake_container_inner(script, argv, **kwargs):
         seen["argv"].append((script, argv))
         return "inner"
 
+    def fake_run_inner(*a, **k):
+        seen["run_kwargs"].append(k)
+        return 0, ""
+
     monkeypatch.setattr(box_jobs, "container_inner", fake_container_inner)
-    monkeypatch.setattr(box_jobs, "run_inner", lambda *a, **k: (0, ""))
+    monkeypatch.setattr(box_jobs, "run_inner", fake_run_inner)
     monkeypatch.setattr(second_lane, "stop_lane", lambda pid, **k: seen["stopped"].append((pid, k)))
     monkeypatch.setattr(second_lane, "docker_pause_names", lambda *a, **k: True)
     monkeypatch.setattr(second_lane, "docker_unpause_names", lambda *a, **k: True)
@@ -347,6 +358,8 @@ def test_phase_a_watch_uses_64_robots_start_time_stopped_lane_and_last_good(tmp_
     assert len(speed_calls) == 2
     for argv in speed_calls:
         assert argv[argv.index("--robots-per-cell") + 1] == "64"
+    assert seen["run_kwargs"] and all(k.get("cache_suffix") == "-watch"
+                                      for k in seen["run_kwargs"])
     state = json.loads((work / "state" / "watch_state.json").read_text())
     assert state["lanes"]["joint"]["last_good_checkpoint"].endswith("model_100.pt")
     # Now past half time, a newer checkpoint and a low non-rising speed stop the lane.
@@ -542,3 +555,93 @@ def test_real_grip_test_expert_and_diagnostics():
     )[0]
     assert set(("hold_depth_m", "hold_depth_possible_m", "object_slip_m", "retries",
                 "fail_reason")) <= set(lift.diagnostics())
+
+
+def test_robot_env_falls_back_to_ladder_yaml_and_asserts_file_exists(monkeypatch, tmp_path):
+    from scripts.box import box_jobs
+    from scripts.box_g import run_skill_demos as runner
+
+    ladder = _ladder_module()
+    monkeypatch.delenv("CERBERUS_GO2_ARX5_USD", raising=False)
+    data = tmp_path / "data"
+    for env in (ladder._robot_extra_env(data), runner._robot_env_extra(data),
+                box_jobs._robot_usd_extra_env(data)):
+        assert env["CERBERUS_GO2_ARX5_USD"].endswith("go2_arx5_fingers.usd")
+    assert box_jobs.configured_robot_usd().is_file()
+    assert "CERBERUS_GO2_ARX5_USD" not in ladder.training_env({"CERBERUS_GO2_ARX5_USD": "x"})
+    missing = tmp_path / "missing_robot.usd"
+    monkeypatch.setenv("CERBERUS_GO2_ARX5_USD", str(missing))
+    for fn in (ladder._robot_extra_env, runner._robot_env_extra, box_jobs._robot_usd_extra_env):
+        with pytest.raises(RuntimeError, match="robot USD file missing"):
+            fn(data)
+
+
+def test_training_lanes_use_distinct_cache_suffixes_without_touching_parent_env(tmp_path, monkeypatch):
+    import os as _os
+
+    ladder = _ladder_module()
+    captured: list[dict[str, str]] = []
+
+    class Proc:
+        pid = 1234
+
+    def fake_popen(cmd, **kwargs):
+        captured.append(dict(kwargs.get("env") or {}))
+        return Proc()
+
+    monkeypatch.setenv("CERBERUS_CACHE_SUFFIX", "-parent")
+    monkeypatch.setattr(ladder.subprocess, "Popen", fake_popen)
+    args = ladder.build_parser().parse_args(["phase-a", "train", "--work-dir", str(tmp_path / "w"),
+                                             "--data-dir", str(tmp_path / "d")])
+    assert ladder.cmd_phase_a_train(args) == 0
+    assert sorted(env.get("CERBERUS_CACHE_SUFFIX") for env in captured) == ["-lane1", "-lane2"]
+    assert _os.environ.get("CERBERUS_CACHE_SUFFIX") == "-parent"
+
+
+def test_parallel_slots_get_distinct_cache_suffixes_and_reuse_slot_zero():
+    import threading
+
+    ladder = _ladder_module()
+    results: dict[str, str | None] = {}
+    second_started = threading.Event()
+    third_started = threading.Event()
+
+    def first():
+        results["first"] = ladder._slot_cache_suffix()
+        assert second_started.wait(2.0)
+
+    def second():
+        results["second"] = ladder._slot_cache_suffix()
+        second_started.set()
+        assert third_started.wait(2.0)
+
+    def third():
+        results["third"] = ladder._slot_cache_suffix()
+        third_started.set()
+
+    out = ladder._run_parallel([("first", first), ("second", second), ("third", third)], 2, 0.0)
+    assert all(ok for ok, _ in out.values()), out
+    assert results == {"first": "-slot0", "second": "-slot1", "third": "-slot0"}
+
+
+def test_run_launch_sets_cache_suffix_in_child_env_only(tmp_path, monkeypatch):
+    import os as _os
+    import subprocess
+    from types import SimpleNamespace
+
+    ladder = _ladder_module()
+    captured: dict = {}
+
+    def fake_run(cmd, **kwargs):
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(ladder.subprocess, "run", fake_run)
+    monkeypatch.delenv("CERBERUS_CACHE_SUFFIX", raising=False)
+    args = SimpleNamespace(work_dir=tmp_path / "w", data_dir=tmp_path / "d", device="cpu")
+    body = {"card": "card", "checkpoint": "data:x.pt"}
+    result = ladder._run_launch(args, ladder.load_config(), [], [], tmp_path / "out", body,
+                                dry_run=False, simulate=None, cache_suffix="-slot1")
+    assert result["error"] is None
+    assert captured["env"]["CERBERUS_CACHE_SUFFIX"] == "-slot1"
+    assert "CERBERUS_CACHE_SUFFIX" not in _os.environ

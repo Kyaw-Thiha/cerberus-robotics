@@ -27,6 +27,7 @@ from pathlib import Path
 
 REQUIRED_ENV = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET")
 REMOTE_NAME = "cerberus_s18q"
+DEFAULT_TIMEOUT_S = 600.0
 
 
 class R2Error(RuntimeError):
@@ -93,9 +94,13 @@ def _require_rclone() -> None:
         raise R2Error("rclone is not runnable")
 
 
-def _run_rclone(config: Path, values: dict[str, str], args: list[str], *, label: str) -> None:
+def _run_rclone(config: Path, values: dict[str, str], args: list[str], *, label: str,
+                timeout_s: float = DEFAULT_TIMEOUT_S) -> None:
     cmd = ["rclone", "--config", str(config), *args]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=3600)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=float(timeout_s))
+    except subprocess.TimeoutExpired as exc:
+        raise R2Error(f"rclone {label} timed out after {float(timeout_s):g}s") from exc
     if proc.returncode != 0:
         detail = _redact((proc.stderr or proc.stdout or "").strip(), values)
         raise R2Error(f"rclone {label} failed (exit {proc.returncode}): {detail[:800]}")
@@ -126,7 +131,8 @@ def _with_config(fn):
             pass
 
 
-def upload(local: Path, prefix: str, *, check: bool = False, dry_run: bool = False) -> dict:
+def upload(local: Path, prefix: str, *, check: bool = False, dry_run: bool = False,
+           timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
     local = local.resolve()
     _check_local(local)
     if dry_run:
@@ -135,21 +141,25 @@ def upload(local: Path, prefix: str, *, check: bool = False, dry_run: bool = Fal
     def run(values, config):
         remote = _remote(values, prefix)
         if local.is_dir():
-            _run_rclone(config, values, ["copy", str(local), remote, "--transfers", "4"], label="upload")
+            _run_rclone(config, values, ["copy", str(local), remote, "--transfers", "4"],
+                        label="upload", timeout_s=timeout_s)
         else:
-            _run_rclone(config, values, ["copyto", str(local), remote], label="upload")
+            _run_rclone(config, values, ["copyto", str(local), remote], label="upload",
+                        timeout_s=timeout_s)
         if check:
             args = ["check", str(local), remote]
             if not local.is_dir():
                 # rclone check only compares folders: compare the parents, limited to this file.
                 args = ["check", str(local.parent), remote.rsplit("/", 1)[0], "--include", f"/{local.name}"]
-            _run_rclone(config, values, [*args, "--one-way", "--size-only"], label="check")
+            _run_rclone(config, values, [*args, "--one-way", "--size-only"], label="check",
+                        timeout_s=timeout_s)
         return {"operation": "upload", "local": str(local), "prefix": prefix, "check": bool(check), "ok": True}
 
     return _with_config(run)
 
 
-def fetch(prefix: str, local: Path, *, is_dir: bool = True, dry_run: bool = False) -> dict:
+def fetch(prefix: str, local: Path, *, is_dir: bool = True, dry_run: bool = False,
+          timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
     if dry_run:
         return {"operation": "fetch", "prefix": prefix, "local": str(local), "dir": bool(is_dir), "dry_run": True}
 
@@ -158,15 +168,18 @@ def fetch(prefix: str, local: Path, *, is_dir: bool = True, dry_run: bool = Fals
         local.parent.mkdir(parents=True, exist_ok=True)
         if is_dir:
             local.mkdir(parents=True, exist_ok=True)
-            _run_rclone(config, values, ["copy", remote, str(local), "--transfers", "4"], label="fetch")
+            _run_rclone(config, values, ["copy", remote, str(local), "--transfers", "4"],
+                        label="fetch", timeout_s=timeout_s)
         else:
-            _run_rclone(config, values, ["copyto", remote, str(local)], label="fetch")
+            _run_rclone(config, values, ["copyto", remote, str(local)], label="fetch",
+                        timeout_s=timeout_s)
         return {"operation": "fetch", "prefix": prefix, "local": str(local), "dir": bool(is_dir), "ok": True}
 
     return _with_config(run)
 
 
-def check(local: Path, prefix: str, *, dry_run: bool = False) -> dict:
+def check(local: Path, prefix: str, *, dry_run: bool = False,
+          timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
     local = local.resolve()
     _check_local(local)
     if dry_run:
@@ -177,14 +190,14 @@ def check(local: Path, prefix: str, *, dry_run: bool = False) -> dict:
             config,
             values,
             ["check", str(local), _remote(values, prefix), "--one-way", "--size-only"],
-            label="check",
+            label="check", timeout_s=timeout_s,
         )
         return {"operation": "check", "local": str(local), "prefix": prefix, "ok": True}
 
     return _with_config(run)
 
 
-def smoke(track: str, *, dry_run: bool = False) -> dict:
+def smoke(track: str, *, dry_run: bool = False, timeout_s: float = DEFAULT_TIMEOUT_S) -> dict:
     prefix = f"s18/{track}/box_a/smoke"
     if dry_run:
         return {"operation": "smoke", "track": track, "prefix": prefix, "dry_run": True}
@@ -199,7 +212,7 @@ def smoke(track: str, *, dry_run: bool = False) -> dict:
             encoding="utf-8",
         )
         # Upload and verify the directory with rclone check (never print config values).
-        result = upload(local, prefix + "/", check=True)
+        result = upload(local, prefix + "/", check=True, timeout_s=timeout_s)
         result["track"] = track
         result["prefix"] = prefix + "/"
         return result

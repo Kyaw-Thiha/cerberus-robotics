@@ -264,12 +264,16 @@ def lidar_decision(
     if n_hit < min_rays:
         reasons.append(f"cabinet rays {n_hit} of {n_rays} below {min_rays}")
     drawer_motion_ok = int(drawer_open_hits["n_changed"]) > 0
+    if not drawer_motion_ok:
+        reasons.append("opening the drawer changed no lidar rays")
     body_failures = body_check_failures(body_checks, body_limits)
     reasons.extend(body_failures)
     body_ok = not body_failures
     if fallback_used:
         reasons.insert(0, f"sensor build failed, fell back to ground_only: {fallback_reason}")
-    use_ground_only = bool(fallback_used or not (comparison_ok and cabinet_ok and body_ok))
+    use_ground_only = bool(
+        fallback_used or not (comparison_ok and cabinet_ok and drawer_motion_ok and body_ok)
+    )
     if str(mode_requested) == "ground_only":
         use_ground_only = True
         reasons.append("CERBERUS_DRAWER_LIDAR=ground_only requested")

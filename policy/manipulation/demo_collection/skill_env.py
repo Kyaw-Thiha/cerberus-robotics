@@ -195,6 +195,18 @@ def _proxy_numpy(value: Any) -> np.ndarray:
     return np.asarray(torch_value)
 
 
+def _video_frames_ready(video_cams: Mapping[str, Any], video_env_ids: Sequence[int],
+                        latest: Mapping[int, Mapping[str, np.ndarray]]) -> bool:
+    """True when every filmed robot has a non-blank frame from every video camera."""
+    if not video_cams:
+        return True
+    return all(
+        i in latest
+        and all(name in latest[i] and int(np.ptp(latest[i][name])) > 0 for name in video_cams)
+        for i in video_env_ids
+    )
+
+
 def _video_frame_batch(cam: Any, num_envs: int) -> np.ndarray:
     """Read one TiledCamera RGB output as an (N, H, W, 3) uint8 batch."""
     raw = _proxy_numpy(cam.data.output["rgb"])
@@ -690,6 +702,15 @@ class RealSkillEnv:
         elif not hasattr(self, "applied_object_friction"):
             self.applied_object_friction = [float(v) for v in self._base_object_friction[:n]]
 
+    def base_object_physics(self) -> dict[str, Any]:
+        """Original per-env object mass and friction captured before any override."""
+        if self.object_asset is None:
+            return {"mass_kg": [], "friction": []}
+        self._capture_object_base()
+        n = self.num_envs
+        return {"mass_kg": [float(v) for v in self._base_object_mass[:n]],
+                "friction": [float(v) for v in self._base_object_friction[:n]]}
+
     def read_object_physics(self) -> dict[str, Any]:
         """Current per-env object mass/friction readback (empty lists when the scene has no object)."""
         if self.object_asset is None:
@@ -1036,11 +1057,7 @@ class RealSkillEnv:
             self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))
             state = self._read_state()
             wrist_ok = any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"])
-            video_ok = not self.video_cams or all(
-                int(np.ptp(frame)) > 0
-                for i in self.video_env_ids
-                for frame in self._video_latest.get(i, {}).values()
-            )
+            video_ok = _video_frames_ready(self.video_cams, self.video_env_ids, self._video_latest)
             if (wrist_ok and video_ok) or time.monotonic() > deadline:
                 break
             _stand(5)

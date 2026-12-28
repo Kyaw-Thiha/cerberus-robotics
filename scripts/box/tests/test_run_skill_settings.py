@@ -257,12 +257,14 @@ def test_apply_object_physics_precedence_setting_then_layout_then_catalogue(monk
     class FakeEnv:
         object_asset = object()
 
+        def base_object_physics(self):
+            return {"mass_kg": [0.35] * 3, "friction": [0.7] * 3}
+
         def set_object_physics(self, masses=None, frictions=None):
             calls.append((list(masses), list(frictions)))
 
         def read_object_physics(self):
-            return {"mass_kg": list(calls[-1][0]),
-                    "friction": [v if v is not None else 0.7 for v in calls[-1][1]]}
+            return {"mass_kg": list(calls[-1][0]), "friction": list(calls[-1][1])}
 
     layouts = [
         {**scenes.sample_layout("floor_pick", 70000), "object_mass_kg": 0.1, "object_friction": 0.2},
@@ -275,8 +277,9 @@ def test_apply_object_physics_precedence_setting_then_layout_then_catalogue(monk
     runner._apply_object_physics(args, FakeEnv(), layouts, summary)
     # setting mass wins over layout; layout mass/friction used where setting absent.
     assert calls[0][0] == [0.5, 0.5, 0.5]
-    assert calls[0][1][0] == 0.2 and calls[0][1][1] is None and calls[0][1][2] is None
+    assert calls[0][1] == [0.2, 0.7, 0.7]
     assert summary["applied_object_mass_kg"] == [0.5, 0.5, 0.5]
+    assert summary["applied_object_friction"] == [0.2, 0.7, 0.7]
     assert summary["object_mass_source"] == "setting"
 
     calls.clear()
@@ -619,3 +622,43 @@ def test_setting_seeds_layouts_uses_grip_test_placement():
         "drawer", {"layout_skill": "drawer", "variant": "grip_test", "seeds": [60005]}
     )
     assert layouts[0] == scenes.sample_grip_test_layout("drawer", 60005)
+
+
+def test_apply_object_physics_resets_carried_over_values_on_next_setting(monkeypatch):
+    from scripts.box_g import run_skill_demos as runner
+    from policy.manipulation.demo_collection import scenes
+
+    class FakeEnv:
+        object_asset = object()
+
+        def __init__(self):
+            self.mass = [0.35]
+            self.friction = [0.7]
+            self.calls = []
+
+        def base_object_physics(self):
+            return {"mass_kg": [0.35], "friction": [0.7]}
+
+        def set_object_physics(self, masses=None, frictions=None):
+            self.mass = list(masses)
+            self.friction = list(frictions)
+            self.calls.append((list(masses), list(frictions)))
+
+        def read_object_physics(self):
+            return {"mass_kg": list(self.mass), "friction": list(self.friction)}
+
+    env = FakeEnv()
+    layout = scenes.sample_layout("floor_pick", 60005)
+    catalogue = float(scenes.OBJECT_SPECS[layout["object"]]["mass_kg"])
+    first_summary, second_summary = {}, {}
+    first_args = SimpleNamespace(object_mass_kg=0.5, object_friction=0.3, _settings_launch=True)
+    second_args = SimpleNamespace(object_mass_kg=None, object_friction=None, _settings_launch=True)
+    runner._apply_object_physics(first_args, env, [layout], first_summary)
+    assert first_summary["applied_object_mass_kg"] == pytest.approx([0.5])
+    assert first_summary["applied_object_friction"] == pytest.approx([0.3])
+    runner._apply_object_physics(second_args, env, [layout], second_summary)
+    assert second_summary["applied_object_mass_kg"] == pytest.approx([catalogue])
+    assert second_summary["applied_object_friction"] == pytest.approx([0.7])
+    assert second_summary["object_mass_source"] == "catalogue"
+    assert second_summary["object_friction_source"] == "base"
+    assert env.calls[-1] == ([catalogue], [0.7])

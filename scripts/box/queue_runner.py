@@ -659,6 +659,10 @@ class QueueRunner:
         sync_interval_s: float = 1800.0,
         checkpoint_sync_interval_s: float = 900.0,
         r2_prefix: str | None = None,
+        r2_timeout_s: float = 600.0,
+        r2_done_timeout_s: float = 60.0,
+        done_upload_retries: int = 3,
+        done_upload_retry_wait_s: float = 1.0,
         checkpoint_dirs: list[str | Path] | None = None,
         box_start_epoch: float | None = None,
         box_created: str | None = None,
@@ -696,6 +700,10 @@ class QueueRunner:
         self.r2_prefix = r2_prefix if r2_prefix is not None else str(
             self.spec.sync.get("r2_prefix", "s22/box_a")
         )
+        self.r2_timeout_s = float(r2_timeout_s)
+        self.r2_done_timeout_s = float(r2_done_timeout_s)
+        self.done_upload_retries = max(1, int(done_upload_retries))
+        self.done_upload_retry_wait_s = max(0.0, float(done_upload_retry_wait_s))
         cp_raw = checkpoint_dirs if checkpoint_dirs is not None else self.spec.sync.get("checkpoint_dirs", [])
         if isinstance(cp_raw, str):
             cp_raw = [cp_raw]
@@ -726,6 +734,7 @@ class QueueRunner:
         self._when_logged: set[tuple[str, str]] = set()
         self._stopping = False
         self._lock_held = False
+        self._done_written = False
 
     def _required_go_file_error(self) -> str | None:
         """None when the queue's hand-written go file exists and is valid; else an error string."""
@@ -998,10 +1007,21 @@ class QueueRunner:
         os.replace(tmp, self.status_path)
         self._last_status_write = now
 
-    def _upload_dir(self, local: Path, remote_prefix: str, *, check: bool = False):
+    def _upload_dir(self, local: Path, remote_prefix: str, *, check: bool = False,
+                    timeout_s: float | None = None):
         from scripts.box_a import r2_transfer
 
-        return r2_transfer.upload(local, remote_prefix, check=check)
+        return r2_transfer.upload(
+            local, remote_prefix, check=check,
+            timeout_s=self.r2_timeout_s if timeout_s is None else float(timeout_s),
+        )
+
+    def _r2_call_timeout_s(self, base_timeout_s: float, *, allow_after_stop_hour: bool = False) -> float:
+        """Cap an R2 call at the time left before the box stop hour (unless it is the final done upload)."""
+        remaining = (self.box_start_epoch + self.stop_all_box_hour * 3600.0) - self.clock()
+        if remaining <= 0.0 and allow_after_stop_hour:
+            return float(base_timeout_s)
+        return max(0.0, min(float(base_timeout_s), remaining))
 
     def _sync_to_r2(self, *, full: bool, force: bool = False) -> bool:
         now = self.clock()
@@ -1025,8 +1045,13 @@ class QueueRunner:
             if not local.exists():
                 continue
             remote = f"{self.r2_prefix.strip('/')}/{name}" if self.r2_prefix else name
+            timeout_s = self._r2_call_timeout_s(self.r2_timeout_s)
+            if timeout_s <= 0.0:
+                ok = False
+                details.append(f"{name}:skipped(no time before stop hour)")
+                continue
             try:
-                self._upload_dir(local, remote)
+                self._upload_dir(local, remote, timeout_s=timeout_s)
                 details.append(f"{name}:ok")
             except Exception as exc:  # noqa: BLE001 - sync failure must never stop a job
                 ok = False
@@ -1656,6 +1681,8 @@ class QueueRunner:
         self._force_sync = True
 
     def _write_done(self) -> None:
+        if self._done_written:
+            return
         jobs: dict[str, Any] = {}
         for job in self.spec.jobs:
             st = self.state[job.id]
@@ -1682,19 +1709,27 @@ class QueueRunner:
         }
         self.done_path.write_text(redact(json.dumps(summary, indent=2, sort_keys=True,
                                                     default=str) + "\n"), encoding="utf-8")
-        try:
-            remote = f"{self.r2_prefix.strip('/')}/QUEUE_DONE"
-            self._upload_dir(self.done_path, remote, check=True)
-            self._last_sync_ok = True
-        except Exception as exc:  # noqa: BLE001 - upload failure must not lose the local done file
-            self._last_sync_ok = False
-            self._log(f"QUEUE_DONE upload failed: {redact(str(exc))[:200]}")
+        remote = f"{self.r2_prefix.strip('/')}/QUEUE_DONE"
+        for attempt in range(1, self.done_upload_retries + 1):
+            try:
+                timeout_s = self._r2_call_timeout_s(self.r2_done_timeout_s, allow_after_stop_hour=True)
+                self._upload_dir(self.done_path, remote, check=True, timeout_s=timeout_s)
+                self._last_sync_ok = True
+                break
+            except Exception as exc:  # noqa: BLE001 - upload failure must not lose the local done file
+                self._last_sync_ok = False
+                self._log(f"QUEUE_DONE upload failed ({attempt}/{self.done_upload_retries}): "
+                          f"{redact(str(exc))[:200]}")
+                if attempt < self.done_upload_retries:
+                    self.sleep(self.done_upload_retry_wait_s)
+        self._done_written = True
         self._log(f"QUEUE_DONE written {self.done_path}: "
                   f"DELETE THE BOX NOW, it costs 1.09 USD per hour (machine never powers off itself)")
 
     def run(self, *, max_seconds: float | None = None, poll_s: float = 0.05) -> int:
         secrets = _secret_values()
         started = self.clock()
+        done_allowed = False
         try:
             self._acquire_lock()
             go_error = self._required_go_file_error()
@@ -1703,6 +1738,7 @@ class QueueRunner:
                 print(f"[queue] refused: {go_error}", flush=True)
                 self._write_status(force=True)
                 return 2
+            done_allowed = True
             if self.done_path.exists():
                 self.done_path.unlink()
             self._log(f"runner start queue={self.spec.queue} run_id={self.run_id} "
@@ -1713,6 +1749,7 @@ class QueueRunner:
                 if max_seconds is not None and self.clock() - started >= max_seconds:
                     self._log("runner max_seconds reached; leaving state for resume")
                     self._write_status(force=True)
+                    done_allowed = False
                     return 0
                 if self.box_hours() >= self.stop_all_box_hour:
                     self._log(f"box hour {self.box_hours():.2f} >= {self.stop_all_box_hour:g}: stopping all")
@@ -1756,12 +1793,22 @@ class QueueRunner:
             self._write_done()
             return 0
         except KeyboardInterrupt:
-            self._log("interrupted; stopping running containers and leaving state for resume")
+            self._log("interrupted; stopping running containers and writing QUEUE_DONE")
             for item in list(self.running.values()) + list(self.smokes.values()):
                 self._kill(item)
             self._write_status(force=True)
             return 130
+        except Exception as exc:
+            self._log(f"unexpected error: {type(exc).__name__}: {redact(str(exc))[:300]}")
+            for item in list(self.running.values()) + list(self.smokes.values()):
+                self._kill(item)
+            raise
         finally:
+            if done_allowed and not self._done_written:
+                try:
+                    self._write_done()
+                except Exception as exc:  # noqa: BLE001 - never mask the run outcome
+                    self._log(f"QUEUE_DONE write failed: {redact(str(exc))[:200]}")
             self._release_lock()
 
     def status(self) -> dict[str, Any]:
@@ -1783,6 +1830,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--sync-interval-s", type=float, default=1800.0)
     ap.add_argument("--checkpoint-sync-interval-s", type=float, default=900.0)
     ap.add_argument("--r2-prefix", default=None)
+    ap.add_argument("--r2-timeout-s", type=float, default=600.0)
+    ap.add_argument("--r2-done-timeout-s", type=float, default=60.0)
     ap.add_argument("--checkpoint-dir", action="append", default=None)
     ap.add_argument("--box-created", default=None, help="VM creation ISO time (box hour 0)")
     ap.add_argument("--box-start-epoch", type=float, default=None)
@@ -1808,6 +1857,8 @@ def main(argv: list[str] | None = None) -> int:
             sync_interval_s=args.sync_interval_s,
             checkpoint_sync_interval_s=args.checkpoint_sync_interval_s,
             r2_prefix=args.r2_prefix,
+            r2_timeout_s=args.r2_timeout_s,
+            r2_done_timeout_s=args.r2_done_timeout_s,
             checkpoint_dirs=args.checkpoint_dir,
             box_start_epoch=args.box_start_epoch,
             box_created=args.box_created,

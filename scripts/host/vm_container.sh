@@ -27,7 +27,9 @@ GPUS="${CERBERUS_GPUS:-all}"
 # A queue job names its container so the runner can docker kill it on timeout/crash.
 NAME_ARGS=()
 if [[ -n "${CERBERUS_CONTAINER_NAME:-}" ]]; then NAME_ARGS=(--name "$CERBERUS_CONTAINER_NAME"); fi
-exec docker run --rm "${NAME_ARGS[@]}" --gpus "$GPUS" --ipc host --network host \
+# Own shared memory per container: the simulator names its block after its process number, which is often the
+# same in two containers. With --ipc host they then share one block and one of them gets no camera pictures.
+exec docker run --rm "${NAME_ARGS[@]}" --gpus "$GPUS" --shm-size 16g --network host \
     -v "$REPO":/workspace/cerberus \
     -v "$DATA":/workspace/cerberus-data \
     -v "$DATA/cache/kit$CACHE_SUFFIX":/isaac-sim/kit/cache \

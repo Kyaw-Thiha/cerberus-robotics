@@ -82,6 +82,36 @@ def test_seed_list_lookup():
         scenes.seed_list("nope")
 
 
+def _layout_key(layout):
+    def norm(value):
+        if isinstance(value, (list, tuple)):
+            return tuple(norm(v) for v in value)
+        if isinstance(value, float):
+            return round(value, 9)
+        return value
+
+    return tuple(sorted((k, norm(v)) for k, v in layout.items() if k not in ("seed", "skill")))
+
+
+def test_new_seed_lists_share_no_seed_and_no_layout_with_each_other_or_older_lists():
+    assert len(scenes.seed_list("dev_quick")) == 5
+    assert len(scenes.seed_list("dev_hard")) == 10
+    assert len(scenes.seed_list("scored")) == 50
+    older = ("demos", "tests", "variant_pick", "counted", "demos_smoke")
+    new = ("dev_quick", "dev_hard", "scored")
+    names = list(new) + list(older)
+    for i, a in enumerate(names):
+        for b in names[i + 1:]:
+            assert set(scenes.seed_list(a)).isdisjoint(scenes.seed_list(b)), (a, b)
+    for skill in ("floor_pick", "counter_pick", "pick_place", "drawer"):
+        seen: dict[tuple, str] = {}
+        for name in names:
+            for seed in scenes.seed_list(name):
+                key = _layout_key(scenes.sample_layout(skill, seed))
+                assert key not in seen, (skill, name, seed, seen[key])
+                seen[key] = f"{name}:{seed}"
+
+
 def test_objects_stand_upright_with_the_narrow_side_the_expert_grasps():
     # YCB files: height along y; the sugar box is thin along z (4.5 x 9.3 x 17.6 cm).
     def axis(quat, vec):

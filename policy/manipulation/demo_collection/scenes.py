@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import numpy as np
+import yaml
 
 from policy.manipulation.go2_arx5_stack import layout
 
@@ -81,12 +83,22 @@ DEMO_SEEDS: tuple[int, ...] = tuple(range(10000, 10200))
 TEST_SEEDS: tuple[int, ...] = tuple(range(20000, 20100))
 VARIANT_PICK_SEEDS: tuple[int, ...] = tuple(range(30000, 30020))
 COUNTED_SEEDS: tuple[int, ...] = tuple(range(40000, 40050))
+SCORED_SEEDS: tuple[int, ...] = tuple(range(50000, 50050))
+DEV_QUICK_SEEDS: tuple[int, ...] = (60005, 60006, 60011, 60018, 60021)
+# Near, far, left edge, right edge and corner cells covered for every skill.
+DEV_HARD_SEEDS: tuple[int, ...] = (70000, 70001, 70002, 70003, 70004, 70005, 70006, 70014, 70026, 70045)
+_DEV_HARD_MASS_KG: dict[int, float] = {
+    seed: (0.1 if index % 2 == 0 else 0.6) for index, seed in enumerate(DEV_HARD_SEEDS)
+}
 SMOKE_SEEDS: tuple[int, ...] = tuple(range(90000, 90050))
 SEED_LISTS: dict[str, tuple[int, ...]] = {
     "demos": DEMO_SEEDS,
     "tests": TEST_SEEDS,
     "variant_pick": VARIANT_PICK_SEEDS,
     "counted": COUNTED_SEEDS,
+    "scored": SCORED_SEEDS,
+    "dev_quick": DEV_QUICK_SEEDS,
+    "dev_hard": DEV_HARD_SEEDS,
     "demos_smoke": SMOKE_SEEDS,
 }
 DEMO_SUBSET_SIZES: tuple[int, ...] = (25, 50, 100, 200)
@@ -108,11 +120,96 @@ PICK_PLACE_OBJECT_X_RANGE = (0.32, 0.42)
 PICK_PLACE_OBJECT_Y_RANGE = (0.04, 0.12)
 
 
+GRIP_TEST_POSITION_JITTER_M = 0.02
+GRIP_TEST_YAW_JITTER_RAD = math.radians(10.0)
+DRAWER_GRIP_TEST_POSITION_JITTER_M = 0.02
+DRAWER_GRIP_TEST_YAW_JITTER_RAD = math.radians(3.0)
+_EXPERT_YAML = Path(__file__).resolve().parents[1] / "skills/object_lift/expert.yaml"
+
+
+def _skill_good_zone(skill: str) -> tuple[float, float]:
+    data = yaml.safe_load(_EXPERT_YAML.read_text(encoding="utf-8")) or {}
+    zone = (data.get("good_zone_m") or {}).get(skill)
+    if zone is None:
+        raise ValueError(f"expert.yaml has no good_zone_m for {skill!r}")
+    return float(zone[0]), float(zone[1])
+
+
+def sample_grip_test_layout(skill: str, seed: int) -> dict[str, Any]:
+    """Grip-test placement: object straight ahead in the middle of the skill's good zone."""
+    rng = np.random.default_rng(int(seed) * 1000 + {"floor_pick": 611, "counter_pick": 612, "pick_place": 613, "drawer": 614}[skill])
+    if skill == "drawer":
+        base = _drawer_demo().sample_layout(int(seed))
+        out = dict(base)
+        out["robot_pos"] = [
+            float(rng.uniform(-DRAWER_GRIP_TEST_POSITION_JITTER_M, DRAWER_GRIP_TEST_POSITION_JITTER_M)),
+            float(rng.uniform(-DRAWER_GRIP_TEST_POSITION_JITTER_M, DRAWER_GRIP_TEST_POSITION_JITTER_M)),
+            0.0,
+        ]
+        out["robot_yaw"] = float(rng.uniform(-DRAWER_GRIP_TEST_YAW_JITTER_RAD, DRAWER_GRIP_TEST_YAW_JITTER_RAD))
+        return out
+    if skill not in ALL_SKILL_OBJECTS:
+        raise ValueError(f"unknown skill {skill!r}; expected one of {list(SKILLS) + ['drawer']}")
+    low, high = _skill_good_zone(skill)
+    radius = 0.5 * (low + high)
+    jitter_x = float(rng.uniform(-GRIP_TEST_POSITION_JITTER_M, GRIP_TEST_POSITION_JITTER_M))
+    jitter_y = float(rng.uniform(-GRIP_TEST_POSITION_JITTER_M, GRIP_TEST_POSITION_JITTER_M))
+    yaw_jitter = float(rng.uniform(-GRIP_TEST_YAW_JITTER_RAD, GRIP_TEST_YAW_JITTER_RAD))
+    object_name = ALL_SKILL_OBJECTS[skill]
+    spec = OBJECT_SPECS[object_name]
+    height = float(spec["height_m"])
+    if skill == "floor_pick":
+        object_pos = [radius + jitter_x, jitter_y, height / 2.0]
+        return {
+            "skill": skill, "seed": int(seed), "scene_id": "floor_open", "support_z": 0.0,
+            "object": object_name, "object_pos": object_pos, "object_yaw": yaw_jitter,
+            "robot_pos": [0.0, 0.0, 0.0], "robot_yaw": 0.0,
+            "grasp_distance_m": math.hypot(object_pos[0], object_pos[1]),
+            "grasp_angle_deg": math.degrees(math.atan2(object_pos[1], object_pos[0])),
+        }
+    if skill == PICK_PLACE_SKILL:
+        object_x = radius + jitter_x
+        object_y = jitter_y
+        plate_x, plate_y = PICK_PLACE_PLATE_XY
+        object_pos = [object_x, object_y, layout.TABLE_TOP_Z + height / 2.0 + layout.CUBE_REST_MARGIN_M]
+        plate_z = layout.TABLE_TOP_Z + PICK_PLACE_PLATE_SIZE_M[2] / 2.0
+        return {
+            "skill": skill, "seed": int(seed), "scene_id": "pick_place_table",
+            "support_z": layout.TABLE_TOP_Z, "object": object_name,
+            "object_pos": object_pos, "object_yaw": yaw_jitter,
+            "robot_pos": [0.0, 0.0, 0.0], "robot_yaw": 0.0,
+            "plate_pos": [plate_x, plate_y, plate_z],
+            "plate_size": list(PICK_PLACE_PLATE_SIZE_M),
+            "grasp_distance_m": math.hypot(object_x, object_y),
+            "grasp_angle_deg": math.degrees(math.atan2(object_y, object_x)),
+        }
+    base_x, base_y = COUNTER_ROBOT_XY
+    object_pos = [
+        base_x + radius + jitter_x, base_y + jitter_y,
+        layout.TABLE_TOP_Z + height / 2.0 + layout.CUBE_REST_MARGIN_M,
+    ]
+    return {
+        "skill": skill, "seed": int(seed), "scene_id": COUNTER_SCENE_ID,
+        "support_z": layout.TABLE_TOP_Z, "object": object_name,
+        "object_pos": object_pos, "object_yaw": math.pi / 2.0 + yaw_jitter,
+        "robot_pos": [base_x, base_y, 0.0], "robot_yaw": 0.0,
+        "grasp_distance_m": math.hypot(radius + jitter_x, jitter_y),
+        "grasp_angle_deg": math.degrees(math.atan2(jitter_y, radius + jitter_x)),
+    }
+
+
 def object_quat_xyzw(object_name: str, yaw: float) -> tuple[float, float, float, float]:
     """World orientation of an upright object turned by ``yaw`` about the vertical."""
     x, y, z, w = OBJECT_SPECS[object_name]["upright_quat_xyzw"]
     s, c = math.sin(0.5 * yaw), math.cos(0.5 * yaw)
     return (c * x - s * y, c * y + s * x, c * z + s * w, c * w - s * z)
+
+
+def _with_dev_hard_mass(seed: int, layout: dict[str, Any]) -> dict[str, Any]:
+    mass = _DEV_HARD_MASS_KG.get(int(seed))
+    if mass is not None and "object" in layout:
+        layout["object_mass_kg"] = float(mass)
+    return layout
 
 
 def _rng(skill: str, seed: int) -> np.random.Generator:
@@ -149,7 +246,7 @@ def sample_layout(skill: str, seed: int) -> dict[str, Any]:
             robot_y + distance * math.sin(heading),
             height / 2.0,
         ]
-        return {
+        return _with_dev_hard_mass(seed, {
             "skill": skill,
             "seed": int(seed),
             "scene_id": "floor_open",
@@ -161,14 +258,14 @@ def sample_layout(skill: str, seed: int) -> dict[str, Any]:
             "robot_yaw": robot_yaw,
             "grasp_distance_m": distance,
             "grasp_angle_deg": math.degrees(angle),
-        }
+        })
     if skill == PICK_PLACE_SKILL:
         object_x = float(rng.uniform(*PICK_PLACE_OBJECT_X_RANGE))
         object_y = float(rng.uniform(*PICK_PLACE_OBJECT_Y_RANGE))
         plate_x, plate_y = PICK_PLACE_PLATE_XY
         plate_z = layout.TABLE_TOP_Z + PICK_PLACE_PLATE_SIZE_M[2] / 2.0
         object_pos = [object_x, object_y, layout.TABLE_TOP_Z + height / 2.0 + layout.CUBE_REST_MARGIN_M]
-        return {
+        return _with_dev_hard_mass(seed, {
             "skill": skill,
             "seed": int(seed),
             "scene_id": "pick_place_table",
@@ -182,7 +279,7 @@ def sample_layout(skill: str, seed: int) -> dict[str, Any]:
             "plate_size": list(PICK_PLACE_PLATE_SIZE_M),
             "grasp_distance_m": math.hypot(object_x, object_y),
             "grasp_angle_deg": math.degrees(math.atan2(object_y, object_x)),
-        }
+        })
     robot_x = COUNTER_ROBOT_XY[0] + float(rng.uniform(-COUNTER_ROBOT_XY_JITTER_M, COUNTER_ROBOT_XY_JITTER_M))
     robot_y = COUNTER_ROBOT_XY[1] + float(rng.uniform(-COUNTER_ROBOT_XY_JITTER_M, COUNTER_ROBOT_XY_JITTER_M))
     # Wide side towards the robot, so that the hand reaches forward and closes on the narrow side.
@@ -194,7 +291,7 @@ def sample_layout(skill: str, seed: int) -> dict[str, Any]:
         robot_y + local_y,
         layout.TABLE_TOP_Z + height / 2.0 + layout.CUBE_REST_MARGIN_M,
     ]
-    return {
+    return _with_dev_hard_mass(seed, {
         "skill": skill,
         "seed": int(seed),
         "scene_id": COUNTER_SCENE_ID,
@@ -206,7 +303,7 @@ def sample_layout(skill: str, seed: int) -> dict[str, Any]:
         "robot_yaw": 0.0,
         "grasp_distance_m": math.hypot(local_x, local_y),
         "grasp_angle_deg": math.degrees(math.atan2(local_y, local_x)),
-    }
+    })
 
 
 def shuffled_demo_seeds(skill: str) -> tuple[int, ...]:

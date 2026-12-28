@@ -861,6 +861,7 @@ class FakeCfg:
     def __init__(self):
         self.sim = SimpleNamespace(dt=0.005)
         self.episode_length_s = 25.0
+        self.decimation = 4
         self.body_config = {"observation": {"nominal_base_height_m": NOMINAL}}
         self.scene = FakeScene(0)
 
@@ -1115,6 +1116,9 @@ def test_full_fake_episode_both_bodies(monkeypatch, tmp_path, body):
     layouts = [scenes.sample_layout("drawer", seeds[0])]
     expert_cfg = dd.load_variant_config("script")
     env = skill_env.RealSkillEnv(args, "drawer", layouts, expert_cfg)
+    env_cfg_now = skill_env.load_env_config()
+    planned_s = float(env_cfg_now["settle_time_s"]) + int(env_cfg_now["max_episode_steps"]) * env.step_dt
+    assert fake_common.last_cfg.episode_length_s > planned_s
     try:
         final = runner.execute_loop(args, env, seeds, layouts)
         assert final["kept"] == 1, final

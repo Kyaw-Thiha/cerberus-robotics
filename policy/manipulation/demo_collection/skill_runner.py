@@ -31,6 +31,77 @@ IMAGE_SHAPE: tuple[int, int, int] = (selected_camera_resolution(),) * 2 + (3,)
 CAMERA_KEYS: tuple[str, ...] = ("wrist_cam_rgb",)
 
 
+def summary_try_records(summary: Mapping[str, Any], setting: Mapping[str, Any],
+                        config: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Records for one settings batch from its summary, shared by the launcher and the ladder."""
+    from policy.manipulation.demo_collection import scenes
+
+    layout_skill = str(setting.get("layout_skill") or setting.get("skill"))
+    seeds = [int(s) for s in (summary.get("seeds") or [])]
+    episodes = list(summary.get("episodes") or [])
+    by_seed: dict[int, Mapping[str, Any]] = {}
+    for ep in episodes:
+        if isinstance(ep, Mapping) and "seed" in ep:
+            by_seed.setdefault(int(ep["seed"]), ep)
+    masses = [float(v) for v in (config.get("step1") or {}).get("masses_kg", ())]
+    mass_mid = 0.5 * (min(masses) + max(masses)) if masses else None
+
+    def area_of(layout: Mapping[str, Any], cell: Sequence[int] | None) -> str:
+        for key in ("area", "hard_area", "dev_area", "category"):
+            if layout.get(key) not in (None, ""):
+                return str(layout[key])
+        mass = layout.get("object_mass_kg")
+        if mass is not None and mass_mid is not None:
+            try:
+                return "light" if float(mass) <= mass_mid else "heavy"
+            except (TypeError, ValueError):
+                pass
+        if cell is not None:
+            return f"cell:{int(cell[0])},{int(cell[1])}"
+        return "unknown"
+
+    records: list[dict[str, Any]] = []
+    for index, seed in enumerate(seeds):
+        ep = by_seed.get(seed)
+        if ep is None and index < len(episodes) and isinstance(episodes[index], Mapping):
+            ep = episodes[index]
+        ep = ep if isinstance(ep, Mapping) else {}
+        layout = scenes.sample_layout(layout_skill, int(seed))
+        cell = None
+        try:
+            cell = list(scenes.layout_cell(layout_skill, layout))
+        except (KeyError, TypeError, ValueError):
+            cell = None
+        diag_raw = ep.get("diagnostics")
+        diag = dict(diag_raw) if isinstance(diag_raw, Mapping) else None
+        record: dict[str, Any] = {
+            "skill": layout_skill, "seed": int(seed), "success": bool(ep.get("success")),
+            "fail_reason": ep.get("reason") or ep.get("failure_tag"),
+            "failure_tag": ep.get("failure_tag"), "diagnostics": diag,
+            "hold_depth_m": None if diag is None else diag.get("hold_depth_m"),
+            "hold_depth_possible_m": None if diag is None else diag.get("hold_depth_possible_m"),
+            "slip_m": None if diag is None else diag.get("object_slip_m"),
+            "cell": cell, "area": area_of(layout, cell),
+            "object_mass_kg": setting.get("object_mass_kg"),
+            "layout_mass_kg": layout.get("object_mass_kg"),
+            "object_friction": setting.get("object_friction"),
+            "layout_friction": layout.get("object_friction"),
+        }
+        frac = float(config.get("deep_hold_fraction", 0.0))
+        if diag is not None and frac > 0.0:
+            depth = record["hold_depth_m"]
+            possible = record["hold_depth_possible_m"]
+            threshold = diag.get("hold_depth_threshold_m")
+            if threshold is None and isinstance(possible, (int, float)):
+                threshold = frac * float(possible)
+            record["deep"] = bool(isinstance(depth, (int, float)) and threshold is not None
+                                  and float(depth) >= float(threshold))
+        else:
+            record["deep"] = False
+        records.append(record)
+    return records
+
+
 @dataclass
 class EpisodeResult:
     seed: int

@@ -97,18 +97,14 @@ def _load_body_common():
 
 
 def look_pose_target(key: str = "floor_pick") -> tuple[np.ndarray, np.ndarray]:
-    """The named look pose from policy_camera.yaml as a heading-frame hand target (pos, quat).
+    """The named skill start/look pose from policy_camera.yaml as a heading-frame hand target.
 
-    Uses the same FK (``body_common.stowed_hand_pose`` / ``arm_kinematics.forward_kinematics``)
-    that the whole-body hand-target sampler uses for look poses.
+    Uses ``skill_start_poses[key]`` when present, else ``look_poses[key]``, and the same FK
+    (``body_common.stowed_hand_pose`` / ``arm_kinematics.forward_kinematics``) as the sampler.
     """
-    data = yaml.safe_load(CAMERA_CONFIG_PATH.read_text(encoding="utf-8"))
-    poses = (data or {}).get("look_poses") or {}
-    if key not in poses:
-        raise KeyError(f"policy_camera.yaml has no look pose {key!r}; known: {sorted(poses)}")
-    joints = [float(v) for v in poses[key]]
-    if len(joints) != 6:
-        raise ValueError(f"look pose {key!r} must have 6 joints, got {len(joints)}")
+    from common.cerberus_description.sensors.arm_camera_config import policy_look_pose_joints
+
+    joints = policy_look_pose_joints(key)
     pos, quat = _load_body_common().stowed_hand_pose(joints)
     return np.asarray(pos, dtype=float), np.asarray(quat, dtype=float)
 
@@ -184,6 +180,7 @@ class ObjectLiftExpert:
         nominal_height: float = NOMINAL_BASE_HEIGHT_M,
         skill: str | None = None,
         chooser_cfg: Mapping[str, Any] | None = None,
+        upright_quat: Any = None,
     ) -> None:
         self.cfg = dict(expert_cfg)
         self.params = dict(success_params)
@@ -203,6 +200,11 @@ class ObjectLiftExpert:
         self.support_z = -self.nominal_height if support_z is None else float(support_z)
         self.obstacles = tuple(obstacles)
         self.chooser_cfg = dict(chooser.load_chooser_config() if chooser_cfg is None else chooser_cfg)
+        self.geometry = chooser.load_robot_geometry()
+        self.object_local_axis: np.ndarray | None = None
+        if self.object_shape == "cylinder" and upright_quat is not None:
+            upright = chooser.quat_to_matrix(np.asarray(upright_quat, dtype=float))
+            self.object_local_axis = upright.T @ np.array([0.0, 0.0, 1.0])
         self.reset()
 
     def reset(self) -> None:
@@ -211,6 +213,7 @@ class ObjectLiftExpert:
         self.phase = "step" if self.good_zone is not None else "approach"
         self.settle_steps_count = 0
         self.stepped = False
+        self.step_steps_total = 0
         self.reference_robot_yaw: float | None = None
         self.grasp_offset: np.ndarray | None = None
         self.frozen_grasp: np.ndarray | None = None
@@ -230,6 +233,28 @@ class ObjectLiftExpert:
         self.done = False
         self.success = False
         self.failure_tag: str | None = None
+        self.backoff_goal: np.ndarray | None = None
+        self.early_backoffs = 0
+        self.check_ref_local: np.ndarray | None = None
+        self.hold_check_ref_local: np.ndarray | None = None
+        self.check_lift_goal: np.ndarray | None = None
+        self.release_goal: np.ndarray | None = None
+        self.creep_ref_local: np.ndarray | None = None
+        self.creep_down_goal: np.ndarray | None = None
+        self.creep_return_phase: str | None = None
+        self.creep_regrips = 0
+        self.object_slip_m: float | None = None
+        self.last_hold_depth_m: float | None = None
+
+    def diagnostics(self) -> dict[str, Any]:
+        possible = None if self.candidate is None else float(self.candidate.hold_depth_possible_m)
+        return {
+            "hold_depth_m": None if self.last_hold_depth_m is None else float(self.last_hold_depth_m),
+            "hold_depth_possible_m": possible,
+            "object_slip_m": None if self.object_slip_m is None else float(self.object_slip_m),
+            "retries": int(max(0, self.attempts - 1)),
+            "fail_reason": self.failure_tag if self.done and not self.success else None,
+        }
 
     def _enter(self, phase: str, actual: np.ndarray) -> None:
         self.phase = phase
@@ -248,6 +273,13 @@ class ObjectLiftExpert:
             "lift": "lift_speed_m_s",
             "hold": None,
             "close": None,
+            "hold_wait": None,
+            "check_lift": "lift_speed_m_s",
+            "check_wait": None,
+            "put_down": "descend_speed_m_s",
+            "release": None,
+            "creep_down": "creep_put_down_speed_m_s",
+            "creep_squeeze": None,
         }
         key = table[phase]
         return 0.0 if key is None else float(self.cfg[key])
@@ -275,7 +307,9 @@ class ObjectLiftExpert:
     def _choose(self, object_pos: np.ndarray, actual: np.ndarray, robot_yaw: float = 0.0) -> bool:
         scene = self._scene(object_pos)
         choice = chooser.choose_grasp(
-            self.skill, scene, self.chooser_cfg, current_hand=actual, yaw_mode=None if self.skill != "counter_pick" else self.yaw_mode
+            self.skill, scene, self.chooser_cfg, current_hand=actual,
+            yaw_mode=None if self.skill != "counter_pick" else self.yaw_mode,
+            max_grasp_distance_m=float(self.params["max_grasp_distance_m"]),
         )
         self.candidate = choice.best
         self.rejected_reasons = choice.rejected_reasons()
@@ -286,6 +320,12 @@ class ObjectLiftExpert:
         self.grasp_offset = choice.best.grasp_pos - np.asarray(object_pos, dtype=float)
         self.frozen_grasp = None
         self.frozen_quat = None
+        self.backoff_goal = None
+        self.early_backoffs = 0
+        self.check_ref_local = None
+        self.check_lift_goal = None
+        self.creep_ref_local = None
+        self.creep_return_phase = None
         return True
 
     def _live_targets(self, state: Mapping[str, Any], object_pos: np.ndarray):
@@ -328,14 +368,44 @@ class ObjectLiftExpert:
             and abs(float(local[2])) <= vertical_allow + 1e-12
         )
 
-    def _box_depth_ahead(self) -> float:
-        """Centre-to-surface distance of a box along the approach; 0 for round objects, which slip out."""
-        if self.object_shape != "box" or self.candidate is None:
-            return 0.0
-        c, s = math.cos(self.object_yaw), math.sin(self.object_yaw)
-        x, y, z = (float(v) for v in self.candidate.approach_dir)
-        along = np.abs([c * x + s * y, -s * x + c * y, z])
-        return float(np.min(0.5 * np.asarray(self.object_size, dtype=float) / np.maximum(along, 1e-9)))
+    def _hand_rot(self, state: Mapping[str, Any]) -> np.ndarray:
+        quat = state.get("ee_quat")
+        if quat is None:
+            quat = self.frozen_quat if self.frozen_quat is not None else self.target_quat
+        return chooser.quat_to_matrix(np.asarray(quat, dtype=float))
+
+    def _object_axis(self, state: Mapping[str, Any]) -> np.ndarray | None:
+        if self.object_shape != "cylinder":
+            return None
+        vertical = np.array([0.0, 0.0, 1.0])
+        quat = state.get("object_quat_world")
+        if quat is None or self.object_local_axis is None:
+            return vertical
+        world_axis = chooser.quat_to_matrix(np.asarray(quat, dtype=float)) @ self.object_local_axis
+        yaw = self._robot_yaw(state)
+        c, s = math.cos(-yaw), math.sin(-yaw)
+        return np.array([c * world_axis[0] - s * world_axis[1], s * world_axis[0] + c * world_axis[1], world_axis[2]])
+
+    def _local_object(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> np.ndarray:
+        """Object centre in the measured hand frame from the same-step measured poses."""
+        return self._hand_rot(state).T @ (np.asarray(object_pos, dtype=float) - actual)
+
+    def _hold_depth_now(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> float:
+        return chooser.hold_depth(
+            self._hand_rot(state), actual, object_pos, self.object_yaw,
+            self.object_size, self.object_shape, self.geometry,
+            object_axis=self._object_axis(state),
+        )
+
+    def _thickness_ok(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> bool:
+        if self.candidate is None:
+            return False
+        possible = float(self.candidate.hold_depth_possible_m)
+        threshold = min(
+            float(self.cfg["early_close_min_thickness_m"]),
+            float(self.cfg["early_close_depth_fraction"]) * possible,
+        )
+        return self._hold_depth_now(state, actual, object_pos) >= threshold - 1e-12
 
     def _goal(self, state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         object_pos = np.asarray(state["object_pos"], dtype=float)
@@ -346,9 +416,20 @@ class ObjectLiftExpert:
             return object_pos, self.target_quat
         if self.phase == "close" and self.frozen_grasp is not None and self.frozen_quat is not None:
             return self.frozen_grasp, self.frozen_quat
+        if self.phase in ("hold_wait", "put_down") and self.frozen_grasp is not None:
+            return self.frozen_grasp, self.frozen_quat if self.frozen_quat is not None else self.target_quat
+        if self.phase == "release" and self.frozen_grasp is not None:
+            goal = self.release_goal if self.release_goal is not None else self.frozen_grasp
+            return goal, self.frozen_quat if self.frozen_quat is not None else self.target_quat
+        if self.phase in ("check_lift", "check_wait") and self.check_lift_goal is not None:
+            return self.check_lift_goal, self.frozen_quat if self.frozen_quat is not None else self.target_quat
+        if self.phase in ("creep_down", "creep_squeeze") and self.creep_down_goal is not None:
+            return self.creep_down_goal, self.frozen_quat if self.frozen_quat is not None else self.target_quat
         grasp, quat, approach_start, _direction = self._live_targets(state, object_pos)
         if self.phase in ("approach", "step", "settle"):
             return approach_start, quat
+        if self.phase == "descend" and self.backoff_goal is not None:
+            return self.backoff_goal, quat
         if self.phase in ("descend", "close"):
             return grasp, quat
         if self.lift_goal is None:
@@ -374,11 +455,167 @@ class ObjectLiftExpert:
         return _quat_mul(base, noise)
 
     def _timeout_tag(self) -> str:
-        if self.phase in ("lift", "hold"):
+        if self.phase in ("lift", "hold", "hold_wait", "check_lift", "check_wait",
+                          "put_down", "release", "creep_down", "creep_squeeze"):
             return "lift"
         if self.phase == "close":
             return "grasp"
         return "reach"
+
+    def _retry_after_grasp_failure(
+        self, tag: str, actual: np.ndarray, object_pos: np.ndarray, robot_yaw: float,
+        base_cmd: ExpertCommand,
+    ) -> ExpertCommand:
+        if self.attempts <= int(self.cfg["retry_limit"]):
+            self.attempts += 1
+            self.candidate = None
+            self.frozen_grasp = None
+            self.frozen_quat = None
+            self.lift_goal = None
+            self.backoff_goal = None
+            self.early_backoffs = 0
+            self.creep_ref_local = None
+            self.check_ref_local = None
+            self.check_lift_goal = None
+            self._enter("approach", actual)
+            if not self._choose(object_pos, actual, robot_yaw):
+                return self._finish("reach", base_cmd)
+            return ExpertCommand(
+                self.path_point + self.integral, self.target_quat, 1.0, "approach",
+                attempts=self.attempts,
+            )
+        return self._finish(tag, base_cmd)
+
+    def _creep_command(
+        self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray,
+        base_cmd: ExpertCommand, cmd_quat: np.ndarray,
+    ) -> ExpertCommand | None:
+        if self.phase not in ("lift", "hold", "move", "place_descend"):
+            return None
+        if self.creep_ref_local is None or self.frozen_grasp is None:
+            return None
+        if not self._grasp_ok(state):
+            return None
+        local = self._local_object(state, actual, object_pos)
+        if self.hold_check_ref_local is not None:
+            total = float(np.linalg.norm(local - self.hold_check_ref_local))
+            self.object_slip_m = max(0.0 if self.object_slip_m is None else self.object_slip_m, total)
+        err = float(np.linalg.norm(local - self.creep_ref_local))
+        if err <= float(self.cfg["creep_slip_max_m"]):
+            return None
+        self.last_hold_depth_m = self._hold_depth_now(state, actual, object_pos)
+        if self.creep_regrips >= int(self.cfg["creep_regrips"]):
+            return self._finish("creep", base_cmd)
+        self.creep_regrips += 1
+        self.creep_return_phase = self.phase
+        rest_z = float(self.support_z) + 0.5 * float(self.object_size[2])
+        target_z = float(actual[2]) + (rest_z - float(object_pos[2]))
+        supports_regrip = self.phase in ("lift", "hold")
+        if supports_regrip and float(object_pos[2]) > rest_z + 0.005 and target_z < float(actual[2]) - 1e-6:
+            self.creep_down_goal = np.array([actual[0], actual[1], target_z], dtype=float)
+            self._enter("creep_down", actual)
+        elif supports_regrip:
+            self.release_goal = actual.copy()
+            self._enter("release", actual)
+            self.path_point = self.release_goal.copy()
+        else:
+            self.creep_down_goal = actual.copy()
+            self._enter("creep_squeeze", actual)
+            self.path_point = actual.copy()
+        return ExpertCommand(
+            self.path_point + self.integral, cmd_quat, -1.0, self.phase,
+            attempts=self.attempts, base_lin_vel=base_cmd.base_lin_vel,
+            base_yaw_rate=base_cmd.base_yaw_rate,
+        )
+
+    def _step_hold_phases(
+        self, state: Mapping[str, Any], actual: np.ndarray, base_cmd: ExpertCommand,
+        path_done: bool, goal_err: float, object_pos: np.ndarray, robot_yaw: float,
+    ) -> ExpertCommand | None:
+        hcfg = self.cfg
+        dt = float(hcfg["control_dt_s"])
+        if self.phase == "hold_wait":
+            need = max(1, round(float(hcfg["hold_check_settle_s"]) / dt))
+            if self.phase_steps >= need:
+                self.check_ref_local = self._local_object(state, actual, object_pos)
+                self.check_lift_goal = self.frozen_grasp + np.array([0.0, 0.0, float(hcfg["hold_check_lift_m"])])
+                self._enter("check_lift", actual)
+            return base_cmd
+        if self.phase == "check_lift":
+            if path_done and goal_err <= float(hcfg["pos_tol_m"]):
+                self._enter("check_wait", actual)
+                self.path_point = self.check_lift_goal.copy()
+            return base_cmd
+        if self.phase == "check_wait":
+            self.path_point = self.check_lift_goal.copy()
+            need = max(1, round(float(hcfg["hold_check_wait_s"]) / dt))
+            if self.phase_steps >= need:
+                local = self._local_object(state, actual, object_pos)
+                slip = float(np.linalg.norm(local - self.check_ref_local)) if self.check_ref_local is not None else float("inf")
+                self.object_slip_m = max(0.0 if self.object_slip_m is None else self.object_slip_m, slip)
+                self.last_hold_depth_m = self._hold_depth_now(state, actual, object_pos)
+                if bool(self._grasp_ok(state)) and slip <= float(hcfg["hold_check_slip_max_m"]):
+                    self.creep_ref_local = local.copy()
+                    self.hold_check_ref_local = local.copy()
+                    self._enter("lift", actual)
+                    return base_cmd
+                if self.attempts <= int(hcfg["retry_limit"]):
+                    self.attempts += 1
+                    self.object_slip_m = None
+                    self.hold_check_ref_local = None
+                    self._enter("put_down", actual)
+                    return base_cmd
+                return self._finish("slip", base_cmd)
+            return base_cmd
+        if self.phase == "put_down":
+            if path_done and goal_err <= float(hcfg["pos_tol_m"]):
+                self.release_goal = self.frozen_grasp.copy()
+                self._enter("release", actual)
+                self.path_point = self.release_goal.copy()
+            return base_cmd
+        if self.phase == "release":
+            target_goal = self.release_goal if self.release_goal is not None else self.frozen_grasp
+            self.path_point = target_goal.copy()
+            if self.phase_steps >= max(1, int(hcfg["open_steps"])):
+                self.candidate = None
+                self.frozen_grasp = None
+                self.frozen_quat = None
+                self.lift_goal = None
+                self.release_goal = None
+                self.backoff_goal = None
+                self.early_backoffs = 0
+                self.check_ref_local = None
+                self.hold_check_ref_local = None
+                self.check_lift_goal = None
+                self.creep_ref_local = None
+                self.creep_return_phase = None
+                self.object_slip_m = None
+                self._enter("approach", actual)
+                if not self._choose(object_pos, actual, robot_yaw):
+                    return self._finish("reach", base_cmd)
+                return ExpertCommand(
+                    self.path_point + self.integral, self.target_quat, 1.0, "approach",
+                    attempts=self.attempts,
+                )
+            return base_cmd
+        if self.phase == "creep_down":
+            if path_done and goal_err <= float(hcfg["pos_tol_m"]):
+                self.release_goal = self.creep_down_goal.copy()
+                self._enter("release", actual)
+                self.path_point = self.release_goal.copy()
+            return base_cmd
+        if self.phase == "creep_squeeze":
+            self.path_point = self.creep_down_goal.copy()
+            need = max(1, round(float(hcfg["creep_squeeze_s"]) / dt))
+            if self.phase_steps >= need:
+                self.creep_ref_local = self._local_object(state, actual, object_pos).copy()
+                resumed = self.creep_return_phase or "lift"
+                if resumed in ("lift", "hold"):
+                    resumed = "lift"
+                self._enter(resumed, actual)
+                self.creep_return_phase = None
+            return base_cmd
+        return None
 
     def step(self, state: Mapping[str, Any]) -> ExpertCommand:
         if self.done:
@@ -402,7 +639,11 @@ class ObjectLiftExpert:
             assert self.good_zone is not None
             low, high = self.good_zone
             dist = float(np.linalg.norm(object_pos[:2]))
-            if low <= dist <= high or self.phase_steps > int(self.cfg["max_step_steps"]):
+            self.step_steps_total += 1
+            margin = float(self.cfg["step_stop_margin_m"])
+            in_zone = low <= dist <= high
+            near_edge = low - margin <= dist <= high + margin
+            if in_zone or (self.stepped and near_edge) or self.step_steps_total > int(self.cfg["max_step_steps"]):
                 if self.stepped:
                     self._enter("settle", actual)
                     self.settle_steps_count = 0
@@ -421,15 +662,22 @@ class ObjectLiftExpert:
                 )
         if self.phase == "settle":
             # Stand still after stepping before choosing a grasp on the settled pose.
+            self.step_steps_total += 1
             settle_count = max(1, round(float(self.cfg["post_step_settle_s"]) / dt))
             hold_pos, hold_quat = look_pose_target("floor_pick" if self.skill == "floor_pick" else "pick")
             cmd = ExpertCommand(hold_pos, hold_quat, 1.0, "settle", attempts=self.attempts)
             self.settle_steps_count += 1
             if self.settle_steps_count >= settle_count:
-                self._enter("approach", actual)
-                # Carry on after the stepping limit only when a grasp exists.
-                if not self._choose(object_pos, actual, robot_yaw):
-                    return self._finish("reach", cmd)
+                low, high = self.good_zone
+                dist = float(np.linalg.norm(object_pos[:2]))
+                if not (low <= dist <= high) and self.step_steps_total < int(self.cfg["max_step_steps"]):
+                    self._enter("step", actual)
+                    self.stepped = False
+                else:
+                    self._enter("approach", actual)
+                    # Carry on after the stepping limit only when a grasp exists.
+                    if not self._choose(object_pos, actual, robot_yaw):
+                        return self._finish("reach", cmd)
             return cmd
 
         if self.candidate is None:
@@ -480,48 +728,68 @@ class ObjectLiftExpert:
                 self.lift_goal = None
             return base_cmd
         if self.phase == "descend":
-            grasp_live, quat_live, _start, _direction = self._live_targets(state, object_pos)
+            if self.backoff_goal is not None:
+                if path_done and goal_err <= float(self.cfg["fine_pos_tol_m"]):
+                    self.backoff_goal = None
+                    self.path_point = actual.copy()
+                return base_cmd
+            grasp_live, quat_live, _start, direction = self._live_targets(state, object_pos)
             close_gap = float(np.linalg.norm(grasp_live - actual))
             trigger = float(self.chooser_cfg["grasp"]["closing_trigger_m"])
             arrived = path_done and goal_err <= float(self.cfg["fine_pos_tol_m"])
-            # A finger already touching a deep box blocks the last bit: close here, do not push it over.
-            touching = (
-                bool(np.any(np.asarray(state["finger_contact"], dtype=bool)))
-                and self._box_depth_ahead() - close_gap >= float(self.cfg["min_early_close_depth_m"])
-            )
-            if (
-                (arrived or touching)
-                and close_gap <= trigger + 1e-12
-                and self._object_between_fingertips(state, actual, object_pos)
-            ):
-                self.frozen_grasp = (grasp_live if arrived else actual).copy()
-                self.frozen_quat = quat_live.copy()
-                self._enter("close", actual)
+            contact = bool(np.any(np.asarray(state["finger_contact"], dtype=bool)))
+            between = self._object_between_fingertips(state, actual, object_pos)
+            deep = self._thickness_ok(state, actual, object_pos)
+            if contact or arrived:
+                can_close = deep and between and (contact or close_gap <= trigger + 1e-12)
+                if can_close:
+                    self.frozen_grasp = (actual if contact and not arrived else grasp_live).copy()
+                    self.frozen_quat = quat_live.copy()
+                    self._enter("close", actual)
+                    return base_cmd
+                self.early_backoffs += 1
+                if self.early_backoffs > int(self.cfg["early_close_max_backoffs"]):
+                    return self._retry_after_grasp_failure(
+                        "grasp", actual, object_pos, robot_yaw, base_cmd
+                    )
+                # Back off 3 cm from the current pose and re-centre on the live approach line.
+                gap = max(float(np.dot(grasp_live - actual, direction)), 0.0)
+                self.backoff_goal = grasp_live - direction * (
+                    gap + float(self.cfg["early_close_backoff_m"])
+                )
             return base_cmd
         if self.phase == "close":
+            if self.frozen_grasp is not None and self.frozen_quat is not None:
+                self.path_point = self.frozen_grasp.copy()
+                self.target_quat = self.frozen_quat.copy()
             self.close_count += 1
             if self.close_count >= int(self.cfg["close_steps"]):
                 if self._grasp_ok(state):
-                    self._enter("lift", actual)
-                elif self.attempts <= int(self.cfg["retry_limit"]):
-                    self.attempts += 1
-                    self.candidate = None
-                    self.frozen_grasp = None
-                    self.frozen_quat = None
-                    self._enter("approach", actual)
-                    self.lift_goal = None
-                    if not self._choose(object_pos, actual, robot_yaw):
-                        return self._finish("reach", base_cmd)
-                    return ExpertCommand(
-                        self.path_point + self.integral, cmd_quat, 1.0, "approach", attempts=self.attempts
-                    )
+                    self._enter("hold_wait", actual)
+                    self.path_point = self.frozen_grasp.copy()
+                    self.check_ref_local = None
+                    self.check_lift_goal = None
                 else:
-                    return self._finish("grasp", base_cmd)
+                    return self._retry_after_grasp_failure(
+                        "grasp", actual, object_pos, robot_yaw, base_cmd
+                    )
             return base_cmd
+        creep_cmd = self._creep_command(state, actual, object_pos, base_cmd, cmd_quat)
+        if creep_cmd is not None:
+            return creep_cmd
+        hold_cmd = self._step_hold_phases(
+            state, actual, base_cmd, path_done, goal_err, object_pos, robot_yaw
+        )
+        if hold_cmd is not None:
+            return hold_cmd
         return self._step_after_grasp(state, actual, base_cmd, path_done, goal_err, object_pos)
 
     def _gripper_for_phase(self, phase: str) -> float:
-        return -1.0 if phase in ("close", "lift", "hold") else 1.0
+        closed = (
+            "close", "lift", "hold", "hold_wait", "check_lift", "check_wait",
+            "put_down", "creep_down", "creep_squeeze",
+        )
+        return -1.0 if phase in closed else 1.0
 
     def _step_after_grasp(
         self, state: Mapping[str, Any], actual: np.ndarray, base_cmd: ExpertCommand,

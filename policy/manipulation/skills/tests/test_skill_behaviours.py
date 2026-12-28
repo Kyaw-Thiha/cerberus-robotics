@@ -120,12 +120,13 @@ def test_fingers_stay_clear_until_close_trigger_and_object_between():
         chooser_cfg=chooser_cfg,
     )
     expert3.candidate = cand
+    expert3.grasp_offset = cand.grasp_pos - obj
     expert3.target_quat = cand.quat
     expert3.phase = "descend"
     expert3.path_point = cand.grasp_pos.copy()
-    expert3.step(_state(obj_at_grasp, cand.grasp_pos, quat=cand.quat))
+    expert3.step(_state(obj, cand.grasp_pos, quat=cand.quat))
     assert expert3.phase == "close"
-    cmd2 = expert3.step(_state(obj_at_grasp, cand.grasp_pos, quat=cand.quat))
+    cmd2 = expert3.step(_state(obj, cand.grasp_pos, quat=cand.quat))
     assert cmd2.phase == "close" and cmd2.gripper < 0.0
 
 

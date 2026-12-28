@@ -1,0 +1,119 @@
+# Ladder settings: step stop rules, robot file, bodies, and training checks.
+robot_usd: data/assets/go2_arx5/go2_arx5_fingers.usd
+robot_usd_env: CERBERUS_GO2_ARX5_USD
+
+skills: [floor_pick, counter_pick, pick_place, drawer]
+step1_skills:
+  floor_pick: {object: tomato_soup_can}
+  counter_pick: {object: sugar_box}
+  pick_place: {object: dex_cube}
+
+step1:
+  tries_per_setting: 5
+  masses_kg: [0.1, 0.6]
+  frictions: [0.3, 1.0]
+  max_slip_m: 0.003
+  stand_command: true
+
+step2:
+  tries: 5
+  min_successes: 4
+
+step3:
+  tries: 10
+  min_successes: 8
+
+scored:
+  tries: 50
+  batch_size: 10
+  max_failures: 6
+  min_successes: 45
+
+deep_hold_fraction: 0.7
+max_fixes_per_skill: 3
+parallel: 2
+launch_stagger_s: 60
+friction_pair:
+  finger_friction: 0.5
+  combine_mode: average
+  finger_material: "PhysX default (finger colliders carry no material; average combine)"
+state_file: outputs/s27_status/ladder/state.json
+fix_file: outputs/s27_status/ladder/fixes.json
+
+seed_lists:
+  step2: dev_quick
+  step3: dev_hard
+  scored: scored
+
+# Training checks (section 5): numbers live here, not in code.
+training:
+  time_limit_h: 1.8
+  num_envs: 4096
+  save_interval: 100
+  watch_robots_per_cell: 64
+  speed_test_interval_min: 20
+  speed_forward_command_mps: 0.20
+  goal_speed_mps: 0.14
+  half_time_min_speed_mps: 0.10
+  reach_min_for_goal: 0.95
+  reach_stop_below: 0.92
+  falls_stop_above: 0.05
+  speed_loss_pause_fraction: 0.5
+  lanes:
+    joint:
+      card: go2_arx5_joint_body_v6
+      config: joint_body_v6
+      seed: data:s26/box_a/checkpoints/runs/J2/train/model_8977.pt
+      fallback_card: go2_arx5_joint_body_v5
+      fallback_checkpoint: data:s26/box_a/checkpoints/runs/J2/train/model_8977.pt
+    separate:
+      card: go2_arx5_separate_body_practice_v2
+      config: separate_body_v3
+      seed: data:s26/box_a/checkpoints/runs/J2b/train/model_1000.pt
+      fallback_card: go2_arx5_separate_body_practice
+      fallback_checkpoint: data:s26/box_a/checkpoints/runs/J2b/train/model_1000.pt
+
+# Phase B goals: speed commands and body-test rates.
+b1:
+  robots_per_cell: 256
+  time_limit_h: 0.9
+  stairs_min_minutes: 13
+  speed_forward_key: forward_0p2
+  speed_checks:
+    forward_0p2: 0.14
+    forward_0p1: 0.05
+    forward_0p3: 0.24
+  standing_drift_max_m: 0.02
+  v6_goals:
+    standing_normal: 0.96
+    standing_low: 0.95
+    standing_floor: 0.93
+    walking_reach: 0.91
+    stairs_10_up: 0.95
+    stairs_10_down: 0.95
+    stairs_15_up: 0.95
+    stairs_15_down: 0.95
+    box_20: 0.95
+  separate_max_drop_vs_s26: 0.02
+  s26_separate_reference:
+    standing_normal: 0.979
+    standing_low: 0.988
+    standing_floor: 0.996
+    walking_reach: 0.980
+    stairs_10_up: 1.0
+    stairs_10_down: 1.0
+    stairs_15_up: 1.0
+    stairs_15_down: 1.0
+    box_20: 0.953
+  no_fall_min: 0.95
+
+phase_a_ladder_bodies:
+  - go2_arx5_joint_body_v5
+  - go2_arx5_separate_body_practice
+
+phase_b:
+  go_file: outputs/s27_status/go.yaml
+  floor_pick_demos_per_body: 5
+  demo_seed_list: dev_quick
+  camera_check_min_minutes: 4
+  time_limits_h: {b1: 0.9, b2: 0.8, b3: 0.4}

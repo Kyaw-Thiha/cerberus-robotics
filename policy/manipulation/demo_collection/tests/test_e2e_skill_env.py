@@ -3,8 +3,8 @@
 The fake here is a geometric fake of the RAW ENV and scene API that RealSkillEnv uses:
 write_root_pose_to_sim_index etc. really move things in world coordinates; _heading_frame and
 body_state use the same formulas as whole_body_env.py; step moves the hand towards the commanded
-target with a 0.3 s lag and a 2.5 cm bias; fingers close on the object when the TCP is within 2 cm
-and the gripper closes; the object follows the hand. Env origins are non-zero and different per
+target with a 0.3 s lag and a 2.5 cm bias; fingers close on the object when the TCP is within 3 cm
+of its centre (includes the deep-hold offset) and the gripper closes; the object follows the hand. Env origins are non-zero and different per
 env, terrain height is 1 cm, and robots have the layout yaws.
 """
 
@@ -215,6 +215,7 @@ class FakeCfg:
     def __init__(self):
         self.sim = SimpleNamespace(dt=0.01)
         self.episode_length_s = 25.0
+        self.decimation = 2
         self.body_config = {"observation": {"nominal_base_height_m": NOMINAL}}
         self.scene = FakeScene(0)
 
@@ -376,8 +377,8 @@ class FakeRawEnv:
             gripper_closed = self.robot.finger_target[i, 0] < 0.02
             horizontal = float(np.linalg.norm((self.hand_w[i] - self.object_w[i])[:2]))
             vertical = abs(float(self.hand_w[i, 2] - self.object_w[i, 2]))
-            # Fingers grip the object's side anywhere along its height, not only at its centre.
-            grasped = horizontal <= 0.02 and vertical <= 0.06
+            # Fingers grip the object's side anywhere along its height and at the deeper grasp offset.
+            grasped = horizontal <= 0.03 and vertical <= 0.06
             if self.attached[i]:
                 if not gripper_closed:
                     self.attached[i] = False
@@ -543,6 +544,21 @@ def _scratch_path(name):
     base = Path(tempfile.gettempdir()) / "cerberus_e2e_skill_env"
     base.mkdir(parents=True, exist_ok=True)
     return base / name
+
+
+def test_real_configure_step_extends_a_25s_env_episode_to_fit_the_skill(monkeypatch):
+    assert FakeCfg().episode_length_s == 25.0
+    out = _scratch_path("e2e_episode_length.hdf5")
+    final, fake_common, _layouts, _seeds = _run_skill(monkeypatch, "floor_pick", 1, out)
+    try:
+        env_cfg = skill_env.load_env_config()
+        step_dt = 0.02
+        planned_s = float(env_cfg["settle_time_s"]) + int(env_cfg["max_episode_steps"]) * step_dt
+        assert fake_common.last_cfg.episode_length_s > planned_s
+        assert fake_common.last_cfg.episode_length_s >= float(env_cfg["episode_length_margin_s"]) + planned_s
+    finally:
+        out.unlink(missing_ok=True)
+        out.with_suffix(".summary.json").unlink(missing_ok=True)
 
 
 def test_e2e_floor_pick_50_smoke_seeds_and_placement(monkeypatch):

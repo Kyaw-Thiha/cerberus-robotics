@@ -99,6 +99,13 @@ def test_real_config_loads_validates_and_is_small():
     assert abs(out[1, 0]) < 0.55  # behind training directions (not left at -0.4 x)
 
 
+def test_config_is_built_from_training_targets_only():
+    raw = guard_mod.CONFIG_PATH.read_text(encoding="utf-8")
+    assert "training targets only" in raw
+    assert "pts outside" not in raw
+    assert "_extend_for_skills" not in _BUILDER_PATH.read_text(encoding="utf-8")
+
+
 def test_config_validation_rejects_bad_tables(tmp_path):
     good = (
         "schema: 2\n"

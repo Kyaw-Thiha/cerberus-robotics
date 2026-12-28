@@ -6,11 +6,13 @@
 # Usage: package.sh --scratch DIR [--commit REF] [--out TARBALL]
 #                   [--v2-ckpt PATH] [--v21-ckpt PATH] [--v3-ckpt PATH] [--init-ckpt PATH] [--replay-arm PATH]
 #                   [--reachable PATH] [--target-pool-v2 PATH] [--target-pool-v3 PATH]
-#                   [--usd-dir DIR] [--box-file SRC=REL ...] [--session s25|s26] [--dry-run]
+#                   [--usd-dir DIR] [--box-file SRC=REL ...] [--session s25|s26|s27]
+#                   [--s27-v5-ckpt PATH] [--s27-sep-ckpt PATH] [--dry-run]
 #                   package.sh --check-tree DIR
 # --box-file copies SRC to box_data/REL (repeatable; REL must be relative, no "..").
 # The v2, v2.1 and v3 checkpoints are optional: pass them only when the session needs them.
 # --session s26 fails at package time if any queue_s26 data: path or hard-coded S26 file is absent.
+# --session s27 also requires the new finger USD and the v5/separate S26 checkpoints.
 set -euo pipefail
 
 REPO="${S24_REPO:-${S22_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}}"
@@ -27,6 +29,8 @@ REACHABLE="${S24_REACHABLE:-$REPO/outputs/arm_aware_v2/reachable_pose_set/reacha
 TARGET_POOL_V2="${S24_TARGET_POOL_V2:-$REPO/outputs/whole_body_v2/target_pool.npz}"
 TARGET_POOL_V3="${S24_TARGET_POOL_V3:-$REPO/outputs/whole_body_v3/target_pool.npz}"
 REPLAY_ARM="${S24_REPLAY_ARM:-}"
+S27_V5="${S27_V5_CKPT:-}"
+S27_SEP="${S27_SEP_CKPT:-}"
 USD_DIR="${S24_USD_DIR:-$REPO/data/assets/go2_arx5}"
 JEPLO_DIR="${S24_JEPLO_DIR:-$REPO/third_party/jeplo}"
 DRY=0
@@ -61,6 +65,8 @@ while [[ $# -gt 0 ]]; do
         --jeplo-dir) JEPLO_DIR="$2"; shift 2 ;;
         --box-file) add_box_file "$2"; shift 2 ;;
         --session) SESSION="$2"; shift 2 ;;
+        --s27-v5-ckpt) S27_V5="$2"; shift 2 ;;
+        --s27-sep-ckpt) S27_SEP="$2"; shift 2 ;;
         --check-tree) CHECK_TREE="$2"; shift 2 ;;
         --dry-run) DRY=1; shift ;;
         -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
@@ -139,6 +145,22 @@ if [[ -n "$SCRATCH_ROOT" ]]; then
             [[ -f "$cand" ]] && { V3="$cand"; break; }
         done
     fi
+    if [[ -z "$S27_V5" ]]; then
+        for cand in \
+            "$SCRATCH_ROOT/r2/s26/box_a/checkpoints/runs/J2/train/model_8977.pt" \
+            "$SCRATCH_ROOT/boxcopy/queue/runs/J2/train/model_8977.pt" \
+            "$SCRATCH_ROOT/data/s26/box_a/checkpoints/runs/J2/train/model_8977.pt"; do
+            [[ -f "$cand" ]] && { S27_V5="$cand"; break; }
+        done
+    fi
+    if [[ -z "$S27_SEP" ]]; then
+        for cand in \
+            "$SCRATCH_ROOT/r2/s26/box_a/checkpoints/runs/J2b/train/model_1000.pt" \
+            "$SCRATCH_ROOT/boxcopy/queue/runs/J2b/train/model_1000.pt" \
+            "$SCRATCH_ROOT/data/s26/box_a/checkpoints/runs/J2b/train/model_1000.pt"; do
+            [[ -f "$cand" ]] && { S27_SEP="$cand"; break; }
+        done
+    fi
     if [[ -z "$INIT_CKPT" ]]; then
         for cand in \
             "$SCRATCH_ROOT/r2/s25/checkpoints/go2_arx5_joint_body_v1_init.pt" \
@@ -169,7 +191,7 @@ for f in "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
     [[ -e "$f" ]] || { echo "package: missing asset: $f" >&2; missing=1; }
 done
 # v2, v2.1, v3 and init checkpoints are optional unless a path was explicitly passed.
-for opt in "$V21" "$V2" "$V3" "$INIT_CKPT"; do
+for opt in "$V21" "$V2" "$V3" "$INIT_CKPT" "$S27_V5" "$S27_SEP"; do
     [[ -z "$opt" || -e "$opt" ]] || { echo "package: missing asset: $opt" >&2; missing=1; }
 done
 [[ $missing -eq 0 ]] || exit 3
@@ -178,6 +200,7 @@ if [[ $DRY -eq 1 ]]; then
     echo "[package] dry-run: commit $SHA ($COMMIT) -> $TARBALL"
     echo "[package] code: git archive (committed files only, no .git)"
     for f in ${V21:+"$V21"} ${V2:+"$V2"} ${V3:+"$V3"} ${INIT_CKPT:+"$INIT_CKPT"} \
+             ${S27_V5:+"$S27_V5"} ${S27_SEP:+"$S27_SEP"} \
              "$REACHABLE" "$TARGET_POOL_V2" "$TARGET_POOL_V3" "$REPLAY_ARM" \
              "$USD_DIR" "$LEJEPA" "$GO2_PARKOUR/go2_parkour" \
              "$GO2_PARKOUR/pyproject.toml" "$SCAN_NPY" "$RSL_RL" "$JEPLO_DIR/LICENSE"; do
@@ -204,6 +227,8 @@ JEPLO_OUT="$PKG/repo/third_party/jeplo"
 mkdir -p "$PKG/repo" "$PKG/box_data/s24/checkpoints" "$PKG/box_data/s24/body" \
     "$PKG/box_data/s24/checkpoints/go2_arx5_joint_body_v3_partial/checkpoint" \
     "$PKG/box_data/s25/checkpoints" \
+    "$PKG/box_data/s26/box_a/checkpoints/runs/J2/train" \
+    "$PKG/box_data/s26/box_a/checkpoints/runs/J2b/train" \
     "$JEPLO_OUT/training/lejepa" "$JEPLO_OUT/training/go2_parkour/go2_parkour" \
     "$JEPLO_OUT/training/rsl_rl" "$PKG/repo/data/assets/go2_arx5" \
     "$PKG/repo/outputs/arm_aware_v2/reachable_pose_set" \
@@ -237,6 +262,12 @@ fi
 if [[ -n "$INIT_CKPT" ]]; then
     cp -f "$INIT_CKPT" "$PKG/box_data/s25/checkpoints/go2_arx5_joint_body_v1_init.pt"
 fi
+if [[ -n "$S27_V5" ]]; then
+    cp -f "$S27_V5" "$PKG/box_data/s26/box_a/checkpoints/runs/J2/train/model_8977.pt"
+fi
+if [[ -n "$S27_SEP" ]]; then
+    cp -f "$S27_SEP" "$PKG/box_data/s26/box_a/checkpoints/runs/J2b/train/model_1000.pt"
+fi
 cp -f "$REPLAY_ARM" "$PKG/box_data/s24/body/replay_arm.npz"
 for spec in ${BOX_FILES[@]+"${BOX_FILES[@]}"}; do
     src="${spec%%=*}"; rel="${spec#*=}"
@@ -267,6 +298,30 @@ if missing:
           file=sys.stderr)
     raise SystemExit(3)
 print(f"package: session s26 required data files present ({len(required)})")
+PY
+fi
+
+if [[ "$SESSION" == "s27" ]]; then
+    python3 - "$PKG" "$REPO" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+pkg, repo = Path(sys.argv[1]), Path(sys.argv[2])
+spec = importlib.util.spec_from_file_location("_s26_rules", repo / "scripts/box/s26_rules.py")
+rules = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rules)
+required = set(rules.S26_REQUIRED_DATA_FILES)
+required.update({
+    "s26/box_a/checkpoints/runs/J2/train/model_8977.pt",
+    "s26/box_a/checkpoints/runs/J2b/train/model_1000.pt",
+})
+missing = sorted(rel for rel in required if not (pkg / "box_data" / rel).is_file())
+for usd in ("go2_arx5.usd", "go2_arx5_fingers.usd"):
+    if not (pkg / "repo/data/assets/go2_arx5" / usd).is_file():
+        missing.append(f"repo/data/assets/go2_arx5/{usd}")
+if missing:
+    print("package: session s27 missing required files: " + ", ".join(missing), file=sys.stderr)
+    raise SystemExit(3)
+print(f"package: session s27 required files present ({len(required) + 2})")
 PY
 fi
 

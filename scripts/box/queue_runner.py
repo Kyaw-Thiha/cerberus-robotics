@@ -120,6 +120,7 @@ class QueueSpec:
     sync: dict[str, Any] = field(default_factory=dict)
     start_deadline_box_hour: float = START_DEADLINE_BOX_HOUR
     stop_all_box_hour: float = STOP_ALL_BOX_HOUR
+    requires_go_file: str | None = None
 
 
 def _utc(epoch: float | None = None) -> str:
@@ -312,7 +313,8 @@ def load_queue(path: str | Path) -> QueueSpec:
     if not isinstance(raw, dict):
         raise QueueError("queue.yaml root must be a mapping")
     unknown_top = sorted(set(raw) - {"queue", "version", "jobs", "sync",
-                                     "start_deadline_box_hour", "stop_all_box_hour"})
+                                     "start_deadline_box_hour", "stop_all_box_hour",
+                                     "requires_go_file"})
     if unknown_top:
         raise QueueError(f"queue.yaml: unknown top-level fields: {unknown_top}")
     if raw.get("version", 1) != 1:
@@ -334,8 +336,11 @@ def load_queue(path: str | Path) -> QueueSpec:
         deadlines[key] = float(value)
     if deadlines["stop_all_box_hour"] <= deadlines["start_deadline_box_hour"]:
         raise QueueError("queue.yaml: stop_all_box_hour must be after start_deadline_box_hour")
+    requires_go = raw.get("requires_go_file")
+    if requires_go is not None and (not isinstance(requires_go, str) or not requires_go.strip()):
+        raise QueueError("queue.yaml: requires_go_file must be a non-empty path string")
     return QueueSpec(queue=str(raw.get("queue", queue_path.stem)), jobs=jobs, sync=dict(sync),
-                     **deadlines)
+                     requires_go_file=requires_go, **deadlines)
 
 
 def _resolve_json_path(doc: Any, jsonpath: str) -> tuple[bool, Any]:
@@ -721,6 +726,47 @@ class QueueRunner:
         self._when_logged: set[tuple[str, str]] = set()
         self._stopping = False
         self._lock_held = False
+
+    def _required_go_file_error(self) -> str | None:
+        """None when the queue's hand-written go file exists and is valid; else an error string."""
+        raw = self.spec.requires_go_file
+        if not raw:
+            return None
+        import yaml
+
+        from scripts.box import s27_rules
+
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            repo = Path(__file__).resolve().parents[2]
+            for base in (Path.cwd(), repo, self.work_dir):
+                candidate = base / path
+                if candidate.is_file():
+                    path = candidate
+                    break
+        ladder_yaml = Path(__file__).with_name("ladder.yaml")
+        try:
+            config = yaml.safe_load(ladder_yaml.read_text(encoding="utf-8")) or {}
+        except OSError as exc:
+            return f"cannot read ladder config {ladder_yaml}: {exc}"
+        defaults = {}
+        for kind in ("joint", "separate"):
+            lane = ((config.get("training") or {}).get("lanes") or {}).get(kind) or {}
+            defaults[kind] = {
+                "card": lane.get("card"),
+                "fallback_card": lane.get("fallback_card"),
+                "fallback_checkpoint": lane.get("fallback_checkpoint"),
+            }
+        if not path.is_file():
+            return f"go file missing: {path}"
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            return f"go file unreadable: {exc}"
+        check = s27_rules.validate_go_file(doc, list(config.get("skills") or []), defaults)
+        if not check.get("valid"):
+            return "go file invalid: " + "; ".join(check.get("errors") or [])
+        return None
 
     def _resolve_box_start(
         self, override: float | None, box_created: str | None, prior: dict[str, Any] | None
@@ -1161,6 +1207,7 @@ class QueueRunner:
         self._finish_failure(job, reason=reason, crash=crash, exit_code=rc)
 
     def _finish_failure(self, job: Job, *, reason: str, crash: bool, exit_code: int | None = None) -> None:
+        self._force_sync = True
         st = self.state[job.id]
         st["exit_code"] = exit_code
         st["end"] = _utc(self.clock())
@@ -1650,6 +1697,12 @@ class QueueRunner:
         started = self.clock()
         try:
             self._acquire_lock()
+            go_error = self._required_go_file_error()
+            if go_error:
+                self._log(f"refused: {go_error}")
+                print(f"[queue] refused: {go_error}", flush=True)
+                self._write_status(force=True)
+                return 2
             if self.done_path.exists():
                 self.done_path.unlink()
             self._log(f"runner start queue={self.spec.queue} run_id={self.run_id} "

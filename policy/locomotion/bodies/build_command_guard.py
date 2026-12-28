@@ -114,7 +114,10 @@ def skill_targets() -> dict[tuple[str, str], dict[str, np.ndarray]]:
                     object_shape=spec["shape"], support_z=float(layout["support_z"]) - NOMINAL_H,
                     obstacles=obstacles,
                 )
-                best = grasp_chooser.choose_grasp(skill, scene, cfg["chooser"]).best
+                max_dist = float(params.get("max_grasp_distance_m", params.get("held_dist_tol_m")))
+                best = grasp_chooser.choose_grasp(
+                    skill, scene, cfg["chooser"], max_grasp_distance_m=max_dist
+                ).best
                 if best is None:
                     raise RuntimeError(f"no grasp for {skill} {variant} seed {seed}")
                 lift_z = float(obj[2]) + float(params["lift_height_m"]) + float(expert_cfg["lift_margin_m"])
@@ -236,53 +239,6 @@ def _training_base(points, z_grid, psi_grid):
     return rmin, rmax, pmin, pmax
 
 
-def _extend_for_skills(skills, z_grid, psi_grid, rmin, rmax, pmin, pmax):
-    """Minimal table extension for skill points outside the training envelope; returns report."""
-    extensions: dict[str, dict[str, dict[str, float | int]]] = {}
-    for key, groups in skills.items():
-        group_ext = {}
-        for name, pts in groups.items():
-            count = 0
-            max_dr = max_psi = max_dz = 0.0
-            for p in np.asarray(pts, dtype=float).reshape(-1, 3):
-                changed = False
-                z = float(np.clip(p[2], z_grid[0], z_grid[-1]))
-                if abs(z - p[2]) > 1e-12:
-                    max_dz = max(max_dz, abs(z - p[2]))
-                    changed = True
-                psi = float(np.degrees(np.arctan2(p[1], p[0])))
-                r = float(np.hypot(p[0], p[1]))
-                zi = int(np.clip(np.searchsorted(z_grid, z, side="right") - 1, 0, z_grid.size - 2))
-                t = float(np.clip((z - z_grid[zi]) / (z_grid[zi + 1] - z_grid[zi]), 0.0, 1.0))
-                lo_psi = pmin[zi] * (1 - t) + pmin[zi + 1] * t
-                hi_psi = pmax[zi] * (1 - t) + pmax[zi + 1] * t
-                if psi < lo_psi - 1e-9 or psi > hi_psi + 1e-9:
-                    max_psi = max(max_psi, max(lo_psi - psi, psi - hi_psi))
-                    pmin[zi] = min(pmin[zi], psi - 1e-5)
-                    pmin[zi + 1] = min(pmin[zi + 1], psi - 1e-5)
-                    pmax[zi] = max(pmax[zi], psi + 1e-5)
-                    pmax[zi + 1] = max(pmax[zi + 1], psi + 1e-5)
-                    changed = True
-                lo = float(_bilinear(rmin, z_grid, psi_grid, np.array([z]), np.array([psi]))[0])
-                hi = float(_bilinear(rmax, z_grid, psi_grid, np.array([z]), np.array([psi]))[0])
-                if r < lo - 1e-9 or r > hi + 1e-9:
-                    max_dr = max(max_dr, lo - r, r - hi)
-                    _scatter_bounds(p, z_grid, psi_grid, rmin, rmax)
-                    changed = True
-                if changed:
-                    count += 1
-            if count:
-                group_ext[name] = {
-                    "n": count, "n_total": len(pts), "max_need_m": round(float(max_dr), 4),
-                    "max_psi_need_deg": round(float(max_psi), 4), "max_z_need_m": round(float(max_dz), 4),
-                }
-        if group_ext:
-            extensions[f"{key[0]}/{key[1]}"] = group_ext
-    rmin = np.maximum(MIN_RADIUS_M, rmin)
-    rmax = np.maximum(rmax, rmin)
-    return rmin, rmax, pmin, pmax, extensions
-
-
 def _blur(arr: np.ndarray, iters: int, axis: int) -> np.ndarray:
     out = arr.copy()
     for _ in range(iters):
@@ -381,18 +337,12 @@ def build_table() -> dict:
     z_grid = np.linspace(z_min, z_max, NZ)
     psi_grid = np.linspace(psi_lo, psi_hi, NP)
     rmin, rmax, pmin, pmax = _training_base(all_train, z_grid, psi_grid)
-    skills = skill_targets()
-    rmin, rmax, pmin, pmax, extensions = _extend_for_skills(
-        skills, z_grid, psi_grid, rmin, rmax, pmin, pmax
-    )
-    support = [all_train] + [pts for groups in skills.values() for pts in groups.values()]
-    support = np.vstack(support)
     rmin = _blur(_blur(rmin, BZ, 0), BP, 1)
     rmax = _blur(_blur(rmax, BZ, 0), BP, 1)
     pmin = _blur1d(pmin, PSI_BLUR)
     pmax = _blur1d(pmax, PSI_BLUR)
     rmin, rmax, pmin, pmax = _enforce_support(
-        support, z_grid, psi_grid, rmin, rmax, pmin, pmax, psi_lo, psi_hi
+        all_train, z_grid, psi_grid, rmin, rmax, pmin, pmax, psi_lo, psi_hi
     )
     for _ in range(OUT_PASSES):
         rmax = np.maximum(rmax, _blur(_blur(rmax, 1, 1), 1, 0))
@@ -408,8 +358,8 @@ def build_table() -> dict:
     return {
         "z_grid": z_grid, "psi_grid": psi_grid, "r_min": rmin, "r_max": rmax,
         "psi_min_deg": pmin, "psi_max_deg": pmax,
-        "extensions": extensions,
-        "training_points": training, "skill_points": skills,
+        "extensions": {},
+        "training_points": training, "skill_points": {},
     }
 
 
@@ -422,18 +372,9 @@ def write_config(path: Path, table: dict) -> None:
         "# Built from TRAINING targets only (outputs/whole_body_v3/target_pool.npz, arm-aware",
         "# reachable pose set balls, look/stowed/zero poses); gaps between training height bands are",
         "# linearly filled per direction, with no extension beyond training heights/directions.",
-        "# Rebuild with policy/locomotion/bodies/build_command_guard.py. Skill extensions needed:",
+        "# Rebuild with policy/locomotion/bodies/build_command_guard.py. Built from training targets only;",
+        "# skill targets must stay inside the training envelope.",
     ]
-    if table["extensions"]:
-        for key in sorted(table["extensions"]):
-            for name, info in table["extensions"][key].items():
-                lines.append(
-                    f"#   {key} {name}: {info['n']}/{info['n_total']} pts outside, "
-                    f"max r need {info['max_need_m']:.4f} m, max psi need "
-                    f"{info['max_psi_need_deg']:.3f} deg, max z need {info['max_z_need_m']:.4f} m"
-                )
-    else:
-        lines.append("#   none")
     lines += [
         "schema: 3",
         "reachable:",
@@ -462,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"wrote {args.output} ({args.output.stat().st_size} bytes, "
           f"{table['z_grid'].size}x{table['psi_grid'].size} table, "
           f"r {table['r_min'].min():.3f}..{table['r_max'].max():.3f} m, "
-          f"skill extension groups {len(table['extensions'])})")
+          "built from training targets only)")
     return 0
 
 

@@ -13,6 +13,7 @@ from typing import Any
 import numpy as np
 import yaml
 
+from common.cerberus_description.sensors.arm_camera_config import policy_look_pose_joints
 from common.cerberus_description.go2_arx5_spec import (
     ARX5_ARM_JOINTS,
     GO2_ARX5_TCP_PRIM_REL_PATH,
@@ -111,13 +112,12 @@ def load_tilt_threshold_deg() -> float:
 
 def look_pose_joints(skill: str) -> list[float]:
     data = yaml.safe_load(CAMERA_CONFIG_PATH.read_text(encoding="utf-8")) or {}
+    starts = data.get("skill_start_poses") or {}
     poses = data.get("look_poses") or {}
     key = LOOK_POSE_KEY[skill]
-    if key not in poses:
+    if key not in starts and key not in poses:
         key = LOOK_POSE_FALLBACK[skill]
-    if key not in poses:
-        raise KeyError(f"policy_camera.yaml has no look pose for {skill!r}")
-    values = [float(v) for v in poses[key]]
+    values = policy_look_pose_joints(key, config=data)
     if len(values) != len(ARX5_ARM_JOINTS):
         raise ValueError(f"look pose {key!r} must have {len(ARX5_ARM_JOINTS)} joints")
     return values
@@ -195,6 +195,20 @@ def _proxy_numpy(value: Any) -> np.ndarray:
     return np.asarray(torch_value)
 
 
+def _video_frame_batch(cam: Any, num_envs: int) -> np.ndarray:
+    """Read one TiledCamera RGB output as an (N, H, W, 3) uint8 batch."""
+    raw = _proxy_numpy(cam.data.output["rgb"])
+    if raw.ndim == 5:
+        raw = raw[:, :, :, 0, :]
+    if not np.issubdtype(raw.dtype, np.uint8):
+        scale = 255.0 if float(raw.max(initial=0.0)) <= 1.0001 else 1.0
+        raw = np.clip(raw * scale, 0, 255).astype(np.uint8)
+    out = np.ascontiguousarray(raw[..., :3])
+    if out.ndim != 4 or out.shape[0] != int(num_envs):
+        raise ValueError(f"video camera rgb shape {out.shape} is not ({int(num_envs)}, H, W, 3)")
+    return out
+
+
 def _new_weight_estimator(enabled: bool) -> Any:
     """Build the weight estimator the same way weight_delay_test.py does."""
     path = REPO_ROOT / "policy/locomotion/bodies/weight_estimator.py"
@@ -211,9 +225,26 @@ def _new_weight_estimator(enabled: bool) -> Any:
     return module.WeightEstimator(cfg)
 
 
+def apply_episode_length(env_cfg: Any, skill_cfg: Mapping[str, Any]) -> None:
+    """Extend an env's episode_length_s so settle + skill steps + margin fit, never shortening it."""
+    sim = getattr(env_cfg, "sim", None)
+    sim_dt = 0.0 if sim is None else float(getattr(sim, "dt", 0.0))
+    decimation = int(getattr(env_cfg, "decimation", 1) or 1)
+    step_dt = sim_dt * decimation
+    if step_dt <= 0.0:
+        return
+    required = (
+        float(skill_cfg["settle_time_s"])
+        + int(skill_cfg["max_episode_steps"]) * step_dt
+        + float(skill_cfg["episode_length_margin_s"])
+    )
+    env_cfg.episode_length_s = max(float(getattr(env_cfg, "episode_length_s", 0.0)), required)
+
+
 def configure_scene_cfg(
     env_cfg: Any, skill: str, layouts: Sequence[Mapping[str, Any]], camera_resolution: int | None = None,
-    object_mass_kg: float | None = None,
+    object_mass_kg: float | None = None, object_friction: float | None = None,
+    video_mode: str | None = None,
 ) -> None:
     """Add the skill object, counter, wrist camera, and finger sensors to the scene cfg."""
     import isaaclab.sim as sim_utils
@@ -249,6 +280,11 @@ def configure_scene_cfg(
                     mass=float(spec["mass_kg"]) if object_mass_kg is None else float(object_mass_kg)
                 ),
                 collision_props=sim_utils.CollisionPropertiesCfg(),
+                **(
+                    {"physics_material": sim_utils.RigidBodyMaterialCfg(
+                        static_friction=float(object_friction), dynamic_friction=float(object_friction))}
+                    if object_friction is not None else {}
+                ),
             ),
         )
         if skill in ("counter_pick", "pick_place"):
@@ -316,8 +352,9 @@ def configure_scene_cfg(
                 filter_prim_paths_expr=[obj_expr],
             ),
         )
+    mode = "small" if video_mode is None else str(video_mode)
     video_cfg = (load_env_config().get("video") or {})
-    if bool(video_cfg.get("enabled", False)):
+    if mode == "small" and bool(video_cfg.get("enabled", False)):
         from common.cerberus_description.sensors.arm_camera_config import look_at_quat_xyzw
 
         eye = tuple(float(v) for v in video_cfg["eye_xyz"])
@@ -338,6 +375,34 @@ def configure_scene_cfg(
                 pos=eye, rot=look_at_quat_xyzw(eye, target), convention="ros"
             ),
         )
+    elif mode == "big":
+        from policy.manipulation.demo_collection import skill_videos
+
+        video_views = skill_videos.load_config()
+        for view, attr in (("robot", "video_cam_robot"), ("hand", "video_cam_hand")):
+            cam = skill_videos.view_camera(video_views, skill, view)
+            setattr(
+                cfg.scene,
+                attr,
+                TiledCameraCfg(
+                    prim_path=f"{{ENV_REGEX_NS}}/VideoCam_{view}",
+                    update_period=0.0,
+                    height=int(cam["height"]),
+                    width=int(cam["width"]),
+                    data_types=["rgb"],
+                    spawn=sim_utils.PinholeCameraCfg(
+                        focal_length=float(cam["focal_length"]),
+                        focus_distance=400.0,
+                        horizontal_aperture=float(cam["horizontal_aperture"]),
+                        clipping_range=tuple(cam["clipping_range"]),
+                    ),
+                    offset=CameraCfg.OffsetCfg(
+                        pos=tuple(cam["eye_xyz"]), rot=tuple(cam["quat_xyzw"]), convention="ros"
+                    ),
+                ),
+            )
+    elif mode not in ("off", "small", "big"):
+        raise ValueError(f"video_mode must be small, big or off, got {video_mode!r}")
     # LiDAR/scanners stay on the body mesh, so skill objects never appear in scans.
     cfg.scene.num_envs = len(layouts)
 
@@ -379,17 +444,29 @@ class RealSkillEnv:
         self.object_mass_kg = None if object_mass is None else float(object_mass)
         if self.object_mass_kg is not None and not self.object_mass_kg > 0.0:
             raise ValueError(f"object_mass_kg must be > 0, got {self.object_mass_kg!r}")
+        object_friction = getattr(args, "object_friction", None)
+        self.object_friction = None if object_friction is None else float(object_friction)
+        if self.object_friction is not None and not self.object_friction > 0.0:
+            raise ValueError(f"object_friction must be > 0, got {self.object_friction!r}")
         self.guard = None
         if self.command_guard_arg == "on":
             from policy.interfaces.command_guard import CommandGuard
 
             self.guard = CommandGuard()
+        self.video_mode = str(getattr(args, "video_mode", "small"))
+        if self.video_mode not in ("small", "big", "off"):
+            raise ValueError(f"video_mode must be small, big or off, got {self.video_mode!r}")
 
         def configure(cfg: Any) -> None:
             card_path = _body_card_path(str(args.body))
             if card_path is not None and hasattr(common, "apply_card_config"):
                 common.apply_card_config(cfg, common.load_card(str(args.body)))
-            configure_scene_cfg(cfg, self.skill, self.layouts, object_mass_kg=self.object_mass_kg)
+            configure_scene_cfg(
+                cfg, self.skill, self.layouts,
+                object_mass_kg=self.object_mass_kg, object_friction=self.object_friction,
+                video_mode=self.video_mode,
+            )
+            apply_episode_length(cfg, self.env_cfg)
             # The locomotion "flat" ground has 2-6 cm bumps; objects need an even floor.
             for terrain in cfg.scene.terrain.terrain_generator.sub_terrains.values():
                 terrain.apply_roughness = False
@@ -417,12 +494,31 @@ class RealSkillEnv:
             self.plate_asset = self.raw_env.scene["plate"] if self.skill == "pick_place" else None
         self.camera = self.raw_env.scene["wrist_cam"]
         self.video_cfg = dict(self.env_cfg.get("video") or {})
-        self.video_env_ids = [
-            int(v) for v in self.video_cfg.get("env_ids", []) if 0 <= int(v) < self.num_envs
-        ]
         self.video_cam = None
-        if bool(self.video_cfg.get("enabled", False)):
+        self.video_cams: dict[str, Any] = {}
+        self.video_views: dict[str, dict[str, Any]] = {}
+        if self.video_mode == "small" and bool(self.video_cfg.get("enabled", False)):
+            self.video_env_ids = [
+                int(v) for v in self.video_cfg.get("env_ids", []) if 0 <= int(v) < self.num_envs
+            ]
             self.video_cam = self.raw_env.scene["video_cam"]
+        elif self.video_mode == "big":
+            from policy.manipulation.demo_collection import skill_videos
+
+            self.video_env_ids = list(range(self.num_envs))
+            self.video_views = skill_videos.load_config()
+            self.video_cams = {
+                "robot": self.raw_env.scene["video_cam_robot"],
+                "hand": self.raw_env.scene["video_cam_hand"],
+            }
+        else:
+            self.video_env_ids = []
+        self._video_latest: dict[int, dict[str, np.ndarray]] = {}
+        self._video_checks: dict[int, dict[str, dict[str, np.ndarray]]] = {}
+        self._video_grasp_seen: set[int] = set()
+        self.video_check_paths: list[str] = []
+        raw_out = getattr(args, "out", None)
+        self.video_out_dir = (Path(str(raw_out)).parent / "videos") if raw_out else None
         self.finger_sensors = (
             self.raw_env.scene["finger_left_sensor"],
             self.raw_env.scene["finger_right_sensor"],
@@ -472,6 +568,177 @@ class RealSkillEnv:
         )
         self.body_obs: Any = None
         self.ids = torch.arange(self.num_envs, dtype=torch.long, device=self.device)
+
+    def set_layouts(self, layouts: Sequence[Mapping[str, Any]]) -> None:
+        """Replace the active layouts before a reset; extra envs repeat the last layout."""
+        converted = [env_local_layout(self.skill, lay) for lay in layouts]
+        if not converted:
+            raise ValueError("at least one layout is required")
+        if len(converted) > self.num_envs:
+            raise ValueError(f"{len(converted)} layouts for {self.num_envs} envs")
+        while len(converted) < self.num_envs:
+            converted.append(converted[-1])
+        self.layouts = converted
+        if self.skill == "drawer":
+            self.initial_object_quats = np.tile(np.array([0.0, 0.0, 0.0, 1.0]), (self.num_envs, 1))
+        else:
+            self.initial_object_quats = np.array(
+                [
+                    scenes.object_quat_xyzw(str(lay["object"]), float(lay["object_yaw"]))
+                    for lay in self.layouts
+                ],
+                dtype=float,
+            )
+
+    def _capture_object_base(self) -> None:
+        asset = self.object_asset
+        if not all(hasattr(asset, name) for name in ("set_masses_index", "set_inertias_index")):
+            raise RuntimeError("object asset cannot set mass/inertia (set_masses_index/set_inertias_index missing)")
+        if not all(hasattr(asset.data, name) for name in ("body_mass", "body_inertia")):
+            raise RuntimeError("object asset has no body_mass/body_inertia data")
+        view = getattr(asset, "root_view", None)
+        if view is None or not hasattr(view, "get_material_properties") \
+                or not hasattr(view, "set_material_properties"):
+            raise RuntimeError("object asset has no root_view material properties API")
+        if not hasattr(self, "_base_object_mass"):
+            mass = _proxy_numpy(asset.data.body_mass).astype(np.float32)
+            if mass.ndim == 1:
+                mass = mass[:, None]
+            inertia = _proxy_numpy(asset.data.body_inertia).astype(np.float32)
+            if inertia.ndim in (1, 2):
+                inertia = inertia.reshape(inertia.shape[0], 1, -1)
+            self._base_object_mass = mass[:, 0].copy()
+            self._base_object_inertia = inertia.copy()
+        if not hasattr(self, "_base_object_friction"):
+            import warp as wp
+
+            mats = wp.to_torch(view.get_material_properties())
+            if mats.ndim < 3:
+                mats = mats.unsqueeze(1)
+            self._base_object_friction = mats[:, 0, 0].detach().cpu().numpy().astype(float).copy()
+
+    def _read_friction(self) -> np.ndarray:
+        asset = self.object_asset
+        view = getattr(asset, "root_view", None)
+        if view is None or not hasattr(view, "get_material_properties"):
+            raise RuntimeError("object asset has no root_view material properties API")
+        import warp as wp
+
+        mats = wp.to_torch(view.get_material_properties())
+        if mats.ndim < 3:
+            mats = mats.unsqueeze(1)
+        return mats[:, 0, :2].detach().cpu().numpy().astype(float).copy()
+
+    def _read_masses(self) -> np.ndarray:
+        asset = self.object_asset
+        if not hasattr(asset.data, "body_mass"):
+            raise RuntimeError("object asset has no body_mass data")
+        mass = _proxy_numpy(asset.data.body_mass).astype(np.float32)
+        if mass.ndim == 1:
+            mass = mass[:, None]
+        return mass[:, 0].copy()
+
+    def set_object_physics(self, masses: Sequence[float | None] | None = None,
+                           frictions: Sequence[float | None] | None = None) -> None:
+        """Apply absolute per-env object mass/friction and read both back; raise on mismatch."""
+        if self.object_asset is None:
+            values = list(masses or []) + list(frictions or [])
+            if any(v is not None for v in values):
+                raise RuntimeError("this scene has no skill object for mass/friction overrides")
+            self.applied_object_mass_kg = None
+            self.applied_object_friction = None
+            return
+        self._capture_object_base()
+        n = self.num_envs
+        mass_vals = None
+        if masses is not None:
+            values = [None if v is None else float(v) for v in masses]
+            mass_vals = []
+            for i in range(n):
+                value = values[i] if i < len(values) else None
+                if value is not None and not value > 0.0:
+                    raise ValueError(f"object mass must be > 0, got {value!r}")
+                mass_vals.append(float(self._base_object_mass[i]) if value is None else value)
+            self._set_object_masses(list(range(n)), mass_vals)
+            readback_mass = self._read_masses()
+            for i, wanted in enumerate(mass_vals):
+                got = float(readback_mass[i])
+                if not abs(got - wanted) <= max(1e-4, 1e-3 * wanted):
+                    raise RuntimeError(f"object mass readback mismatch env {i}: wanted {wanted}, got {got}")
+            self.applied_object_mass_kg = mass_vals
+        elif not hasattr(self, "applied_object_mass_kg"):
+            self.applied_object_mass_kg = [float(v) for v in self._base_object_mass[:n]]
+        friction_vals = None
+        if frictions is not None:
+            values = [None if v is None else float(v) for v in frictions]
+            friction_vals = []
+            for i in range(n):
+                value = values[i] if i < len(values) else None
+                if value is not None and not value > 0.0:
+                    raise ValueError(f"object friction must be > 0, got {value!r}")
+                friction_vals.append(float(self._base_object_friction[i]) if value is None else value)
+            self._set_object_friction(list(range(n)), friction_vals)
+            readback = self._read_friction()
+            for i, wanted in enumerate(friction_vals):
+                got_static, got_dynamic = float(readback[i, 0]), float(readback[i, 1])
+                if not (abs(got_static - wanted) <= max(1e-4, 1e-3 * wanted)
+                        and abs(got_dynamic - wanted) <= max(1e-4, 1e-3 * wanted)):
+                    raise RuntimeError(
+                        f"object friction readback mismatch env {i}: wanted {wanted}, "
+                        f"got static {got_static} dynamic {got_dynamic}")
+            self.applied_object_friction = friction_vals
+        elif not hasattr(self, "applied_object_friction"):
+            self.applied_object_friction = [float(v) for v in self._base_object_friction[:n]]
+
+    def read_object_physics(self) -> dict[str, Any]:
+        """Current per-env object mass/friction readback (empty lists when the scene has no object)."""
+        if self.object_asset is None:
+            return {"mass_kg": [], "friction": []}
+        if not hasattr(self, "_base_object_mass"):
+            self._capture_object_base()
+        friction = self._read_friction()
+        return {"mass_kg": [float(v) for v in self._read_masses()[: self.num_envs]],
+                "friction": [float(v) for v in friction[: self.num_envs, 0]]}
+
+    def _set_object_masses(self, env_ids: list[int], masses: list[float]) -> None:
+        asset = self.object_asset
+        if not all(hasattr(asset, name) for name in ("set_masses_index", "set_inertias_index")):
+            raise RuntimeError("object asset cannot set mass/inertia")
+        torch = self.torch
+        ids = torch.tensor(env_ids, dtype=torch.long, device=self.device)
+        body_ids = torch.tensor([0], dtype=torch.long, device=self.device)
+        if not hasattr(self, "_base_object_inertia"):
+            self._capture_object_base()
+        base_mass = np.asarray(self._base_object_mass, dtype=np.float32)[env_ids]
+        base_inertia = np.asarray(self._base_object_inertia, dtype=np.float32)[env_ids]
+        ratio = np.asarray(masses, dtype=np.float32) / np.clip(base_mass, 1e-6, None)
+        new_inertia = base_inertia * ratio[:, None, None]
+        new_mass = torch.tensor(masses, dtype=torch.float32, device=self.device).unsqueeze(-1)
+        asset.set_masses_index(masses=new_mass, body_ids=body_ids, env_ids=ids)
+        asset.set_inertias_index(
+            inertias=torch.as_tensor(new_inertia, dtype=torch.float32, device=self.device),
+            body_ids=body_ids, env_ids=ids,
+        )
+
+    def _set_object_friction(self, env_ids: list[int], frictions: list[float]) -> None:
+        asset = self.object_asset
+        view = getattr(asset, "root_view", None)
+        if view is None or not hasattr(view, "get_material_properties") \
+                or not hasattr(view, "set_material_properties"):
+            raise RuntimeError("object asset has no root_view material properties API")
+        import warp as wp
+
+        materials = wp.to_torch(view.get_material_properties()).clone()
+        if materials.ndim == 2:
+            materials = materials.unsqueeze(1)
+        for i, value in zip(env_ids, frictions):
+            materials[i, :, 0] = float(value)
+            materials[i, :, 1] = float(value)
+        all_ids = self.torch.arange(materials.shape[0], dtype=self.torch.int32, device="cpu")
+        view.set_material_properties(
+            wp.from_torch(materials.to("cpu", dtype=self.torch.float32).contiguous(), dtype=wp.float32),
+            wp.from_torch(all_ids, dtype=wp.int32),
+        )
 
     def _measure_object_bbox(self) -> dict[str, Any] | None:
         """Read the spawned object's mesh bounding box from the USD stage and compare with spec."""
@@ -578,15 +845,21 @@ class RealSkillEnv:
         rgb_proxy = self.camera.data.output["rgb"]
         rgb_raw = _proxy_numpy(rgb_proxy)
         rgb = self._rgb_to_uint8_batch(rgb_raw)
-        extra = {}
+        extra: dict[str, Any] = {}
         if self.video_cam is not None:
-            video_raw = _proxy_numpy(self.video_cam.data.output["rgb"])
-            if video_raw.ndim == 5:
-                video_raw = video_raw[:, :, :, 0, :]
-            if not np.issubdtype(video_raw.dtype, np.uint8):
-                video_raw = np.clip(video_raw * 255.0 if float(video_raw.max(initial=0.0)) <= 1.0001 else video_raw, 0, 255).astype(np.uint8)
-            video = np.ascontiguousarray(video_raw[..., :3])
+            video = _video_frame_batch(self.video_cam, self.num_envs)
             extra["video_rgb"] = {i: video[i].copy() for i in self.video_env_ids}
+        elif self.video_cams:
+            from policy.manipulation.demo_collection import skill_videos
+
+            views = {name: _video_frame_batch(cam, self.num_envs) for name, cam in self.video_cams.items()}
+            composed = {}
+            for i in self.video_env_ids:
+                self._video_latest[i] = {name: frame[i].copy() for name, frame in views.items()}
+                composed[i] = skill_videos.compose_side_by_side(
+                    self._video_latest[i]["robot"], self._video_latest[i]["hand"]
+                )
+            extra["video_rgb"] = composed
         state = {
             "object_pos_heading": obj_h,
             "object_pos_world": obj_w,
@@ -714,6 +987,14 @@ class RealSkillEnv:
             eye, target = (torch.tensor(self.video_cfg[key], dtype=torch.float32, device=self.device)
                            for key in ("eye_xyz", "target_xyz"))
             self.video_cam.set_world_poses_from_view(origins_t + eye, origins_t + target)
+        elif self.video_cams:
+            from policy.manipulation.demo_collection import skill_videos
+
+            for view, cam in self.video_cams.items():
+                spec = skill_videos.view_camera(self.video_views, self.skill, view)
+                eye = torch.tensor(spec["eye_xyz"], dtype=torch.float32, device=self.device)
+                target = torch.tensor(spec["target_xyz"], dtype=torch.float32, device=self.device)
+                cam.set_world_poses_from_view(origins_t + eye, origins_t + target)
         self.raw_env.scene.write_data_to_sim()
         self.raw_env.sim.forward()
         self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))
@@ -754,7 +1035,13 @@ class RealSkillEnv:
                 self.raw_env.sim.render()
             self.raw_env.scene.update(dt=float(self.raw_env.cfg.sim.dt))
             state = self._read_state()
-            if any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]) or time.monotonic() > deadline:
+            wrist_ok = any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"])
+            video_ok = not self.video_cams or all(
+                int(np.ptp(frame)) > 0
+                for i in self.video_env_ids
+                for frame in self._video_latest.get(i, {}).values()
+            )
+            if (wrist_ok and video_ok) or time.monotonic() > deadline:
                 break
             _stand(5)
             self.raw_env.episode_length_buf[:] = 0  # a long wait must not run into the episode time limit
@@ -779,6 +1066,16 @@ class RealSkillEnv:
             raise RuntimeError("camera frame contains non-finite values")
         if not any(int(np.ptp(frame)) > 0 for frame in state["wrist_cam_rgb"]):
             raise RuntimeError("first camera frame is constant (renderer/camera not working)")
+        if self.video_cams:
+            self._video_checks = {}
+            self._video_grasp_seen = set()
+            self.video_check_paths = []
+            for i in self.video_env_ids:
+                views = self._video_latest.get(i)
+                if views is None:
+                    raise RuntimeError(f"video env {i} has no camera frames after reset")
+                self._video_checks[i] = {"start": views}
+                self._video_save_stage(i, "start", views)
         if self.guard is not None:
             self.guard.reset(
                 None,
@@ -870,10 +1167,58 @@ class RealSkillEnv:
         fallen = env_fall | terminated_np | (tilt_pre > self.tilt_deg)
         self.body_obs = self._obs_to_body_obs(obs)
         state = self._read_state()
+        if self.video_cams:
+            contact = np.asarray(state.get("finger_contact"), dtype=bool)
+            for i in self.video_env_ids:
+                if i not in self._video_grasp_seen and contact.ndim == 2 and bool(np.all(contact[i])):
+                    views = self._video_latest.get(i)
+                    if views is not None:
+                        self._video_checks.setdefault(i, {})["grasp"] = views
+                        self._video_grasp_seen.add(i)
+                        self._video_save_stage(i, "grasp", views)
         per_env = [self._per_env_state(state, i) for i in range(n)]
         for i in range(n):
             per_env[i]["robot_fallen"] = bool(fallen[i])
         return per_env, fallen
+
+    def _video_save_stage(self, env_index: int, stage: str, views: Mapping[str, np.ndarray]) -> list[str]:
+        """Refuse blank view stills and save one PNG per camera view for start, grasp and end."""
+        from policy.manipulation.demo_collection import skill_videos
+
+        if not self.video_cams:
+            return []
+        if self.video_out_dir is None:
+            raise RuntimeError("video mode big needs args.out so PNG checks have a directory")
+        seed = self.layouts[int(env_index)].get("seed", int(env_index))
+        out_dir = Path(self.video_out_dir) / "checks"
+        paths: list[str] = []
+        for view in ("robot", "hand"):
+            frame = views.get(view)
+            if frame is None:
+                raise RuntimeError(f"video env {env_index} stage {stage} missing {view} view")
+            name = f"{self.skill}_seed{seed}_{stage}_{view}.png"
+            skill_videos.check_frame_not_blank(frame, name)
+            path = out_dir / name
+            skill_videos.write_png(path, frame)
+            paths.append(str(path))
+        self.video_check_paths.extend(paths)
+        return paths
+
+    def video_end_checks(self, env_index: int) -> list[str]:
+        """Save the end-of-replay stills for one env and return their paths."""
+        if not self.video_cams:
+            return []
+        i = int(env_index)
+        views = self._video_latest.get(i)
+        if views is None:
+            raise RuntimeError(f"video env {i} has no camera frames for the end check")
+        checks = self._video_checks.setdefault(i, {})
+        checks["end"] = views
+        paths = self._video_save_stage(i, "end", views)
+        if i not in self._video_grasp_seen:
+            checks["grasp"] = views
+            paths += self._video_save_stage(i, "grasp", views)
+        return paths
 
     def close(self) -> None:
         try:
@@ -892,13 +1237,43 @@ def make_experts(
 
     if skill == "drawer":
         return _drawer_demo().make_experts(layouts, expert_cfg, params, nominal_height)
+    if skill == "grip_test":
+        import inspect
+
+        from policy.manipulation.skills.object_lift import grip_test as grip_mod
+
+        maker = grip_mod.make_grip_test_expert
+        accepts = set(inspect.signature(maker).parameters)
+        experts = []
+        for lay in layouts:
+            env_layout = env_local_layout(skill, lay)
+            spec = scenes.OBJECT_SPECS[env_layout["object"]]
+            support_heading = float(env_layout["support_z"]) - float(nominal_height)
+            kwargs: dict[str, Any] = {
+                "expert_cfg": expert_cfg,
+                "params": params,
+                "seed": int(lay["seed"]),
+                "object_yaw": float(env_layout["object_yaw_heading"]),
+                "object_size": spec["size_m"],
+                "object_shape": spec["shape"],
+                "support_z": support_heading,
+                "nominal_height": nominal_height,
+                "skill": str(lay.get("layout_skill", env_layout.get("layout_skill", skill))),
+                "chooser_cfg": chooser_cfg,
+                "upright_quat": spec.get("upright_quat_xyzw"),
+            }
+            call_kwargs = {k: v for k, v in kwargs.items() if k in accepts}
+            if "layout" in accepts:
+                call_kwargs["layout"] = lay
+            experts.append(maker(**call_kwargs))
+        return experts
 
     experts = []
     if skill == "pick_place":
         from policy.manipulation.skills.pick_place.experts.scripted_expert import PickPlaceExpert
 
     for lay in layouts:
-        env_layout = env_local_layout(skill, lay)
+        env_layout = env_local_layout(str(lay.get("layout_skill", skill)), lay)
         spec = scenes.OBJECT_SPECS[env_layout["object"]]
         support_heading = float(env_layout["support_z"]) - float(nominal_height)
         obstacles = (
@@ -916,6 +1291,7 @@ def make_experts(
                     support_z=support_heading,
                     obstacles=obstacles,
                     chooser_cfg=chooser_cfg,
+                    upright_quat=spec.get("upright_quat_xyzw"),
                 )
             )
         else:
@@ -929,8 +1305,9 @@ def make_experts(
                     support_z=support_heading,
                     obstacles=obstacles,
                     nominal_height=nominal_height,
-                    skill=skill,
+                    skill=str(lay.get("layout_skill", skill)),
                     chooser_cfg=chooser_cfg,
+                    upright_quat=spec.get("upright_quat_xyzw"),
                 )
             )
     return experts

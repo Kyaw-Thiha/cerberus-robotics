@@ -26,7 +26,7 @@ MULTI_MESH_CLASS = (
     "policy.locomotion.plugins.jeplo_lab3.env.sensor.mid360_multi_mesh_raycaster:"
     "Mid360MultiMeshRayCaster"
 )
-VARIANT_NAMES: tuple[str, ...] = ("teacher_path", "script")
+VARIANT_NAMES: tuple[str, ...] = ("teacher_path", "grip_test", "script")
 
 
 def load_config(path: str | Path | None = None) -> dict[str, Any]:
@@ -227,11 +227,8 @@ def configure_lidar(scene: Any) -> None:
     old = scene.mid360
     targets = lidar_target_list()
     mesh_prim_paths: list[Any] = [targets["static"][0]]
-    for prim in targets["static"][1:]:
-        mesh_prim_paths.append(
-            MultiMeshRayCasterCfg.RaycastTargetCfg(prim_expr=prim, track_mesh_transforms=False)
-        )
-    for prim in targets["tracked"]:
+    # The cabinet body is an articulation link whose pose reset writes to PhysX only, so read it live.
+    for prim in targets["static"][1:] + targets["tracked"]:
         mesh_prim_paths.append(MultiMeshRayCasterCfg.RaycastTargetCfg(prim_expr=prim, track_mesh_transforms=True))
     scene.mid360 = MultiMeshRayCasterCfg(
         prim_path=old.prim_path,
@@ -613,6 +610,8 @@ class DrawerScriptExpert:
     def __init__(self, layout: Mapping[str, Any], expert_cfg: Mapping[str, Any], params: Mapping[str, Any]):
         self.layout = dict(layout)
         self.cfg = dict(expert_cfg["script"])
+        self.variant = str(expert_cfg.get("variant", "script"))
+        self.grip_test = self.variant == "grip_test"
         self.control_dt_s = float(expert_cfg["control_dt_s"])
         self.open_threshold = float(params["open_threshold"])
         self.hold_time_s = float(params["hold_time_s"])
@@ -632,6 +631,41 @@ class DrawerScriptExpert:
         self._closed_quat_w = np.array([0.0, 0.0, 0.0, 1.0])
         self._axis_w = np.array([-1.0, 0.0, 0.0])
         self._pull_distance = 0.0
+        self.attempts = 1
+        self.object_slip_m: float | None = None
+        self._last_hold_depth_m: float | None = None
+        self._pull_stage = ""
+        self._stage_steps = 0
+        self._check_ref: np.ndarray | None = None
+        self._creep_ref: np.ndarray | None = None
+        self._slip_ref: np.ndarray | None = None
+        self._creep_regrips = 0
+        self._creep_squeeze_left = 0
+        self._hold_depth_possible_m = self._possible_hold_depth()
+        self._check_result_pending = False
+
+    def _possible_hold_depth(self) -> float:
+        from policy.manipulation.skills.object_lift import grasp_chooser as chooser
+
+        geo = chooser.load_robot_geometry()
+        col = load_config()["collision"]
+        front_gap = float(col["cabinet_front_x_closed_m"]) - float(col["handle_x_closed_m"])
+        shift_front = front_gap - float(self.cfg["min_fingertip_to_front_m"]) - geo.tip_front_m
+        shift_palm = (
+            geo.palm_offset_m - float(self.cfg["hold_clearance_m"])
+            - float(col["handle_half_extent_x_m"])
+        )
+        max_shift = max(0.0, min(shift_front, shift_palm))
+        return float(geo.tip_front_m + max_shift)
+
+    def diagnostics(self) -> dict[str, Any]:
+        return {
+            "hold_depth_m": None if self._last_hold_depth_m is None else float(self._last_hold_depth_m),
+            "hold_depth_possible_m": float(self._hold_depth_possible_m),
+            "object_slip_m": None if self.object_slip_m is None else float(self.object_slip_m),
+            "retries": int(max(0, self.attempts - 1)),
+            "fail_reason": self.failure_tag if self.done and not self.success else None,
+        }
 
     def _fail(self, tag: str) -> None:
         self.done = True
@@ -659,6 +693,60 @@ class DrawerScriptExpert:
         self._close_count = 0
         self._hold_count = 0
         self._started = True
+        self.attempts = 1
+        self.object_slip_m = None
+        self._last_hold_depth_m = None
+        self._pull_stage = ""
+        self._stage_steps = 0
+        self._check_ref = None
+        self._creep_ref = None
+        self._slip_ref = None
+        self._creep_regrips = 0
+        self._creep_squeeze_left = 0
+
+    def _live_quat(self, state: Mapping[str, Any]) -> np.ndarray:
+        handle_quat = quat_normalize(state["handle_quat"])
+        return quat_normalize(quat_mul(handle_quat, self.cfg["hand_quat_in_handle_frame_xyzw"]))
+
+    def _hand_rot(self, state: Mapping[str, Any]) -> np.ndarray:
+        quat = state.get("ee_quat")
+        if quat is None:
+            quat = self._live_quat(state)
+        return quat_to_matrix(quat_normalize(quat))
+
+    def _measure_depth(self, state: Mapping[str, Any], ee_pos: np.ndarray) -> float:
+        from policy.manipulation.skills.object_lift import grasp_chooser
+
+        handle_pos = np.asarray(state["handle_pos"], dtype=float).reshape(3)
+        handle_quat = quat_normalize(state["handle_quat"])
+        bar_axis = quat_to_matrix(handle_quat)[:, 0]
+        return float(grasp_chooser.hold_depth(
+            self._hand_rot(state), ee_pos, handle_pos, 0.0, np.zeros(3), "cylinder",
+            grasp_chooser.load_robot_geometry(), object_axis=bar_axis,
+        ))
+
+    def _current_relative(self, state: Mapping[str, Any], ee_pos: np.ndarray) -> np.ndarray:
+        """Handle position in the measured hand frame from the same-step measured poses."""
+        handle_pos = np.asarray(state["handle_pos"], dtype=float).reshape(3)
+        return self._hand_rot(state).T @ (handle_pos - ee_pos)
+
+    def _begin_retry(self, ee_pos: np.ndarray) -> None:
+        self.attempts += 1
+        self.object_slip_m = None
+        self.phase = "pregrasp"
+        self._phase_steps = 0
+        self._pull_stage = ""
+        self._stage_steps = 0
+        self._check_ref = None
+        self._creep_ref = None
+        self._slip_ref = None
+        self._creep_regrips = 0
+        self._creep_squeeze_left = 0
+        self._hold_count = 0
+        self._pull_distance = 0.0
+        self._path_pos = ee_pos.copy()
+        self._prev_cmd = ee_pos.copy()
+        self._integral = np.zeros(3)
 
     def _live_targets(self, state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         cfg = self.cfg
@@ -677,7 +765,10 @@ class DrawerScriptExpert:
 
     def _pull_target(self, state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         cfg = self.cfg
-        pos_w = self._closed_pos_w + self._axis_w * self._pull_distance
+        offset_world = quat_to_matrix(self._closed_quat_w) @ np.asarray(
+            cfg["grasp_offset_in_handle_frame_m"], dtype=float
+        ).reshape(3)
+        pos_w = self._closed_pos_w + offset_world + self._axis_w * self._pull_distance
         quat_w = quat_normalize(quat_mul(self._closed_quat_w, cfg["hand_quat_in_handle_frame_xyzw"]))
         return world_to_heading_pose(pos_w, quat_w, state)
 
@@ -698,6 +789,36 @@ class DrawerScriptExpert:
             self._path_pos = goal.copy()
         else:
             self._path_pos = self._path_pos + delta * (step / dist)
+
+    def _creep_update(
+        self, rel: np.ndarray, gripper: float,
+    ) -> tuple[float, bool]:
+        """Watch handle slip while pulling or holding; re-squeeze once (or fail in grip_test)."""
+        cfg = self.cfg
+        if self._creep_ref is None:
+            return gripper, False
+        if self._slip_ref is not None:
+            total = float(np.linalg.norm(rel - self._slip_ref))
+            self.object_slip_m = max(0.0 if self.object_slip_m is None else self.object_slip_m, total)
+        if self._creep_squeeze_left > 0:
+            self._creep_squeeze_left -= 1
+            if self._creep_squeeze_left == 0:
+                self._creep_ref = rel.copy()
+            return -1.0, False
+        err = float(np.linalg.norm(rel - self._creep_ref))
+        self.object_slip_m = max(0.0 if self.object_slip_m is None else self.object_slip_m, err)
+        limit = float(cfg["hold_check_slip_max_m"]) if self.grip_test else float(cfg["creep_slip_max_m"])
+        if err <= limit:
+            return gripper, False
+        if self.grip_test:
+            self._fail("slip")
+            return gripper, True
+        if self._creep_regrips >= int(cfg["creep_regrips"]):
+            self._fail("creep")
+            return gripper, True
+        self._creep_regrips += 1
+        self._creep_squeeze_left = max(1, round(float(cfg["creep_squeeze_s"]) / self.control_dt_s))
+        return -1.0, False
 
     def _command_pos(self, ee_pos: np.ndarray, dt: float) -> np.ndarray:
         cfg = self.cfg
@@ -759,25 +880,80 @@ class DrawerScriptExpert:
                     self._phase_steps = 0
                     self._refresh_closed_handle_world(state)
                     self._pull_distance = 0.0
+                    self._pull_stage = "settle"
+                    self._stage_steps = 0
+                    self._check_ref = None
+                    self._creep_ref = None
+                    self._creep_regrips = 0
+                    self._creep_squeeze_left = 0
+                    self._hold_count = 0
             elif self.phase == "pull":
                 gripper = -1.0
                 pull_pos, pull_quat = self._pull_target(state)
                 self._path_pos = pull_pos
                 cmd_quat = pull_quat
-                if float(ee_pos[0]) < float(cfg["back_up_hand_x_m"]):
-                    # The arm cannot pull further once the hand is at the chest, so the body backs away.
-                    base_lin_vel[0] = -float(cfg["back_up_speed_m_s"])
-                at_end = self._pull_distance >= float(cfg["max_pull_m"]) - 1e-9
-                if fraction >= (self.open_threshold if at_end else float(cfg["pull_target_fraction"])) - 1e-9:
-                    self.phase = "hold"
-                    self._phase_steps = 0
-                elif not at_end:  # at the end the hand gets until max_phase_steps to catch up
-                    self._pull_distance += float(cfg["pull_speed_m_s"]) * dt
+                rel = self._current_relative(state, ee_pos)
+                if not self._pull_stage:
+                    self._pull_stage = "pull"
+                if self._pull_stage == "settle":
+                    self._stage_steps += 1
+                    if self._stage_steps >= max(1, round(float(cfg["hold_check_settle_s"]) / dt)):
+                        self._check_ref = rel.copy()
+                        self._pull_stage = "check_pull"
+                        self._stage_steps = 0
+                        self._pull_distance = 0.0
+                elif self._pull_stage == "check_pull":
+                    self._pull_distance = min(
+                        float(cfg["hold_check_pull_m"]),
+                        self._pull_distance + float(cfg["pull_speed_m_s"]) * dt,
+                    )
+                    self._path_pos = self._pull_target(state)[0]
+                    if self._pull_distance >= float(cfg["hold_check_pull_m"]) - 1e-12:
+                        self._pull_stage = "check_wait"
+                        self._stage_steps = 0
+                elif self._pull_stage == "check_wait":
+                    self._path_pos = self._pull_target(state)[0]
+                    self._stage_steps += 1
+                    if self._stage_steps >= max(1, round(float(cfg["hold_check_wait_s"]) / dt)):
+                        slip = (
+                            float(np.linalg.norm(rel - self._check_ref))
+                            if self._check_ref is not None else float("inf")
+                        )
+                        self.object_slip_m = max(0.0 if self.object_slip_m is None else self.object_slip_m, slip)
+                        self._last_hold_depth_m = self._measure_depth(state, ee_pos)
+                        if slip <= float(cfg["hold_check_slip_max_m"]):
+                            self._creep_ref = rel.copy()
+                            self._slip_ref = rel.copy()
+                            self._pull_stage = "pull"
+                            self._stage_steps = 0
+                        elif self.attempts <= int(cfg["retry_limit"]):
+                            self._begin_retry(ee_pos)
+                            gripper = 1.0
+                        else:
+                            self._fail("slip")
+                elif self._pull_stage == "pull" and not self.done:
+                    squeezing = self._creep_squeeze_left > 0
+                    if not squeezing:
+                        if (not self.grip_test
+                                and float(ee_pos[0]) < float(cfg["back_up_hand_x_m"])
+                                - float(cfg["back_up_stop_margin_m"])):
+                            # The arm cannot pull further once the hand is at the chest, so the body backs away.
+                            base_lin_vel[0] = -float(cfg["back_up_speed_m_s"])
+                        at_end = self._pull_distance >= float(cfg["max_pull_m"]) - 1e-9
+                        if fraction >= (self.open_threshold if at_end
+                                        else float(cfg["pull_target_fraction"])) - 1e-9:
+                            self.phase = "hold"
+                            self._phase_steps = 0
+                        elif not at_end:  # at the end the hand gets until max_phase_steps to catch up
+                            self._pull_distance += float(cfg["pull_speed_m_s"]) * dt
+                    gripper, _ = self._creep_update(rel, gripper)
             elif self.phase == "hold":
                 gripper = -1.0
                 pull_pos, pull_quat = self._pull_target(state)
                 self._path_pos = pull_pos
                 cmd_quat = pull_quat
+                rel = self._current_relative(state, ee_pos)
+                gripper, _ = self._creep_update(rel, gripper)
             elif not self.done:
                 self._fail("lift")
             if not self.done and self.phase in ("pull", "hold"):
@@ -885,6 +1061,15 @@ class DrawerTeacherPathExpert:
         self.success = False
         self.failure_tag = None
 
+    def diagnostics(self) -> dict[str, Any]:
+        return {
+            "hold_depth_m": None,
+            "hold_depth_possible_m": None,
+            "object_slip_m": None,
+            "retries": 0,
+            "fail_reason": self.failure_tag if self.done and not self.success else None,
+        }
+
     def step(self, state: Mapping[str, Any]) -> DrawerCommand:
         if not self._started:
             self.reset(state)
@@ -953,7 +1138,7 @@ def variant_unavailable(variant: str, args: Any = None) -> str:
         name = _norm_variant(variant)
     except ValueError as exc:
         return str(exc)
-    if name == "script":
+    if name in ("script", "grip_test"):
         return ""
     path = teacher_path_location(args)
     if not path.is_file():
@@ -971,12 +1156,15 @@ def variant_unavailable(variant: str, args: Any = None) -> str:
 def load_variant_config(variant: str = "script", path: str | Path | None = None) -> dict[str, Any]:
     name = _norm_variant(variant)
     cfg = load_config(path)
+    script = dict(cfg["script"])
+    if name == "grip_test":
+        script["grip_test"] = True
     return {
         "variant": name,
         "control_dt_s": float(cfg["control_dt_s"]),
         "expert_every_k": int(cfg["expert_every_k"]),
         "record_every_k": int(cfg["record_every_k"]),
-        "script": dict(cfg["script"]),
+        "script": script,
         "teacher_path": dict(cfg["teacher_path"]),
     }
 

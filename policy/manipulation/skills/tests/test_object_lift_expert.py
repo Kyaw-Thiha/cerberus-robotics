@@ -43,7 +43,8 @@ class FakeSim:
     """Heading-frame fake hand/object simulator; optional first-order lag and constant bias."""
 
     def __init__(self, object_pos, ee_pos, *, tau_s=None, bias=None, fail_first_grasp=False,
-                 drop_during_lift=False, fallen_at=None):
+                 drop_during_lift=False, fallen_at=None, slip_on_check=False,
+                 slip_every_check=False, creep_after_lift=False):
         self.object_pos = np.asarray(object_pos, dtype=float).copy()
         self.ee_pos = np.asarray(ee_pos, dtype=float).copy()
         self.tau_s = tau_s
@@ -60,6 +61,14 @@ class FakeSim:
         self.start_z = float(self.object_pos[2])
         self.min_grasp_err = float("inf")
         self.max_dist = 0.1
+        self.slip_on_check = bool(slip_on_check)
+        self.slip_every_check = bool(slip_every_check)
+        self.creep_after_lift = bool(creep_after_lift)
+        self._check_slipped_once = False
+        self._in_check_slip = False
+        self._creep_offset = np.zeros(3)
+        self._creep_added = False
+        self._attach_offset = np.zeros(3)
 
     def state(self):
         contact = self.attached
@@ -88,9 +97,10 @@ class FakeSim:
             self.close_attempt += 1
         self.was_closing = closing
         slip = self.fail_first_grasp and self.close_attempt == 1
-        if closing and not slip and dist <= self.max_dist:
+        if closing and not self.attached and not slip and dist <= self.max_dist:
             self.attached = True
             self.ever_attached = True
+            self._attach_offset = self.object_pos - self.ee_pos
         elif not closing:
             self.attached = False
         if self.attached:
@@ -98,7 +108,23 @@ class FakeSim:
                 self.attached = False
                 self.dropped = True
             else:
-                self.object_pos = self.ee_pos.copy()
+                offset = self._creep_offset.copy()
+                if self.creep_after_lift and not self._creep_added and cmd.phase == "lift" \
+                        and self.object_pos[2] - self.start_z > 0.04:
+                    self._creep_added = True
+                    self._creep_offset = np.array([0.006, 0.0, 0.0])
+                    offset = self._creep_offset.copy()
+                in_check = cmd.phase in ("check_lift", "check_wait")
+                want_slip = (self.slip_every_check or (self.slip_on_check and not self._check_slipped_once))
+                if in_check and want_slip:
+                    self._in_check_slip = True
+                    self.object_pos = self.ee_pos + self._attach_offset + np.array([0.0, 0.005, 0.0])
+                else:
+                    if self._in_check_slip and not in_check:
+                        self._in_check_slip = False
+                        if not self.slip_every_check:
+                            self._check_slipped_once = True
+                    self.object_pos = self.ee_pos + self._attach_offset + offset
 
 
 def _make(mod, layout, seed=0, **sim_kwargs):
@@ -108,9 +134,12 @@ def _make(mod, layout, seed=0, **sim_kwargs):
     ee, _ = expert_mod.look_pose_target("floor_pick")
     sim = FakeSim(obj, ee, **sim_kwargs)
     sim.max_dist = float(params["max_grasp_distance_m"])
-    spec = scenes.OBJECT_SPECS[scenes.SKILL_OBJECTS["floor_pick" if mod is floor_success else "counter_pick"]]
+    skill = "floor_pick" if mod is floor_success else "counter_pick"
+    spec = scenes.OBJECT_SPECS[scenes.SKILL_OBJECTS[skill]]
     expert = expert_mod.ObjectLiftExpert(
-        cfg, params, seed=seed, object_yaw=layout["object_yaw"], yaw_mode=spec["grasp_yaw_mode"]
+        cfg, params, seed=seed, object_yaw=layout["object_yaw"], yaw_mode=spec["grasp_yaw_mode"],
+        object_size=spec["size_m"], object_shape=spec["shape"],
+        support_z=float(layout["support_z"]) - NOMINAL, skill=skill,
     )
     return expert, sim
 
@@ -148,14 +177,14 @@ def test_expert_retries_once_after_failed_grasp():
     assert out.attempts == 2
 
 
-def test_expert_fails_grasp_after_one_retry():
+def test_expert_fails_grasp_after_two_retries():
     layout = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[4])
     expert, sim = _make(floor_success, layout)
     sim.max_dist = 0.0
     out = _run(expert, sim)
     assert out.success is False
     assert out.failure_tag == "grasp"
-    assert out.attempts == 2
+    assert out.attempts == 3
 
 
 def test_expert_fails_drop_during_lift():
@@ -272,3 +301,91 @@ def test_first_order_lag_and_constant_bias_still_reach_grasp_within_1_cm_50_of_5
         if last is not None and last.done and min_descend_err <= 0.01:
             reached += 1
     assert reached == 50, f"reached {reached}/50"
+
+
+def test_good_hold_reports_diagnostics():
+    layout = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
+    spec = scenes.OBJECT_SPECS["tomato_soup_can"]
+    obj = _layout_heading(layout)
+    ee, _ = expert_mod.look_pose_target("floor_pick")
+    sim = FakeSim(obj, ee)
+    params = floor_success.load_strict_success()
+    sim.max_dist = float(params["max_grasp_distance_m"])
+    expert = expert_mod.ObjectLiftExpert(
+        expert_mod.load_expert_config(), params, seed=0, object_yaw=layout["object_yaw"],
+        yaw_mode=spec["grasp_yaw_mode"], object_size=spec["size_m"],
+        object_shape=spec["shape"], support_z=-0.38,
+    )
+    out = _run(expert, sim)
+    assert out.success is True
+    diag = expert.diagnostics()
+    assert set(diag) == {
+        "hold_depth_m", "hold_depth_possible_m", "object_slip_m", "retries", "fail_reason",
+    }
+    assert diag["hold_depth_m"] > 0.0
+    assert diag["hold_depth_possible_m"] > 0.0
+    assert diag["object_slip_m"] is not None and diag["object_slip_m"] <= 0.003
+    assert diag["retries"] == 0 and diag["fail_reason"] is None
+
+
+def test_slip_in_hold_check_leads_to_a_retry_and_then_succeeds():
+    layout = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
+    expert, sim = _make(floor_success, layout, slip_on_check=True)
+    out = _run(expert, sim)
+    assert out.success is True
+    assert out.attempts == 2
+    diag = expert.diagnostics()
+    assert diag["retries"] == 1 and diag["fail_reason"] is None
+    assert diag["object_slip_m"] is not None and diag["object_slip_m"] <= 0.003
+
+
+def test_third_failed_hold_check_ends_with_slip_fail_reason():
+    layout = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
+    expert, sim = _make(floor_success, layout, slip_every_check=True)
+    out = _run(expert, sim)
+    assert out.success is False
+    assert out.failure_tag == "slip"
+    assert out.attempts == 3
+    diag = expert.diagnostics()
+    assert diag["fail_reason"] == "slip" and diag["retries"] == 2
+
+
+def test_creep_triggers_one_regrip_and_then_succeeds():
+    layout = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
+    expert, sim = _make(floor_success, layout, creep_after_lift=True)
+    phases = []
+    last = None
+    for _ in range(4000):
+        last = expert.step(sim.state())
+        phases.append(expert.phase)
+        if last.done:
+            break
+        sim.step(last)
+    assert last is not None and last.success is True
+    assert expert.creep_regrips == 1
+    assert "creep_down" in phases and "release" in phases and "hold_wait" in phases
+    diag = expert.diagnostics()
+    assert diag["fail_reason"] is None and diag["retries"] == 0
+    assert diag["object_slip_m"] is not None and diag["object_slip_m"] <= 0.003
+
+
+def test_grip_test_expert_lifts_shakes_and_reports_slip():
+    from policy.manipulation.skills.object_lift import grip_test as grip_mod
+
+    layout = scenes.sample_layout("floor_pick", scenes.TEST_SEEDS[0])
+    obj = _layout_heading(layout)
+    ee, _ = expert_mod.look_pose_target("floor_pick")
+    sim = FakeSim(obj, ee)
+    sim.max_dist = 0.09
+    spec = scenes.OBJECT_SPECS["tomato_soup_can"]
+    expert = grip_mod.make_grip_test_expert(
+        expert_mod.load_expert_config(), None, seed=0, object_yaw=layout["object_yaw"],
+        object_size=spec["size_m"], object_shape=spec["shape"], support_z=-0.38,
+        nominal_height=0.38, skill="floor_pick",
+        chooser_cfg=expert_mod.chooser.load_chooser_config(), layout=layout,
+    )
+    out = _run(expert, sim, max_steps=3000)
+    assert out.success is True and out.failure_tag is None
+    diag = expert.diagnostics()
+    assert diag["object_slip_m"] is not None and diag["object_slip_m"] <= 0.003
+    assert diag["hold_depth_m"] > 0.0 and diag["fail_reason"] is None

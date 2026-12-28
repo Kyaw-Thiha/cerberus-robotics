@@ -1,0 +1,56 @@
+# Phase B unattended box queue: body tests and 256-robot speed checks (B1), ladder step 2
+# plus scored runs for the go-file skills on the chosen bodies (B2), then videos, coverage,
+# arm camera check and five floor-pick demos per body (B3).
+# Starts only when the hand-written go file is present and valid.
+queue: s27-box-queue
+version: 1
+requires_go_file: outputs/s27_status/go.yaml
+start_deadline_box_hour: 6.0
+stop_all_box_hour: 6.2
+sync:
+  r2_prefix: s27/box_a
+  checkpoint_dirs:
+    - ~/cerberus-robotics/outputs/s27_status/queue/runs
+jobs:
+  - id: B1
+    cmd: >-
+      bash -lc 'export CERBERUS_GO2_ARX5_USD="$HOME/cerberus-robotics/data/assets/go2_arx5/go2_arx5_fingers.usd";
+      exec python3 scripts/box/ladder.py phase-b b1 --work-dir {work_dir} --result {result}
+      --job-id B1 --device cuda:0'
+    needs: []
+    timeout_s: 3240
+    retries: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/B1.json
+    on_fail: continue
+    optional: false
+
+  - id: B2
+    cmd: >-
+      bash -lc 'export CERBERUS_GO2_ARX5_USD="$HOME/cerberus-robotics/data/assets/go2_arx5/go2_arx5_fingers.usd";
+      export CERBERUS_PHASE_B_RUN=1;
+      exec python3 scripts/box/ladder.py phase-b b2 --work-dir {work_dir} --result {result}
+      --job-id B2 --device cuda:0'
+    needs_finished: [B1]
+    timeout_s: 2880
+    retries: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/B2.json
+    on_fail: continue
+    optional: false
+
+  - id: B3
+    cmd: >-
+      bash -lc 'export CERBERUS_GO2_ARX5_USD="$HOME/cerberus-robotics/data/assets/go2_arx5/go2_arx5_fingers.usd";
+      exec python3 scripts/box/ladder.py phase-b b3 --work-dir {work_dir} --result {result}
+      --job-id B3 --device cuda:0'
+    needs_finished: [B2]
+    timeout_s: 1440
+    retries: 1
+    max_parallel_group: gpu
+    gpu_mem_gb: 16
+    result: results/B3.json
+    on_fail: continue
+    optional: false

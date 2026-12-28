@@ -10,14 +10,32 @@ from policy.manipulation.skills.articulated_open import env_cfg
 
 
 def test_cpu_import_has_no_heavy_libraries_and_make_env_cfg_requires_isaaclab():
-    assert "torch" not in sys.modules
-    assert env_cfg._HAS_ISAACLAB is False
+    import subprocess
+
+    root = Path(__file__).resolve().parents[5]
+    code = (
+        "import sys\n"
+        "from policy.manipulation.skills.articulated_open import env_cfg\n"
+        "assert 'torch' not in sys.modules, 'torch pulled in'\n"
+        "assert 'isaaclab' not in sys.modules, 'isaaclab pulled in'\n"
+        "assert env_cfg._HAS_ISAACLAB is False\n"
+        "for cls in (env_cfg.make_env_cfg, env_cfg.ArticulatedOpenDrawerEnvCfg, env_cfg.ArticulatedOpenDoorEnvCfg):\n"
+        "    try:\n"
+        "        cls('drawer') if cls is env_cfg.make_env_cfg else cls()\n"
+        "    except RuntimeError as exc:\n"
+        "        assert 'requires Isaac Lab' in str(exc), exc\n"
+        "    else:\n"
+        "        raise AssertionError('expected requires Isaac Lab')\n"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True)
+    from policy.manipulation.skills.articulated_open import env_cfg as live_cfg
+    assert live_cfg._HAS_ISAACLAB is False
     with pytest.raises(RuntimeError, match="requires Isaac Lab"):
-        env_cfg.make_env_cfg("drawer")
+        live_cfg.make_env_cfg("drawer")
     with pytest.raises(RuntimeError, match="requires Isaac Lab"):
-        env_cfg.ArticulatedOpenDrawerEnvCfg()
+        live_cfg.ArticulatedOpenDrawerEnvCfg()
     with pytest.raises(RuntimeError, match="requires Isaac Lab"):
-        env_cfg.ArticulatedOpenDoorEnvCfg()
+        live_cfg.ArticulatedOpenDoorEnvCfg()
 
 
 def test_interface_action_spec_comes_from_policy_interfaces():

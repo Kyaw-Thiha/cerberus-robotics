@@ -1,7 +1,7 @@
 # Shared grasp chooser settings. All lengths in metres, angles in degrees unless named rad.
 grasp:
   object_width_limit: 0.85      # max object width as a share of the gripper opening
-  approach_standoff_m: 0.12     # path starts this far behind the grasp point
+  approach_standoff_m: 0.06     # path starts this far behind the grasp point; stay inside the training guard
   approach_samples: 4           # clearance checks along the way in
   closing_trigger_m: 0.02       # fingers stay open until the hand is this close to the grasp
   fingers_between_margin_m: 0.01  # lateral slack for "object between the fingertips"
@@ -17,6 +17,12 @@ grasp:
   turn_weight: 0.6
   base_rank_weight: 1.5
   travel_weight: 0.5
+  hold_depth_weight: 0.5       # score penalty for a shallow hold, 0..weight over the reference depth
+  hold_depth_score_ref_m: 0.03 # depth that earns the full score (m)
+  hold_clearance_m: 0.003      # spare between object and finger base/palm when aiming deep
+  support_clearance_m: 0.003   # spare above the support surface (floor/table)
+  hold_depth_search_max_m: 0.08  # largest shift searched along the approach
+  grasp_distance_margin_m: 0.014 # keep shift inside max_grasp_distance_m minus this margin
 skills:
   floor_pick:
     yaw_mode: radial

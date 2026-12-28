@@ -27,6 +27,7 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
         support_z: float = -0.08,
         obstacles: Any = (),
         chooser_cfg: Mapping[str, Any] | None = None,
+        upright_quat: Any = None,
     ) -> None:
         self.pp_params = dict(success_params)
         adapted = dict(success_params)
@@ -36,7 +37,7 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
             expert_cfg, adapted, seed=seed, object_yaw=object_yaw, yaw_mode="radial",
             object_size=object_size, object_shape="box", support_z=support_z,
             obstacles=obstacles, nominal_height=nominal_height, skill="pick_place",
-            chooser_cfg=chooser_cfg,
+            chooser_cfg=chooser_cfg, upright_quat=upright_quat,
         )
 
     def reset(self) -> None:
@@ -65,10 +66,17 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
         return super()._speed(phase)
 
     def _gripper_for_phase(self, phase: str) -> float:
-        return -1.0 if phase in ("close", "lift", "move", "place_descend") else 1.0
+        if phase in ("move", "place_descend"):
+            return -1.0
+        if phase in ("open", "retreat", "rest"):
+            return 1.0
+        return super()._gripper_for_phase(phase)
 
     def _goal(self, state: Mapping[str, Any]):
-        if self.phase in ("approach", "descend", "close", "lift"):
+        if self.phase in (
+            "approach", "descend", "close", "lift", "hold_wait", "check_lift",
+            "check_wait", "put_down", "release", "creep_down", "creep_squeeze",
+        ):
             return super()._goal(state)
         cand = self.candidate
         assert cand is not None
@@ -92,7 +100,10 @@ class PickPlaceExpert(lift_expert.ObjectLiftExpert):
     def _timeout_tag(self) -> str:
         if self.phase == "close":
             return "grasp"
-        if self.phase in ("lift", "move", "place_descend", "open", "retreat", "rest"):
+        if self.phase in (
+            "lift", "move", "place_descend", "open", "retreat", "rest", "hold_wait",
+            "check_lift", "check_wait", "put_down", "release", "creep_down", "creep_squeeze",
+        ):
             return "lift"
         return "reach"
 

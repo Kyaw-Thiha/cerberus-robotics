@@ -5,11 +5,13 @@
 #
 # S24 legacy: pass --queue scripts/box/queue_s24.yaml --r2-prefix s24/box_a for the old S24 queue
 # (S24 uses s24/code/<commit>/code.tar.gz and outputs/s24_status/queue).
-# Usage: provision.sh --commit <full-sha> [--session s25|s26] [--box-created ISO]
+# Usage: provision.sh --commit <full-sha> [--session s25|s26|s27] [--box-created ISO]
 #                     [--work-dir DIR] [--data-dir DIR] [--repo-dir DIR] [--r2-prefix PREFIX]
 #                     [--queue FILE] [--package-remote REMOTE] [--dry-run] [--no-start]
 # --session s26 sets package s26/code/<commit>/code.tar.gz, queue scripts/box/queue_s26.yaml,
 # work dir outputs/s26_status/queue and R2 prefix s26/box_a. Explicit flags override.
+# --session s27 sets package s27/code/<commit>/code.tar.gz, queue scripts/box/queue_s27.yaml,
+# work dir outputs/s27_status/queue and R2 prefix s27/box_a; --no-start stops before the queue.
 set -uo pipefail
 
 COMMIT=""
@@ -55,8 +57,14 @@ case "$SESSION" in
         QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s26.yaml}"
         PACKAGE_REMOTE="${PACKAGE_REMOTE:-s26/code/$COMMIT/code.tar.gz}"
         ;;
+    s27)
+        R2_PREFIX="${R2_PREFIX:-s27/box_a}"
+        WORK_DIR="${WORK_DIR:-$REPO_DIR/outputs/s27_status/queue}"
+        QUEUE_FILE="${QUEUE_FILE:-$REPO_DIR/scripts/box/queue_s27.yaml}"
+        PACKAGE_REMOTE="${PACKAGE_REMOTE:-s27/code/$COMMIT/code.tar.gz}"
+        ;;
     *)
-        echo "provision: unknown session $SESSION (known: s25, s26)" >&2; exit 2 ;;
+        echo "provision: unknown session $SESSION (known: s25, s26, s27)" >&2; exit 2 ;;
 esac
 STATE_DIR="$WORK_DIR/state"
 REBOOT_MARKER="$STATE_DIR/reboot_required"
@@ -82,7 +90,11 @@ if [[ $DRY -eq 1 ]]; then
     echo "[provision] R2 config $R2_CONFIG mode 600 outside repo, queue $QUEUE_FILE, r2 prefix $R2_PREFIX"
     echo "[provision] package rclone copyto $PACKAGE_REMOTE (sha256 checked)"
     echo "[provision] package unpack -> $REPO_DIR + $HOST_DATA/<every box_data dir> (s24, s25 and session files)"
-    echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue $QUEUE_FILE --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
+    if [[ $NO_START -eq 1 ]]; then
+        echo "[provision] --no-start: queue $QUEUE_FILE prepared, queue runner not started"
+    else
+        echo "[provision] start queue detached: python3 scripts/box/queue_runner.py --queue $QUEUE_FILE --work-dir $WORK_DIR --box-created ${BOX_CREATED:-<now>} --r2-prefix $R2_PREFIX"
+    fi
     exit 0
 fi
 
@@ -281,6 +293,7 @@ else
     LOG="$WORK_DIR/logs/queue_runner.log"
     mkdir -p "$(dirname "$LOG")"
     # R2_* stay in the inherited environment only; nothing secret is placed on a command line.
+    export CERBERUS_GO2_ARX5_USD="${CERBERUS_GO2_ARX5_USD:-$REPO_DIR/data/assets/go2_arx5/go2_arx5_fingers.usd}"
     nohup setsid python3 "$REPO_DIR/scripts/box/queue_runner.py" \
         --queue "$QUEUE_FILE" \
         --work-dir "$WORK_DIR" --box-created "$BOX_CREATED" --r2-prefix "$R2_PREFIX" \

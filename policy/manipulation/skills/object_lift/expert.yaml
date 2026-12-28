@@ -11,6 +11,13 @@ grasp_z_offset_m: 0.0             # candidate height is chosen by the grasp choo
 grasp_pitch_table:
   - {max_distance_m: 0.45, pitch_deg: 60.0}
   - {max_distance_m: 0.80, pitch_deg: 45.0}
+grip_test:
+  lift_height_m: 0.10
+  shake_time_s: 2.0
+  shake_sideways_m: 0.012
+  shake_up_down_m: 0.008
+  shake_hz: 1.0
+  shake_speed_m_s: 0.25
 min_grasp_floor_clearance_m: 0.02  # never command the hand centre closer than this to the floor
 max_path_step_m: 0.015            # per-step cap on its own command jump (safety clip)
 integral_gain_per_s: 1.5          # slow integral correction of (path point - actual hand)
@@ -19,16 +26,29 @@ path_done_tol_m: 0.002
 pos_tol_m: 0.01                   # phase advance when the actual hand is this close to the goal
 fine_pos_tol_m: 0.008
 close_steps: 30
-min_early_close_depth_m: 0.02     # box depth that must be between the fingers to close on first contact
+early_close_min_thickness_m: 0.04  # hold depth required to close on a touch ...
+early_close_depth_fraction: 0.7    # ... or this share of the possible depth, whichever is smaller
+early_close_backoff_m: 0.03        # back off this far and re-centre when a touch is too shallow
+early_close_max_backoffs: 2
+open_steps: 10                     # keep the gripper open this long between retries
 lift_margin_m: 0.07               # lift to lift_height_m + margin above the settled start height (inside guard reach map)
 place_wait_s: 0.6                 # let go this long after the lowering path ends, even if the plate blocks the hand
 hold_margin_s: 0.08                # hold past hold_time_s so finite sampling still passes
+hold_check_settle_s: 0.3           # wait after closing before the hold reference is taken
+hold_check_lift_m: 0.02            # short lift before the real lift
+hold_check_wait_s: 0.3             # wait after the short lift before measuring slip
+hold_check_slip_max_m: 0.003       # movement in the hand that fails the hold check
+creep_slip_max_m: 0.005            # creep in the hand that triggers one re-grip
+creep_regrips: 1
+creep_put_down_speed_m_s: 0.08     # lower the object back to its support before re-gripping
+creep_squeeze_s: 0.3               # hold closed again before resuming
 noise_std_m: 0.003                # small added noise on the commanded hand position
 noise_std_rad: 0.01               # small random rotation on the commanded quaternion
-retry_limit: 1
+retry_limit: 2
 max_phase_steps: 600
 # Small base steps when an object is outside the arm's good distance zone.
-step_speed_m_s: 0.20             # inside the trained moving range (uniform 0..0.5 slow / 0..1.0 full)
+step_speed_m_s: 0.30             # inside the trained moving range (uniform 0..0.5 slow / 0..1.0 full)
+step_stop_margin_m: 0.03         # stop commanding before the zone edge so momentum does not overshoot it
 post_step_settle_s: 0.5           # stand still after stepping before choosing a grasp
 max_step_steps: 250               # 5 s; at 80 steps the robot had barely started walking
 good_zone_m:

@@ -59,6 +59,7 @@ S25_PRECISE_ROLLOUT_REL = "s25/precise/rollouts"
 S25_PRACTICE_SCENARIOS = ("standing_normal", "standing_low_holdable", "standing_floor",
                           "walking_stowed", "walking_reach", "replay_path_old")
 CRASH_EXIT_CODES = {75, 134, 137, 139, -6, -9, -11}
+_DRY_RUN_PRINT_LOCK = threading.Lock()
 CRASH_PATTERNS = (
     "libcarb.tasking", "make_fcontext", "A crash has occurred", "Segmentation fault",
     "core dumped", "LAUNCH_FAIL", "Failed to launch Kit",
@@ -198,7 +199,8 @@ def run_inner(
     inner = f"export CERBERUS_KIT_ATTEMPT_DIR={shlex.quote(to_container(kit_dir, host_data_dir()))} && {inner}"
     cmd = host_command(inner)
     if dry_run:
-        print(f"[dry-run] {label}: {shlex.join(cmd)}")
+        with _DRY_RUN_PRINT_LOCK:
+            print(f"[dry-run] {label}: {shlex.join(cmd)}", flush=True)
         return 0, ""
     log_path.parent.mkdir(parents=True, exist_ok=True)
     names = container_prefix or f"{CONTAINER_PREFIX}box_{re.sub(r'[^A-Za-z0-9_.-]', '_', label)}"
@@ -966,10 +968,21 @@ def evaluate_change_rule(rule: dict[str, Any], values: dict[str, dict[str, Any]]
     }
 
 
+def _robot_usd_extra_env(data: Path) -> dict[str, str] | None:
+    """Pass the host robot USD override into a simulator container when it is set."""
+    raw = os.environ.get("CERBERUS_GO2_ARX5_USD")
+    if not raw:
+        return None
+    host = Path(raw)
+    if not host.is_absolute():
+        host = (Path.cwd() / host).resolve()
+    return {"CERBERUS_GO2_ARX5_USD": to_container(host, data)}
+
+
 def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path, job_id: str,
                    out_dir: Path, bodies: list[str], checkpoints: dict[str, str],
                    *, extra: list[str] | None = None, replay_raw: str | None = None,
-                   label: str | None = None) -> tuple[int, Path]:
+                   label: str | None = None, container_prefix: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     # data:REL or host path, defaulting to the packaged replay arm.
     replay = resolve_data_path(replay_raw, data) if replay_raw else data_rel(REPLAY_ARM_REL, data)
@@ -981,10 +994,11 @@ def _run_body_test(args: argparse.Namespace, work: Path, data: Path, logs: Path,
     argv += list(extra or [])
     argv.append("--resume")
     inner = container_inner("policy/locomotion/eval/body_test.py", argv, data_dir=data,
-                            marker="[body_test] STARTED")
+                            marker="[body_test] STARTED", extra_env=_robot_usd_extra_env(data))
     tag = label or job_id
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
-                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      container_prefix=(container_prefix if container_prefix is not None
+                                        else os.environ.get("QUEUE_CONTAINER_NAME", "")),
                       dry_run=args.dry_run)
     return rc, out_dir
 
@@ -1029,7 +1043,8 @@ def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Pa
                       policy_path: str | None = None,
                       time_multiplier: float | None = None,
                       extra: list[str] | None = None,
-                      label: str | None = None) -> tuple[int, Path]:
+                      label: str | None = None,
+                      container_prefix: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     argv = ["--body", *bodies, "--out-dir", to_container(out_dir, data)]
     for name in bodies:
@@ -1046,10 +1061,11 @@ def _run_terrain_test(args: argparse.Namespace, work: Path, data: Path, logs: Pa
     argv += list(extra or [])
     argv.append("--resume")
     inner = container_inner("policy/locomotion/eval/terrain_test.py", argv, data_dir=data,
-                            marker="[terrain_test] STARTED")
+                            marker="[terrain_test] STARTED", extra_env=_robot_usd_extra_env(data))
     tag = label or job_id
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
-                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      container_prefix=(container_prefix if container_prefix is not None
+                                        else os.environ.get("QUEUE_CONTAINER_NAME", "")),
                       dry_run=args.dry_run)
     return rc, out_dir
 
@@ -1823,7 +1839,7 @@ def cmd_body_test(args: argparse.Namespace) -> int:
     argv += ["--checkpoint", f"{V21_BODY}={to_container(v21, data)}"]
     argv.append("--resume")
     inner = container_inner("policy/locomotion/eval/body_test.py", argv, data_dir=data,
-                            marker="[body_test] STARTED")
+                            marker="[body_test] STARTED", extra_env=_robot_usd_extra_env(data))
     rc, _ = run_inner(job_id, inner, logs / f"{job_id}.log",
                       container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
                       dry_run=args.dry_run)
@@ -3893,7 +3909,8 @@ def _run_weight_delay(args: argparse.Namespace, work: Path, data: Path, logs: Pa
                       out_dir: Path, bodies: list[str], checkpoints: dict[str, str], *,
                       checks: str = "all", weight_estimator: str = "off",
                       command_guard: str = "off", extra: list[str] | None = None,
-                      label: str | None = None) -> tuple[int, Path]:
+                      label: str | None = None,
+                      container_prefix: str | None = None) -> tuple[int, Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     replay_raw = getattr(args, "replay_arm", None) or f"data:{S24_REPLAY_ARM_REL}"
     replay = resolve_data_path(replay_raw, data)
@@ -3909,10 +3926,12 @@ def _run_weight_delay(args: argparse.Namespace, work: Path, data: Path, logs: Pa
         if checkpoints.get(name):
             argv += ["--checkpoint", f"{name}={checkpoints[name]}"]
     argv += list(extra or [])
-    inner = container_inner("policy/locomotion/eval/weight_delay_test.py", argv, data_dir=data)
+    inner = container_inner("policy/locomotion/eval/weight_delay_test.py", argv, data_dir=data,
+                            extra_env=_robot_usd_extra_env(data))
     tag = label or f"{job_id}_weight_delay"
     rc, _ = run_inner(tag, inner, logs / f"{tag}.log",
-                      container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
+                      container_prefix=(container_prefix if container_prefix is not None
+                                        else os.environ.get("QUEUE_CONTAINER_NAME", "")),
                       dry_run=args.dry_run)
     return rc, out_dir
 
@@ -4016,7 +4035,8 @@ def _skill_demo_one(args: argparse.Namespace, work: Path, data: Path, logs: Path
     if max_steps is not None:
         argv += ["--max-steps", str(int(max_steps))]
     inner = container_inner("scripts/box_g/run_skill_demos.py", argv,
-                            data_dir=data, python_exe=ISAACLAB_SH)
+                            data_dir=data, python_exe=ISAACLAB_SH,
+                            extra_env=_robot_usd_extra_env(data))
     tag = f"{job_id}_{skill}_{variant}_{seed_list}" + (
         f"_m{format(float(object_mass_kg), 'g')}" if object_mass_kg is not None else "") + (
         f"_s{int(max_steps)}" if max_steps is not None else "")

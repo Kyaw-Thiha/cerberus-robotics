@@ -121,5 +121,13 @@ def test_register_get_no_silent_default_and_duplicate():
 
 
 def test_registry_import_does_not_pull_heavy_libs():
-    for mod in ("torch", "isaaclab"):
-        assert mod not in sys.modules
+    import subprocess
+
+    root = Path(__file__).resolve().parents[4]
+    code = (
+        "import sys\n"
+        "from policy.manipulation.skills import registry\n"
+        "assert 'torch' not in sys.modules, 'torch pulled in'\n"
+        "assert 'isaaclab' not in sys.modules, 'isaaclab pulled in'\n"
+    )
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True)

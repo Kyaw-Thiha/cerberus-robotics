@@ -35,6 +35,8 @@ class RobotGeometry:
     opening_m: float
     open_half_m: float
     palm_offset_m: float
+    tip_front_m: float
+    tip_back_m: float
     boxes: tuple[tuple[str, np.ndarray, np.ndarray, int], ...]
     mount_xyz: tuple[float, float, float]
     chain_span_m: float
@@ -59,6 +61,8 @@ class GraspCandidate:
     turn_deg: float
     yaw_base_rad: float
     score: float = 0.0
+    hold_depth_m: float = 0.0
+    hold_depth_possible_m: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -95,16 +99,21 @@ def load_robot_geometry() -> RobotGeometry:
     open_half = float(GRIPPER_OPEN_M)
     boxes = []
     palm_front = None
+    tip_bounds: list[float] = []
     for name, (center, half) in ARX5_GRIPPER_BOXES_TCP_M.items():
         shift = 1 if name.startswith("left_") else (-1 if name.startswith("right_") else 0)
         boxes.append((name, np.asarray(center, dtype=float), np.asarray(half, dtype=float), shift))
         if name.startswith("palm_"):
             front = float(center[0] + half[0])
             palm_front = front if palm_front is None else max(palm_front, front)
+        if name.endswith("_tip"):
+            tip_bounds.extend([float(center[0] + half[0]), float(center[0] - half[0])])
     return RobotGeometry(
         opening_m=2.0 * open_half,
         open_half_m=open_half,
         palm_offset_m=abs(palm_front),
+        tip_front_m=max(tip_bounds),
+        tip_back_m=min(tip_bounds),
         boxes=tuple(boxes),
         mount_xyz=tuple(float(v) for v in GO2_ARX5_MOUNT_XYZ),
         chain_span_m=span,
@@ -251,6 +260,177 @@ def object_width_across(grasp_rot: np.ndarray, object_yaw: float, object_size: n
     return float(abs(local[0]) * object_size[0] + abs(local[1]) * object_size[1])
 
 
+def object_half_extent_along(
+    shape: str, object_size: np.ndarray, object_yaw: float, axis: Sequence[float]
+) -> float:
+    """Half extent of the upright object projected on an axis (support function)."""
+    a = np.asarray(axis, dtype=float)
+    a = a / max(float(np.linalg.norm(a)), 1e-12)
+    size = np.asarray(object_size, dtype=float)
+    if shape == "cylinder":
+        return 0.5 * float(size[0]) * math.hypot(float(a[0]), float(a[1])) + 0.5 * float(size[2]) * abs(float(a[2]))
+    c, s = math.cos(object_yaw), math.sin(object_yaw)
+    local = np.array([c * a[0] + s * a[1], -s * a[0] + c * a[1], a[2]])
+    return float(np.sum(np.abs(local) * 0.5 * size))
+
+
+def hold_depth(
+    hand_rot: np.ndarray,
+    tcp_pos: Sequence[float],
+    object_pos: Sequence[float],
+    object_yaw: float,
+    object_size: np.ndarray,
+    object_shape: str,
+    geometry: RobotGeometry | None = None,
+    object_axis: Sequence[float] | None = None,
+) -> float:
+    """Distance from the fingertip end back along the finger to the object's last contact line.
+
+    Round objects touch where the object axis crosses the hand middle plane (hand z = 0);
+    a box touches on the rear edge of its flat side.
+    """
+    geo = load_robot_geometry() if geometry is None else geometry
+    rot = np.asarray(hand_rot, dtype=float)
+    tcp = np.asarray(tcp_pos, dtype=float)
+    obj = np.asarray(object_pos, dtype=float)
+    if object_shape == "cylinder":
+        hand_z = rot[:, 2]
+        axis = np.array([0.0, 0.0, 1.0]) if object_axis is None else np.asarray(object_axis, dtype=float)
+        axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
+        denom = float(np.dot(axis, hand_z))
+        point = obj + (float(np.dot(tcp - obj, hand_z)) / denom) * axis if abs(denom) > 1e-9 else obj
+        x_hand = float(np.dot(rot[:, 0], point - tcp))
+        return max(0.0, geo.tip_front_m - x_hand)
+    local = rot.T @ (obj - tcp)
+    half = object_half_extent_along(object_shape, object_size, object_yaw, rot[:, 0])
+    low = max(float(local[0]) - half, geo.tip_back_m)
+    high = min(float(local[0]) + half, geo.tip_front_m)
+    return max(0.0, high - low)
+
+
+def _cylinder_box_intersect_hand(
+    box_center: np.ndarray, box_half: np.ndarray, cyl_center: np.ndarray,
+    radius: float, z_half: float, cyl_axis: np.ndarray, margin: float,
+) -> bool:
+    """Axis-aligned hand box vs upright cylinder in the hand frame (axis in the x-z plane)."""
+    r, zh = radius + margin, z_half + margin
+    d = np.asarray(cyl_axis, dtype=float)
+    if abs(float(d[1])) > 1e-6:
+        ext = np.array([radius, radius, z_half]) + margin
+        return bool(np.all(np.abs(box_center - cyl_center) <= box_half + ext))
+    y_off = max(float(box_center[1] - box_half[1] - cyl_center[1]),
+                float(cyl_center[1] - (box_center[1] + box_half[1])), 0.0)
+    if y_off > r:
+        return False
+    n = np.array([d[2], 0.0, -d[0]])
+    poly = []
+    for sx in (-1.0, 1.0):
+        for sz in (-1.0, 1.0):
+            rel = np.array([box_center[0] + sx * box_half[0] - cyl_center[0], 0.0,
+                            box_center[2] + sz * box_half[2] - cyl_center[2]])
+            poly.append((float(rel @ d), float(rel @ n)))
+    for sign in (1.0, -1.0):
+        clipped = []
+        for i in range(len(poly)):
+            a, b = poly[i], poly[(i + 1) % len(poly)]
+            fa, fb = sign * a[0] - zh, sign * b[0] - zh
+            if fa <= 0.0:
+                clipped.append(a)
+            if (fa < 0.0 < fb) or (fb < 0.0 < fa):
+                t = fa / (fa - fb)
+                clipped.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+        poly = clipped
+        if not poly:
+            return False
+    us = [p[1] for p in poly]
+    u_min = 0.0 if min(us) <= 0.0 <= max(us) else min(abs(u) for u in us)
+    return u_min * u_min + y_off * y_off <= r * r + 1e-12
+
+
+def _hold_pose_collides(
+    scene: SceneGeometry, rot: np.ndarray, base_grasp: np.ndarray, shift: float, cfg: Mapping[str, Any],
+    geometry: RobotGeometry,
+) -> bool:
+    """True when the hand at base_grasp + shift along the finger would touch the object, support or floor."""
+    grasp_cfg = cfg["grasp"]
+    margin = float(grasp_cfg["hold_clearance_m"])
+    floor_clear = float(grasp_cfg["floor_clearance_m"])
+    support_clear = float(grasp_cfg.get("support_clearance_m", 0.0))
+    hand_x = rot[:, 0]
+    tcp = base_grasp + hand_x * shift
+    local_obj = rot.T @ (scene.object_pos - tcp)
+    half_axis = object_half_extent_along(scene.object_shape, scene.object_size, scene.object_yaw, hand_x)
+    # The measured real palm front is the deepest the object may go; the base_wide boxes are exaggerated.
+    if float(local_obj[0]) - half_axis < -geometry.palm_offset_m + margin - 1e-12:
+        return True
+    surface = max(float(scene.floor_z) + floor_clear, float(scene.support_z) + support_clear)
+    if scene.object_shape == "box":
+        obj_rot_hand = rot.T @ _rot_z(scene.object_yaw)
+        obj_half = 0.5 * np.asarray(scene.object_size, dtype=float) + margin
+        cyl_axis = None
+    else:
+        obj_rot_hand = None
+        obj_half = None
+        cyl_axis = rot.T @ np.array([0.0, 0.0, 1.0])
+    for name, center_local, half, shift_sign in geometry.boxes:
+        if name in ("left_base_wide", "right_base_wide"):
+            continue
+        box_center = center_local.copy()
+        box_center[1] += shift_sign * geometry.open_half_m
+        if scene.object_shape == "box":
+            hit = _obb_intersect(box_center, np.eye(3), half, local_obj, obj_rot_hand, obj_half)
+        else:
+            hit = _cylinder_box_intersect_hand(
+                box_center, half, local_obj, 0.5 * float(scene.object_size[0]),
+                0.5 * float(scene.object_size[2]), cyl_axis, margin,
+            )
+        if hit:
+            return True
+        low = float(tcp[2] + (rot @ box_center)[2] - np.sum(np.abs(rot[2, :]) * half))
+        if low < surface - 1e-12:
+            return True
+    return False
+
+
+def maximum_hold_shift(
+    scene: SceneGeometry, rot: np.ndarray, base_grasp: np.ndarray, cfg: Mapping[str, Any],
+    geometry: RobotGeometry | None = None,
+) -> float:
+    """Largest shift along the approach that keeps the object clear of the palm and support surface."""
+    geo = scene.geometry if geometry is None else geometry
+    grasp_cfg = cfg["grasp"]
+    margin = float(grasp_cfg["hold_clearance_m"])
+    floor_clear = float(grasp_cfg["floor_clearance_m"])
+    support_clear = float(grasp_cfg.get("support_clearance_m", 0.0))
+    hand_x = rot[:, 0]
+    local_obj = rot.T @ (scene.object_pos - base_grasp)
+    half_axis = object_half_extent_along(scene.object_shape, scene.object_size, scene.object_yaw, hand_x)
+    hi = float(local_obj[0]) - half_axis + geo.palm_offset_m - margin
+    surface = max(float(scene.floor_z) + floor_clear, float(scene.support_z) + support_clear)
+    down = float(rot[2, 0])
+    for name, center_local, half, _shift_sign in geo.boxes:
+        low0 = float(base_grasp[2] + (rot @ center_local)[2] - np.sum(np.abs(rot[2, :]) * half))
+        if down < -1e-9:
+            hi = min(hi, (low0 - surface) / (-down))
+        elif low0 < surface - 1e-12:
+            return 0.0
+    hi = min(hi, float(grasp_cfg["hold_depth_search_max_m"]))
+    if hi <= 0.0:
+        return 0.0
+    if _hold_pose_collides(scene, rot, base_grasp, 0.0, cfg, geo):
+        return 0.0
+    if not _hold_pose_collides(scene, rot, base_grasp, hi, cfg, geo):
+        return hi
+    lo = 0.0
+    for _ in range(14):
+        mid = 0.5 * (lo + hi)
+        if _hold_pose_collides(scene, rot, base_grasp, mid, cfg, geo):
+            hi = mid
+        else:
+            lo = mid
+    return lo
+
+
 def _yaw_bases(yaw_mode: str, object_pos: np.ndarray, object_yaw: float) -> list[float]:
     psi = math.atan2(float(object_pos[1]), float(object_pos[0]))
     if yaw_mode == "radial":
@@ -268,6 +448,7 @@ def generate_candidates(
     *,
     current_hand: np.ndarray | None = None,
     yaw_mode: str | None = None,
+    max_grasp_distance_m: float | None = None,
 ) -> list[GraspCandidate]:
     """Build the candidate grid from the skill settings in the chooser config."""
     skill_cfg = cfg["skills"][skill]
@@ -291,15 +472,27 @@ def generate_candidates(
                 rot = quat_to_matrix(quat_from_yaw_pitch(yaw, pitch))
                 approach_dir = rot[:, 0]
                 for height_frac in heights:
-                    grasp = np.asarray(object_pos, dtype=float).copy()
-                    grasp[2] += (height_frac - 0.5) * height_obj
+                    base_grasp = np.asarray(object_pos, dtype=float).copy()
+                    base_grasp[2] += (height_frac - 0.5) * height_obj
+                    shift = maximum_hold_shift(scene, rot, base_grasp, cfg, scene.geometry)
+                    if max_grasp_distance_m is not None:
+                        cap = float(max_grasp_distance_m) - float(weights["grasp_distance_margin_m"])
+                        shift = min(shift, max(0.0, cap))
+                    grasp = base_grasp + approach_dir * shift
                     approach_start = grasp - approach_dir * standoff
+                    possible = hold_depth(
+                        rot, grasp, object_pos, scene.object_yaw, scene.object_size,
+                        scene.object_shape, scene.geometry,
+                    )
+                    depth_ref = float(weights.get("hold_depth_score_ref_m", 0.03))
+                    depth_penalty = max(0.0, 1.0 - possible / max(depth_ref, 1e-9))
                     # Tilt error is normalised by 30 deg and turn by 90 deg.
                     score = (
                         float(weights["height_weight"]) * abs(height_frac - height_pref)
                         + float(weights["tilt_weight"]) * abs(pitch_deg - tilt_pref) / 30.0
                         + float(weights["turn_weight"]) * abs(math.degrees(turn)) / 90.0
                         + float(weights["base_rank_weight"]) * base_rank
+                        + float(weights.get("hold_depth_weight", 0.0)) * depth_penalty
                     )
                     if current_hand is not None:
                         dist = float(np.linalg.norm(approach_start - np.asarray(current_hand, dtype=float)))
@@ -316,6 +509,8 @@ def generate_candidates(
                             turn_deg=float(math.degrees(turn)),
                             yaw_base_rad=float(base_yaw),
                             score=float(score),
+                            hold_depth_m=float(possible),
+                            hold_depth_possible_m=float(possible),
                         )
                     )
     if not MIN_CANDIDATES <= len(candidates) <= MAX_CANDIDATES:
@@ -451,11 +646,13 @@ def choose_grasp(
     *,
     current_hand: np.ndarray | None = None,
     yaw_mode: str | None = None,
+    max_grasp_distance_m: float | None = None,
 ) -> GraspChoice:
     """Evaluate every candidate and return the best valid one with its rejections."""
     cfg = dict(load_chooser_config() if cfg is None else cfg)
     candidates = generate_candidates(
-        skill, scene, cfg, current_hand=current_hand, yaw_mode=yaw_mode
+        skill, scene, cfg, current_hand=current_hand, yaw_mode=yaw_mode,
+        max_grasp_distance_m=max_grasp_distance_m,
     )
     rejected: list[Rejection] = []
     valid: list[GraspCandidate] = []

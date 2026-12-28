@@ -37,18 +37,45 @@ lidar:
   cabinet_body_prim: "{ENV_REGEX_NS}/Cabinet/sektion"
   drawer_prim: "{ENV_REGEX_NS}/Cabinet/drawer_top"
   drawer_handle_prim: "{ENV_REGEX_NS}/Cabinet/drawer_handle_top"
+  min_cabinet_rays: 600
+  expected_rays: 891
+  bodies: [go2_arx5_joint_body_v5, go2_arx5_separate_body_practice]
+  body_check:
+    stand_s: 4.0
+    crouch_s: 4.0
+    crouch_offset_m: [0.05, 0.0, -0.18]
+    crouch_ramp_s: 1.0
+    max_falls: 0
+    max_base_drift_m: 0.10
+    max_height_error_m: 0.12
+    max_drift_vs_ground_only_m: 0.10
+    max_height_vs_ground_only_m: 0.08
 script:
   approach_offset_m: 0.10
-  grasp_offset_in_handle_frame_m: [0.0, 0.0, 0.0]
+  # +handle_z is hand +x (into the drawer); 26 mm keeps the fingertip end 23 mm off the drawer front
+  # and reaches 72% of the 46.5 mm hold depth allowed by the front and palm limits.
+  grasp_offset_in_handle_frame_m: [0.0, 0.0, 0.026]
+  min_fingertip_to_front_m: 0.01
+  hold_clearance_m: 0.003
   pull_target_fraction: 0.42
   approach_speed_m_s: 0.12
   pull_speed_m_s: 0.06
   waypoint_tolerance_m: 0.02
   close_steps: 25
   hold_margin_s: 0.08
+  hold_check_settle_s: 0.3
+  hold_check_pull_m: 0.01
+  hold_check_wait_s: 0.3
+  hold_check_slip_max_m: 0.003
+  creep_slip_max_m: 0.005
+  creep_regrips: 1
+  creep_squeeze_s: 0.3
+  open_steps: 10
+  retry_limit: 2
   max_pull_m: 0.28
   back_up_hand_x_m: 0.36          # step backwards while pulling when the hand is closer than this
-  back_up_speed_m_s: 0.20          # below 0.2 m/s the body stands still instead of stepping
+  back_up_speed_m_s: 0.30          # the final walking speed; slow walking is fixed in the body
+  back_up_stop_margin_m: 0.02      # stop the back-up command this far before the hand threshold
   max_phase_steps: 500
   max_path_step_m: 0.02
   integral_gain_per_s: 1.5

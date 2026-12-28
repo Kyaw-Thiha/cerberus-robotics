@@ -1066,7 +1066,11 @@ def execute_settings(args: argparse.Namespace, env: Any, items: list[dict[str, A
                            or (next_start is None and index == len(items) - 1))
             decision = s27_rules.evaluate_step(str(rule["step"]), rule_records, config,
                                                int(rule["total"]))
-            if bool(rule.get("gate")):
+            if bool(rule.get("report_only")):  # shown in the report, never blocks what follows
+                if end_of_rule:
+                    rule_idx += 1
+                    rule_records = []
+            elif bool(rule.get("gate")):
                 if end_of_rule:
                     if decision["status"] == "passed":
                         rule_idx += 1

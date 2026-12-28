@@ -1116,9 +1116,10 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
     return 0 if out["ok"] else 1
 
 
-def _b2_rules(config: Mapping[str, Any]) -> list[dict[str, Any]]:
+def _b2_rules(config: Mapping[str, Any], *, step2_gates: bool = True) -> list[dict[str, Any]]:
     return [
-        {"start_setting": 0, "step": s27_rules.STEP_QUICK, "total": int(config["step2"]["tries"]), "gate": True},
+        {"start_setting": 0, "step": s27_rules.STEP_QUICK, "total": int(config["step2"]["tries"]),
+         "gate": step2_gates, "report_only": not step2_gates},
         {"start_setting": 1, "step": s27_rules.STEP_SCORED, "total": int(config["scored"]["tries"]), "gate": False},
     ]
 
@@ -1133,7 +1134,10 @@ def _b2_launch_task(args: argparse.Namespace, config: Mapping[str, Any], work: P
         s["out"] = f"scored_{i:02d}.hdf5"
     step2_settings[0]["out"] = "step2.hdf5"
     settings = step2_settings + scored_settings
-    rules = _b2_rules(config)
+    # Step 2 guards the scored seeds against untested weights. The fallback body already passed the whole ladder,
+    # so its repeat of step 2 is reported but does not block the scored run.
+    step2_gates = bool(body.get("used_candidate", True))
+    rules = _b2_rules(config, step2_gates=step2_gates)
     body_spec = {"card": str(body["card"]), "checkpoint": str(body["checkpoint"])}
     launch = _run_launch(args, config, settings, rules, out_dir, body_spec,
                          dry_run=dry_run, simulate=simulate,
@@ -1178,7 +1182,7 @@ def _b2_launch_task(args: argparse.Namespace, config: Mapping[str, Any], work: P
         s27_rules.STEP_QUICK, step2_records, config, int(config["step2"]["tries"]))
     step2_rep = _skill_report(s27_rules.STEP_QUICK, step2_records, step2_decision,
                               launch.get("videos") or [], out_dir, dry_run=dry_run)
-    if step2_decision["status"] != "passed":
+    if step2_gates and step2_decision["status"] != "passed":
         skipped_reason = launch.get("skipped") or {}
         first_scored_skip = skipped_reason.get("1") or next(iter(skipped_reason.values()), None)
         scored_rep = {"skipped": "step 2 did not pass",

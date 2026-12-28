@@ -144,7 +144,8 @@ def test_b1_non_dry_fake_executor_orders_stages_and_passes_goals(tmp_path, monke
     assert names[6:] == ["terrain_test.py", "terrain_test.py"]
 
 
-def test_b2_non_dry_one_launch_per_skill_body_with_rules(tmp_path, monkeypatch):
+@pytest.mark.parametrize("new_body", [True, False])
+def test_b2_non_dry_one_launch_per_skill_body_with_rules(tmp_path, monkeypatch, new_body):
     ladder = _ladder()
     work = tmp_path / "work"
     data = tmp_path / "data"
@@ -152,7 +153,7 @@ def test_b2_non_dry_one_launch_per_skill_body_with_rules(tmp_path, monkeypatch):
     monkeypatch.setenv("CERBERUS_GO2_ARX5_USD", str(ROBOT))
     (work / "results").mkdir(parents=True)
     (work / "results" / "B1.json").write_text(json.dumps({
-        "bodies": {"joint": {"goals_met": True}, "separate": {"goals_met": True}}}),
+        "bodies": {"joint": {"goals_met": new_body}, "separate": {"goals_met": new_body}}}),
         encoding="utf-8")
     payloads = []
     launches = []
@@ -187,7 +188,8 @@ def test_b2_non_dry_one_launch_per_skill_body_with_rules(tmp_path, monkeypatch):
     assert len(payloads) == 4
     for payload in payloads:
         assert len(payload["settings"]) == 6  # step 2 + 5 scored batches
-        assert payload["step_rules"][0]["step"] == "2" and payload["step_rules"][0]["gate"] is True
+        assert payload["step_rules"][0]["step"] == "2" and payload["step_rules"][0]["gate"] is new_body
+        assert payload["step_rules"][0]["report_only"] is not new_body
         assert payload["step_rules"][1]["step"] == "scored"
     for body in doc["bodies"].values():
         for skill in ("floor_pick", "drawer"):

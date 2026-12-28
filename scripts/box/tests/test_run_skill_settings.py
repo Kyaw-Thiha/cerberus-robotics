@@ -434,7 +434,8 @@ def test_execute_loop_records_diagnostics_in_summary_and_trace(tmp_path, monkeyp
     assert "finger_force_n" in trace.files
 
 
-def test_execute_settings_stops_remaining_settings_and_writes_skipped(tmp_path, monkeypatch):
+@pytest.mark.parametrize("step2_ok,step2_rule", [(True, {"gate": True}), (False, {"report_only": True})])
+def test_execute_settings_stops_remaining_settings_and_writes_skipped(tmp_path, monkeypatch, step2_ok, step2_rule):
     from types import SimpleNamespace
 
     from scripts.box import ladder as ladder_mod
@@ -481,7 +482,7 @@ def test_execute_settings_stops_remaining_settings_and_writes_skipped(tmp_path, 
                 seed_list="dev_quick", object_mass_kg=None, object_friction=None)
     # Attach per-setting success flags directly in fake by reading a global queue.
     flag_sets = iter([
-        [True] * 5,                                     # step 2 gate passes
+        [step2_ok] * 5,                                 # step 2: passes its gate, or fails but is report only
         [True] * 9 + [False],                           # batch 0: 1 failure
         [False] * 5 + [True] * 5,                       # batch 1: 6 failures total
         [True] * 10,                                    # batch 2 must be skipped
@@ -517,7 +518,7 @@ def test_execute_settings_stops_remaining_settings_and_writes_skipped(tmp_path, 
          "out": "scored_02.hdf5"},
     ]
     rules = [
-        {"start_setting": 0, "step": "2", "total": 5, "gate": True},
+        {"start_setting": 0, "step": "2", "total": 5, **step2_rule},
         {"start_setting": 1, "step": "scored", "total": 30, "gate": False},
     ]
     finals = runner.execute_settings(args, DummyEnv(), settings, tmp_path, step_rules=rules,

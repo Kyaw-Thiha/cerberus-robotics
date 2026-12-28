@@ -151,6 +151,7 @@ def test_b2_non_dry_one_launch_per_skill_body_with_rules(tmp_path, monkeypatch, 
     data = tmp_path / "data"
     go = _go(tmp_path, skills=("floor_pick", "drawer"))
     monkeypatch.setenv("CERBERUS_GO2_ARX5_USD", str(ROBOT))
+    monkeypatch.setenv("QUEUE_RUN_ID", "run-1")
     (work / "results").mkdir(parents=True)
     (work / "results" / "B1.json").write_text(json.dumps({
         "bodies": {"joint": {"goals_met": new_body}, "separate": {"goals_met": new_body}}}),
@@ -183,6 +184,7 @@ def test_b2_non_dry_one_launch_per_skill_body_with_rules(tmp_path, monkeypatch, 
     assert ladder.cmd_phase_b_b2(args) == 0
     doc = json.loads((work / "results" / "B2.json").read_text())
     assert doc["ok"] is True and doc["dry_run"] is False
+    assert (doc["job"], doc["run_id"], doc["status"]) == ("B2", "run-1", "OK")  # what the queue runner checks
     assert len(launches) == 4  # 2 skills x 2 bodies
     assert len(set(out for out, _body in launches)) == 4
     assert len(payloads) == 4

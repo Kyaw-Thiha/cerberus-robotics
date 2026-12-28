@@ -935,14 +935,26 @@ def _load_go_file(args: argparse.Namespace, config: Mapping[str, Any]) -> tuple[
     return doc, s27_rules.validate_go_file(doc, config["skills"], defaults)
 
 
+def _write_job_result(result: Path, out: dict[str, Any]) -> None:
+    """Phase B result file; the queue runner accepts it only with its own run id and a status."""
+    out["run_id"] = os.environ.get("QUEUE_RUN_ID")
+    out["status"] = "OK" if out.get("ok") else "FAILED"
+    _write_json(result, out)
+
+
 def _run_speed_test(args: argparse.Namespace, config: Mapping[str, Any], work: Path, data: Path,
                     logs: Path, job_id: str, kind: str, lane: Mapping[str, Any],
                     ckpt_host: Path, out_path: Path, cache_suffix: str | None = None) -> dict[str, Any]:
     from scripts.box import box_jobs
 
+    ckpt = box_jobs.to_container(ckpt_host, data)
+    done = _read_json(out_path)
+    if (isinstance(done, dict) and done.get("status") == "MEASURED" and done.get("checkpoint") == ckpt
+            and done.get("robots_per_cell") == int(config["b1"]["robots_per_cell"])):
+        return {"rc": 0, "doc": done, "reused": True}  # a retried job keeps the finished test
     argv = [
         "--body", str(lane["card"]),
-        "--checkpoint", f"{lane['card']}={box_jobs.to_container(ckpt_host, data)}",
+        "--checkpoint", f"{lane['card']}={ckpt}",
         "--robots-per-cell", str(int(config["b1"]["robots_per_cell"])),
         "--out", box_jobs.to_container(out_path, data),
         "--device", str(getattr(args, "device", "cuda:0")),
@@ -981,7 +993,7 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
     if not go_val["valid"]:
         out = {"schema": 1, "job": "B1", "ok": False, "refused": True,
                "reason": "go file missing or invalid: " + "; ".join(go_val["errors"])}
-        _write_json(result, out)
+        _write_job_result(result, out)
         print(json.dumps(out, sort_keys=True))
         return 2
     box = argparse.Namespace(
@@ -1008,6 +1020,9 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
             "body_dir": base / "body_test", "weight_dir": base / "weight_delay",
             "terrain_dir": base / "terrain_test",
         }
+        if not dry_run:
+            # Made here, before any container runs: folders a container makes belong to root and block the next test.
+            base.mkdir(parents=True, exist_ok=True)
     stage_results: dict[str, Any] = {"speed": {}, "flat": {}, "weight_delay": {}, "stairs": {}}
 
     def stage_tasks(stage: str, builders: dict[str, Any]) -> None:
@@ -1111,7 +1126,7 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
         "stairs_skipped": stairs_skipped, "stage_results": stage_results,
         "dry_run": dry_run,
     }
-    _write_json(result, out)
+    _write_job_result(result, out)
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0 if out["ok"] else 1
 
@@ -1228,7 +1243,7 @@ def cmd_phase_b_b2(args: argparse.Namespace) -> int:
     if not go_val["valid"]:
         out = {"schema": 1, "job": "B2", "ok": False, "refused": True,
                "reason": "go file missing or invalid: " + "; ".join(go_val["errors"])}
-        _write_json(result, out)
+        _write_job_result(result, out)
         print(json.dumps(out, sort_keys=True))
         return 2
     requested = [s.strip() for s in str(getattr(args, "skills", "") or "").split(",") if s.strip()]
@@ -1238,7 +1253,7 @@ def cmd_phase_b_b2(args: argparse.Namespace) -> int:
         out = {"schema": 1, "job": "B2", "ok": False, "refused": True,
                "reason": f"skills not in go file: {', '.join(refused)}",
                "go_skills": go_val["skills"], "requested": skills}
-        _write_json(result, out)
+        _write_job_result(result, out)
         print(json.dumps(out, sort_keys=True))
         return 2
     b1_doc = _read_json(work / "results" / "B1.json")
@@ -1292,7 +1307,7 @@ def cmd_phase_b_b2(args: argparse.Namespace) -> int:
         if isinstance(entry, Mapping) and entry.get("error")
     )}
     out_report["dry_run"] = dry_run
-    _write_json(result, out_report)
+    _write_job_result(result, out_report)
     print(json.dumps(out_report, indent=2, sort_keys=True))
     return 0
 
@@ -1417,7 +1432,7 @@ def cmd_phase_b_b3(args: argparse.Namespace) -> int:
     if not go_val["valid"]:
         out = {"schema": 1, "job": "B3", "ok": False, "refused": True,
                "reason": "go file missing or invalid: " + "; ".join(go_val["errors"])}
-        _write_json(result, out)
+        _write_job_result(result, out)
         print(json.dumps(out, sort_keys=True))
         return 2
     dry_run = bool(getattr(args, "dry_run", False))
@@ -1493,7 +1508,7 @@ def cmd_phase_b_b3(args: argparse.Namespace) -> int:
             out["camera_check"] = {"rc": 1, "error": f"{type(exc).__name__}: {exc}"}
     out["ok"] = True
     out["dry_run"] = dry_run
-    _write_json(result, out)
+    _write_job_result(result, out)
     print(json.dumps(out, indent=2, sort_keys=True))
     return 0
 

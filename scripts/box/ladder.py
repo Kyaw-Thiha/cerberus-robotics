@@ -85,9 +85,9 @@ def parse_bodies(raw: str) -> list[dict[str, str]]:
         if not card or not ckpt:
             raise ValueError(f"body entry must be card=checkpoint, got {item!r}")
         entries.append({"card": card, "checkpoint": ckpt})
-    if len(entries) != 2:
-        raise ValueError("--bodies needs exactly two card=checkpoint entries")
-    if len({e["card"] for e in entries}) != 2:
+    if len(entries) not in (1, 2):
+        raise ValueError("--bodies needs one card=checkpoint entry (a rerun) or two")
+    if len({e["card"] for e in entries}) != len(entries):
         raise ValueError("--bodies must name two different body cards")
     return entries
 
@@ -336,7 +336,8 @@ _CACHE_SLOT = contextvars.ContextVar("cerberus_cache_slot", default=None)
 
 def _slot_cache_suffix() -> str | None:
     slot = _CACHE_SLOT.get()
-    return None if slot is None else f"-slot{slot}"
+    # Two ladder processes at once need different caches: the second one sets its own first slot.
+    return None if slot is None else f"-slot{slot + int(os.environ.get('CERBERUS_LADDER_FIRST_SLOT', 0))}"
 
 
 def _run_parallel(tasks: Sequence[tuple[str, Any]], parallel: int, stagger_s: float) -> dict[str, tuple[bool, Any]]:

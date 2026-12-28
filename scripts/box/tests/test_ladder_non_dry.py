@@ -269,7 +269,7 @@ def test_partial_launch_failure_reports_finished_tries_plus_error(tmp_path, monk
         first = payload["settings"][0]
         seeds = first.get("seeds") or []
         _write_json(out_dir / Path(first["out"]).name.replace(".hdf5", ".summary.json"), {
-            "status": "OK", "seeds": seeds, "episodes": _episodes(seeds, True), "videos": [],
+            "status": "RUNNING", "seeds": seeds, "episodes": _episodes(seeds[:5], True), "videos": [],
         })
         return subprocess.CompletedProcess(cmd, 75, "", "Segmentation fault (forced)")
 

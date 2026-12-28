@@ -42,7 +42,7 @@ DRAWER_TRAJ_KEYS = (
 DIAGNOSTIC_TRACE_KEYS = ("hold_depth_m", "hold_depth_possible_m", "object_slip_m")
 SETTING_KEYS = (
     "skill", "layout_skill", "variant", "seed_list", "seeds", "episodes",
-    "object_mass_kg", "object_friction", "out", "name",
+    "object_mass_kg", "object_friction", "try_masses_kg", "try_frictions", "out", "name",
 )
 
 
@@ -93,6 +93,13 @@ def _setting_seeds_layouts(skill: str, setting: Mapping[str, Any]) -> tuple[list
         layouts = [scenes.sample_layout(layout_skill, int(seed)) for seed in seeds]
     if layout_skill != skill:
         layouts = [{**lay, "layout_skill": layout_skill} for lay in layouts]
+    # One value per try: a simulator step costs the same for 5 and for 20 robots, so all settings run side by side.
+    for key, values in (("object_mass_kg", setting.get("try_masses_kg")),
+                        ("object_friction", setting.get("try_frictions"))):
+        if values is not None:
+            if len(values) != len(layouts):
+                raise ValueError(f"{len(values)} values of {key} for {len(layouts)} tries")
+            layouts = [{**lay, key: float(value)} for lay, value in zip(layouts, values)]
     return seeds, layouts
 
 

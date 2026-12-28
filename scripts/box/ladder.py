@@ -160,18 +160,14 @@ def _step1_settings(skill: str, config: Mapping[str, Any], *, dry_run: bool = Fa
         }]
     if skill not in config["step1_skills"]:
         raise ValueError(f"skill {skill!r} has no step 1 object")
-    settings = []
-    idx = 0
-    for mass in step1["masses_kg"]:
-        for friction in step1["frictions"]:
-            settings.append({
-                "skill": "grip_test", "layout_skill": skill, "variant": "default",
-                "seed_list": seeds_name, "seeds": seeds, "object_mass_kg": float(mass),
-                "object_friction": float(friction), "out": f"s{idx}.hdf5",
-                "name": f"m{float(mass):g}_f{float(friction):g}",
-            })
-            idx += 1
-    return settings
+    # Every mass and friction pair gets its own five placements, all in one scene.
+    pairs = [(float(m), float(f)) for m in step1["masses_kg"] for f in step1["frictions"]]
+    return [{
+        "skill": "grip_test", "layout_skill": skill, "variant": "default", "seed_list": seeds_name,
+        "seeds": [seed + int(step1["pair_seed_offset"]) * k for k in range(len(pairs)) for seed in seeds],
+        "try_masses_kg": [m for m, _ in pairs for _ in seeds],
+        "try_frictions": [f for _, f in pairs for _ in seeds], "out": "s0.hdf5",
+    }]
 
 
 def _step_settings(skill: str, step: str, config: Mapping[str, Any],
@@ -249,8 +245,8 @@ def _fake_records_for_setting(step: str, setting: Mapping[str, Any], config: Map
             "hold_depth_possible_m": diag["hold_depth_possible_m"],
             "slip_m": diag["object_slip_m"], "cell": cell,
             "area": _area_of(layout, cell, config),
-            "object_mass_kg": setting.get("object_mass_kg"),
-            "object_friction": setting.get("object_friction"),
+            "object_mass_kg": (setting.get("try_masses_kg") or {j: setting.get("object_mass_kg")})[j],
+            "object_friction": (setting.get("try_frictions") or {j: setting.get("object_friction")})[j],
         }
         rec["deep"] = s27_rules.deep_hold(rec, float(config["deep_hold_fraction"]))
         records.append(rec)

@@ -68,7 +68,7 @@ def test_dry_run_step1_pass_reports_required_fields(tmp_path):
         assert [p["resulting_pair_friction"] for p in pairs] == pytest.approx([0.4, 0.75])
 
 
-def test_dry_run_step1_fail_stops_at_first_failure(tmp_path):
+def test_dry_run_step1_fails_when_a_grip_slips(tmp_path):
     proc = _run(tmp_path, [
         "run", "--step", "1", "--skills", "floor_pick", "--bodies", BODIES,
         "--out", str(tmp_path / "out"), "--state-file", str(_state(tmp_path)),
@@ -76,12 +76,11 @@ def test_dry_run_step1_fail_stops_at_first_failure(tmp_path):
     ])
     assert proc.returncode == 1
     report = json.loads((tmp_path / "out" / "report.json").read_text(encoding="utf-8"))
-    assert "stopped at 5 of 20" in proc.stdout and "fails=slip:" in proc.stdout
+    assert "failed 0 of 20" in proc.stdout and "fails=slip:" in proc.stdout
     for entry in report["skills"].values():
-        assert entry["status"] == "stopped"
-        assert entry["report"].startswith("stopped at 5 of 20")
-        assert entry["tries"] == 5 and entry["successes"] == 0
-        assert entry["skipped_settings"]
+        assert entry["status"] == "failed"
+        assert entry["report"].startswith("failed 0 of 20")
+        assert entry["tries"] == 20 and entry["successes"] == 0
         assert entry["fail_reasons"]
 
 

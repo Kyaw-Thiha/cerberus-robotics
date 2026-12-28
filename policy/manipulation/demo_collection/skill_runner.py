@@ -83,9 +83,11 @@ def summary_try_records(summary: Mapping[str, Any], setting: Mapping[str, Any],
             "hold_depth_possible_m": None if diag is None else diag.get("hold_depth_possible_m"),
             "slip_m": None if diag is None else diag.get("object_slip_m"),
             "cell": cell, "area": area_of(layout, cell),
-            "object_mass_kg": setting.get("object_mass_kg"),
+            "object_mass_kg": setting["try_masses_kg"][index] if setting.get("try_masses_kg")
+            else setting.get("object_mass_kg"),
             "layout_mass_kg": layout.get("object_mass_kg"),
-            "object_friction": setting.get("object_friction"),
+            "object_friction": setting["try_frictions"][index] if setting.get("try_frictions")
+            else setting.get("object_friction"),
             "layout_friction": layout.get("object_friction"),
         }
         frac = float(config.get("deep_hold_fraction", 0.0))

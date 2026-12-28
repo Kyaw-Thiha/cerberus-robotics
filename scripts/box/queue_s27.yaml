@@ -31,9 +31,9 @@ jobs:
       bash -lc 'export CERBERUS_GO2_ARX5_USD="$HOME/cerberus-robotics/data/assets/go2_arx5/go2_arx5_fingers.usd";
       export CERBERUS_PHASE_B_RUN=1;
       exec python3 scripts/box/ladder.py phase-b b2 --work-dir {work_dir} --result {result}
-      --job-id B2 --device cuda:0'
+      --job-id B2 --device cuda:0 --parallel 3'
     needs_finished: [B1]
-    timeout_s: 2880
+    timeout_s: 4500
     retries: 1
     max_parallel_group: gpu
     gpu_mem_gb: 16

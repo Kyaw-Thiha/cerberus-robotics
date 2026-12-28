@@ -61,6 +61,7 @@ S25_PRACTICE_SCENARIOS = ("standing_normal", "standing_low_holdable", "standing_
 CRASH_EXIT_CODES = {75, 134, 137, 139, -6, -9, -11}
 _DRY_RUN_PRINT_LOCK = threading.Lock()
 CRASH_PATTERNS = (
+    "first camera frame is constant",  # renderer started without pictures; only a new start helps
     "libcarb.tasking", "make_fcontext", "A crash has occurred", "Segmentation fault",
     "core dumped", "LAUNCH_FAIL", "Failed to launch Kit",
 )

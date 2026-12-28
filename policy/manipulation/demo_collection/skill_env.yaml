@@ -6,7 +6,7 @@ record_write_interval_sim_s: 5.0  # flush summary + finished episodes this often
 max_episode_steps: 1700          # worst-case retries + re-grip; env episode is extended from this + settle + margin
 episode_length_margin_s: 1.0     # added when RealSkillEnv extends the env episode_length_s
 camera_warmup_renders: 2
-camera_warmup_max_s: 240         # keep standing this long while every wrist frame is still blank
+camera_warmup_max_s: 90          # keep standing this long while every wrist frame is still blank; then start again
 video:                          # small mode; off skips outside cameras, big uses skill_videos.yaml
   enabled: true
   width: 320                    # per-env TiledCamera, low resolution for all

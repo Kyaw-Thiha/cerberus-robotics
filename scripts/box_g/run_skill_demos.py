@@ -1257,7 +1257,7 @@ def run_settings(args: argparse.Namespace) -> int:
     for plan in plans:
         rc, _out = box_jobs.run_inner(
             f"run_skill_demos_{_safe_token(Path(plan['log_path']).stem)}",
-            plan["_inner"], Path(plan["log_path"]), retries=2,
+            plan["_inner"], Path(plan["log_path"]), retries=3,
             container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
             cache_suffix=os.environ.get("CERBERUS_CACHE_SUFFIX"),
         )
@@ -1323,7 +1323,7 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(plan, indent=2, sort_keys=True), flush=True)
         return 0
     rc, _out = box_jobs.run_inner(
-        f"run_skill_demos_{args.skill}", inner, log_path, retries=2,
+        f"run_skill_demos_{args.skill}", inner, log_path, retries=3,
         container_prefix=os.environ.get("QUEUE_CONTAINER_NAME", ""),
         cache_suffix=os.environ.get("CERBERUS_CACHE_SUFFIX"),
     )

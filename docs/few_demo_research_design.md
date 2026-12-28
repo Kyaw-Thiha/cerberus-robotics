@@ -1,11 +1,11 @@
 # Few demo skills: detailed research design (for agents)
 
-Version 6, 2026-12-26 (S25 results; **route change**: the skill policy commands the hand directly and the joint body is used as trained; the separate body gets a live IK; unknown object weight; demo variety; bodies bought in steps). Version 5: S24 results, arm locked on stairs, arm sag, new cost estimate. Version 4: S23 results, arm cameras only, stairs and boxes in the recipe. Version 3: S22 results, reasons for expecting a gain revised. Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
+Version 7, 2026-12-28 (S26 results; slow walking and grip fixes; small ACT trial before the final bodies; new cost). Version 6: S25 results (**route change**: the skill policy commands the hand directly and the joint body is used as trained; the separate body gets a live IK; unknown object weight; demo variety; bodies bought in steps). Version 5: S24 results, arm locked on stairs, arm sag, new cost estimate. Version 4: S23 results, arm cameras only, stairs and boxes in the recipe. Version 3: S22 results, reasons for expecting a gain revised. Version 2: body repeats changed to 3 per condition. Owner: Kevin. Written by the planner.
 Human summary: `claude/few_demo_research_plan.html`. If the two disagree, stop and ask the planner.
 
-**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session26_handoff.md`: gravity help and unknown weights on the joint body, a strong IK for the separate body, working demo scripts on both.
+**What this doc is.** The design of the mini research project inside Cerberus. It is not a handoff: it launches nothing and authorises no spend. The current handoff is `claude/session27_handoff.md`: finger shape and a lasting grip, slow walking for both bodies, scripts tested in small steps.
 
-**What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session26_handoff.md`.
+**What it replaces.** The leg plan in `claude/session21_handoff.md` section 4 (v2.2a, v2.2b, the trajectory bank with unchanged rewards). The standing rules, box runbook and reporting format are carried over in `claude/session27_handoff.md`.
 
 **Labels.** MEASURED (we ran it), PAPER (reported by a cited paper), INFERRED (our estimate), NOT RUN. Design choices are DECIDED (Kevin agreed in discussion), PROPOSED (planner's choice, open to change) or OPEN.
 
@@ -80,7 +80,22 @@ v4 crosses at 0.46 to 0.52 m/s for a 0.5 m/s command, leans less than 2 degrees,
 
 **Settled in S25:** gravity help brings the hand to within 0.02 cm without load (it was 13 cm) at 69% of motor strength; so far only on the separate body. **Camera:** Pi Camera 3 Wide on the last arm link, no depth. **GPU:** two trainings on one card slow v4 by 31%.
 
-**Open after S25:** practice precise controller reaches 0 to 25% (body 6 to 8 cm too low; now parked, section 6.2). Floor pick script 30/50 (object too close or far). Counter pick script 0/50 (hand comes straight down on a tall box). Drawer not run (no LiDAR in its scene). Delay of the hand and behaviour with an unknown weight: not measured.
+**S26 (v5 = v4 + gravity help; practice separate body, 1,000 updates, with live IK), MEASURED, one training seed:**
+
+| Test | Joint v5 | Separate |
+|---|---|---|
+| Normal / low / floor targets, reached | 98.6 / 99.6 / 99.2% | 97.9 / 98.8 / 99.6% |
+| Reaching while walking, normal / stricter rule | 96.9 / 78.5% | 98.0 / 98.0% |
+| Hand drop with 0.6 kg, estimator off / on | 0.2 to 0.5 cm / about the same | 2.7 to 5.3 / 0.6 to 2.7 cm |
+| Hand delay | 0.06 s | 0.08 s |
+| Asked for 0.20 m/s | 0.06 m/s | 0.02 m/s |
+| Scripts of 50: floor pick (not clean) / counter pick / pick and place / drawer | 39 / 37 / 43 / 35 | 26 / 47 / not run / 42 |
+
+Small corrections of 1 to 2 cm arrive on both bodies, so the conversion of section 6.2 stays parked. 56 of 81 script failures are lost grips, 9 are the body, 0 are falls. Scripts are not learned skills: these numbers do not test the hypothesis.
+
+**Warning for the hypothesis:** the separate body with live IK reaches as well as the joint body. The joint body is clearly better only at holding weight and letting go. The gap in demos may be small. That is why a small ACT trial on the practice bodies comes before the final bodies are bought.
+
+**Open after S26:** finger collider probably too rough, shallow holds, slow walking, LiDAR does not see the cabinet, drawer handle out of view at the start in 11 to 21% of tries.
 
 **What changed in our reasoning:**
 
@@ -119,7 +134,7 @@ Start from the JEPLO training code. Change:
 | Observations | proprioception, LiDAR latent, velocity command | plus arm joint state, hand target pose, gripper payload randomised but not observed | PROPOSED |
 | LiDAR encoder, concurrent teacher and student | yes | keep | DECIDED |
 | Critic | one | two value heads, one for locomotion and one for manipulation, as in [1] | PROPOSED |
-| Velocity command | \|v\| in 0.5 to 1.0 m/s when nonzero, true standing is rare | standing in a large share of episodes (start at 40%), slow walking 0 to 0.5 m/s, then up to 1.0 | PROPOSED |
+| Velocity command | \|v\| in 0.5 to 1.0 m/s when nonzero, true standing is rare | standing in a large share of episodes (start at 40%), slow walking 0 to 0.5 m/s, then up to 1.0. From v6: 30% of walking robots at 0.05 to 0.30 m/s, half of them without turning, and the narrow speed reward also on flat ground | PROPOSED |
 | Body height | penalty towards 0.38 m, growing to weight 10 | loosen or make it depend on the height command, otherwise the robot is punished for crouching | DECIDED in principle, weight PROPOSED |
 | Rewards | velocity tracking, regularisation | add hand position and hand angle tracking as separate terms, planted feet when the velocity command is zero, no self collision, torque penalty | PROPOSED |
 | Level body | nothing asks for it | flat body penalty from [1], off when standing with low or high targets (the switch is ours) | DECIDED, Kevin 2026-12-23 |
@@ -183,7 +198,7 @@ Rules: demos are recorded **on the body they will train for**; only successful e
 
 **Same scripts for both bodies.** Both follow the same hand path. The joint body chooses the crouch by itself; the separate body gets it from the live IK. One grasp chooser for all skills; scripts are changed for both or for none.
 
-**Variety (Kevin asked, 2026-12-25).** Failed tries are thrown away, so hard positions can go missing. Draw scenes cell by cell from a grid; fill every cell; report success per cell; under 70% in a cell, fix the script or shrink the area for demos and tests on both bodies. Vary object position, angle, weight and friction, robot start, light and table colour. A third of the episodes contain a small mistake that the script corrects. Even the 25-demo subset covers the area. Keep a scene only if both bodies solved it, and report each body's own success rate.
+**Variety (Kevin asked, 2026-12-25).** Failed tries are thrown away, so hard positions can go missing. Draw scenes cell by cell from a grid; fill every cell; report success per cell; under 70% in a cell, fix the script or shrink the area for demos and tests on both bodies. Vary object position, angle, weight and friction, robot start, light and table colour. A third of the episodes contain a small mistake that the script corrects. Even the 25-demo subset covers the area. Keep a scene only if both bodies solved it, and report each body's own success rate. **Kept demos need a deep, still grip** (from S27: hold check before lifting), because ACT copies what it sees.
 
 **Trap: cleaner data is not easier learning.** For both bodies report the expert's success rate, attempts needed per kept demo, episode length, action smoothness and open-loop replay success. If the joint side has clearly better demos, the claim becomes "the recipe needs fewer demos", not "the body makes learning easier". The matched scenes and equal hand paths above make this easier to check on both skills.
 
@@ -203,10 +218,10 @@ The test skills must not appear in midtraining: no floor picks and not the new c
 | # | Experiment | Gate or decision | Status |
 |---|---|---|---|
 | 1 | Find the cause of the falls | Mostly parkour ground, section 4 | DONE (S22) |
-| 2 | Joint body: train, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 (S25, stairs goals met), v5 with gravity help (S26, all goals met; 1 to 2 cm corrections 92 to 93% done in 0.5 s, delay 0.06 s) |
-| 3 | Separate body with live IK: train, test alone | Section 6.4 no fall gates | Practice version in S26 (1,000 updates): body and terrain goals met; 0.6 kg goal missed (sinks 2.7 cm with the estimator, goal 1.5 cm). Final NOT RUN |
+| 2 | Joint body: train, test alone | Section 6.4 plus hand angle and `reached`. **Decision point:** if it does not beat v2.1, fix it before anything else | IN PROGRESS: v1 (S22), v2 (S23), v3 (S24, all flat goals met), v4 (S25, stairs goals met), v5 with gravity help (S26, all goals met), v6 with slow walking (S27) |
+| 3 | Separate body with live IK: train, test alone | Section 6.4 no fall gates | Practice version passes the gates (S26), slow walking in S27, final NOT RUN |
 | 4 | Drawer skill, base free, arm camera | At least 0.85, n = 100. Then tag a frozen version | NOT RUN |
-| 5 | Pilot: drawer, ACT, one body of each kind, 25 and 100 demos | Pipeline runs end to end, training steps fixed. Not used to judge the hypothesis | NOT RUN |
+| 5 | Pilot: **floor pick** (was drawer), ACT, the two **practice** bodies, 25 and 100 demos, no midtraining, 4 runs (PROPOSED 2026-12-28) | Pipeline runs end to end, training steps fixed. An early hint only, never a study result | After S27 |
 | 5b | Train bodies 2 and 3 of each condition with frozen settings | Each passes the section 6.4 no fall gates | NOT RUN |
 | 6a | Main test, first step: floor pick, 25 and 100 demos, cells A to D | 24 runs. **Decision point** below | NOT RUN |
 | 6b | Main test, rest: 50 and 200 demos, and the counter pick | 72 more runs, 96 in total | NOT RUN |
@@ -264,7 +279,7 @@ Never claim: works on real robots, works for any sensor ("sensor can be swapped"
 
 ## 13. Cost (INFERRED)
 
-**After S25:** six final bodies about 94 USD, about 68 with two per GPU, 6,500 updates each. First 24 ACT runs about 62 USD. **Buy in steps:** one joint and one separate body first (about 23 USD), then the drawer with ACT on both, and only then the other four. Balance after S25: about 16 USD.
+**After S26:** first pair of final bodies 28 to 31 USD over four boxes, or 25 to 28 on one long box. Six bodies about 68 to 94 USD (S25 estimate, probably low). First 24 ACT runs about 62 USD. **Order:** S27, then the small ACT trial on the practice bodies, then one joint and one separate final body, then the other four. Balance after S26: 8.14 USD.
 
 At 1.087 USD per hour for one L40S (`n3-L40x1-bigroot`).
 
@@ -299,14 +314,11 @@ Kevin approved the first step (6a) in outline on 2026-12-23. Kevin topped up on 
 | 7 | Schedule for the final bodies | One clean run from `joint_body_v1_init`, 6,500 updates, planner agrees with the S25 report; Kevin confirms when he tops up | Kevin |
 | 8 | Skill commands | Hand pose and base velocity on both bodies, joint body used directly. Kevin agreed 2026-12-26 | closed |
 | 9 | Gravity help on the joint body too | Yes, Kevin agreed 2026-12-26 | closed |
-| 10 | Weight estimator in skill runs | On for both bodies (planner, 2026-12-27). All S26 skill scores are estimator off | closed |
-| 11 | Finger collision shape: sloped convex hulls push objects out (56 of 81 scored failures in S26 are grip losses) | Decide before the robot file is frozen | planner |
-| 12 | Slow walking: asked 0.20 m/s, v5 moves 0.06 and the separate body 0.02 m/s | Accept, or add slow commands to the final recipe | planner |
 
 ## 16. Rules for agents using this doc
 
-- Follow section 8 of `claude/session26_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
-- Bodies trained while the recipe is still changing (v1 to v5, and the practice separate body) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
+- Follow section 8 of `claude/session27_handoff.md` (no worktrees, only the coordinator commits, secrets, R2, boxes, honest labels).
+- Bodies trained while the recipe is still changing (v1 to v6, and the practice separate bodies) are never used in the comparison. Final joint and separate bodies start from the same weights (`joint_body_v1_init`) with a frozen recipe and equal updates.
 - Do not start an experiment before its gate is passed, and do not add experiments.
 - Reuse published code and recipes first; record each in `docs/techniques.md` with its licence.
 - Report every number with n, seeds, interval and label. Report negative results.

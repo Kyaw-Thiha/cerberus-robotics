@@ -35,8 +35,8 @@ rate_hz: 50
 name: go2_arx5_joint_body_v5
 backend: policy.locomotion.bodies.joint_body:JointBodyV1
 arm_mode: lock
-# Seed checkpoint: the v4 candidate (same weights until v5 is trained from it).
-checkpoint_path: s25/checkpoints/go2_arx5_joint_body_v4_candidate/checkpoint/model_8554.pt
+# v5 after 423 updates in S26 (sha256 starts d52e2283c288).
+checkpoint_path: s26/box_a/checkpoints/runs/J2/train/model_8977.pt
 checkpoint_available: false
 licence: GPL-3.0
 native_task_id: Isaac-WholeBody-JeploLab3-Play-v1

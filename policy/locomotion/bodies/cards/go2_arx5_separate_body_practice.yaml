@@ -36,7 +36,7 @@ name: go2_arx5_separate_body_practice
 backend: policy.locomotion.bodies.separate_body:SeparateBody
 arm_mode: lock
 # Leg-policy checkpoint; the arm comes from live whole-body IK (policy/ik).
-checkpoint_path: s26/checkpoints/go2_arx5_separate_body_practice/checkpoint/model.pt
+checkpoint_path: s26/box_a/checkpoints/runs/J2b/train/model_1000.pt
 checkpoint_available: false
 licence: GPL-3.0
 native_task_id: Isaac-WholeBody-JeploLab3-Play-v1

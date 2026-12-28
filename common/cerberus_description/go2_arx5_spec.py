@@ -153,6 +153,8 @@ ARX5_GRIPPER_BOXES_TCP_M: dict[str, tuple[tuple[float, float, float], tuple[floa
     "link5": ((-0.17865, -0.000046, 0.02795), (0.03145, 0.030952, 0.05655)),
 }
 ARX5_FINGER_PAD_DEPTH_M = 0.015
+# Maximum distance between a finger collision box face and the X5A mesh on an object-contacting surface (m).
+FINGER_COLLIDER_MAX_GAP_M = 0.001
 
 # Stowed arm (same as LeggedManip_Lab's default; note joint2/joint3 lower limit is 0.0) with the gripper open.
 ARX5_STOWED_JOINT_POS: dict[str, float] = {

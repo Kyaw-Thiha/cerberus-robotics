@@ -460,6 +460,22 @@ class ObjectLiftExpert:
             return "grasp"
         return "reach"
 
+    def _out_of_zone(self, object_pos: np.ndarray) -> bool:
+        """Too near, too far or too far to one side for a steady grasp from where the robot stands."""
+        if self.good_zone is None:
+            return False
+        low, high = self.good_zone
+        side_limit = float(self.cfg["good_side_m"].get(self.skill, math.inf))
+        return not low <= float(np.linalg.norm(object_pos[:2])) <= high or abs(float(object_pos[1])) > side_limit
+
+    def _step_again(self, actual: np.ndarray, object_pos: np.ndarray) -> ExpertCommand | None:
+        """Before a new try, walk back into the good zone when the last try pushed the object out of it."""
+        if not self._out_of_zone(object_pos) or self.step_steps_total >= int(self.cfg["max_step_steps"]):
+            return None
+        self._enter("step", actual)
+        self.stepped = False
+        return ExpertCommand(actual.copy(), self.target_quat, 1.0, "step", attempts=self.attempts)
+
     def _retry_after_grasp_failure(
         self, tag: str, actual: np.ndarray, object_pos: np.ndarray, robot_yaw: float,
         base_cmd: ExpertCommand,
@@ -475,6 +491,9 @@ class ObjectLiftExpert:
             self.creep_ref_local = None
             self.check_ref_local = None
             self.check_lift_goal = None
+            stepping = self._step_again(actual, object_pos)
+            if stepping is not None:
+                return stepping
             self._enter("approach", actual)
             if not self._choose(object_pos, actual, robot_yaw):
                 return self._finish("reach", base_cmd)
@@ -588,6 +607,9 @@ class ObjectLiftExpert:
                 self.creep_ref_local = None
                 self.creep_return_phase = None
                 self.object_slip_m = None
+                stepping = self._step_again(actual, object_pos)
+                if stepping is not None:
+                    return stepping
                 self._enter("approach", actual)
                 if not self._choose(object_pos, actual, robot_yaw):
                     return self._finish("reach", base_cmd)
@@ -641,7 +663,7 @@ class ObjectLiftExpert:
             margin = float(self.cfg["step_stop_margin_m"])
             side = abs(float(object_pos[1]))
             side_limit = float(self.cfg["good_side_m"].get(self.skill, math.inf))
-            in_zone = low <= dist <= high and side <= side_limit
+            in_zone = not self._out_of_zone(object_pos)
             near_edge = low - margin <= dist <= high + margin and side <= side_limit + margin
             if in_zone or (self.stepped and near_edge) or self.step_steps_total > int(self.cfg["max_step_steps"]):
                 if self.stepped:
@@ -670,10 +692,7 @@ class ObjectLiftExpert:
             cmd = ExpertCommand(hold_pos, hold_quat, 1.0, "settle", attempts=self.attempts)
             self.settle_steps_count += 1
             if self.settle_steps_count >= settle_count:
-                low, high = self.good_zone
-                dist = float(np.linalg.norm(object_pos[:2]))
-                off_side = abs(float(object_pos[1])) > float(self.cfg["good_side_m"].get(self.skill, math.inf))
-                if (off_side or not low <= dist <= high) and self.step_steps_total < int(self.cfg["max_step_steps"]):
+                if self._out_of_zone(object_pos) and self.step_steps_total < int(self.cfg["max_step_steps"]):
                     self._enter("step", actual)
                     self.stepped = False
                 else:

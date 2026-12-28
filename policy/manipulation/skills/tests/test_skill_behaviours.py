@@ -292,7 +292,17 @@ def test_floor_pick_steps_sideways_when_the_object_is_far_to_one_side():
     ee = np.array([0.32, 0.0, 0.41])
     left = expert.step(_state(np.array([0.30, 0.47, -0.33]), ee))
     assert left.phase == "step" and left.base_lin_vel[1] == cfg["step_speed_m_s"] and left.base_lin_vel[0] == 0.0
-    close_enough = expert.step(_state(np.array([0.45, 0.33, -0.33]), ee))
+    close_enough = expert.step(_state(np.array([0.45, 0.27, -0.33]), ee))
     assert close_enough.phase == "settle"
     right = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0).step(_state(np.array([0.49, -0.47, -0.33]), ee))
     assert right.base_lin_vel[1] < 0.0 < right.base_lin_vel[0]
+
+
+def test_retry_steps_closer_again_when_the_object_was_pushed_away():
+    cfg = expert_mod.load_expert_config()
+    expert = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0)
+    ee = np.array([0.40, -0.10, -0.25])
+    assert expert._step_again(ee, np.array([0.48, -0.10, -0.33])) is None
+    again = expert._step_again(ee, np.array([0.33, -0.51, -0.33]))
+    assert again is not None and expert.phase == "step"
+    assert expert.step(_state(np.array([0.33, -0.51, -0.33]), ee)).base_lin_vel[1] < 0.0

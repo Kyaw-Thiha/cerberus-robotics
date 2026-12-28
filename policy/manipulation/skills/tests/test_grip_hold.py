@@ -290,3 +290,14 @@ def test_counter_hand_lines_up_above_the_box_before_going_down():
     lined_up, _ = expert._goal(state)
     assert lined_up[2] < top
     assert np.allclose(lined_up[:2], beside[:2])
+
+
+def test_steep_hand_above_the_rim_is_not_a_deep_hold():
+    can = scenes.OBJECT_SPECS["tomato_soup_can"]
+    rot = gc.quat_to_matrix(gc.quat_from_yaw_pitch(0.0, math.radians(80.0)))
+    obj = np.zeros(3)
+    above = obj + np.array([0.017, 0.0, 0.057])
+    assert gc.hold_depth(rot, above, obj, 0.0, can["size_m"], "cylinder") < 0.7 * 0.0273
+    tilted = gc.quat_to_matrix(gc.quat_from_yaw_pitch(0.0, math.radians(60.0)))
+    deep = obj + np.array([0.0, 0.0, 0.02]) + 0.02 * tilted[:, 0]
+    assert gc.hold_depth(tilted, deep, obj, 0.0, can["size_m"], "cylinder") > 0.7 * 0.0273

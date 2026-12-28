@@ -310,7 +310,11 @@ def hold_depth(
         axis = np.array([0.0, 0.0, 1.0]) if object_axis is None else np.asarray(object_axis, dtype=float)
         axis = axis / max(float(np.linalg.norm(axis)), 1e-12)
         denom = float(np.dot(axis, hand_z))
-        point = obj + (float(np.dot(tcp - obj, hand_z)) / denom) * axis if abs(denom) > 1e-9 else obj
+        along = float(np.dot(tcp - obj, hand_z)) / denom if abs(denom) > 1e-9 else 0.0
+        half_length = 0.5 * float(object_size[2])
+        if half_length > 0.0:  # the can ends at its rim: a steep hand above it is not holding deep
+            along = float(np.clip(along, -half_length, half_length))
+        point = obj + along * axis
         x_hand = float(np.dot(rot[:, 0], point - tcp))
         return max(0.0, geo.tip_front_m - x_hand)
     local = rot.T @ (obj - tcp)

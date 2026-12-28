@@ -274,6 +274,20 @@ def object_half_extent_along(
     return float(np.sum(np.abs(local) * 0.5 * size))
 
 
+def position_between_fingers(
+    hand_rot: np.ndarray, tcp_pos: Sequence[float], object_pos: Sequence[float], finger_pos: Any = None,
+) -> np.ndarray:
+    """Object position in the hand frame, sideways counted from the middle of the two fingers.
+
+    The simulated fingers are not coupled: both can slide a few mm to one side with the object held firmly.
+    """
+    local = np.asarray(hand_rot).T @ (np.asarray(object_pos, dtype=float) - np.asarray(tcp_pos, dtype=float))
+    if finger_pos is not None:
+        left, right = (float(v) for v in np.ravel(finger_pos))
+        local[1] -= 0.5 * (left - right)
+    return local
+
+
 def hold_depth(
     hand_rot: np.ndarray,
     tcp_pos: Sequence[float],

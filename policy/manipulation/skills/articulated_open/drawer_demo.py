@@ -725,9 +725,13 @@ class DrawerScriptExpert:
         ))
 
     def _current_relative(self, state: Mapping[str, Any], ee_pos: np.ndarray) -> np.ndarray:
-        """Handle position in the measured hand frame from the same-step measured poses."""
-        handle_pos = np.asarray(state["handle_pos"], dtype=float).reshape(3)
-        return self._hand_rot(state).T @ (handle_pos - ee_pos)
+        """Handle position between the fingers from the same-step measured poses."""
+        from policy.manipulation.skills.object_lift import grasp_chooser
+
+        return grasp_chooser.position_between_fingers(
+            self._hand_rot(state), ee_pos, np.asarray(state["handle_pos"], dtype=float).reshape(3),
+            state.get("gripper_pos"),
+        )
 
     def _begin_retry(self, ee_pos: np.ndarray) -> None:
         self.attempts += 1

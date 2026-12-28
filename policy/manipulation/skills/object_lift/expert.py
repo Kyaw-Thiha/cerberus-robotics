@@ -387,8 +387,7 @@ class ObjectLiftExpert:
         return np.array([c * world_axis[0] - s * world_axis[1], s * world_axis[0] + c * world_axis[1], world_axis[2]])
 
     def _local_object(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> np.ndarray:
-        """Object centre in the measured hand frame from the same-step measured poses."""
-        return self._hand_rot(state).T @ (np.asarray(object_pos, dtype=float) - actual)
+        return chooser.position_between_fingers(self._hand_rot(state), actual, object_pos, state.get("gripper_pos"))
 
     def _hold_depth_now(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> float:
         return chooser.hold_depth(

@@ -261,3 +261,12 @@ def scenes_test_params():
     from policy.manipulation.skills.floor_pick import success as floor_success
 
     return floor_success.load_strict_success()
+
+
+def test_slip_ignores_both_fingers_sliding_sideways_together():
+    rot, tcp = np.eye(3), np.zeros(3)
+    before = gc.position_between_fingers(rot, tcp, [-0.024, 0.0, 0.0], [0.012, 0.012])
+    shifted = gc.position_between_fingers(rot, tcp, [-0.024, 0.003, 0.0], [0.015, 0.009])
+    slipped = gc.position_between_fingers(rot, tcp, [-0.020, 0.0, 0.0], [0.012, 0.012])
+    assert np.linalg.norm(shifted - before) < 1e-9
+    assert np.linalg.norm(slipped - before) == pytest.approx(0.004)

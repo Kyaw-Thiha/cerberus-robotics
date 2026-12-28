@@ -98,6 +98,7 @@ SEED_LISTS: dict[str, tuple[int, ...]] = {
     "counted": COUNTED_SEEDS,
     "scored": SCORED_SEEDS,
     "dev_quick": DEV_QUICK_SEEDS,
+    "rehearsal": tuple(range(80000, 80025)),  # normal positions; looked at while fixing, never scored
     "dev_hard": DEV_HARD_SEEDS,
     "demos_smoke": SMOKE_SEEDS,
 }

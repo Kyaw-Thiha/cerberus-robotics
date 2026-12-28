@@ -947,14 +947,14 @@ class Go2LocoEnv(DirectRLEnv):
     def _reset_goals(self, masks: torch.Tensor | None = None):
         if masks is None:
             masks = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
-        masks = masks.squeeze()
+        masks = masks.reshape(-1)  # squeeze() would drop the only axis of a one-robot scene
         if torch.count_nonzero(masks).item() == 0:
             return
         self._env_next_goals_idx[masks] = 0
         self._cmd_goal_w[masks, :] = self._env_goals[masks, self._env_next_goals_idx[masks], :]
 
     def _apply_goal_y_shifts(self, masks: torch.Tensor):
-        masks = masks.squeeze()
+        masks = masks.reshape(-1)  # squeeze() would drop the only axis of a one-robot scene
         env_ids = masks.nonzero(as_tuple=False).flatten()
         if len(env_ids) == 0:
             return
@@ -978,7 +978,7 @@ class Go2LocoEnv(DirectRLEnv):
     def _reset_speed(self, masks: torch.Tensor | None = None):
         if masks is None:
             masks = torch.ones(self.num_envs, dtype=torch.bool, device=self.device)
-        masks = masks.squeeze()
+        masks = masks.reshape(-1)  # squeeze() would drop the only axis of a one-robot scene
         num_resets = torch.count_nonzero(masks).item()
         if num_resets == 0:
             return

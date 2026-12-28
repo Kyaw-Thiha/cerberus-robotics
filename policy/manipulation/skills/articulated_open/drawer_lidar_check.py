@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -90,38 +91,185 @@ def summarize_phase(fallen: list[bool], tilts_deg: list[float]) -> dict[str, Any
     }
 
 
+def _wp_numpy(value: Any) -> np.ndarray:
+    warp = sys.modules.get("warp")
+    if warp is None:
+        try:
+            import warp as warp  # type: ignore[no-redef]
+        except ImportError:
+            warp = None
+    if warp is not None and isinstance(value, warp.array):
+        value = warp.to_torch(value)
+    return _np(value)
+
+
+def target_mesh_poses(sensor: Any) -> dict[str, list[dict[str, Any]]]:
+    """Current mesh record poses of the first environment, keyed by raycast target expression."""
+    targets = getattr(sensor, "_raycast_targets_cfg", None)
+    widths = getattr(sensor, "_num_meshes_per_env", None)
+    positions = getattr(sensor, "_mesh_positions_w", None)
+    orientations = getattr(sensor, "_mesh_orientations_w", None)
+    if not targets or not isinstance(widths, Mapping) or positions is None or orientations is None:
+        return {}
+    pos = _wp_numpy(positions).astype(float)
+    ori = _wp_numpy(orientations).astype(float)
+    if pos.ndim == 1:
+        pos, ori = pos.reshape(1, -1, 3), ori.reshape(1, -1, 4)
+    elif pos.ndim == 2:
+        pos, ori = pos.reshape(pos.shape[0], -1, 3), ori.reshape(ori.shape[0], -1, 4)
+    out: dict[str, list[dict[str, Any]]] = {}
+    offset = 0
+    for target in targets:
+        expr = str(getattr(target, "prim_expr", ""))
+        width = int(widths.get(expr, 0))
+        records: list[dict[str, Any]] = []
+        for k in range(width):
+            p = pos[0, offset + k] if offset + k < pos.shape[1] else np.full(3, np.nan)
+            q = ori[0, offset + k] if offset + k < ori.shape[1] else np.full(4, np.nan)
+            if p.shape[0] == 3 and np.all(np.isfinite(p)) and float(np.linalg.norm(p)) < 1e6:
+                records.append({
+                    "position_m": [float(v) for v in p],
+                    "orientation_xyzw": [float(v) for v in q[:4]],
+                })
+        out[expr] = records
+        offset += width
+    return out
+
+
+def pose_delta(pose_a: Mapping[str, Any], pose_b: Mapping[str, Any]) -> dict[str, float]:
+    """Translation (m) and rotation (deg) between two xyzw poses."""
+    pa = np.asarray(pose_a["position_m"], dtype=float)
+    pb = np.asarray(pose_b["position_m"], dtype=float)
+    qa = dd.quat_normalize(pose_a["orientation_xyzw"])
+    qb = dd.quat_normalize(pose_b["orientation_xyzw"])
+    dot = abs(float(np.dot(qa, qb)))
+    angle = 2.0 * math.acos(min(1.0, dot))
+    return {
+        "translation_m": float(np.linalg.norm(pa - pb)),
+        "rotation_deg": float(math.degrees(angle)),
+    }
+
+
+def summarize_body_phase(
+    root_positions: Any, fallen: list[bool], tilts_deg: list[float], nominal_height_m: float,
+) -> dict[str, Any]:
+    """Falls, horizontal base drift and height error of one stand/crouch phase."""
+    base = summarize_phase(fallen, tilts_deg)
+    arr = np.asarray(root_positions, dtype=float)
+    if arr.size == 0:
+        base.update({"max_base_drift_m": 0.0, "height_error_m": 0.0, "mean_height_m": None,
+                     "min_height_m": None, "max_height_m": None, "nominal_height_m": float(nominal_height_m)})
+        return base
+    if arr.ndim == 2:
+        arr = arr[:, None, :]
+    drift = np.linalg.norm(arr[:, :, :2] - arr[:1, :, :2], axis=-1)
+    height_err = np.abs(arr[:, :, 2] - float(nominal_height_m))
+    base.update({
+        "max_base_drift_m": float(drift.max()),
+        "height_error_m": float(height_err.max()),
+        "mean_height_m": float(arr[:, :, 2].mean()),
+        "min_height_m": float(arr[:, :, 2].min()),
+        "max_height_m": float(arr[:, :, 2].max()),
+        "nominal_height_m": float(nominal_height_m),
+    })
+    return base
+
+
+def body_check_failures(body_checks: Any, limits: Mapping[str, Any]) -> list[str]:
+    """Name every body/phase that is upset or differs too much from the ground-only baseline."""
+    reasons: list[str] = []
+    if not isinstance(body_checks, Mapping) or not body_checks:
+        return ["body check has no results"]
+    max_falls = int(limits["max_falls"])
+    max_drift = float(limits["max_base_drift_m"])
+    max_height_err = float(limits["max_height_error_m"])
+    max_drift_gap = float(limits["max_drift_vs_ground_only_m"])
+    max_height_gap = float(limits["max_height_vs_ground_only_m"])
+    for body, modes in body_checks.items():
+        if not isinstance(modes, Mapping):
+            reasons.append(f"{body}: body check missing")
+            continue
+        if modes.get("error"):
+            reasons.append(f"{body}: check failed: {modes['error']}")
+            continue
+        multi = modes.get("multi_mesh")
+        ground = modes.get("ground_only")
+        if not isinstance(multi, Mapping) or not isinstance(ground, Mapping):
+            reasons.append(f"{body}: both LiDAR modes are required for the body check")
+            continue
+        for mode_label, mode_data in (("multi_mesh", multi), ("ground_only", ground)):
+            if mode_data.get("error"):
+                reasons.append(f"{body} {mode_label}: check failed: {mode_data['error']}")
+        for phase in ("stand", "crouch"):
+            m = multi.get(phase)
+            g = ground.get(phase)
+            if not isinstance(m, Mapping) or not isinstance(g, Mapping):
+                reasons.append(f"{body} {phase}: missing phase summary")
+                continue
+            if int(m["falls"]) > max_falls:
+                reasons.append(f"{body} {phase}: falls={int(m['falls'])} > {max_falls} (multi_mesh)")
+            if float(m["max_base_drift_m"]) > max_drift:
+                reasons.append(
+                    f"{body} {phase}: base drift {float(m['max_base_drift_m']):.3f} m > {max_drift:.3f} m"
+                )
+            if float(m["height_error_m"]) > max_height_err:
+                reasons.append(
+                    f"{body} {phase}: height error {float(m['height_error_m']):.3f} m > {max_height_err:.3f} m"
+                )
+            drift_gap = abs(float(m["max_base_drift_m"]) - float(g["max_base_drift_m"]))
+            if drift_gap > max_drift_gap:
+                reasons.append(
+                    f"{body} {phase}: base drift differs from ground_only by {drift_gap:.3f} m > {max_drift_gap:.3f} m"
+                )
+            if m.get("mean_height_m") is not None and g.get("mean_height_m") is not None:
+                height_gap = abs(float(m["mean_height_m"]) - float(g["mean_height_m"]))
+                if height_gap > max_height_gap:
+                    reasons.append(
+                        f"{body} {phase}: height differs from ground_only by {height_gap:.3f} m > {max_height_gap:.3f} m"
+                    )
+    return reasons
+
+
 def lidar_decision(
     *,
     comparison: Mapping[str, Any],
     cabinet_hits: Mapping[str, Any],
     drawer_open_hits: Mapping[str, Any],
+    body_checks: Any = None,
+    limits: Mapping[str, Any] | None = None,
+    min_cabinet_rays: int | None = None,
+    expected_rays: int | None = None,
     fallback_used: bool,
     fallback_reason: str,
     mode_requested: str,
     mode_current: str,
 ) -> dict[str, Any]:
-    """Switch drawer jobs to ground_only when any sensor check fails; name every reason."""
+    """Switch drawer jobs to ground_only unless enough rays hit the cabinet and both bodies stay steady."""
+    lidar_cfg = dd.load_config()["lidar"]
+    min_rays = int(lidar_cfg["min_cabinet_rays"] if min_cabinet_rays is None else min_cabinet_rays)
+    want_rays = int(lidar_cfg["expected_rays"] if expected_rays is None else expected_rays)
+    body_limits = lidar_cfg["body_check"] if limits is None else limits
     reasons: list[str] = []
     comparison_ok = (
         float(comparison["max_hit_diff_m"]) <= 0.01
         and float(comparison["max_depth_diff"]) <= 0.02
     )
     if not comparison_ok:
-        reasons.append(
-            f"no-cabinet readings differ from training: max_hit_diff={float(comparison['max_hit_diff_m']):.4f} m, "
-            f"max_depth_diff={float(comparison['max_depth_diff']):.4f}"
-        )
-    cabinet_ok = (int(cabinet_hits["new_hits_with_cabinet"]) + int(cabinet_hits["rays_shifted_over_1cm"])) > 0
-    if not cabinet_ok:
-        reasons.append("no rays hit the cabinet or drawer")
+        reasons.append("floor readings differ from the training sensor")
+    n_rays = int(cabinet_hits.get("n_rays", want_rays))
+    n_hit = int(cabinet_hits.get("rays_hitting_cabinet", cabinet_hits.get("new_hits_with_cabinet", 0)))
+    cabinet_ok = n_hit >= min_rays and n_rays == want_rays
+    if n_rays != want_rays:
+        reasons.append(f"ray count {n_rays} != expected {want_rays}")
+    if n_hit < min_rays:
+        reasons.append(f"cabinet rays {n_hit} of {n_rays} below {min_rays}")
     drawer_motion_ok = int(drawer_open_hits["n_changed"]) > 0
-    if not drawer_motion_ok:
-        reasons.append("no ray hits moved when the drawer opened")
+    body_failures = body_check_failures(body_checks, body_limits)
+    reasons.extend(body_failures)
+    body_ok = not body_failures
     if fallback_used:
         reasons.insert(0, f"sensor build failed, fell back to ground_only: {fallback_reason}")
-    use_ground_only = bool(
-        fallback_used or mode_current == "ground_only" or not (comparison_ok and cabinet_ok and drawer_motion_ok)
-    )
+    use_ground_only = bool(fallback_used or not (comparison_ok and cabinet_ok and body_ok))
     if str(mode_requested) == "ground_only":
         use_ground_only = True
         reasons.append("CERBERUS_DRAWER_LIDAR=ground_only requested")
@@ -131,9 +279,11 @@ def lidar_decision(
         "reasons": reasons,
         "checks": {
             "comparison_ok": comparison_ok,
-            "cabinet_visible": cabinet_ok,
+            "cabinet_rays_ok": cabinet_ok,
             "drawer_moves_hits": drawer_motion_ok,
+            "both_bodies_ok": body_ok,
         },
+        "cabinet_rays": {"hits": n_hit, "total": n_rays, "min": min_rays},
         "sensor_class": "Mid360MultiMeshRayCaster" if not use_ground_only else "training Mid360RayCaster (fallback)",
     }
 
@@ -147,8 +297,9 @@ def build_parser() -> argparse.ArgumentParser:
     except ModuleNotFoundError:  # CPU dry run without Isaac Lab
         ap.add_argument("--headless", action="store_true", default=False)
         ap.add_argument("--enable_cameras", action="store_true", default=True)
-    ap.add_argument("--body", default="go2_arx5_joint_body_v4")
-    ap.add_argument("--checkpoint", default="")
+    ap.add_argument("--body", default="")
+    ap.add_argument("--bodies", default="")
+    ap.add_argument("--checkpoint", action="append", default=None)
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out", default=DEFAULT_OUT)
@@ -159,23 +310,56 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def _body_plan(args: argparse.Namespace) -> tuple[list[str], dict[str, str]]:
+    lidar = dd.load_config()["lidar"]
+    default_bodies = [str(name) for name in lidar["bodies"]]
+    bodies = [str(v) for v in str(getattr(args, "bodies", "") or "").split(",") if str(v).strip()]
+    if not bodies:
+        body = str(getattr(args, "body", "") or "").strip()
+        bodies = [body] if body else default_bodies
+    raw_ckpt = getattr(args, "checkpoint", None)
+    entries = [raw_ckpt] if isinstance(raw_ckpt, str) else list(raw_ckpt or [])
+    checkpoints: dict[str, str] = {}
+    plain: list[str] = []
+    for entry in entries:
+        text = str(entry).strip()
+        if not text:
+            continue
+        if "=" in text:
+            name, path = text.split("=", 1)
+            checkpoints[name.strip()] = path.strip()
+        else:
+            plain.append(text)
+    for name, path in zip(bodies, plain):
+        checkpoints.setdefault(name, path)
+    return bodies, checkpoints
+
+
 def build_plan(args: argparse.Namespace) -> dict[str, Any]:
+    bodies, checkpoints = _body_plan(args)
+    lidar = dd.load_config()["lidar"]
     return {
         "schema": "cerberus.articulated_open.drawer_lidar_check/1",
         "status": "DRY_RUN",
         "label": "UNTESTED IN SIMULATOR",
-        "body": str(args.body),
-        "checkpoint": str(args.checkpoint),
+        "body": bodies[0],
+        "bodies": bodies,
+        "checkpoint": str(getattr(args, "checkpoint", "") or ""),
+        "checkpoints": checkpoints,
         "out": str(args.out),
         "rate_envs": int(args.rate_envs),
         "rate_steps": int(args.rate_steps),
         "lidar_mode": dd.lidar_mode(),
         "lidar_target_list": dd.lidar_target_list(),
+        "min_cabinet_rays": int(lidar["min_cabinet_rays"]),
+        "expected_rays": int(lidar["expected_rays"]),
+        "body_check_limits": dict(lidar["body_check"]),
         "checks": [
             "no-cabinet multi-mesh readings vs training sensor",
-            "cabinet/drawer ray hits and drawer-open hit motion",
+            "fixed-cursor cabinet ray hits and same-ray drawer-open motion",
+            "cabinet body record pose vs cabinet root pose",
             "height scan under the cabinet",
-            "v4 stand/crouch/slow walk in front of the cabinet",
+            "both body cards stand 4 s and crouch 4 s with multi_mesh vs ground_only LiDAR",
             "multi-env step rate and memory",
         ],
     }
@@ -234,9 +418,11 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
     out_path = Path(str(args.out))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     layout = drawer_demo.sample_layout(int(args.seed))
-    card = common.load_card(str(args.body))
-    # An older status file must not decide what this check measures.
-    os.environ.setdefault(str(dd.load_config()["lidar"]["mode_env_var"]), "multi_mesh")
+    lidar_cfg = drawer_demo.load_config()["lidar"]
+    mode_var = str(lidar_cfg["mode_env_var"])
+    bodies, checkpoints = _body_plan(args)
+    original_mode = os.environ.get(mode_var)
+    os.environ[mode_var] = "multi_mesh"
     results: dict[str, Any] = {
         **build_plan(args),
         "clearance": drawer_demo.clearance_report(),
@@ -244,8 +430,9 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         "label": "MEASURED in simulator (box check); pure helpers CPU-tested",
         "fallback_used": False,
         "fallback_reason": None,
-        "lidar_mode_requested": os.environ.get("CERBERUS_DRAWER_LIDAR", "multi_mesh"),
+        "lidar_mode_requested": str(original_mode or "multi_mesh"),
     }
+    card = common.load_card(bodies[0])
 
     def base_configure(cfg: Any) -> None:
         if hasattr(common, "apply_card_config"):
@@ -259,6 +446,14 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
             drawer_demo.configure_scene(cfg, [layout] * MIN_ENVS, include_cabinet=include_cabinet)
 
         return _cfg
+
+    def _skill_args(body: str, checkpoint: str, out_file: Path) -> Any:
+        return SimpleNamespace(
+            skill="drawer", body=body, checkpoint=checkpoint, episodes=MIN_ENVS,
+            seed_list="demos_smoke", variant="script", weight_estimator="off", command_guard="off",
+            object_mass_kg=None, out=str(out_file), device=str(args.device), seed=int(args.seed),
+            data_dir=None, run_inside=False, list_variants=False, dry_run=False, work_dir=None,
+        )
 
     # ---- 1) training sensor vs multi-mesh sensor with cabinet targets absent ---------------------
     # Isaac Lab allows one simulation at a time: read each scene, then close it before the next.
@@ -286,70 +481,203 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
         "skipped_targets": skipped,
     }
 
-    # ---- 2) the real drawer scene: cabinet and drawer hits, fallback switch ------------------------
-    # The skill environment puts the cabinet in front of the robot; the plain scene leaves it out of range.
-    real_args = SimpleNamespace(
-        skill="drawer", body=str(args.body), checkpoint=str(args.checkpoint or ""), episodes=MIN_ENVS,
-        seed_list="demos_smoke", variant="script", weight_estimator="off", command_guard="off",
-        object_mass_kg=None, out=str(out_path.with_name("_drawer_lidar_check_tmp.hdf5")),
-        device=str(args.device), seed=int(args.seed), data_dir=None, run_inside=False,
-        list_variants=False, dry_run=False, work_dir=None,
+    # ---- 2) the real drawer scene: cabinet hits, record pose, fallback switch ---------------------
+    primary_args = _skill_args(
+        bodies[0], checkpoints.get(bodies[0], ""), out_path.with_name("_drawer_lidar_check_tmp.hdf5")
     )
 
-    def _real_env() -> Any:
+    def _real_env(env_args: Any) -> Any:
         return demo_env.RealSkillEnv(
-            real_args, "drawer", [layout] * MIN_ENVS, drawer_demo.load_variant_config("script")
+            env_args, "drawer", [layout] * MIN_ENVS, drawer_demo.load_variant_config("script")
         )
 
+    real_env = None
     try:
-        real_env = _real_env()
-    except Exception as exc:  # noqa: BLE001 - fallback keeps the drawer job runnable
-        traceback.print_exc()
-        results["fallback_used"] = True
-        results["fallback_reason"] = f"{type(exc).__name__}: {exc}"
-        os.environ[str(dd.load_config()["lidar"]["mode_env_var"])] = "ground_only"
-        real_env = _real_env()
-    results["lidar_mode"] = drawer_demo.lidar_mode()
-    states, ok = real_env.reset_and_settle()
-    full_raw = real_env.raw_env
-    ground_z = float(_np(full_raw.scene.env_origins)[0, 2])
+        try:
+            real_env = _real_env(primary_args)
+        except Exception as exc:  # noqa: BLE001 - fallback keeps the drawer job runnable
+            traceback.print_exc()
+            results["fallback_used"] = True
+            results["fallback_reason"] = f"{type(exc).__name__}: {exc}"
+            os.environ[mode_var] = "ground_only"
+            real_env = _real_env(primary_args)
+        results["lidar_mode"] = drawer_demo.lidar_mode()
+        states, ok = real_env.reset_and_settle()
+        full_raw = real_env.raw_env
+        ground_z = float(_np(full_raw.scene.env_origins)[0, 2])
+        mid360 = full_raw.scene["mid360"]
+        scan_gen = getattr(mid360, "_scan_generator", None)
+        cursor = None
+        cursor_value = None
+        if scan_gen is not None and hasattr(scan_gen, "curr_start_index"):
+            cursor = scan_gen.curr_start_index.clone()
+            cursor_value = int(cursor[0].item()) if cursor.numel() else None
 
-    def _refresh() -> np.ndarray:
-        # Longer than the sensor period, so the rays are cast again while the robot stays still.
-        full_raw.sim.forward()
-        full_raw.scene.update(dt=1.0)
-        return _hits(full_raw, "mid360")[0].copy()
+        def _refresh() -> np.ndarray:
+            # Hold the scan cursor so every refresh casts the same ray directions.
+            if cursor is not None and scan_gen is not None:
+                scan_gen.curr_start_index[:] = cursor
+            full_raw.sim.forward()
+            full_raw.scene.update(dt=1.0)
+            return _hits(full_raw, "mid360")[0].copy()
 
-    closed_hits = _refresh()
-    still = changed_hits(closed_hits, _refresh(), min_delta_m=0.01)
-    scan = summarize_height_scan(closed_hits, ground_z)
-    # The floor is flat here, so a hit above it can only be the cabinet or the drawer.
-    results["cabinet_hits"] = {
-        "n_rays": int(closed_hits.shape[0]),
-        "finite_hits_with_cabinet": scan["n_finite"],
-        "new_hits_with_cabinet": scan["n_above_ground"],
-        "rays_shifted_over_1cm": 0,
-        "max_height_m": scan["max_height_m"],
-        "rays_changed_with_nothing_moved": still["n_changed"],
-    }
-    results["height_scan_with_cabinet"] = summarize_height_scan(_hits(full_raw, "height_scanner")[0], ground_z)
+        closed_hits = _refresh()
+        still = changed_hits(closed_hits, _refresh(), min_delta_m=0.01)
+        scan = summarize_height_scan(closed_hits, ground_z)
+        n_rays = int(closed_hits.shape[0])
+        n_cabinet = int(scan["n_above_ground"])
+        min_rays = int(lidar_cfg["min_cabinet_rays"])
+        want_rays = int(lidar_cfg["expected_rays"])
+        # The floor is flat here, so a hit above it can only be the cabinet or the drawer.
+        results["cabinet_hits"] = {
+            "n_rays": n_rays,
+            "finite_hits_with_cabinet": scan["n_finite"],
+            "rays_hitting_cabinet": n_cabinet,
+            "min_cabinet_rays": min_rays,
+            "expected_rays": want_rays,
+            "pass": bool(n_cabinet >= min_rays and n_rays == want_rays),
+            "pass_text": f"{n_cabinet} of {n_rays} rays hit the cabinet (need >= {min_rays} of {want_rays})",
+            "rays_shifted_over_1cm": int(still["n_changed"]),
+            "rays_changed_with_nothing_moved": int(still["n_changed"]),
+            "fixed_cursor_start_index": cursor_value,
+            "max_height_m": scan["max_height_m"],
+        }
+        results["height_scan_with_cabinet"] = summarize_height_scan(_hits(full_raw, "height_scanner")[0], ground_z)
 
-    cabinet = full_raw.scene["cabinet"]
-    joint_ids, _names = cabinet.find_joints(["drawer_top_joint"], preserve_order=True)
-    closed_jp = torch.as_tensor(_np(cabinet.data.joint_pos).astype(np.float32).copy(), device=full_raw.device)
-    open_jp = closed_jp.clone()
-    open_jp[:, int(joint_ids[0])] = 0.30
-    ids = torch.arange(full_raw.num_envs, dtype=torch.long, device=full_raw.device)
-    cabinet.write_joint_position_to_sim_index(position=open_jp, env_ids=ids)
-    open_hits = _refresh()
-    cabinet.write_joint_position_to_sim_index(position=closed_jp, env_ids=ids)
-    results["skipped_targets_with_cabinet"] = list(getattr(full_raw.scene["mid360"], "skipped_targets", []))
-    results["drawer_open_hits"] = changed_hits(closed_hits, open_hits, min_delta_m=0.01)
+        cabinet = full_raw.scene["cabinet"]
+        root_pos = _np(cabinet.data.root_pos_w).astype(float).reshape(-1, 3)[0]
+        root_quat = _np(cabinet.data.root_quat_w).astype(float).reshape(-1, 4)[0]
+        root_pose = {"position_m": [float(v) for v in root_pos], "orientation_xyzw": [float(v) for v in root_quat]}
+        mesh_poses = target_mesh_poses(mid360)
+        sektion_records = []
+        for expr, records in mesh_poses.items():
+            if str(expr).rstrip("/").endswith("Cabinet/sektion"):
+                sektion_records = records
+                break
+        if not sektion_records:
+            for expr, records in mesh_poses.items():
+                if "sektion" in str(expr).lower() and records:
+                    sektion_records = records
+                    break
+        sektion_record = sektion_records[0] if sektion_records else None
+        results["cabinet_pose_check"] = {
+            "sektion_record_pose": sektion_record,
+            "cabinet_root_pose": root_pose,
+            "delta": pose_delta(sektion_record, root_pose) if sektion_record is not None else None,
+            "n_sektion_records": len(sektion_records),
+        }
+
+        joint_ids, _names = cabinet.find_joints(["drawer_top_joint"], preserve_order=True)
+        closed_jp = torch.as_tensor(_np(cabinet.data.joint_pos).astype(np.float32).copy(), device=full_raw.device)
+        open_jp = closed_jp.clone()
+        open_jp[:, int(joint_ids[0])] = 0.30
+        ids = torch.arange(full_raw.num_envs, dtype=torch.long, device=full_raw.device)
+        cabinet.write_joint_position_to_sim_index(position=open_jp, env_ids=ids)
+        open_hits = _refresh()
+        cabinet.write_joint_position_to_sim_index(position=closed_jp, env_ids=ids)
+        results["skipped_targets_with_cabinet"] = list(getattr(mid360, "skipped_targets", []))
+        results["drawer_open_hits"] = changed_hits(closed_hits, open_hits, min_delta_m=0.01)
+    finally:
+        if real_env is not None:
+            try:
+                real_env.close()
+            except Exception:  # noqa: BLE001
+                pass
+        for leftover in (Path(primary_args.out), Path(primary_args.out).with_suffix(".summary.json")):
+            leftover.unlink(missing_ok=True)
+
+    # ---- 3) both bodies: stand and crouch with multi_mesh vs ground_only LiDAR -------------------
+    body_cfg = lidar_cfg["body_check"]
+    body_checks: dict[str, Any] = {}
+
+    def _body_mode_run(body: str, mode: str, checkpoint: str) -> dict[str, Any]:
+        os.environ[mode_var] = mode
+        run_args = _skill_args(
+            body, checkpoint, out_path.with_name(f"_drawer_lidar_check_{body}_{mode}.hdf5")
+        )
+        env = None
+        try:
+            env = _real_env(run_args)
+            states, ok = env.reset_and_settle()
+            setup_ok = bool(np.all(ok))
+            look_pos = np.asarray(env.look_pos, dtype=float)
+            look_quat = np.asarray(env.look_quat, dtype=float)
+            nominal = float(env.nominal_height)
+            step_dt = float(env.step_dt)
+
+            def _cmd(pos: np.ndarray) -> Any:
+                return SimpleNamespace(
+                    hand_pos=pos, hand_quat=look_quat, gripper=1.0,
+                    base_lin_vel=np.zeros(2), base_yaw_rate=0.0,
+                )
+
+            def _phase(states_in: list[dict[str, Any]], target_at: Any, steps: int):
+                roots = [np.stack([np.asarray(s["root_pos_world"], dtype=float) for s in states_in])]
+                fallen: list[bool] = [False] * len(states_in)
+                tilts: list[float] = [
+                    float(demo_env.tilt_deg_from_quat(np.asarray(s["root_quat_world"], dtype=float)))
+                    for s in states_in
+                ]
+                current = states_in
+                for k in range(steps):
+                    current, step_fallen = env.step([_cmd(target_at(k))] * MIN_ENVS)
+                    roots.append(np.stack([np.asarray(s["root_pos_world"], dtype=float) for s in current]))
+                    fallen.extend(bool(v) for v in np.asarray(step_fallen).reshape(-1))
+                    tilts.extend(
+                        float(demo_env.tilt_deg_from_quat(np.asarray(s["root_quat_world"], dtype=float)))
+                        for s in current
+                    )
+                return summarize_body_phase(np.stack(roots), fallen, tilts, nominal), current
+
+            stand_steps = max(1, round(float(body_cfg["stand_s"]) / step_dt))
+            crouch_steps = max(1, round(float(body_cfg["crouch_s"]) / step_dt))
+            ramp_steps = min(crouch_steps, max(0, round(float(body_cfg["crouch_ramp_s"]) / step_dt)))
+            offset = np.asarray(body_cfg["crouch_offset_m"], dtype=float)
+            stand_summary, after_stand = _phase(states, lambda _k: look_pos, stand_steps)
+
+            def _crouch_target(k: int) -> np.ndarray:
+                frac = 1.0 if ramp_steps == 0 else min(1.0, (k + 1) / float(ramp_steps))
+                return look_pos + offset * frac
+
+            crouch_summary, _ = _phase(after_stand, _crouch_target, crouch_steps)
+            return {
+                "setup_ok": setup_ok,
+                "step_dt": step_dt,
+                "nominal_height_m": nominal,
+                "stand": stand_summary,
+                "crouch": crouch_summary,
+            }
+        except Exception as exc:  # noqa: BLE001 - a body problem must still write a ground_only decision
+            traceback.print_exc()
+            return {"error": f"{type(exc).__name__}: {exc}"}
+        finally:
+            if env is not None:
+                try:
+                    env.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            for leftover in (Path(run_args.out), Path(run_args.out).with_suffix(".summary.json")):
+                leftover.unlink(missing_ok=True)
+
+    for body in bodies:
+        checkpoint = checkpoints.get(body, "")
+        body_checks[body] = {
+            "multi_mesh": _body_mode_run(body, "multi_mesh", checkpoint),
+            "ground_only": _body_mode_run(body, "ground_only", checkpoint),
+        }
+    if original_mode is None:
+        os.environ.pop(mode_var, None)
+    else:
+        os.environ[mode_var] = original_mode
 
     decision = lidar_decision(
         comparison=results["training_vs_no_cabinet"],
         cabinet_hits=results["cabinet_hits"],
         drawer_open_hits=results["drawer_open_hits"],
+        body_checks=body_checks,
+        limits=body_cfg,
+        min_cabinet_rays=int(lidar_cfg["min_cabinet_rays"]),
+        expected_rays=int(lidar_cfg["expected_rays"]),
         fallback_used=bool(results["fallback_used"]),
         fallback_reason=str(results["fallback_reason"] or ""),
         mode_requested=str(results["lidar_mode_requested"]),
@@ -360,52 +688,18 @@ def run_live(args: argparse.Namespace, app: Any = None) -> int:
     decision["status_file"] = str(status_file)
     results["lidar_decision"] = decision
     results["lidar_mode"] = decision["lidar_mode"]
-
-    # ---- 3) the body in front of the cabinet: stand, crouch, slow walk ---------------------------
-    body_results: dict[str, Any] = {"body": str(args.body), "phases": {}}
-    try:
-        states, ok = real_env.reset_and_settle()
-        body_results["setup_ok"] = bool(np.all(ok))
-        look_pos = np.asarray(real_env.look_pos, dtype=float)
-        look_quat = np.asarray(real_env.look_quat, dtype=float)
-
-        def _cmd(pos: np.ndarray, lin: np.ndarray | None = None) -> Any:
-            return SimpleNamespace(
-                hand_pos=pos, hand_quat=look_quat, gripper=1.0,
-                base_lin_vel=np.zeros(2) if lin is None else np.asarray(lin, dtype=float),
-                base_yaw_rate=0.0,
-            )
-
-        phases: dict[str, tuple[list[bool], list[float]]] = {
-            "stand": ([], []), "crouch": ([], []), "slow_walk": ([], []),
-        }
-        def _run(name: str, pos: np.ndarray, lin: np.ndarray | None, steps: int) -> None:
-            for _ in range(steps):
-                step_states, fallen = real_env.step([_cmd(pos, lin)] * MIN_ENVS)
-                tilt = float(demo_env.tilt_deg_from_quat(np.asarray(step_states[0]["root_quat_world"], dtype=float)))
-                phases[name][0].append(bool(fallen[0]))
-                phases[name][1].append(tilt)
-
-        _run("stand", look_pos, None, 100)
-        for k in range(1, 51):
-            _run("crouch", look_pos + np.array([0.05, 0.0, -0.18]) * (k / 50.0), None, 1)
-        _run("crouch", look_pos + np.array([0.05, 0.0, -0.18]), None, 50)
-        for k in range(1, 51):
-            _run("crouch", look_pos + np.array([0.05, 0.0, -0.18]) * (1.0 - k / 50.0), None, 1)
-        _run("slow_walk", look_pos, np.array([0.0, 0.08]), 100)
-        _run("slow_walk", look_pos, np.array([0.0, -0.08]), 100)
-        for name, (fallen, tilts) in phases.items():
-            body_results["phases"][name] = summarize_phase(fallen, tilts)
-    except Exception as exc:  # noqa: BLE001 - a body or camera problem must not undo the sensor decision above
-        traceback.print_exc()
-        body_results["error"] = f"{type(exc).__name__}: {exc}"
-    finally:
-        try:
-            real_env.close()
-        finally:
-            Path(real_args.out).unlink(missing_ok=True)
-            Path(real_args.out).with_suffix(".summary.json").unlink(missing_ok=True)
-    results["v4_behaviour"] = body_results
+    results["body_checks"] = body_checks
+    print(f"[drawer-lidar] cabinet rays: {results['cabinet_hits']['pass_text']}", flush=True)
+    print(
+        "[drawer-lidar] sektion record pose: "
+        + json.dumps(results["cabinet_pose_check"]["sektion_record_pose"], sort_keys=True),
+        flush=True,
+    )
+    print(
+        "[drawer-lidar] cabinet root pose: "
+        + json.dumps(results["cabinet_pose_check"]["cabinet_root_pose"], sort_keys=True),
+        flush=True,
+    )
 
     # ---- 4) step rate / memory with several robots ----------------------------------------------
     rate_envs = max(1, int(args.rate_envs))

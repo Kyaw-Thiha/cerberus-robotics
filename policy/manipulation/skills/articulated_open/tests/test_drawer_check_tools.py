@@ -119,32 +119,93 @@ def test_lidar_check_config_and_dry_run(capsys):
 
 def test_lidar_decision_switches_to_ground_only_on_bad_sensor():
     good_cmp = {"max_hit_diff_m": 0.001, "max_depth_diff": 0.002}
-    good_cab = {"new_hits_with_cabinet": 25, "rays_shifted_over_1cm": 30}
+    good_cab = {"n_rays": 891, "rays_hitting_cabinet": 850}
     good_move = {"n_changed": 12}
-    ok = lc.lidar_decision(
+    limits = dd.load_config()["lidar"]["body_check"]
+    phase = {"falls": 0, "max_base_drift_m": 0.01, "height_error_m": 0.02, "mean_height_m": 0.38}
+    good_bodies = {
+        body: {
+            "multi_mesh": {"stand": dict(phase), "crouch": dict(phase)},
+            "ground_only": {"stand": dict(phase), "crouch": dict(phase)},
+        }
+        for body in ("go2_arx5_joint_body_v5", "go2_arx5_separate_body_practice")
+    }
+    base = dict(
         comparison=good_cmp, cabinet_hits=good_cab, drawer_open_hits=good_move,
+        body_checks=good_bodies, limits=limits,
         fallback_used=False, fallback_reason="", mode_requested="multi_mesh", mode_current="multi_mesh",
     )
+    ok = lc.lidar_decision(**base)
     assert ok["lidar_mode"] == "multi_mesh" and ok["use_ground_only"] is False
+    assert ok["checks"]["cabinet_rays_ok"] is True and ok["checks"]["both_bodies_ok"] is True
+    bad_body = {
+        body: {
+            "multi_mesh": {"stand": {**phase, "falls": 1}, "crouch": dict(phase)},
+            "ground_only": {"stand": dict(phase), "crouch": dict(phase)},
+        }
+        for body in good_bodies
+    }
+    drift_body = {
+        body: {
+            "multi_mesh": {"stand": {**phase, "max_base_drift_m": 0.20}, "crouch": dict(phase)},
+            "ground_only": {"stand": dict(phase), "crouch": dict(phase)},
+        }
+        for body in good_bodies
+    }
     for kwargs in (
-        {"comparison": {**good_cmp, "max_hit_diff_m": 0.05}},
-        {"cabinet_hits": {"new_hits_with_cabinet": 0, "rays_shifted_over_1cm": 0}},
-        {"drawer_open_hits": {"n_changed": 0}},
+        {"cabinet_hits": {"n_rays": 891, "rays_hitting_cabinet": 599}},
+        {"cabinet_hits": {"n_rays": 890, "rays_hitting_cabinet": 850}},
+        {"body_checks": bad_body},
+        {"body_checks": drift_body},
+        {"body_checks": None},
         {"fallback_used": True, "fallback_reason": "build failed", "mode_current": "ground_only"},
     ):
-        args = dict(
-            comparison=good_cmp, cabinet_hits=good_cab, drawer_open_hits=good_move,
-            fallback_used=False, fallback_reason="", mode_requested="multi_mesh", mode_current="multi_mesh",
-        )
+        args = dict(base)
         args.update(kwargs)
         out = lc.lidar_decision(**args)
         assert out["lidar_mode"] == "ground_only" and out["use_ground_only"] is True, kwargs
         assert out["reasons"], kwargs
-    req = lc.lidar_decision(
-        comparison=good_cmp, cabinet_hits=good_cab, drawer_open_hits=good_move,
-        fallback_used=False, fallback_reason="", mode_requested="ground_only", mode_current="multi_mesh",
-    )
+    cmp_bad = lc.lidar_decision(**{**base, "comparison": {**good_cmp, "max_hit_diff_m": 0.05}})
+    assert cmp_bad["lidar_mode"] == "ground_only" and cmp_bad["checks"]["comparison_ok"] is False
+    req = lc.lidar_decision(**{**base, "mode_requested": "ground_only"})
     assert req["use_ground_only"] is True and "requested" in " ".join(req["reasons"])
+
+
+def test_target_mesh_poses_reads_first_env_slots_and_skips_dummy_meshes():
+    sensor = SimpleNamespace(
+        _raycast_targets_cfg=[
+            SimpleNamespace(prim_expr="/World/ground"),
+            SimpleNamespace(prim_expr="/World/envs/env_.*/Cabinet/sektion"),
+        ],
+        _num_meshes_per_env={"/World/ground": 1, "/World/envs/env_.*/Cabinet/sektion": 2},
+        _mesh_positions_w=np.array([[0.0, 0.0, 0.0, 0.8, 0.0, 0.4, 1.0e9, 1.0e9, 1.0e9]]),
+        _mesh_orientations_w=np.array([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]]),
+    )
+    poses = lc.target_mesh_poses(sensor)
+    assert poses["/World/ground"] == [
+        {"position_m": [0.0, 0.0, 0.0], "orientation_xyzw": [0.0, 0.0, 0.0, 1.0]}
+    ]
+    assert len(poses["/World/envs/env_.*/Cabinet/sektion"]) == 1
+    assert poses["/World/envs/env_.*/Cabinet/sektion"][0]["position_m"] == [0.8, 0.0, 0.4]
+    assert lc.target_mesh_poses(SimpleNamespace()) == {}
+
+
+def test_body_phase_summary_and_pose_delta():
+    roots = np.array([
+        [[0.0, 0.0, 0.38], [1.0, 0.0, 0.38]],
+        [[0.03, 0.04, 0.36], [1.01, 0.0, 0.39]],
+    ])
+    summary = lc.summarize_body_phase(roots, [False, False, True, False], [1.0, 2.0, 3.0, 4.0], 0.38)
+    assert summary["falls"] == 1
+    assert summary["max_base_drift_m"] == pytest.approx(0.05)
+    assert summary["height_error_m"] == pytest.approx(0.02)
+    assert summary["mean_height_m"] == pytest.approx((0.38 + 0.38 + 0.36 + 0.39) / 4.0)
+    delta = lc.pose_delta(
+        {"position_m": [0.0, 0.0, 0.0], "orientation_xyzw": [0.0, 0.0, 0.0, 1.0]},
+        {"position_m": [0.03, 0.04, 0.0], "orientation_xyzw": [0.0, 0.0, math.sin(math.pi / 4), math.cos(math.pi / 4)]},
+    )
+    assert delta["translation_m"] == pytest.approx(0.05)
+    assert delta["rotation_deg"] == pytest.approx(90.0)
 
 
 def test_teacher_recorder_converts_ee_frame_quaternions_to_eef_link():

@@ -1,0 +1,55 @@
+# Two external views per skill for the short 1280 x 720 video run. Positions are env-frame
+# metres (robot base at the env origin; drawer cabinet fixed at its drawer_demo.yaml pose).
+schema: 1
+resolution: {width: 1280, height: 720}
+focal_length: 24.0
+horizontal_aperture: 33.342236
+clipping_range: [0.05, 100.0]
+nominal_base_height_m: 0.38
+views:
+  floor_pick:
+    robot:
+      eye_xyz: [1.25, -1.55, 1.05]
+      target_xyz: [0.25, 0.0, 0.32]
+      shows: [robot, hand, object]
+    hand:
+      eye_xyz: [0.95, -1.4, 0.85]
+      target_xyz: [0.38, -0.02, 0.24]
+      shows: [hand, object]
+  counter_pick:
+    robot:
+      eye_xyz: [-0.35, -1.65, 1.05]
+      target_xyz: [0.28, 0.0, 0.36]
+      shows: [robot, hand, object]
+    hand:
+      eye_xyz: [0.85, -1.0, 0.85]
+      target_xyz: [0.36, 0.0, 0.55]
+      shows: [hand, object]
+  pick_place:
+    robot:
+      eye_xyz: [-0.35, -1.65, 1.05]
+      target_xyz: [0.28, 0.0, 0.36]
+      shows: [robot, hand, object]
+    hand:
+      eye_xyz: [0.8, -0.95, 0.78]
+      target_xyz: [0.36, 0.0, 0.50]
+      shows: [hand, object]
+  drawer:
+    # From the robot's side (-y), so the drawer front, handle and hand are not behind the cabinet.
+    robot:
+      eye_xyz: [0.25, -1.85, 1.05]
+      target_xyz: [0.22, 0.0, 0.50]
+      shows: [robot, hand, handle, drawer_front]
+    hand:
+      eye_xyz: [0.32, -1.25, 0.85]
+      target_xyz: [0.33, 0.0, 0.62]
+      shows: [hand, handle, drawer_front]
+  grip_test:
+    robot:
+      eye_xyz: [1.25, -1.55, 1.05]
+      target_xyz: [0.25, 0.0, 0.32]
+      shows: [robot, hand, object]
+    hand:
+      eye_xyz: [0.95, -1.4, 0.85]
+      target_xyz: [0.38, -0.02, 0.24]
+      shows: [hand, object]

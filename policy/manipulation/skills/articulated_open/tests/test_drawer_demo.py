@@ -137,7 +137,7 @@ def test_predicate_uses_existing_success_unchanged_and_variants():
     assert res.max_fraction == pytest.approx(0.875)
     short = dict(traj, joint_pos=np.asarray([0.0] * 3 + [0.35] * 10))
     assert pred(short, params).strict_success is False
-    assert dd.variant_names() == ["teacher_path", "script"]
+    assert dd.variant_names() == ["teacher_path", "grip_test", "script"]
     cfg = dd.load_variant_config("script")
     for key in ("control_dt_s", "expert_every_k", "record_every_k", "script", "teacher_path"):
         assert key in cfg
@@ -207,7 +207,7 @@ def _simulate_script(steps=800, *, open_drawer=True, body_lag=True):
         ee = target if not body_lag else ee + (target - ee) * 0.5
         handle = handle0 + outward * q
         if open_drawer and cmd.gripper < 0.0 and np.linalg.norm(ee - handle) <= 0.03:
-            q = min(0.4, q + max(0.0, float(np.dot(ee - state["ee_pos"], outward))) + 0.004)
+            q = min(0.4, q + max(0.0, float(np.dot(ee - state["ee_pos"], outward))))
         state = _state(ee, handle=handle, q=q)
         if cmd.done:
             break
@@ -236,9 +236,9 @@ def test_script_expert_stages_orientation_and_hold_success():
             assert cmd.gripper >= 0.0
 
 
-def test_script_expert_fails_with_lift_tag_when_drawer_never_opens():
+def test_script_expert_fails_with_slip_tag_when_drawer_never_opens():
     expert, phases, _cmds, _state_out = _simulate_script(steps=900, open_drawer=False)
-    assert expert.done and not expert.success and expert.failure_tag == "lift"
+    assert expert.done and not expert.success and expert.failure_tag == "slip"
     assert phases[-1] == "failed"
 
 
@@ -379,11 +379,12 @@ def _simulate_script_moving(steps=900):
         cmd = expert.step(st)
         phases.append(cmd.phase)
         target_w, target_q_w = _heading_to_world(cmd.hand_pos, cmd.hand_quat, root_pos, yaw)
+        prev_hand_w = hand_w.copy()
         hand_w = hand_w + (target_w - hand_w) * 0.5
         hand_q_w = target_q_w
         hw = handle0_w + outward_w * q
         if cmd.gripper < 0.0 and np.linalg.norm(hand_w - hw) <= 0.035:
-            q = min(0.4, q + max(0.0, -float(hand_w[0] - (hw[0] - (-outward_w[0]) * 0.0))) * 0.0 + 0.004)
+            q = min(0.4, q + max(0.0, float(np.dot(hand_w - prev_hand_w, outward_w))))
         if cmd.done:
             expert_phase_state = (cmd, q, root_pos.copy(), yaw)
             break
@@ -688,7 +689,7 @@ def test_configure_scene_adds_cabinet_frame_and_multi_mesh_lidar_targets(monkeyp
         "{ENV_REGEX_NS}/Cabinet/drawer_handle_top",
     ]
     tracked = [getattr(t, "kwargs", {}).get("track_mesh_transforms") for t in targets[1:]]
-    assert tracked == [False, True, True]
+    assert tracked == [True, True, True]
     # Fallback switch keeps the training sensor and its ground-only target list.
     monkeypatch.setenv("CERBERUS_DRAWER_LIDAR", "ground_only")
     cfg2 = SimpleNamespace(scene=SimpleNamespace(mid360=SimpleNamespace(

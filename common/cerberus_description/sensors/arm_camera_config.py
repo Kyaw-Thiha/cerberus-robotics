@@ -113,7 +113,35 @@ def load_policy_camera_config(path: str | Path | None = None) -> dict[str, Any]:
             raise ValueError(f"{config_path}: look_poses.{key} must have 6 joint angles joint1..joint6")
         if any(not math.isfinite(float(v)) for v in values):
             raise ValueError(f"{config_path}: look_poses.{key} contains a non-finite angle")
+    starts = data.get("skill_start_poses")
+    if starts is not None:
+        if not isinstance(starts, dict):
+            raise ValueError(f"{config_path}: skill_start_poses must be a mapping")
+        for key, values in starts.items():
+            if not isinstance(values, (list, tuple)) or len(values) != 6:
+                raise ValueError(
+                    f"{config_path}: skill_start_poses.{key} must have 6 joint angles joint1..joint6"
+                )
+            if any(not math.isfinite(float(v)) for v in values):
+                raise ValueError(f"{config_path}: skill_start_poses.{key} contains a non-finite angle")
     return data
+
+
+def policy_look_pose_joints(key: str, *, config: Mapping[str, Any] | None = None) -> list[float]:
+    """Skill start/look joint pose: ``skill_start_poses[key]`` when set, else ``look_poses[key]``."""
+    data = dict(config) if config is not None else load_policy_camera_config()
+    name = str(key)
+    starts = data.get("skill_start_poses") or {}
+    looks = data.get("look_poses") or {}
+    raw = starts.get(name, looks.get(name))
+    if raw is None:
+        raise KeyError(
+            f"policy_camera.yaml has no look pose {name!r}; known: {sorted(set(looks) | set(starts))}"
+        )
+    values = [float(v) for v in raw]
+    if len(values) != 6 or any(not math.isfinite(v) for v in values):
+        raise ValueError(f"policy_camera.yaml pose {name!r} must have 6 finite joint angles")
+    return values
 
 
 def policy_camera_entry(name: str | None = None, config: Mapping[str, Any] | None = None) -> tuple[str, dict[str, Any]]:

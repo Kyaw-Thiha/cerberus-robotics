@@ -112,7 +112,7 @@ def _record_body(
     from policy.locomotion.core.script_utils import capture_viewport_frame, point_viewport_at_env, wait_for_viewport
 
     env, raw_env = common.setup_whole_body_play(
-        train_args, NUM_ENVS, configure_cfg=lambda c: common.apply_card_config(c, card)
+        train_args, NUM_ENVS, capture=True, configure_cfg=lambda c: common.apply_card_config(c, card)
     )
     body = common.load_body_backend(
         body_name,
@@ -148,9 +148,11 @@ def _record_body(
         if step % stride != 0:
             return
         videos._update_scene(raw, 0, markers, video_cfg)
-        if not frames:
-            wait_for_viewport(raw)  # textures load slowly; wait for a picture before the first capture
+        if not frames and not wait_for_viewport(raw):
+            raise RuntimeError("jump video viewport stayed blank; no frames would be recorded")
         frame = videos._frame_uint8(capture_viewport_frame(raw))
+        if videos._frame_is_flat(frame):
+            raise RuntimeError("jump video captured a blank frame (renderer/camera not working)")
         lines = [
             f"{body_name} 2 cm hand target jump",
             "red ball = asked target; hand axes = real hand",
@@ -180,6 +182,8 @@ def _record_body(
         )
     finally:
         env.close()
+    if not frames:
+        raise RuntimeError("jump video recorded no frames")
     return frames
 
 

@@ -506,6 +506,12 @@ class RealSkillEnv:
             self.plate_asset = self.raw_env.scene["plate"] if self.skill == "pick_place" else None
         self.camera = self.raw_env.scene["wrist_cam"]
         self.video_cfg = dict(self.env_cfg.get("video") or {})
+        if self.skill == "drawer" and self.video_cfg:
+            # The default outside camera looks through the cabinet side; use the final videos' robot view.
+            from policy.manipulation.demo_collection import skill_videos
+
+            view = skill_videos.load_config()["views"]["drawer"]["robot"]
+            self.video_cfg.update({key: view[key] for key in ("eye_xyz", "target_xyz")})
         self.video_cam = None
         self.video_cams: dict[str, Any] = {}
         self.video_views: dict[str, dict[str, Any]] = {}

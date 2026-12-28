@@ -557,7 +557,7 @@ def _execute_one(args: argparse.Namespace, env: Any, seeds: list[int],
                     "finger_contact": contact, "fallen": fallen_arr,
                     "dt": env.recording_dt,
                 }
-                pred = predicate(traj, params) if objp.shape[0] >= 2 else None
+                pred = predicate(traj, params) if predicate is not None and objp.shape[0] >= 2 else None
             diag = None
             if i < len(experts):
                 diagnose = getattr(experts[i], "diagnostics", None)
@@ -1136,6 +1136,11 @@ def run_inside_settings(args: argparse.Namespace, skill_env: Any) -> int:
                 env.close()
             except Exception:  # noqa: BLE001
                 pass
+    except BaseException:  # noqa: BLE001 - app.close() would exit 0 and hide the error
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(3)
     finally:
         try:
             app.close()

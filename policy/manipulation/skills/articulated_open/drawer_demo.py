@@ -823,10 +823,16 @@ class DrawerScriptExpert:
         self._creep_squeeze_left = max(1, round(float(cfg["creep_squeeze_s"]) / self.control_dt_s))
         return -1.0, False
 
-    def _command_pos(self, ee_pos: np.ndarray, dt: float) -> np.ndarray:
+    def _command_pos(self, ee_pos: np.ndarray, dt: float, state: Mapping[str, Any]) -> np.ndarray:
         cfg = self.cfg
         err = self._path_pos - ee_pos
         self._integral = self._integral + err * float(dt) * float(cfg["integral_gain_per_s"])
+        if self.phase in ("pull", "hold"):
+            # The held handle only moves along its rail: correcting sideways would drag the fingers along the bar.
+            start, _ = world_to_heading_pose(self._closed_pos_w, self._closed_quat_w, state)
+            end, _ = world_to_heading_pose(self._closed_pos_w + self._axis_w, self._closed_quat_w, state)
+            axis = (end - start) / np.linalg.norm(end - start)
+            self._integral = axis * float(axis @ self._integral)
         norm = float(np.linalg.norm(self._integral))
         max_integral = float(cfg["max_integral_m"])
         if norm > max_integral and norm > 1e-12:
@@ -979,7 +985,7 @@ class DrawerScriptExpert:
             cmd_quat = pull_quat
         if self.phase in ("close", "pull", "hold"):
             gripper = -1.0
-        cmd_pos = self._command_pos(ee_pos, dt)
+        cmd_pos = self._command_pos(ee_pos, dt, state)
         self._hand_quat = quat_normalize(cmd_quat)
         return DrawerCommand(
             hand_pos=cmd_pos,

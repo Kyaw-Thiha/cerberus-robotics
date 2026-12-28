@@ -1,0 +1,16 @@
+# Quick base-speed test: speeds x directions side by side, one standing cell, optional normal-target reach.
+schema: 1
+name: speed_test
+step_dt_s: 0.02
+speeds_mps: [0.1, 0.2, 0.3, 0.5]
+directions: [forward, backward, sideways]
+settle_s: 1.0
+measure_s: 4.0
+standing_s: 5.0
+seed: 42
+arm_pose_q: [0.0, 1.3, 1.0, 0.0, 0.0, 0.0]
+fall_thresholds:
+  tilt_deg: 45.0
+  drop_m: 0.15
+reach:
+  scenario: standing_normal

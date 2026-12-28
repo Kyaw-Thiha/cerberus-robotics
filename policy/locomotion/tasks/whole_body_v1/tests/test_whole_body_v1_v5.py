@@ -86,7 +86,7 @@ def test_v5_training_config_and_body_card_point_to_joint_body_v5():
     assert card["name"] == "go2_arx5_joint_body_v5"
     assert card["task_config"] == "joint_body_v5"
     assert card["backend"] == "policy.locomotion.bodies.joint_body:JointBodyV1"
-    assert card["checkpoint_path"].startswith("s25/checkpoints/go2_arx5_joint_body_v4_candidate/")
+    assert card["checkpoint_path"].startswith("s26/box_a/checkpoints/runs/J2/train/")
 
 
 def test_ramp_values_updates_0_50_100_101_and_after_resume():

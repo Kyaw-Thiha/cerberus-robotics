@@ -37,6 +37,10 @@ class BaseCommandSampler:
         self._stop_duration = tuple(float(v) for v in self._commands["stop_duration_s"])
         self._vy_scale = float(self._commands["vy_scale"])
         self._yaw_max = float(self._commands["yaw_rate_max_rad_s"])
+        slow = self._commands.get("slow_practice")
+        self._slow_share = 0.0 if slow is None else float(slow["share"])
+        self._slow_speed = (0.0, 0.0) if slow is None else tuple(float(v) for v in slow["speed_mps"])
+        self._slow_straight_share = 0.0 if slow is None else float(slow["straight_share"])
 
         n = self._num_envs
         self._standing = torch.ones(n, dtype=torch.bool, device=self._device)
@@ -55,12 +59,27 @@ class BaseCommandSampler:
 
     def _draw_moving(self, ids: torch.Tensor, speed_max: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         n = ids.numel()
+        if self._slow_share <= 0.0:
+            speed = speed_max * self._rand((n,))
+            direction = self._rand((n,)) * (2.0 * math.pi)
+            lin = torch.stack(
+                [speed * torch.cos(direction), self._vy_scale * speed * torch.sin(direction)], dim=-1
+            )
+            yaw = (2.0 * self._rand((n,)) - 1.0) * self._yaw_max
+            return lin, yaw.unsqueeze(-1)
+        slow = self._rand((n,)) < self._slow_share
         speed = speed_max * self._rand((n,))
+        lo, hi = self._slow_speed
+        slow_speed = lo + (hi - lo) * self._rand((n,))
         direction = self._rand((n,)) * (2.0 * math.pi)
-        lin = torch.stack(
-            [speed * torch.cos(direction), self._vy_scale * speed * torch.sin(direction)], dim=-1
-        )
+        cos_dir, sin_dir = torch.cos(direction), torch.sin(direction)
+        # Rescale so the vy-shrunk sideways component keeps the actual speed inside the slow band.
+        slow_scale = slow_speed / torch.sqrt(cos_dir * cos_dir + (self._vy_scale * sin_dir) ** 2)
+        scale = torch.where(slow, slow_scale, speed)
+        lin = torch.stack([scale * cos_dir, self._vy_scale * scale * sin_dir], dim=-1)
         yaw = (2.0 * self._rand((n,)) - 1.0) * self._yaw_max
+        straight = self._rand((n,)) < self._slow_straight_share
+        yaw = torch.where(slow & straight, torch.zeros_like(yaw), yaw)
         return lin, yaw.unsqueeze(-1)
 
     def _next_stop_interval(self, n: int) -> torch.Tensor:

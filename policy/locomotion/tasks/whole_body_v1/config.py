@@ -104,6 +104,8 @@ _COMMAND_KEYS = {
     "vy_scale",
     "yaw_rate_max_rad_s",
 }
+_COMMAND_OPTIONAL_KEYS = {"slow_practice"}
+_SLOW_PRACTICE_KEYS = {"share", "speed_mps", "straight_share"}
 _DISTURBANCE_KEYS = {
     "payload_mass_kg",
     "hand_force_probability",
@@ -130,6 +132,7 @@ _REWARD_OPTIONAL_KEYS = {
     "body_height_tracking",
 }
 _NARROW_SPEED_KEYS = {"amplitude", "width_mps"}
+_NARROW_SPEED_OPTIONAL_KEYS = {"flat_walking", "flat_walking_amplitude"}
 _HAND_POSITION_KEYS = {"wide_amplitude", "wide_scale_m", "narrow_amplitude", "narrow_scale_m"}
 _HAND_ANGLE_KEYS = {"wide_amplitude", "wide_scale_rad", "narrow_amplitude", "narrow_scale_rad"}
 _LEVEL_BODY_KEYS = {"off_when_standing_families"}
@@ -363,12 +366,22 @@ def validate_config(config: Mapping[str, Any]) -> None:
     _require(int(targets["max_tries"]) >= 1, "targets.max_tries must be >= 1")
 
     commands = config["commands"]
-    _check_keys(commands, _COMMAND_KEYS, "commands")
+    _check_optional_keys(commands, _COMMAND_KEYS, _COMMAND_OPTIONAL_KEYS, "commands")
     _require(float(commands["resample_interval_s"]) > 0.0, "commands.resample_interval_s must be positive")
     _require(float(commands["stop_rate_hz"]) >= 0.0, "commands.stop_rate_hz must be >= 0")
     _pair(commands["stop_duration_s"], "commands.stop_duration_s")
     _require(0.0 < float(commands["vy_scale"]) <= 1.0, "commands.vy_scale must be in (0, 1]")
     _require(float(commands["yaw_rate_max_rad_s"]) >= 0.0, "commands.yaw_rate_max_rad_s must be >= 0")
+    if "slow_practice" in commands:
+        slow = commands["slow_practice"]
+        _check_keys(slow, _SLOW_PRACTICE_KEYS, "commands.slow_practice")
+        _require(0.0 <= float(slow["share"]) <= 1.0, "commands.slow_practice.share out of range")
+        _require(
+            0.0 <= float(slow["straight_share"]) <= 1.0,
+            "commands.slow_practice.straight_share out of range",
+        )
+        _pair(slow["speed_mps"], "commands.slow_practice.speed_mps")
+        _require(float(slow["speed_mps"][0]) > 0.0, "commands.slow_practice.speed_mps must be positive")
 
     stages = config["stages"]
     _check_optional_keys(stages, _STAGES_KEYS - {"long_start"}, {"long_start"}, "stages")
@@ -458,7 +471,9 @@ def validate_config(config: Mapping[str, Any]) -> None:
         )
     if "track_lin_vel_xy_narrow" in rewards:
         narrow = rewards["track_lin_vel_xy_narrow"]
-        _check_keys(narrow, _NARROW_SPEED_KEYS, "rewards.track_lin_vel_xy_narrow")
+        _check_optional_keys(
+            narrow, _NARROW_SPEED_KEYS, _NARROW_SPEED_OPTIONAL_KEYS, "rewards.track_lin_vel_xy_narrow"
+        )
         _require(
             float(narrow["amplitude"]) > 0.0,
             "rewards.track_lin_vel_xy_narrow.amplitude must be positive",
@@ -467,6 +482,16 @@ def validate_config(config: Mapping[str, Any]) -> None:
             float(narrow["width_mps"]) > 0.0,
             "rewards.track_lin_vel_xy_narrow.width_mps must be positive",
         )
+        if "flat_walking" in narrow:
+            _require(
+                isinstance(narrow["flat_walking"], bool),
+                "rewards.track_lin_vel_xy_narrow.flat_walking must be a boolean",
+            )
+        if "flat_walking_amplitude" in narrow:
+            _require(
+                float(narrow["flat_walking_amplitude"]) > 0.0,
+                "rewards.track_lin_vel_xy_narrow.flat_walking_amplitude must be positive",
+            )
     if "ground" in config:
         ground = config["ground"]
         _check_optional_keys(ground, _GROUND_KEYS, _GROUND_OPTIONAL_KEYS, "ground")

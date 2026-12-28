@@ -192,8 +192,16 @@ def _narrow_speed_rate(inputs: Mapping[str, torch.Tensor], cfg: Mapping[str, Any
         return None
     # A configured narrow-speed term needs its inputs: a missing command must raise, not silently zero.
     err = torch.sum(torch.square(inputs["command_xy"] - inputs["base_lin_vel_xy"]), dim=-1)
-    rate = float(narrow["amplitude"]) * torch.exp(-err / float(narrow["width_mps"]) ** 2)
-    return torch.where(_hard_ground(inputs, rate), rate, torch.zeros_like(rate))
+    exponent = torch.exp(-err / float(narrow["width_mps"]) ** 2)
+    hard = _hard_ground(inputs, exponent)
+    rate = float(narrow["amplitude"]) * exponent
+    if bool(narrow.get("flat_walking", False)):
+        # Flat rows earn the narrow term only while told to walk: any non-zero linear command, no turn-only
+        # or standing commands (and short stops zero the linear command).
+        walking = (inputs["command_xy"] != 0.0).any(dim=-1) & ~_standing(inputs)
+        flat_rate = float(narrow.get("flat_walking_amplitude", narrow["amplitude"])) * exponent
+        return torch.where(hard, rate, torch.where(walking, flat_rate, torch.zeros_like(rate)))
+    return torch.where(hard, rate, torch.zeros_like(rate))
 
 
 def _tilt_tolerance(

@@ -1,0 +1,6 @@
+extends: separate_body_v2
+
+meta:
+  schema: 1
+  name: whole_body_separate_body_v3
+task_config: separate_body_v3

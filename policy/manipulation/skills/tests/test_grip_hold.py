@@ -270,3 +270,23 @@ def test_slip_ignores_both_fingers_sliding_sideways_together():
     slipped = gc.position_between_fingers(rot, tcp, [-0.020, 0.0, 0.0], [0.012, 0.012])
     assert np.linalg.norm(shifted - before) < 1e-9
     assert np.linalg.norm(slipped - before) == pytest.approx(0.004)
+
+
+def test_counter_hand_lines_up_above_the_box_before_going_down():
+    from policy.manipulation.skills.counter_pick import success as counter_success
+
+    size = scenes.OBJECT_SPECS["sugar_box"]["size_m"]
+    expert = expert_mod.ObjectLiftExpert(
+        expert_mod.load_expert_config(), counter_success.load_strict_success(), skill="counter_pick",
+        seed=0, object_yaw=math.pi / 2.0, object_size=size, object_shape="box", support_z=-0.18,
+    )
+    obj = np.array([0.40, 0.12, -0.18 + 0.5 * size[2]])
+    top = obj[2] + 0.5 * size[2]
+    state = {"ee_pos": np.array([0.32, 0.0, 0.40]), "ee_quat": np.array([0.0, 0.0, 0.0, 1.0]), "object_pos": obj}
+    assert expert._choose(obj, state["ee_pos"]), expert.rejected_reasons
+    beside, _ = expert._goal(state)
+    assert beside[2] == pytest.approx(top + 0.05)
+    state["ee_pos"] = np.array([beside[0], beside[1], 0.40])
+    lined_up, _ = expert._goal(state)
+    assert lined_up[2] < top
+    assert np.allclose(lined_up[:2], beside[:2])

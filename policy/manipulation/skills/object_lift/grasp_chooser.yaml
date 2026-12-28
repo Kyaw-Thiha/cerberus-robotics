@@ -2,6 +2,7 @@
 grasp:
   object_width_limit: 0.85      # max object width as a share of the gripper opening
   approach_standoff_m: 0.06     # path starts this far behind the grasp point; stay inside the training guard
+  line_up_tol_m: 0.02           # sideways distance to the approach line below which the hand may go down
   approach_samples: 4           # clearance checks along the way in
   closing_trigger_m: 0.02       # fingers stay open until the hand is this close to the grasp
   fingers_between_margin_m: 0.01  # lateral slack for "object between the fingertips"
@@ -39,6 +40,7 @@ skills:
     turn_offsets_deg: [0, 15, -15]
     height_pref: 0.5
     tilt_pref_deg: 20.0
+    line_up_above_m: 0.05       # tall box: line up this far above its top before going down in front of it
   pick_place:
     yaw_mode: radial
     pitch_deg: [90, 75, 60]

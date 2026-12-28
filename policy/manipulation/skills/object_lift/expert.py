@@ -416,6 +416,15 @@ class ObjectLiftExpert:
             return self.creep_down_goal, self.frozen_quat if self.frozen_quat is not None else self.target_quat
         grasp, quat, approach_start, _direction = self._live_targets(state, object_pos)
         if self.phase in ("approach", "step", "settle"):
+            line_up_height = self.chooser_cfg["skills"].get(self.skill, {}).get("line_up_above_m")
+            if line_up_height is not None:
+                # An open finger that comes down beside its line lands on the object: line up above it, then go down.
+                actual = np.asarray(state["ee_pos"], dtype=float)
+                top = float(object_pos[2]) + 0.5 * float(self.object_size[2])
+                off_line = float(np.linalg.norm((approach_start - actual)[:2]))
+                if actual[2] > top and off_line > float(self.chooser_cfg["grasp"]["line_up_tol_m"]):
+                    approach_start = approach_start.copy()
+                    approach_start[2] = max(float(approach_start[2]), top + float(line_up_height))
             return approach_start, quat
         if self.phase == "descend" and self.backoff_goal is not None:
             return self.backoff_goal, quat

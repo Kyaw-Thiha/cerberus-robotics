@@ -638,6 +638,7 @@ class DrawerScriptExpert:
         self._stage_steps = 0
         self._check_ref: np.ndarray | None = None
         self._creep_ref: np.ndarray | None = None
+        self._slide_push_m = 0.0
         self._slip_ref: np.ndarray | None = None
         self._creep_regrips = 0
         self._creep_squeeze_left = 0
@@ -833,11 +834,21 @@ class DrawerScriptExpert:
             end, _ = world_to_heading_pose(self._closed_pos_w + self._axis_w, self._closed_quat_w, state)
             axis = (end - start) / np.linalg.norm(end - start)
             self._integral = axis * float(axis @ self._integral)
+        slide_push = np.zeros(3)
+        if self.phase in ("pull", "hold") and self._slip_ref is not None:
+            # The arm leans to one side while pulling; push back along the bar as soon as the hand slides on it.
+            slide = float(self._current_relative(state, ee_pos)[2] - self._slip_ref[2])
+            limit = float(cfg["slide_push_max_m"])
+            self._slide_push_m = float(np.clip(
+                self._slide_push_m + float(cfg["slide_push_gain_per_s"]) * slide * float(dt), -limit, limit))
+            slide_push = self._hand_rot(state)[:, 2] * self._slide_push_m
+        else:
+            self._slide_push_m = 0.0
         norm = float(np.linalg.norm(self._integral))
         max_integral = float(cfg["max_integral_m"])
         if norm > max_integral and norm > 1e-12:
             self._integral = self._integral * (max_integral / norm)
-        raw = self._path_pos + self._integral
+        raw = self._path_pos + self._integral + slide_push
         delta = raw - self._prev_cmd
         dist = float(np.linalg.norm(delta))
         max_step = float(cfg["max_path_step_m"])

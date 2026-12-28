@@ -80,6 +80,8 @@ script:
   max_path_step_m: 0.02
   integral_gain_per_s: 1.5
   max_integral_m: 0.05
+  slide_push_gain_per_s: 10.0       # 1 mm of slide along the bar moves the command back by 10 mm per second
+  slide_push_max_m: 0.03
   drawer_axis_in_handle_frame: [0.0, 0.0, -1.0]
   # eef_link orientation in the cabinet_frame (handle) frame, xyzw: undo EE_FRAME_ROT.
   # Hand x points along +handle_z (into the drawer); hand y (finger closing axis) along +handle_y = world up.

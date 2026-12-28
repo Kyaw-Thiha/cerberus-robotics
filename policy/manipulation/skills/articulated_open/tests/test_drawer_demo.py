@@ -1189,3 +1189,20 @@ def test_script_expert_hold_resumes_pull_when_drawer_falls_below_goal():
     assert cmd.phase == "pull"
     assert cmd.gripper < 0.0
     assert expert._pull_distance >= 0.1
+
+
+def test_hand_sliding_along_the_bar_is_pushed_back():
+    expert = dd.DrawerScriptExpert(
+        dd.sample_layout(40000), dd.load_variant_config("script"), {"open_threshold": 0.33, "hold_time_s": 1.0})
+    state = _state((HANDLE_X - 0.1, 0.0, HANDLE_Z - NOMINAL))
+    expert.reset(state)
+    expert.phase, expert._pull_stage = "pull", "pull"
+    ee = np.asarray(state["ee_pos"], dtype=float)
+    bar = expert._hand_rot(state)[:, 2]
+    expert._slip_ref = expert._current_relative(state, ee)
+    moved = dict(state, ee_pos=ee - 0.002 * bar)
+    expert._path_pos = moved["ee_pos"].copy()
+    expert._prev_cmd = moved["ee_pos"].copy()
+    for _ in range(25):
+        command = expert._command_pos(moved["ee_pos"], 1.0 / 25.0, moved)
+    assert 0.015 < float((command - moved["ee_pos"]) @ bar) < 0.03

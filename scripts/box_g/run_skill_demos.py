@@ -1265,7 +1265,8 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps(names), flush=True)
         return 0
     if getattr(args, "settings_file", None):
-        return run_settings(args)
+        # The host starts one container per scene; inside it the same file is executed.
+        return run_inside(args) if args.run_inside else run_settings(args)
     if str(args.skill) not in SKILL_PREDICATES and str(args.skill) not in ("drawer", "grip_test"):
         raise SystemExit(f"unknown skill {args.skill!r}; known: {sorted(list(SKILL_PREDICATES) + ['drawer', 'grip_test'])}")
     if not str(args.body):

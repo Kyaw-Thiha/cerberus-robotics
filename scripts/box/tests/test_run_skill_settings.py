@@ -679,3 +679,7 @@ def test_run_settings_launches_one_container_per_scene(tmp_path, monkeypatch):
                    "--checkpoint", "/workspace/x.pt", "--out", str(tmp_path / "out"),
                    "--work-dir", str(tmp_path / "work"), "--data-dir", str(tmp_path / "data")])
     assert rc == 0 and len(launched) == 1
+    inside = []
+    monkeypatch.setattr(rsd, "run_inside", lambda args: inside.append(args.settings_file) or 0)
+    assert rsd.main(["--settings-file", str(settings), "--skill", "", "--body", "x", "--run-inside"]) == 0
+    assert inside == [str(settings)] and len(launched) == 1

@@ -192,7 +192,7 @@ def test_single_file_upload_is_checked_against_its_parent_folder(tmp_path, monke
     calls = []
     monkeypatch.setattr(r2_transfer, "_with_config", lambda fn: fn({}, tmp_path / "conf"))
     monkeypatch.setattr(r2_transfer, "_remote", lambda values, prefix: f"remote:bucket/{prefix}")
-    monkeypatch.setattr(r2_transfer, "_run_rclone", lambda config, values, args, label: calls.append(args))
+    monkeypatch.setattr(r2_transfer, "_run_rclone", lambda config, values, args, **_: calls.append(args))
     probe = tmp_path / "probe.txt"
     probe.write_text("x", encoding="utf-8")
     r2_transfer.upload(probe, "s22/box_a/results/probe.txt", check=True)

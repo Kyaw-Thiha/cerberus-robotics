@@ -162,7 +162,7 @@ def test_plugin_training_configs_match_v5_and_separate_v2_chains():
     s3_cmp["meta"]["name"] = s2["meta"]["name"]
     s3_cmp["task_config"] = s2["task_config"]
     assert s3_cmp == s2
-    # Cards point at the new task configs and S27 checkpoint locations.
+    # Cards point at the new task configs and new checkpoint locations.
     for card_name, task, backend in (
         ("go2_arx5_joint_body_v6", "joint_body_v6", "JointBodyV1"),
         ("go2_arx5_separate_body_practice_v2", "separate_body_v3", "SeparateBody"),

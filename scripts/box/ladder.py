@@ -63,12 +63,8 @@ def _load_state(path: Path) -> dict[str, Any]:
     return doc
 
 
-def _state_key(card: str, skill: str) -> str:
-    return f"{card}|{skill}"
-
-
 def _record_passed(state: dict[str, Any], card: str, skill: str, step: str) -> None:
-    key = _state_key(card, skill)
+    key = f"{card}|{skill}"
     steps = list(state["passed"].get(key) or [])
     if step not in steps:
         steps.append(step)
@@ -76,7 +72,7 @@ def _record_passed(state: dict[str, Any], card: str, skill: str, step: str) -> N
 
 
 def _passed_steps(state: Mapping[str, Any], card: str, skill: str) -> list[str]:
-    return list((state.get("passed") or {}).get(_state_key(card, skill)) or [])
+    return list((state.get("passed") or {}).get(f"{card}|{skill}") or [])
 
 
 def parse_bodies(raw: str) -> list[dict[str, str]]:
@@ -149,7 +145,6 @@ def _area_of(layout: Mapping[str, Any], cell: Sequence[int] | None, config: Mapp
 def _dev_seeds(name: str, count: int, *, dry_run: bool = False) -> list[int]:
     from policy.manipulation.demo_collection import scenes
 
-    del dry_run
     return [int(s) for s in scenes.seed_list(name)[: int(count)]]
 
 
@@ -212,18 +207,6 @@ def _rules_for(step: str, settings: Sequence[Mapping[str, Any]], config: Mapping
     return [{"start_setting": 0, "step": step, "total": total, "gate": False}]
 
 
-def _fake_diag(success: bool, deep: bool, config: Mapping[str, Any]) -> dict[str, Any]:
-    possible = 0.015
-    frac = float(config["deep_hold_fraction"])
-    depth = possible * min(0.98, frac + 0.2) if (success and deep) else (
-        possible * max(0.05, frac - 0.3) if success else 0.0)
-    return {
-        "hold_depth_m": depth, "hold_depth_possible_m": possible,
-        "object_slip_m": 0.0005 if success else 0.012,
-        "retries": 0 if success else 1, "fail_reason": None if success else "slip",
-    }
-
-
 def _fake_records_for_setting(step: str, setting: Mapping[str, Any], config: Mapping[str, Any],
                               mode: str, setting_index: int) -> list[dict[str, Any]]:
     from policy.manipulation.demo_collection import scenes
@@ -244,7 +227,15 @@ def _fake_records_for_setting(step: str, setting: Mapping[str, Any], config: Map
             success = j >= 3
         else:
             success = False
-        diag = _fake_diag(success, bool(success), config)
+        # Fake hold depth around the deep-hold threshold to exercise the deep flag.
+        possible = 0.015
+        frac = float(config["deep_hold_fraction"])
+        depth = possible * min(0.98, frac + 0.2) if success else 0.0
+        diag = {
+            "hold_depth_m": depth, "hold_depth_possible_m": possible,
+            "object_slip_m": 0.0005 if success else 0.012,
+            "retries": 0 if success else 1, "fail_reason": None if success else "slip",
+        }
         layout = scenes.sample_layout(layout_skill, seed)
         cell = None
         try:
@@ -944,15 +935,6 @@ def _load_go_file(args: argparse.Namespace, config: Mapping[str, Any]) -> tuple[
     return doc, s27_rules.validate_go_file(doc, config["skills"], defaults)
 
 
-def _box_args(args: argparse.Namespace) -> Any:
-    return argparse.Namespace(
-        dry_run=bool(getattr(args, "dry_run", False)),
-        work_dir=str(args.work_dir), data_dir=str(args.data_dir),
-        replay_arm=None, device=str(getattr(args, "device", "cuda:0")),
-        max_minutes=getattr(args, "max_minutes", None),
-    )
-
-
 def _run_speed_test(args: argparse.Namespace, config: Mapping[str, Any], work: Path, data: Path,
                     logs: Path, job_id: str, kind: str, lane: Mapping[str, Any],
                     ckpt_host: Path, out_path: Path, cache_suffix: str | None = None) -> dict[str, Any]:
@@ -1002,7 +984,12 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
         _write_json(result, out)
         print(json.dumps(out, sort_keys=True))
         return 2
-    box = _box_args(args)
+    box = argparse.Namespace(
+        dry_run=bool(getattr(args, "dry_run", False)),
+        work_dir=str(args.work_dir), data_dir=str(args.data_dir),
+        replay_arm=None, device=str(getattr(args, "device", "cuda:0")),
+        max_minutes=getattr(args, "max_minutes", None),
+    )
     dry_run = bool(getattr(args, "dry_run", False))
     parallel = int(config.get("parallel", 2))
     stagger = 0.0 if dry_run else float(config.get("launch_stagger_s", 0.0))
@@ -1049,8 +1036,7 @@ def cmd_phase_b_b1(args: argparse.Namespace) -> int:
             )[0]})
         for kind in s27_rules.BODY_KINDS
     })
-    # weight_delay_test accepts several --body cards (J1 ran two); B1 keeps two staggered launches
-    # so one slow or failed body does not hold the other and each body has its own output dir.
+    # Separate staggered launches so a slow or failed body does not hold the other.
     stage_tasks("weight_delay", {
         kind: (lambda kind=kind: {
             "rc": box_jobs._run_weight_delay(

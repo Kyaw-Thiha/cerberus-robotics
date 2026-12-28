@@ -311,7 +311,7 @@ def check_frame_not_blank(frame: Any, name: str = "frame") -> None:
         raise RuntimeError(f"blank video check frame: {name}")
 
 
-def _text_lines(frame: np.ndarray, lines: Sequence[str]) -> np.ndarray:
+def annotate_frame(frame: np.ndarray, lines: Sequence[str]) -> np.ndarray:
     """Draw text using cv2, else PIL, else matplotlib; return a copy."""
     out = np.ascontiguousarray(frame.copy())
     try:
@@ -359,10 +359,6 @@ def _text_lines(frame: np.ndarray, lines: Sequence[str]) -> np.ndarray:
         return np.ascontiguousarray(np.clip(blended, 0, 255).astype(np.uint8))
     except Exception:
         return out
-
-
-def annotate_frame(frame: np.ndarray, lines: Sequence[str]) -> np.ndarray:
-    return _text_lines(frame, lines)
 
 
 def write_png(path: str | Path, frame: np.ndarray) -> None:

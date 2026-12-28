@@ -81,18 +81,15 @@ class GripTestExpert(expert_mod.ObjectLiftExpert):
             return self.lift_goal + offset, quat
         return super()._goal(state)
 
-    def _slip_now(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> float:
-        if self.creep_ref_local is None:
-            return 0.0
-        local = self._local_object(state, actual, object_pos)
-        return float(np.linalg.norm(local - self.creep_ref_local))
-
     def _step_after_grasp(
         self, state: Mapping[str, Any], actual: np.ndarray, base_cmd: Any,
         path_done: bool, goal_err: float, object_pos: np.ndarray,
     ):
         dt = float(self.cfg["control_dt_s"])
-        slip = self._slip_now(state, actual, object_pos)
+        slip = 0.0
+        if self.creep_ref_local is not None:
+            local = self._local_object(state, actual, object_pos)
+            slip = float(np.linalg.norm(local - self.creep_ref_local))
         self.object_slip_m = max(0.0 if self.object_slip_m is None else self.object_slip_m, slip)
         self.last_hold_depth_m = self._hold_depth_now(state, actual, object_pos)
         if not self._grasp_ok(state):
@@ -111,21 +108,6 @@ class GripTestExpert(expert_mod.ObjectLiftExpert):
                 return self._finish(None, base_cmd, success=True)
             return base_cmd
         raise RuntimeError(f"unknown phase {self.phase!r}")
-
-
-def _default_params(skill: str) -> dict[str, Any]:
-    if skill == "pick_place":
-        from policy.manipulation.skills.pick_place import success as skill_success
-
-        params = skill_success.load_strict_success()
-        params["max_grasp_distance_m"] = float(params["held_dist_tol_m"])
-        params["hold_time_s"] = float(params["rest_time_s"])
-        return params
-    if skill == "counter_pick":
-        from policy.manipulation.skills.counter_pick import success as skill_success
-    else:
-        from policy.manipulation.skills.floor_pick import success as skill_success
-    return skill_success.load_strict_success()
 
 
 def make_grip_test_expert(
@@ -153,7 +135,22 @@ def make_grip_test_expert(
                 yaw_mode = str(spec["grasp_yaw_mode"])
         except Exception:  # noqa: BLE001 - layout only improves the yaw mode choice
             pass
-    success_params = _default_params(skill) if params is None else params
+    if params is None:
+        if skill == "pick_place":
+            from policy.manipulation.skills.pick_place import success as skill_success
+
+            params = skill_success.load_strict_success()
+            params["max_grasp_distance_m"] = float(params["held_dist_tol_m"])
+            params["hold_time_s"] = float(params["rest_time_s"])
+        elif skill == "counter_pick":
+            from policy.manipulation.skills.counter_pick import success as skill_success
+
+            params = skill_success.load_strict_success()
+        else:
+            from policy.manipulation.skills.floor_pick import success as skill_success
+
+            params = skill_success.load_strict_success()
+    success_params = params
     return GripTestExpert(
         expert_cfg, success_params, seed=seed, object_yaw=object_yaw, yaw_mode=yaw_mode,
         object_size=object_size, object_shape=object_shape, support_z=support_z,

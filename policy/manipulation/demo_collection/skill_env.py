@@ -1279,6 +1279,7 @@ def make_experts(
                 "chooser_cfg": chooser_cfg,
                 "upright_quat": spec.get("upright_quat_xyzw"),
             }
+            # Only pass keyword arguments the shared grip-test expert maker declares.
             call_kwargs = {k: v for k, v in kwargs.items() if k in accepts}
             if "layout" in accepts:
                 call_kwargs["layout"] = lay

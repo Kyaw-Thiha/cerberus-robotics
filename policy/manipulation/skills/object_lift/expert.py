@@ -397,16 +397,6 @@ class ObjectLiftExpert:
             object_axis=self._object_axis(state),
         )
 
-    def _thickness_ok(self, state: Mapping[str, Any], actual: np.ndarray, object_pos: np.ndarray) -> bool:
-        if self.candidate is None:
-            return False
-        possible = float(self.candidate.hold_depth_possible_m)
-        threshold = min(
-            float(self.cfg["early_close_min_thickness_m"]),
-            float(self.cfg["early_close_depth_fraction"]) * possible,
-        )
-        return self._hold_depth_now(state, actual, object_pos) >= threshold - 1e-12
-
     def _goal(self, state: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray]:
         object_pos = np.asarray(state["object_pos"], dtype=float)
         if self.start_object_z is None:
@@ -739,7 +729,13 @@ class ObjectLiftExpert:
             arrived = path_done and goal_err <= float(self.cfg["fine_pos_tol_m"])
             contact = bool(np.any(np.asarray(state["finger_contact"], dtype=bool)))
             between = self._object_between_fingertips(state, actual, object_pos)
-            deep = self._thickness_ok(state, actual, object_pos)
+            deep = False
+            if self.candidate is not None:
+                threshold = min(
+                    float(self.cfg["early_close_min_thickness_m"]),
+                    float(self.cfg["early_close_depth_fraction"]) * float(self.candidate.hold_depth_possible_m),
+                )
+                deep = self._hold_depth_now(state, actual, object_pos) >= threshold - 1e-12
             if contact or arrived:
                 can_close = deep and between and (contact or close_gap <= trigger + 1e-12)
                 if can_close:

@@ -285,9 +285,7 @@ def hold_depth(
     object_axis: Sequence[float] | None = None,
 ) -> float:
     """Distance from the fingertip end back along the finger to the object's last contact line.
-
-    Round objects touch where the object axis crosses the hand middle plane (hand z = 0);
-    a box touches on the rear edge of its flat side.
+    Cylinders touch where their axis crosses the hand middle plane; boxes on their rear flat edge.
     """
     geo = load_robot_geometry() if geometry is None else geometry
     rot = np.asarray(hand_rot, dtype=float)

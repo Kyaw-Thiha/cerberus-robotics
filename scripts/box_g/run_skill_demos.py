@@ -77,15 +77,6 @@ def load_settings_doc(path: str | Path) -> tuple[list[dict[str, Any]], list[dict
     return settings, list(rules or []), dict(ladder_cfg or {})
 
 
-def load_settings_file(path: str | Path) -> list[dict[str, Any]]:
-    """Backward-compatible settings list loader."""
-    return load_settings_doc(path)[0]
-
-
-def _scene_key(skill: str, layout: Mapping[str, Any]) -> tuple[str, str]:
-    return (str(skill), str(layout.get("object", "")))
-
-
 def _setting_seeds_layouts(skill: str, setting: Mapping[str, Any]) -> tuple[list[int], list[dict[str, Any]]]:
     layout_skill = str(setting.get("layout_skill") or skill)
     seeds = list(setting.get("seeds") or [])
@@ -103,28 +94,6 @@ def _setting_seeds_layouts(skill: str, setting: Mapping[str, Any]) -> tuple[list
     if layout_skill != skill:
         layouts = [{**lay, "layout_skill": layout_skill} for lay in layouts]
     return seeds, layouts
-
-
-def _expert_diagnostics(expert: Any) -> dict[str, Any] | None:
-    fn = getattr(expert, "diagnostics", None)
-    if not callable(fn):
-        return None
-    try:
-        raw = fn()
-    except Exception as exc:  # noqa: BLE001 - a broken diagnostics hook must not lose the try
-        return {"error": f"{type(exc).__name__}: {exc}"}
-    return dict(raw) if isinstance(raw, Mapping) else None
-
-
-def _grip_diagnostics_ok(diag: Mapping[str, Any] | None, slip_max_m: float | None) -> bool:
-    if not isinstance(diag, Mapping):
-        return slip_max_m is None
-    if slip_max_m is None:
-        return True
-    slip = diag.get("object_slip_m")
-    if not isinstance(slip, (int, float)) or isinstance(slip, bool):
-        return False
-    return float(slip) <= float(slip_max_m)
 
 
 def _selected_seeds(args: argparse.Namespace, limit: int | None = None) -> list[int]:
@@ -589,13 +558,28 @@ def _execute_one(args: argparse.Namespace, env: Any, seeds: list[int],
                     "dt": env.recording_dt,
                 }
                 pred = predicate(traj, params) if objp.shape[0] >= 2 else None
-            diag = _expert_diagnostics(experts[i]) if i < len(experts) else None
+            diag = None
+            if i < len(experts):
+                diagnose = getattr(experts[i], "diagnostics", None)
+                if callable(diagnose):
+                    try:
+                        raw_diag = diagnose()
+                        diag = dict(raw_diag) if isinstance(raw_diag, Mapping) else None
+                    except Exception as exc:  # noqa: BLE001 - a broken diagnostics hook must not lose the try
+                        diag = {"error": f"{type(exc).__name__}: {exc}"}
             if skill == "grip_test":
                 slip_max = getattr(args, "grip_slip_max_m", None)
-                success = bool(
-                    cmd is not None and getattr(cmd, "success", False)
-                    and _grip_diagnostics_ok(diag, slip_max)
-                )
+                if not isinstance(diag, Mapping):
+                    grip_ok = slip_max is None
+                elif slip_max is None:
+                    grip_ok = True
+                else:
+                    slip = diag.get("object_slip_m")
+                    grip_ok = (
+                        isinstance(slip, (int, float)) and not isinstance(slip, bool)
+                        and float(slip) <= float(slip_max)
+                    )
+                success = bool(cmd is not None and getattr(cmd, "success", False) and grip_ok)
             else:
                 success = bool(pred is not None and getattr(pred, "strict_success", False) and cmd is not None and cmd.success)
             failure_tag = None
@@ -1096,14 +1080,6 @@ def skill_env_module():
     return skill_env
 
 
-def _env_init_expert_cfg(skill: str, variant: str, args: argparse.Namespace) -> dict[str, Any]:
-    if skill == "drawer":
-        return _drawer_demo().load_variant_config(variant)
-    if skill == "grip_test":
-        return expert_mod.load_expert_config()
-    return expert_mod.load_expert_config()
-
-
 def run_inside_settings(args: argparse.Namespace, skill_env: Any) -> int:
     from isaaclab.app import AppLauncher
 
@@ -1145,10 +1121,12 @@ def run_inside_settings(args: argparse.Namespace, skill_env: Any) -> int:
     env_args.object_mass_kg = None
     env_args.object_friction = None
     try:
-        dot = getattr(args, "settings_file", "")
         if str(args.variant) == "default" and items:
             env_args.variant = str(items[0].get("variant") or "default")
-        expert_cfg = _env_init_expert_cfg(skill, str(env_args.variant), args)
+        expert_cfg = (
+            _drawer_demo().load_variant_config(str(env_args.variant))
+            if skill == "drawer" else expert_mod.load_expert_config()
+        )
         env = skill_env.RealSkillEnv(env_args, env_skill, first_layouts, expert_cfg)
         try:
             execute_settings(args, env, items, Path(args.out), step_rules=step_rules,
@@ -1214,7 +1192,7 @@ def run_settings(args: argparse.Namespace) -> int:
             raise SystemExit(f"setting {index} has no skill and --skill is not given")
         layout_skill = str(item.get("layout_skill") or skill)
         _seeds, layouts = _setting_seeds_layouts(skill, {**item, "layout_skill": layout_skill})
-        key = _scene_key(skill, layouts[0])
+        key = (skill, str(layouts[0].get("object", "")))
         groups.setdefault(key, []).append({**item, "skill": skill, "layout_skill": layout_skill})
     if not str(args.body):
         raise SystemExit("--body is required unless --list-variants is given")

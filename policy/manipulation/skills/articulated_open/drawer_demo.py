@@ -704,14 +704,13 @@ class DrawerScriptExpert:
         self._creep_regrips = 0
         self._creep_squeeze_left = 0
 
-    def _live_quat(self, state: Mapping[str, Any]) -> np.ndarray:
-        handle_quat = quat_normalize(state["handle_quat"])
-        return quat_normalize(quat_mul(handle_quat, self.cfg["hand_quat_in_handle_frame_xyzw"]))
-
     def _hand_rot(self, state: Mapping[str, Any]) -> np.ndarray:
         quat = state.get("ee_quat")
         if quat is None:
-            quat = self._live_quat(state)
+            handle_quat = quat_normalize(state["handle_quat"])
+            quat = quat_normalize(
+                quat_mul(handle_quat, self.cfg["hand_quat_in_handle_frame_xyzw"])
+            )
         return quat_to_matrix(quat_normalize(quat))
 
     def _measure_depth(self, state: Mapping[str, Any], ee_pos: np.ndarray) -> float:
@@ -895,6 +894,7 @@ class DrawerScriptExpert:
                 rel = self._current_relative(state, ee_pos)
                 if not self._pull_stage:
                     self._pull_stage = "pull"
+                # Settle, short test pull, wait: confirm the handle is still held before the full pull.
                 if self._pull_stage == "settle":
                     self._stage_steps += 1
                     if self._stage_steps >= max(1, round(float(cfg["hold_check_settle_s"]) / dt)):

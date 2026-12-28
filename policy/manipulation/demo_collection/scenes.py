@@ -127,14 +127,6 @@ DRAWER_GRIP_TEST_YAW_JITTER_RAD = math.radians(3.0)
 _EXPERT_YAML = Path(__file__).resolve().parents[1] / "skills/object_lift/expert.yaml"
 
 
-def _skill_good_zone(skill: str) -> tuple[float, float]:
-    data = yaml.safe_load(_EXPERT_YAML.read_text(encoding="utf-8")) or {}
-    zone = (data.get("good_zone_m") or {}).get(skill)
-    if zone is None:
-        raise ValueError(f"expert.yaml has no good_zone_m for {skill!r}")
-    return float(zone[0]), float(zone[1])
-
-
 def sample_grip_test_layout(skill: str, seed: int) -> dict[str, Any]:
     """Grip-test placement: object straight ahead in the middle of the skill's good zone."""
     rng = np.random.default_rng(int(seed) * 1000 + {"floor_pick": 611, "counter_pick": 612, "pick_place": 613, "drawer": 614}[skill])
@@ -150,8 +142,11 @@ def sample_grip_test_layout(skill: str, seed: int) -> dict[str, Any]:
         return out
     if skill not in ALL_SKILL_OBJECTS:
         raise ValueError(f"unknown skill {skill!r}; expected one of {list(SKILLS) + ['drawer']}")
-    low, high = _skill_good_zone(skill)
-    radius = 0.5 * (low + high)
+    data = yaml.safe_load(_EXPERT_YAML.read_text(encoding="utf-8")) or {}
+    zone = (data.get("good_zone_m") or {}).get(skill)
+    if zone is None:
+        raise ValueError(f"expert.yaml has no good_zone_m for {skill!r}")
+    radius = 0.5 * (float(zone[0]) + float(zone[1]))
     jitter_x = float(rng.uniform(-GRIP_TEST_POSITION_JITTER_M, GRIP_TEST_POSITION_JITTER_M))
     jitter_y = float(rng.uniform(-GRIP_TEST_POSITION_JITTER_M, GRIP_TEST_POSITION_JITTER_M))
     yaw_jitter = float(rng.uniform(-GRIP_TEST_YAW_JITTER_RAD, GRIP_TEST_YAW_JITTER_RAD))

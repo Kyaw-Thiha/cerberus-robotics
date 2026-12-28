@@ -555,8 +555,11 @@ def run_step_internal(args: argparse.Namespace, config: Mapping[str, Any], step:
             skill_rep["friction_pairs"] = _friction_pairs(records, config)
         report["skills"][key] = skill_rep
         if step_passed and persist_state and not dry_run:
+            # Read again just before writing: another ladder run may have recorded passes meanwhile.
+            state = _load_state(state_path)
             _record_passed(state, meta["card"], meta["skill"], step)
-    if persist_state and not dry_run:
+            _write_json(state_path, state)
+    if persist_state and not dry_run and not state_path.is_file():
         _write_json(state_path, state)
     report["passed"] = bool(report["skills"]) and not report["refused"] and all(
         isinstance(v, Mapping) and v.get("status") == "passed" and v.get("passed") is True

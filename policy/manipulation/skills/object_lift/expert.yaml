@@ -55,6 +55,8 @@ good_zone_m:
   floor_pick: [0.40, 0.58]        # the body leans back when it crouches, so start closer
   counter_pick: [0.28, 0.55]
   pick_place: [0.28, 0.55]
+good_side_m:
+  floor_pick: 0.30                # step sideways first when the object is further off the robot's midline
 # Used only when an expert is built without an object spec (unit tests of the state machine).
 default_object_size_m: [0.068, 0.068, 0.12]
 body_height_range_m: [0.20, 0.42]  # body stand/crouch band from the whole-body config

@@ -284,3 +284,15 @@ def test_descend_closes_on_contact_only_for_a_deep_box():
         assert expert.phase == phase, (skill, contact)
         if phase == "close":
             np.testing.assert_allclose(expert.frozen_grasp, hand)
+
+
+def test_floor_pick_steps_sideways_when_the_object_is_far_to_one_side():
+    cfg = expert_mod.load_expert_config()
+    expert = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0)
+    ee = np.array([0.32, 0.0, 0.41])
+    left = expert.step(_state(np.array([0.30, 0.47, -0.33]), ee))
+    assert left.phase == "step" and left.base_lin_vel[1] == cfg["step_speed_m_s"] and left.base_lin_vel[0] == 0.0
+    close_enough = expert.step(_state(np.array([0.45, 0.33, -0.33]), ee))
+    assert close_enough.phase == "settle"
+    right = expert_mod.ObjectLiftExpert(cfg, floor_success.load_strict_success(), seed=0, object_yaw=0.0).step(_state(np.array([0.49, -0.47, -0.33]), ee))
+    assert right.base_lin_vel[1] < 0.0 < right.base_lin_vel[0]

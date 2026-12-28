@@ -639,8 +639,10 @@ class ObjectLiftExpert:
             dist = float(np.linalg.norm(object_pos[:2]))
             self.step_steps_total += 1
             margin = float(self.cfg["step_stop_margin_m"])
-            in_zone = low <= dist <= high
-            near_edge = low - margin <= dist <= high + margin
+            side = abs(float(object_pos[1]))
+            side_limit = float(self.cfg["good_side_m"].get(self.skill, math.inf))
+            in_zone = low <= dist <= high and side <= side_limit
+            near_edge = low - margin <= dist <= high + margin and side <= side_limit + margin
             if in_zone or (self.stepped and near_edge) or self.step_steps_total > int(self.cfg["max_step_steps"]):
                 if self.stepped:
                     self._enter("settle", actual)
@@ -653,7 +655,9 @@ class ObjectLiftExpert:
                 # Small base steps bring an object outside the good arm zone back into it.
                 self.stepped = True
                 speed = float(self.cfg["step_speed_m_s"])
-                base_lin_vel = np.array([speed if dist > high else -speed, 0.0], dtype=float)
+                forward = 0.0 if low <= dist <= high else (speed if dist > high else -speed)
+                sideways = math.copysign(speed, float(object_pos[1])) if side > side_limit else 0.0
+                base_lin_vel = np.array([forward, sideways], dtype=float)
                 hold_pos, hold_quat = look_pose_target("floor_pick" if self.skill == "floor_pick" else "pick")
                 return ExpertCommand(
                     hold_pos, hold_quat, 1.0, "step", attempts=self.attempts, base_lin_vel=base_lin_vel
@@ -668,7 +672,8 @@ class ObjectLiftExpert:
             if self.settle_steps_count >= settle_count:
                 low, high = self.good_zone
                 dist = float(np.linalg.norm(object_pos[:2]))
-                if not (low <= dist <= high) and self.step_steps_total < int(self.cfg["max_step_steps"]):
+                off_side = abs(float(object_pos[1])) > float(self.cfg["good_side_m"].get(self.skill, math.inf))
+                if (off_side or not low <= dist <= high) and self.step_steps_total < int(self.cfg["max_step_steps"]):
                     self._enter("step", actual)
                     self.stepped = False
                 else:
